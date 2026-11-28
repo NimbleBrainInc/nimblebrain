@@ -29,6 +29,10 @@
  * client), a `$ref` that names no shared schema, and a nested `$defs` in any
  * tool's schema.
  *
+ * Beside each document it writes `types.d.ts`: a TypeScript type for each `$defs` entry and a
+ * `Tools` map, written from the document (`emit-types.ts`), which each plugin imports so its
+ * handlers take the types the contract states.
+ *
  * `--check` writes nothing. It exits 1 when a committed document is missing or
  * differs from what would be emitted, and prints the first differing line.
  */
@@ -44,6 +48,7 @@ import type {
   ToolAnnotations,
   Visibility,
 } from "./contract-source.ts";
+import { emitTypes } from "./emit-types.ts";
 
 /** Every contract this repository publishes. */
 export const SOURCES: readonly ContractSource[] = [CONVERSATIONS, TASKS, FILES];
@@ -222,16 +227,27 @@ function firstDifference(committed: string, emitted: string): string {
   return "differs";
 }
 
+/**
+ * Every file the emitter writes for one source: the document, and beside it the TypeScript
+ * types written from the document's `$defs` (`emit-types.ts`).
+ */
+export function outputsOf(source: ContractSource): Array<{ path: string; text: string }> {
+  const path = pathOf(source.meta.$id);
+  const text = emit(source);
+  return [
+    { path, text },
+    { path: join(dirname(path), "types.d.ts"), text: emitTypes(JSON.parse(text)) },
+  ];
+}
+
 function main(): void {
   const check = process.argv.includes("--check");
   const problems: string[] = [];
-  for (const source of SOURCES) {
-    const path = pathOf(source.meta.$id);
+  for (const { path, text } of SOURCES.flatMap(outputsOf)) {
     const shown = relative(process.cwd(), path);
-    const text = emit(source);
     const current = existsSync(path) ? readFileSync(path, "utf-8") : null;
     if (current === text) {
-      process.stdout.write(`contract document up to date (${shown})\n`);
+      process.stdout.write(`up to date (${shown})\n`);
       continue;
     }
     if (!check) {
@@ -248,7 +264,7 @@ function main(): void {
   }
   if (problems.length > 0) {
     process.stderr.write(
-      `${problems.join("\n")}\n\nA contract document is out of date with its source. Run: bun run emit:contracts\n`,
+      `${problems.join("\n")}\n\nA contract document or its types are out of date with the source. Run: bun run emit:contracts\n`,
     );
     process.exit(1);
   }

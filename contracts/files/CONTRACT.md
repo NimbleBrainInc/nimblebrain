@@ -604,4 +604,6 @@ public tool is allowed unattended and every private one refused, the private inp
 `version`, transfer URLs appear only in private outputs, and nothing names a blob key or a
 storage location.
 
-Generate types for another language from the document's `$defs`; never write them by hand.
+TypeScript types are emitted from the document's `$defs` beside it, at
+[`schemas/contracts/files/v1/types.d.ts`](../../schemas/contracts/files/v1/types.d.ts). Generate types
+for another language from the same `$defs` (draft 2020-12); never write them by hand.

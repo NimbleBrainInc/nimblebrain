@@ -10,11 +10,12 @@
 
 import { createHash } from "node:crypto";
 import { toolsOf } from "../../server-sdk/src/index.ts";
-import { type BatchAction, batchRunCancelled, controlBatch, pumpBatch } from "./batches.ts";
+import { batchRunCancelled, controlBatch, pumpBatch } from "./batches.ts";
 import {
   batchNotFound,
   CONTRACT,
   conflict,
+  type Input,
   invalidInput,
   publicError,
   runNotFound,
@@ -40,7 +41,7 @@ import {
 import { isEnded, labelOf, runView } from "./runs.ts";
 import { scheduleProblem } from "./schedule.ts";
 import type { Tx } from "./store.ts";
-import { batchView, type ResultFilter, resultsPage, taskRecord, taskSummary } from "./views.ts";
+import { batchView, resultsPage, taskRecord, taskSummary } from "./views.ts";
 
 /** What a call is walled to, the instant it is judged at, and the grant the host stamped. */
 export interface Caller {
@@ -52,8 +53,6 @@ export interface Caller {
 }
 
 type Args = Record<string, unknown>;
-// biome-ignore lint/suspicious/noExplicitAny: each input was checked against its contract schema
-type Checked = any;
 
 const DEFINITION_FIELDS = [
   "description",
@@ -192,7 +191,7 @@ function newTask(
 
 // ── create / update / delete ─────────────────────────────────────────────
 
-export function create(tx: Tx, caller: Caller, args: Checked) {
+export function create(tx: Tx, caller: Caller, args: Input<"create">) {
   const manifest = args.manifest as Args;
   const id = toKebabCase(String(manifest.name));
   if (!id) throw invalidInput("create", "the name has no letters or digits to make an id from");
@@ -239,7 +238,7 @@ function applyPatch(task: TaskDef, manifest: Args): boolean {
   return changed;
 }
 
-export function update(tx: Tx, caller: Caller, args: Checked) {
+export function update(tx: Tx, caller: Caller, args: Input<"update">) {
   const task = requireTask(tx, caller, args.taskId);
   const manifest = (args.manifest ?? {}) as Args;
   const before = { budget: JSON.stringify(task.tokenBudget), retired: task.onceDone !== undefined };
@@ -287,7 +286,7 @@ function setEnabled(task: TaskDef, enabled: boolean): void {
   task.enabled = enabled;
 }
 
-export function remove(tx: Tx, caller: Caller, args: Checked) {
+export function remove(tx: Tx, caller: Caller, args: Input<"delete">) {
   const task = findTask(tx.ws.state, caller.ownerId, args.taskId);
   if (!task)
     return { deleted: false, id: args.taskId, message: `No task "${args.taskId}" to delete.` };
@@ -304,7 +303,7 @@ export function remove(tx: Tx, caller: Caller, args: Checked) {
 
 const LIST_DEFAULT = 100;
 
-export function list(tx: Tx, caller: Caller, args: Checked) {
+export function list(tx: Tx, caller: Caller, args: Input<"list">) {
   const kind = args.kind ?? "saved";
   const tasks = Object.values(tx.ws.state.tasks[caller.ownerId] ?? {})
     .filter(
@@ -348,7 +347,7 @@ function newestFirst(a: RunRecord, b: RunRecord): number {
   return at !== 0 ? at : b.id.localeCompare(a.id);
 }
 
-export function status(tx: Tx, caller: Caller, args: Checked) {
+export function status(tx: Tx, caller: Caller, args: Input<"status">) {
   const task = requireTask(tx, caller, args.taskId);
   const limit = args.limit ?? 5;
   const runs = ownerRuns(tx, caller, task.id)
@@ -424,19 +423,25 @@ function ensureOneoff(
 }
 
 /** The task a `run` or `run_batch` names: `taskId` or an inline `definition`, exactly one. */
-function targetOf(tx: Tx, caller: Caller, tool: string, args: Checked): TaskDef {
-  if ((args.taskId === undefined) === (args.definition === undefined)) {
-    throw invalidInput(
-      tool,
-      "give `taskId` (a task to run) or `definition` (a one-off), not both and not neither",
-    );
+function targetOf(
+  tx: Tx,
+  caller: Caller,
+  tool: string,
+  args: Input<"run"> | Input<"run_batch">,
+): TaskDef {
+  const { taskId, definition } = args;
+  if (taskId !== undefined && definition === undefined) return requireTask(tx, caller, taskId);
+  if (taskId === undefined && definition !== undefined) {
+    const seed = args.idempotencyKey === undefined ? undefined : `${tool}:${args.idempotencyKey}`;
+    return ensureOneoff(tx, caller, tool, definition, seed);
   }
-  if (args.taskId !== undefined) return requireTask(tx, caller, args.taskId);
-  const seed = args.idempotencyKey === undefined ? undefined : `${tool}:${args.idempotencyKey}`;
-  return ensureOneoff(tx, caller, tool, args.definition, seed);
+  throw invalidInput(
+    tool,
+    "give `taskId` (a task to run) or `definition` (a one-off), not both and not neither",
+  );
 }
 
-export function run(tx: Tx, caller: Caller, args: Checked) {
+export function run(tx: Tx, caller: Caller, args: Input<"run">) {
   const task = targetOf(tx, caller, "run", args);
   const problem = runInputProblem(task.inputSchema, args.input);
   if (problem) throw invalidInput("run", problem);
@@ -483,7 +488,7 @@ export function run(tx: Tx, caller: Caller, args: Checked) {
   return { runId: record.id, taskId: task.id };
 }
 
-export function runResult(tx: Tx, caller: Caller, args: Checked) {
+export function runResult(tx: Tx, caller: Caller, args: Input<"run_result">) {
   const run = findRun(tx.ws, args.runId, caller.ownerId);
   if (!run) throw runNotFound(args.runId);
   const input = inputOfRun(tx, run);
@@ -507,7 +512,7 @@ function inputOfRun(tx: Tx, run: RunRecord): unknown {
 
 const RUNS_DEFAULT = 20;
 
-function runsFilter(args: Checked): (r: RunRecord) => boolean {
+function runsFilter(args: Input<"runs">): (r: RunRecord) => boolean {
   return (r) =>
     isEnded(r) &&
     (args.label === undefined || labelOf(r) === args.label) &&
@@ -516,7 +521,7 @@ function runsFilter(args: Checked): (r: RunRecord) => boolean {
     !(args.excludeBatchRuns === true && r.batchId !== undefined);
 }
 
-export function runs(tx: Tx, caller: Caller, args: Checked) {
+export function runs(tx: Tx, caller: Caller, args: Input<"runs">) {
   const all = ownerRuns(tx, caller, args.taskId).filter(runsFilter(args));
   const after = args.cursor
     ? (JSON.parse(Buffer.from(args.cursor, "base64url").toString("utf-8")) as [string, string])
@@ -537,7 +542,7 @@ export function runs(tx: Tx, caller: Caller, args: Checked) {
   };
 }
 
-export function cancel(tx: Tx, caller: Caller, args: Checked) {
+export function cancel(tx: Tx, caller: Caller, args: Input<"cancel">) {
   const run = findRun(tx.ws, args.runId, caller.ownerId);
   if (!run) throw runNotFound(args.runId);
   const answer = (cancelled: boolean, message: string) => ({
@@ -592,7 +597,7 @@ function checkItems(task: TaskDef, items: unknown[]): void {
   if (bad.length > 0) throw invalidInput("run_batch", `nothing was created; ${bad.join("; ")}`);
 }
 
-export function runBatch(tx: Tx, caller: Caller, args: Checked) {
+export function runBatch(tx: Tx, caller: Caller, args: Input<"run_batch">) {
   const task = targetOf(tx, caller, "run_batch", args);
   task.grant = grantOf(caller);
   const keyed =
@@ -654,7 +659,7 @@ function requireBatch(tx: Tx, caller: Caller, batchId: string): Batch {
   return batch;
 }
 
-export function batch(tx: Tx, caller: Caller, args: Checked) {
+export function batch(tx: Tx, caller: Caller, args: Input<"batch">) {
   const found = requireBatch(tx, caller, args.batchId);
   const wantResults =
     args.results === true ||
@@ -668,7 +673,7 @@ export function batch(tx: Tx, caller: Caller, args: Checked) {
     found,
     inputs,
     {
-      filter: args.filter as ResultFilter | undefined,
+      filter: args.filter,
       start: args.cursor ?? 0,
       limit: args.limit ?? 50,
       full: args.output === "full",
@@ -682,7 +687,7 @@ export function batch(tx: Tx, caller: Caller, args: Checked) {
   };
 }
 
-export function batches(tx: Tx, caller: Caller, args: Checked) {
+export function batches(tx: Tx, caller: Caller, args: Input<"batches">) {
   const found = Object.values(tx.ws.state.batches)
     .filter(
       (b) =>
@@ -695,12 +700,12 @@ export function batches(tx: Tx, caller: Caller, args: Checked) {
   return { batches: found.map(batchView) };
 }
 
-export function batchControl(tx: Tx, caller: Caller, args: Checked) {
+export function batchControl(tx: Tx, caller: Caller, args: Input<"batch_control">) {
   const found = requireBatch(tx, caller, args.batchId);
   const grant = grantOf(caller);
   const task = allTasks(tx.ws.state).find((t) => t.uid === found.taskUid);
   if (task) task.grant = grant;
-  const result = controlBatch(tx, found, args.action as BatchAction, args.budgetUsd, caller.now);
+  const result = controlBatch(tx, found, args.action, args.budgetUsd, caller.now);
   return { batch: batchView(found), affected: result.affected, message: result.message };
 }
 

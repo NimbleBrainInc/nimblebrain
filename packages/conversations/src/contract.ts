@@ -7,7 +7,18 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import Ajv2020, { type ValidateFunction } from "ajv/dist/2020.js";
+import type { Tools } from "../../../schemas/contracts/conversations/v1/types.d.ts";
 import type { ContractDocument } from "../../server-sdk/src/index.ts";
+
+/** A tool the contract names. */
+export type Tool = keyof Tools;
+/** A tool's input, as its schema in the document types it (`types.d.ts`, emitted from it). */
+export type Input<T extends Tool> = Tools[T]["input"];
+
+/** Whether the contract names `tool`. */
+export function isTool(tool: string): tool is Tool {
+  return Object.hasOwn(CONTRACT.tools, tool);
+}
 
 /** Where the document lives in this repository: the published schema tree. */
 const CONTRACT_PATH = resolve(
@@ -22,16 +33,22 @@ ajv.addSchema(CONTRACT);
 
 const validators = new Map<string, ValidateFunction>();
 
-/** Check a tool's arguments against its input schema; the error text when they fail. */
-export function inputError(tool: string, args: unknown): string | null {
-  let validate = validators.get(tool);
+/**
+ * A tool's arguments checked against its input schema: the input, typed as the schema says,
+ * or the error text when they fail.
+ */
+export function checkInput<T extends Tool>(
+  tool: T,
+  args: unknown,
+): { input: Input<T> } | { error: string } {
+  let validate = validators.get(tool) as ValidateFunction<Input<T>> | undefined;
   if (!validate) {
     const ref = CONTRACT.tools[tool]?.input.$ref;
-    validate = ref ? ajv.getSchema(new URL(ref, CONTRACT.$id).href) : undefined;
+    validate = ref ? ajv.getSchema<Input<T>>(new URL(ref, CONTRACT.$id).href) : undefined;
     if (!validate) throw new Error(`the contract has no input schema for "${tool}"`);
     validators.set(tool, validate);
   }
-  return validate(args) ? null : ajv.errorsText(validate.errors);
+  return validate(args) ? { input: args } : { error: ajv.errorsText(validate.errors) };
 }
 
 /** Each tool's description in `tools/list`. */

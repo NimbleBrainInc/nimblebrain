@@ -28,7 +28,7 @@ import {
   toolError,
   toolVisibility,
 } from "../../server-sdk/src/index.ts";
-import { CONTRACT, DESCRIPTIONS, inputError } from "./contract.ts";
+import { CONTRACT, checkInput, DESCRIPTIONS, type Input, isTool, type Tool } from "./contract.ts";
 import {
   exportTool,
   getTool,
@@ -119,55 +119,48 @@ function resolveId(id: unknown, ctx: CallContext): string {
 }
 
 type Args = Record<string, unknown>;
-type Handler = (
+/** A tool's handler, taking the input its schema checked, typed as the document states it. */
+type Handler<T extends Tool> = (
   store: ConversationStore,
   scope: Scope,
-  args: Args,
+  input: Input<T>,
   ctx: CallContext,
 ) => Promise<unknown>;
+type Handlers = { [T in Tool]?: Handler<T> };
 
-/** Input types the schemas already checked, read as the schema says. */
-// biome-ignore lint/suspicious/noExplicitAny: each input was checked against its contract schema
-type Checked = any;
-
-const PUBLIC: Record<string, Handler> = {
-  list: (store, scope, args, ctx) => listTool(store, scope, args as Checked, ctx.conversationId),
-  get: (store, scope, args, ctx) =>
-    getTool(
-      store,
-      scope,
-      { ...(args as Checked), id: resolveId(args.id, ctx) },
-      ctx.conversationId,
-    ),
-  search: (store, scope, args) => searchTool(store, scope, args as Checked),
-  update: (store, scope, args, ctx) =>
-    updateTool(store, scope, { ...(args as Checked), id: resolveId(args.id, ctx) }),
-  stats: (store, scope, args) => statsTool(store, scope, args as Checked),
-  export: (store, scope, args, ctx) =>
-    exportTool(store, scope, { ...(args as Checked), id: resolveId(args.id, ctx) }),
+const PUBLIC: Handlers = {
+  list: (store, scope, input, ctx) => listTool(store, scope, input, ctx.conversationId),
+  get: (store, scope, input, ctx) =>
+    getTool(store, scope, { ...input, id: resolveId(input.id, ctx) }, ctx.conversationId),
+  search: (store, scope, input) => searchTool(store, scope, input),
+  update: (store, scope, input, ctx) =>
+    updateTool(store, scope, { ...input, id: resolveId(input.id, ctx) }),
+  stats: (store, scope, input) => statsTool(store, scope, input),
+  export: (store, scope, input, ctx) =>
+    exportTool(store, scope, { ...input, id: resolveId(input.id, ctx) }),
 };
 
 const EVENTS_PAGE = 1000;
 
-const PRIVATE: Record<string, Handler> = {
-  create: async (store, scope, args) => ({
-    conversation: await store.create(scope, args as Checked),
+const PRIVATE: Handlers = {
+  create: async (store, scope, input) => ({
+    conversation: await store.create(scope, input),
   }),
-  events: async (store, scope, args) => {
-    const all = (await store.events(scope, String(args.id))) ?? [];
+  events: async (store, scope, input) => {
+    const all = (await store.events(scope, input.id)) ?? [];
     const lastSeq = all.length;
-    const after = (args.afterSeq as number | undefined) ?? 0;
-    const through = args.throughSeq as number | undefined;
-    const limit = (args.limit as number | undefined) ?? EVENTS_PAGE;
+    const after = input.afterSeq ?? 0;
+    const through = input.throughSeq;
+    const limit = input.limit ?? EVENTS_PAGE;
     const events = all
       .filter((e) => e.seq > after && (through === undefined || e.seq <= through))
       .slice(0, limit);
     return { events, lastSeq };
   },
-  append_events: async (store, scope, args) => ({
-    lastSeq: await store.append(scope, String(args.id), args.events as Args[]),
+  append_events: async (store, scope, input) => ({
+    lastSeq: await store.append(scope, input.id, input.events),
   }),
-  delete: async (store, scope, args) => ({ deleted: await store.remove(scope, String(args.id)) }),
+  delete: async (store, scope, input) => ({ deleted: await store.remove(scope, input.id) }),
   delete_workspace: async (store, scope) => ({
     deleted: await store.removeWorkspace(scope.workspaceId),
   }),
@@ -238,17 +231,24 @@ export async function callTool(
   args: Args,
   ctx: CallContext,
 ): Promise<ReturnType<typeof success> | ToolErrorResult> {
-  const visibility = toolVisibility(CONTRACT, name);
-  if (!visibility) {
-    return toolError("unknown_tool", `Unknown tool "${name}"`);
-  }
+  if (!isTool(name)) return toolError("unknown_tool", `Unknown tool "${name}"`);
+  return callContractTool(store, name, args, ctx);
+}
+
+async function callContractTool<T extends Tool>(
+  store: ConversationStore,
+  name: T,
+  args: Args,
+  ctx: CallContext,
+): Promise<ReturnType<typeof success> | ToolErrorResult> {
+  const visibility = toolVisibility(CONTRACT, name) ?? "public";
   const refused = refuseUnlessAllowed(CONTRACT, name, ctx);
   if (refused) return refused;
-  const invalid = inputError(name, args);
-  if (invalid !== null) {
+  const checked = checkInput(name, args);
+  if ("error" in checked) {
     return toolError(
       "invalid_input",
-      visibility === "public" ? `Invalid arguments for "${name}": ${invalid}` : invalid,
+      visibility === "public" ? `Invalid arguments for "${name}": ${checked.error}` : checked.error,
     );
   }
   const scope = scopeOf(name, ctx);
@@ -256,7 +256,7 @@ export async function callTool(
   const handler = (visibility === "public" ? PUBLIC : PRIVATE)[name];
   if (!handler) throw new Error(`no handler for contract tool "${name}"`);
   try {
-    const result = (await handler(store, scope, args, ctx)) as Record<string, unknown>;
+    const result = (await handler(store, scope, checked.input, ctx)) as Record<string, unknown>;
     return success(result, visibility === "public");
   } catch (err) {
     return visibility === "private" ? privateFailure(name, err) : publicFailure(name, err, args);

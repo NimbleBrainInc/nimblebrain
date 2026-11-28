@@ -4,9 +4,11 @@ import { resolve } from "node:path";
 import { type TSchema, Type } from "@sinclair/typebox";
 import Ajv2020 from "ajv/dist/2020.js";
 import addFormats from "ajv-formats";
+import ts from "typescript";
 import { ALLOWED_MIME_TYPES, FILE_KINDS } from "../../../contracts/files/source/public.ts";
 import type { ContractSource } from "../../../contracts/scripts/contract-source.ts";
 import { emit } from "../../../contracts/scripts/emit-contracts.ts";
+import { emitTypes, tsType, typeName } from "../../../contracts/scripts/emit-types.ts";
 import {
   ALLOWED_TYPES as PLUGIN_ALLOWED_TYPES,
   EXTENSION_MIME as PLUGIN_EXTENSION_MIME,
@@ -940,5 +942,62 @@ describe("the emitter", () => {
       { public: {}, private: { poll: tool(nested) } },
     );
     expect(() => emit(bad)).toThrow(/nests \$defs/);
+  });
+});
+
+describe("the types emitted beside each document", () => {
+  const paths = Object.keys(DOCUMENTS).map((name) =>
+    resolve(ROOT, `schemas/contracts/${name}/v1/types.d.ts`),
+  );
+
+  test("each compiles on its own, strict, with its declarations checked", () => {
+    const program = ts.createProgram(paths, {
+      strict: true,
+      noEmit: true,
+      skipLibCheck: false,
+      types: [],
+    });
+    const problems = ts
+      .getPreEmitDiagnostics(program)
+      .map((d) => ts.flattenDiagnosticMessageText(d.messageText, "\n"));
+    expect(problems).toEqual([]);
+  });
+
+  test.each(Object.entries(DOCUMENTS))(
+    "%s names a type for every $defs entry and every tool",
+    (_n, doc) => {
+      const text = emitTypes(doc);
+      for (const key of Object.keys(doc.$defs)) {
+        expect(text).toContain(`export type ${typeName(key)} = `);
+      }
+      for (const tool of Object.keys(doc.tools)) {
+        expect(text).toContain(
+          `input: ${typeName(`${tool}_input`)}; output: ${typeName(`${tool}_output`)}`,
+        );
+      }
+    },
+  );
+
+  test("an open object takes any other key; a closed one does not", () => {
+    expect(tsType({ type: "object", properties: { a: { type: "string" } } }, "x")).toContain(
+      "[key: string]: unknown;",
+    );
+    expect(
+      tsType(
+        { type: "object", properties: { a: { type: "string" } }, additionalProperties: false },
+        "x",
+      ),
+    ).not.toContain("[key: string]");
+  });
+
+  test("a shared schema named by $ref is its named type", () => {
+    expect(tsType({ $ref: "#/$defs/work_spec" }, "x")).toBe("WorkSpec");
+  });
+
+  test("refuses a keyword that shapes a value it does not read", () => {
+    expect(() => tsType({ type: "array", prefixItems: [{ type: "string" }] }, "x")).toThrow(
+      /does not read "prefixItems"/,
+    );
+    expect(() => tsType({ allOf: [{ type: "object" }] }, "x")).toThrow(/only conditions are read/);
   });
 });

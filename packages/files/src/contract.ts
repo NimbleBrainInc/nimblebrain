@@ -9,7 +9,18 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import Ajv2020, { type ValidateFunction } from "ajv/dist/2020.js";
 import addFormats from "ajv-formats";
+import type { Tools } from "../../../schemas/contracts/files/v1/types.d.ts";
 import { type ContractDocument, ToolCallError } from "../../server-sdk/src/index.ts";
+
+/** A tool the contract names. */
+export type Tool = keyof Tools;
+/** A tool's input, as its schema in the document types it (`types.d.ts`, emitted from it). */
+export type Input<T extends Tool> = Tools[T]["input"];
+
+/** Whether the contract names `tool`. */
+export function isTool(tool: string): tool is Tool {
+  return Object.hasOwn(CONTRACT.tools, tool);
+}
 
 /** Where the document lives in this repository: the published schema tree. */
 const CONTRACT_PATH = resolve(import.meta.dir, "../../../schemas/contracts/files/v1/contract.json");
@@ -22,19 +33,25 @@ ajv.addSchema(CONTRACT);
 
 const validators = new Map<string, ValidateFunction>();
 
-function validatorOf(ref: string | undefined, what: string): ValidateFunction {
+function validatorOf<T = unknown>(ref: string | undefined, what: string): ValidateFunction<T> {
   const cached = validators.get(what);
-  if (cached) return cached;
-  const validate = ref ? ajv.getSchema(new URL(ref, CONTRACT.$id).href) : undefined;
+  if (cached) return cached as ValidateFunction<T>;
+  const validate = ref ? ajv.getSchema<T>(new URL(ref, CONTRACT.$id).href) : undefined;
   if (!validate) throw new Error(`the contract has no schema for ${what}`);
   validators.set(what, validate);
   return validate;
 }
 
-/** Check a tool's arguments against its input schema; the error text when they fail. */
-export function inputError(tool: string, args: unknown): string | null {
-  const validate = validatorOf(CONTRACT.tools[tool]?.input.$ref, `${tool} input`);
-  return validate(args) ? null : ajv.errorsText(validate.errors);
+/**
+ * A tool's arguments checked against its input schema: the input, typed as the schema says,
+ * or the error text when they fail.
+ */
+export function checkInput<T extends Tool>(
+  tool: T,
+  args: unknown,
+): { input: Input<T> } | { error: string } {
+  const validate = validatorOf<Input<T>>(CONTRACT.tools[tool]?.input.$ref, `${tool} input`);
+  return validate(args) ? { input: args } : { error: ajv.errorsText(validate.errors) };
 }
 
 /** Check a tool's answer against its output schema; the error text when it fails. */

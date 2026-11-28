@@ -4,7 +4,7 @@
  * to fetch a file, and purge a workspace.
  */
 
-import { privateError } from "./contract.ts";
+import { type Input, privateError } from "./contract.ts";
 import { ensureFolderPath, pathSegments } from "./folders.ts";
 import { isAllowed, recordedType } from "./mime.ts";
 import type { Caller, Env } from "./public.ts";
@@ -33,18 +33,7 @@ export interface PrivateEnv extends Env {
 const iso = (ms: number) => new Date(ms).toISOString();
 const FILE_URI = /^files:\/\/([a-z0-9][a-z0-9_-]{0,63})$/;
 
-interface BeginArgs {
-  version: string;
-  filename: string;
-  mimeType: string;
-  size: number;
-  source: string;
-  folder?: string;
-  tags?: string[];
-  description?: string;
-}
-
-export function beginUpload(env: PrivateEnv, caller: Caller, args: BeginArgs) {
+export function beginUpload(env: PrivateEnv, caller: Caller, args: Input<"begin_upload">) {
   const mimeType = recordedType(args.filename, args.mimeType);
   if (!isAllowed(mimeType)) throw privateError("type_not_allowed", `${mimeType} is not allowed`);
   if (args.size > env.maxFileBytes) {
@@ -114,7 +103,7 @@ function measured(env: PrivateEnv, workspaceId: string, upload: UploadRow): numb
   );
 }
 
-export function completeUpload(env: PrivateEnv, caller: Caller, args: { uploadId: string }) {
+export function completeUpload(env: PrivateEnv, caller: Caller, args: Input<"complete_upload">) {
   const now = env.now();
   const { workspaceId } = caller;
   const repeat = env.store.view(workspaceId, (s) => repeatAnswer(s, caller, args.uploadId, now));
@@ -157,7 +146,7 @@ export function completeUpload(env: PrivateEnv, caller: Caller, args: { uploadId
   return answer;
 }
 
-export function resolveUris(env: PrivateEnv, caller: Caller, args: { uris: string[] }) {
+export function resolveUris(env: PrivateEnv, caller: Caller, args: Input<"resolve">) {
   const expiresAt = env.now() + env.downloadTtlMs;
   const files = env.store.view(caller.workspaceId, (s) =>
     args.uris.map((uri) => {

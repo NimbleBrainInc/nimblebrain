@@ -247,5 +247,6 @@ bun --no-env-file contracts/conversations/runner/conformance.ts \
 `--protocol-version` say how the runner reaches an implementation; they are transport
 options, not contract. Run with no arguments for the full option list in the file's header.
 
-Generate types for another language from the document's `$defs` (draft 2020-12; each entry is
-self-contained, with no `$ref` of its own); never write them by hand.
+TypeScript types are emitted from the document's `$defs` beside it, at
+[`schemas/contracts/conversations/v1/types.d.ts`](../../schemas/contracts/conversations/v1/types.d.ts). Generate types
+for another language from the same `$defs` (draft 2020-12); never write them by hand.

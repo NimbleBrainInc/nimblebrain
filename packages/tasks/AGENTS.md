@@ -9,8 +9,10 @@ in `README.md`.
 
 ## Boundaries
 
-- **Never import the kernel.** This package imports only `packages/server-sdk` and reads the
-  contract document (`schemas/contracts/tasks/v1/contract.json`). The screen (`ui/`) is its own
+- **Never import the kernel.** This package imports only `packages/server-sdk` and the types
+  emitted beside the contract document, and reads the document
+  (`schemas/contracts/tasks/v1/contract.json`, `types.d.ts`). Each handler takes the input its
+  schema checked as `Input<T>` (`src/contract.ts`), never `any`. The screen (`ui/`) is its own
   package. Biome refuses any other import that leaves the package.
 - **The contract document is the interface.** `tools/list` serves each tool's schemas from the
   document unchanged, inputs are validated against them (formats asserted), and visibility,

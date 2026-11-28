@@ -35,8 +35,16 @@ version is one JSON document, emitted to the published tree at
   a public schema whole; the emitter refuses either. Underscores keep each key a plain identifier, so codegen can name a type after it.
 - **One emitter writes every contract.** `scripts/emit-contracts.ts` lists each contract's
   `source/index.ts`; a new contract adds its line there. Edit a source, run
-  `bun run emit:contracts`, commit the document. `bun run check:contracts` (in
-  `verify:static`) runs the emitter with `--check` and fails on a missing or stale document.
+  `bun run emit:contracts`, commit the document and its types. `bun run check:contracts` (in
+  `verify:static`) runs the emitter with `--check` and fails on a missing or stale file.
+- **Each document's TypeScript types are emitted beside it**, as `types.d.ts`
+  (`scripts/emit-types.ts`): a type per `$defs` entry, named in PascalCase after its key, and a
+  `Tools` map of each tool's input and output. They are written from the published JSON, not
+  the TypeBox sources, so they say what every reader of the document reads, and a shared schema
+  a tool names by `$ref` stays a named type. The emitter throws on a keyword that would shape a
+  value it does not read, so a new keyword is a decision there. Each plugin imports its
+  contract's types (`Input<T>` in its `src/contract.ts`), and its handlers take the input its
+  schema checked as that type.
 - **Versioning is one rule for every contract: `VERSIONING.md`.** `major.minor`; same major
   compatible; a minor only adds and is served in place; anything else (a change to a tool's
   `visibility`, `unattended`, `grant` or `annotations` among it) is a new major directory. Each

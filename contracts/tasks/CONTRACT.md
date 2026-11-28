@@ -598,4 +598,6 @@ The document is also held by unit tests: it compiles whole as JSON Schema 2020-1
 only on public tools refused to unattended runs, every public tool states its annotations, the outcome's pairings hold, and the input
 schedule is exactly one of its forms.
 
-Generate types for another language from the document's `$defs`; never write them by hand.
+TypeScript types are emitted from the document's `$defs` beside it, at
+[`schemas/contracts/tasks/v1/types.d.ts`](../../schemas/contracts/tasks/v1/types.d.ts). Generate types
+for another language from the same `$defs` (draft 2020-12); never write them by hand.
