@@ -511,16 +511,13 @@ The document's `errors` is the closed list. A failed call writes nothing.
 
 ## 14. Versioning
 
-- The version is `major.minor`. The document's URL names the major (`…/files/v1/…`).
-- **The same major is compatible.** An implementation at `M.m` meets a need for `N.n` when
-  `M = N` and `m >= n`. A host states the minor it needs and refuses an implementation below
-  it.
-- **A minor only adds**: an optional input field, an output field, a tool, an error code, a
-  resource, a paged type for `read`, a type on the allowlist, a value of a public output's
-  string set (§5).
+The version is `major.minor`, and the rule for what a minor may add and what needs a new major
+is [`contracts/VERSIONING.md`](../VERSIONING.md), shared by every contract. For this contract:
+
+- **A minor may also add** a paged type for `read`, a type on the allowlist, or a value of a
+  public output's string set (§5).
 - **Versioning holds both ways.** Every private input carries the host's `version`, and an
   implementation MUST NOT answer a field that version does not define in a private output.
-- **Anything else is a new major**, at its own URL beside this one.
 
 ## 15. Differences from the files tools these replace
 

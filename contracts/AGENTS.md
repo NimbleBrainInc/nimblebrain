@@ -35,9 +35,11 @@ version is one JSON document, emitted to the published tree at
   `source/index.ts`; a new contract adds its line there. Edit a source, run
   `bun run emit:contracts`, commit the document. `bun run check:contracts` (in
   `verify:static`) runs the emitter with `--check` and fails on a missing or stale document.
-- **Versioning is in each `CONTRACT.md`** (`major.minor`; same major compatible; a minor only
-  adds and is served in place; anything else is a new major directory). A change to the
-  emitted document is a contract change: decide which it is before landing it.
+- **Versioning is one rule for every contract: `VERSIONING.md`.** `major.minor`; same major
+  compatible; a minor only adds and is served in place; anything else (a change to a tool's
+  `visibility`, `unattended`, `grant` or `annotations` among it) is a new major directory. Each
+  `CONTRACT.md` points at it and lists only what a minor of that contract may add beyond it. A
+  change to the emitted document is a contract change: decide which it is before landing it.
 - **The call context is one shared spec, not each contract's.** `host-context/CONTEXT.md` is
   the normative rule for how a host stamps scope and principal on every request
   (`params._meta["ai.nimblebrain/context"]`) and when a server believes it; its schema is

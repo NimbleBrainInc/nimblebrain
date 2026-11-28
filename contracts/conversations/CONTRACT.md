@@ -212,16 +212,9 @@ answers (`false`, an empty list).
 
 ## 9. Versioning
 
-- The version is `major.minor`, in the document and in each implementation's declaration of
-  what it implements. The document's URL names the major only (`…/v1/contract.json`).
-- **The same major is compatible.** An implementation at `M.m` meets a need for `N.n` when
-  `M = N` and `m >= n`. A host states the minor it needs and refuses an implementation below
-  it; it ignores what a higher minor adds.
-- **A minor only adds**: an optional input field, an output field (outputs are open), a tool, an
-  error code or public error kind, a resource. A minor is served in place, at the same URL.
-- **Anything else is a new major**: a removed or renamed tool or field, a narrowed input, a
-  newly required input, a changed meaning, a tool changing visibility. A new major is
-  a new document at its own URL (`…/conversations/v2/contract.json`) beside the old one.
+The version is `major.minor`, and the rule for what a minor may add and what needs a new major
+is [`contracts/VERSIONING.md`](../VERSIONING.md), shared by every contract. This contract adds
+nothing to its list of what a minor may add.
 
 ## 10. Conformance
 

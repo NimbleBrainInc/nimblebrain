@@ -540,20 +540,17 @@ The document's `errors` is the closed list. A failed call writes nothing.
 
 ## 15. Versioning
 
-- The version is `major.minor`. The document's URL names the major (`…/tasks/v1/…`).
-- **The same major is compatible.** An implementation at `M.m` meets a need for `N.n` when
-  `M = N` and `m >= n`. A host states the minor it needs and refuses an implementation below
-  it.
-- **A minor only adds**: an optional input field, an output field, a tool, an error code, a
-  resource, a work `kind`, a value of a public output's string set (§4), or a value of a closed
-  enum the host or implementation sends under the rule below.
+The version is `major.minor`, and the rule for what a minor may add and what needs a new major
+is [`contracts/VERSIONING.md`](../VERSIONING.md), shared by every contract. For this contract:
+
+- **A minor may also add** a work `kind`, a value of a public output's string set (§4), or a
+  value of a closed enum the host or implementation sends under the rule below.
 - **Versioning holds both ways.** Every private input carries the host's `version` of this
   contract. An implementation MUST NOT answer a decision, a work `kind`, a work-spec field, an
   occurrence field or a spend `unit` that version does not define, and a host MUST refuse what
   it does not know (§7). The host likewise sends an implementation only the `stopReason`,
   `error.code` and `errorReason` values its declared minor defines, mapping a newer one to
   `other`, `internal` or `tool_error`.
-- **Anything else is a new major**, at its own URL beside this one.
 - **Planned minors.** *Judging*: acceptance criteria and a judge on a definition, the `assess`
   and `judges` tools, a `call` work kind through which the host runs the judge's call, a
   person's verdict, and the verdict `uncertain` in use. *Poor-result policy*: `onPoorResult`
