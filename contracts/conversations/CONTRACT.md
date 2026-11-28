@@ -181,11 +181,14 @@ The document's `errors` is the closed list. A failed call writes nothing.
 
 - **Private tools**: `isError: true`, text JSON `{ code, error }`. `code` is one of
   `forbidden`, `invalid_input`, `scope_missing`, `conversation_not_found`,
-  `conversation_exists`, `conversation_corrupted`, `internal_error`.
+  `conversation_exists`, `conversation_corrupted`, `quota_exceeded`, `internal_error`.
   `error` is diagnostic only.
+- **`quota_exceeded`**, public and private, is a refusal for a limit of the implementation's
+  own configuration (a count, a size or a rate it allows), not one this contract states;
+  nothing was written. A limit the contract states keeps its own code.
 - **Public tools, and a tool name the server does not have**: `isError: true`, text JSON
   `{ code, error }`. `code` is one of `conversation_not_found`, `no_current_conversation`,
-  `scope_missing`, `invalid_input`, `unknown_tool`.
+  `scope_missing`, `invalid_input`, `quota_exceeded`, `unknown_tool`.
 - **`code` is the API; `error` is free text** for people and models. An implementation words
   it as it likes and MAY change it in any release (`contracts/VERSIONING.md` §4); a caller
   decides on `code`, never on the text.

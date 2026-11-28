@@ -67,6 +67,11 @@ export const CONTRACT = {
         meaning: "The arguments do not match the tool's input schema. Nothing was written.",
       },
       {
+        code: "quota_exceeded",
+        meaning:
+          "The implementation refused for a limit of its own configuration (a count, a size or a rate it allows, not one this contract states). Nothing was written.",
+      },
+      {
         code: "unknown_tool",
         meaning: "No tool by that name, public or private.",
       },
@@ -98,6 +103,11 @@ export const CONTRACT = {
       {
         code: "conversation_corrupted",
         meaning: "The stored conversation cannot be read.",
+      },
+      {
+        code: "quota_exceeded",
+        meaning:
+          "The implementation refused for a limit of its own configuration (a count, a size or a rate it allows, not one this contract states). Nothing was written.",
       },
       {
         code: "internal_error",

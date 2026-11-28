@@ -95,6 +95,11 @@ export const CONTRACT = {
           "The arguments do not match the tool's input schema, or a rule the schema cannot state (a body that is not the base64 its encoding names, a folder path with an empty segment). Nothing was written.",
       },
       {
+        code: "quota_exceeded",
+        meaning:
+          "The implementation refused for a limit of its own configuration (a count, a size or a rate it allows, not one this contract states). Nothing was written.",
+      },
+      {
         code: "unknown_tool",
         meaning: "No tool by that name, public or private.",
       },
@@ -132,6 +137,11 @@ export const CONTRACT = {
         code: "upload_incomplete",
         meaning:
           "complete_upload found no body at the upload URL, or one whose length is not the declared size. No record was made; the upload stays open until it expires.",
+      },
+      {
+        code: "quota_exceeded",
+        meaning:
+          "The implementation refused for a limit of its own configuration (a count, a size or a rate it allows, not one this contract states). Nothing was written.",
       },
       {
         code: "internal_error",

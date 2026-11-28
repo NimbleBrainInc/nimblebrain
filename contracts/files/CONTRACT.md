@@ -473,14 +473,17 @@ The document's `errors` is the closed list. A failed call writes nothing.
 - **Public tools, and a tool name the server does not have**: `isError: true`, text JSON
   `{ code, error }`. `code` is one of `file_not_found`, `folder_not_found`, `conflict`,
   `not_paged`, `extraction_failed`, `too_large`, `type_not_allowed`, `scope_missing`,
-  `invalid_input`, `unknown_tool`.
+  `invalid_input`, `quota_exceeded`, `unknown_tool`.
 - **`code` is the API; `error` is free text** for people and models. An implementation words
   it as it likes and MAY change it in any release (`contracts/VERSIONING.md` §4); a caller
   decides on `code`, never on the text.
 - **Private tools**: `isError: true`, text JSON `{ code, error }`. `code` is one of
   `forbidden`, `invalid_input`, `scope_missing`, `too_large`, `type_not_allowed`,
-  `upload_not_found`, `upload_incomplete`, `internal_error`. `error` is diagnostic only. A URI
+  `upload_not_found`, `upload_incomplete`, `quota_exceeded`, `internal_error`. `error` is diagnostic only. A URI
   `resolve` cannot find is an answer (`found: false`), not an error.
+- **`quota_exceeded`**, public and private, is a refusal for a limit of the implementation's
+  own configuration (a count, a size or a rate it allows), not one this contract states;
+  nothing was written. A limit the contract states keeps its own code.
 - No error carries a transfer URL or names where a body is stored.
 - A refusal before any tool runs (a missing credential, `context_mismatch`) is the transport's.
 

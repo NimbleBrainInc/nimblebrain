@@ -102,6 +102,11 @@ export const CONTRACT = {
           "The arguments do not match the tool's input schema, or a rule the schema cannot state (an unknown timezone, a cron that does not parse, an input that fails the task's inputSchema). Nothing was written.",
       },
       {
+        code: "quota_exceeded",
+        meaning:
+          "The implementation refused for a limit of its own configuration (a count, a size or a rate it allows, not one this contract states). Nothing was written.",
+      },
+      {
         code: "unknown_tool",
         meaning: "No tool by that name, public or private.",
       },
@@ -133,6 +138,11 @@ export const CONTRACT = {
       {
         code: "task_not_found",
         meaning: "offer_event named a task absent from the caller's scope.",
+      },
+      {
+        code: "quota_exceeded",
+        meaning:
+          "The implementation refused for a limit of its own configuration (a count, a size or a rate it allows, not one this contract states). Nothing was written.",
       },
       {
         code: "internal_error",

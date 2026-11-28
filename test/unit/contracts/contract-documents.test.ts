@@ -123,6 +123,11 @@ describe.each(Object.entries(DOCUMENTS))("the %s contract document", (_name, doc
     }
   });
 
+  test("lists quota_exceeded among its public and its private errors", () => {
+    expect(doc.errors.public.map((e) => e.code)).toContain("quota_exceeded");
+    expect(doc.errors.private.map((e) => e.code)).toContain("quota_exceeded");
+  });
+
   test("states no error text: code is the API", () => {
     for (const error of [...doc.errors.public, ...doc.errors.private]) {
       expect(Object.keys(error).sort()).toEqual(["code", "meaning"]);
@@ -705,6 +710,7 @@ describe("the files contract document", () => {
       "folder_not_found",
       "invalid_input",
       "not_paged",
+      "quota_exceeded",
       "scope_missing",
       "too_large",
       "type_not_allowed",
@@ -714,6 +720,7 @@ describe("the files contract document", () => {
       "forbidden",
       "internal_error",
       "invalid_input",
+      "quota_exceeded",
       "scope_missing",
       "too_large",
       "type_not_allowed",
