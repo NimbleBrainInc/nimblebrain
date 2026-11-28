@@ -12,6 +12,8 @@ export {
   contractSchema,
   publicErrorPrefix,
   refuseUnlessAllowed,
+  type ToolAnnotations,
+  toolAnnotations,
   toolsOf,
   toolVisibility,
   type Visibility,

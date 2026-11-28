@@ -98,6 +98,19 @@ describe.each(Object.entries(DOCUMENTS))("the %s contract document", (_name, doc
     }
   });
 
+  test("every public tool states its annotations, and no private one", () => {
+    for (const [tool, entry] of Object.entries(doc.tools)) {
+      if (entry.visibility !== "public") {
+        expect(entry.annotations, tool).toBeUndefined();
+        continue;
+      }
+      expect(typeof entry.annotations?.readOnlyHint, tool).toBe("boolean");
+      if (entry.annotations?.readOnlyHint === false) {
+        expect(typeof entry.annotations.destructiveHint, tool).toBe("boolean");
+      }
+    }
+  });
+
   test("a grant sits only on a public tool refused to unattended runs", () => {
     for (const entry of Object.values(doc.tools)) {
       if (entry.grant === undefined) continue;
@@ -161,6 +174,22 @@ describe("the tasks contract document", () => {
       "run_batch",
       "update",
     ]);
+  });
+
+  test("annotates the reads read-only, and says which writes destroy", () => {
+    const hint = (h: string, v: boolean) => names((t) => t.annotations?.[h] === v);
+    expect(hint("readOnlyHint", true)).toEqual([
+      "batch",
+      "batches",
+      "list",
+      "run_result",
+      "runs",
+      "stats",
+      "status",
+      "upcoming",
+    ]);
+    expect(hint("destructiveHint", false)).toEqual(["create", "run", "run_batch"]);
+    expect(hint("destructiveHint", true)).toEqual(["batch_control", "cancel", "delete", "update"]);
   });
 
   test("stamps a grant on the tools that save or start work", () => {
@@ -813,7 +842,12 @@ describe("the emitter", () => {
   test("emits a well-formed source", () => {
     const ok = source(
       {
-        save: { visibility: "public", unattended: "refused", grant: true },
+        save: {
+          visibility: "public",
+          unattended: "refused",
+          grant: true,
+          annotations: { readOnlyHint: false, destructiveHint: false },
+        },
         poll: { visibility: "private", unattended: "refused" },
       },
       {
@@ -852,9 +886,35 @@ describe("the emitter", () => {
     expect(() => emit(bad)).toThrow(/carries annotations/);
   });
 
+  test("refuses a public tool that states no annotations, or no destructiveHint when it writes", () => {
+    const none = source(
+      { read: { visibility: "public", unattended: "allowed" } },
+      { public: { read: tool() }, private: {} },
+    );
+    expect(() => emit(none)).toThrow(/states no annotations/);
+    const noReadOnly = source(
+      { read: { visibility: "public", unattended: "allowed", annotations: {} } },
+      { public: { read: tool() }, private: {} },
+    );
+    expect(() => emit(noReadOnly)).toThrow(/states no readOnlyHint/);
+    const noDestructive = source(
+      {
+        save: { visibility: "public", unattended: "allowed", annotations: { readOnlyHint: false } },
+      },
+      { public: { save: tool() }, private: {} },
+    );
+    expect(() => emit(noDestructive)).toThrow(/states no destructiveHint/);
+  });
+
   test("refuses a $ref in a public tool's schema", () => {
     const bad = source(
-      { read: { visibility: "public", unattended: "allowed" } },
+      {
+        read: {
+          visibility: "public",
+          unattended: "allowed",
+          annotations: { readOnlyHint: true },
+        },
+      },
       {
         public: { read: tool(Type.Object({ x: Type.Unsafe({ $ref: "#/$defs/item" }) })) },
         private: {},

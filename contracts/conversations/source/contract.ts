@@ -9,8 +9,13 @@
 import type {
   ContractError,
   ContractToolEntry,
+  ToolAnnotations,
   Visibility,
 } from "../../scripts/contract-source.ts";
+
+const READ_ONLY: ToolAnnotations = { readOnlyHint: true };
+/** `update` replaces a conversation's title, so it is a write that removes what it replaces. */
+const REPLACES: ToolAnnotations = { readOnlyHint: false, destructiveHint: true };
 
 export const CONTRACT = {
   /** Where the document is served. Stated, never derived from `contract`. */
@@ -29,12 +34,12 @@ export const CONTRACT = {
   version: "1.0",
   cardinality: "singleton",
   tools: {
-    list: { visibility: "public", unattended: "allowed" },
-    get: { visibility: "public", unattended: "allowed" },
-    search: { visibility: "public", unattended: "allowed" },
-    update: { visibility: "public", unattended: "allowed" },
-    stats: { visibility: "public", unattended: "allowed" },
-    export: { visibility: "public", unattended: "allowed" },
+    list: { visibility: "public", unattended: "allowed", annotations: READ_ONLY },
+    get: { visibility: "public", unattended: "allowed", annotations: READ_ONLY },
+    search: { visibility: "public", unattended: "allowed", annotations: READ_ONLY },
+    update: { visibility: "public", unattended: "allowed", annotations: REPLACES },
+    stats: { visibility: "public", unattended: "allowed", annotations: READ_ONLY },
+    export: { visibility: "public", unattended: "allowed", annotations: READ_ONLY },
     create: { visibility: "private", unattended: "refused" },
     events: { visibility: "private", unattended: "refused" },
     append_events: { visibility: "private", unattended: "refused" },

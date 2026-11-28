@@ -9,9 +9,9 @@ implementation's public tools and screen.
 The contract is two things: this file, and one JSON document,
 [`schemas/contracts/tasks/v1/contract.json`](../../schemas/contracts/tasks/v1/contract.json),
 published at its `$id`. The document holds the identity, version, cardinality, every tool with
-its visibility, unattended and grant marking and its input and output schema, the schemas tools
-share, and the closed list of errors. It is language-neutral. The TypeBox sources it is emitted
-from (`source/`) are where it is authored, not part of it.
+its visibility, unattended and grant marking, annotations and its input and output schema, the
+schemas tools share, and the closed list of errors. It is language-neutral. The TypeBox sources
+it is emitted from (`source/`) are where it is authored, not part of it.
 
 The key words MUST, MUST NOT, SHOULD and MAY are as in RFC 2119.
 
@@ -42,30 +42,36 @@ The key words MUST, MUST NOT, SHOULD and MAY are as in RFC 2119.
   lists such a schema with the shared `$defs` it names bundled beside it. A public tool's
   schema is whole, with no `$ref`, so any MCP client reads it.
 - **Each tool is `public` or `private`** (§3), **`allowed` or `refused` unattended** (§10), and
-  **the public tools that save or start work carry `grant: true`** (§9):
+  **the public tools that save or start work carry `grant: true`** (§9).
+- **Every public tool states its MCP `annotations`** in its entry, and a server lists the tool
+  with exactly those. They are stated, never derived from another marking: a client decides
+  from them whether a call reads, writes or destroys. A private tool carries none. The
+  annotations below are `readOnlyHint: true` (read), `readOnlyHint: false, destructiveHint:
+  false` (add: saves or starts work, removes nothing) and `readOnlyHint: false,
+  destructiveHint: true` (change: patches, stops or removes what is stored).
 
-| Tool | Visibility | Unattended | Grant | Operation |
-|---|---|---|---|---|
-| `create` | public | refused | yes | Save a task definition |
-| `update` | public | refused | yes | Patch a definition; `null` clears a field |
-| `delete` | public | refused | | Delete a definition and its grant; its run history stays |
-| `list` | public | allowed | | One page of the caller's tasks |
-| `status` | public | allowed | | One task's definition, state and recent runs |
-| `run` | public | refused | yes | Ask for a run of a task, or of an inline one-off; answers its `runId` |
-| `run_result` | public | allowed | | One run by id, in whatever state it is |
-| `runs` | public | allowed | | Ended runs, newest first, filtered |
-| `cancel` | public | refused | | Cancel one run, queued or in flight |
-| `upcoming` | public | allowed | | Runs in flight and asked for, and the coming fires |
-| `stats` | public | allowed | | Per task, runs and verdicts since an instant |
-| `run_batch` | public | refused | yes | Run one task over many inputs |
-| `batch` | public | allowed | | One batch and a page of its item results |
-| `batches` | public | allowed | | The caller's batches |
-| `batch_control` | public | refused | yes | Pause, resume, cancel, or re-run a batch's failures |
-| `due` | private | refused | | The occurrences due in a workspace, for the host to enqueue, and the runs to stop |
-| `begin_run` | private | refused | | A claimed occurrence: skip it, or the run to execute |
-| `end_run` | private | refused | | Record how a run ended; answers the notices to deliver |
-| `offer_event` | private | refused | | Offer a routed notification to a task |
-| `delete_workspace` | private | refused | | Purge every owner's tasks, runs and batches in a workspace |
+| Tool | Visibility | Unattended | Grant | Annotations | Operation |
+|---|---|---|---|---|---|
+| `create` | public | refused | yes | add | Save a task definition |
+| `update` | public | refused | yes | change | Patch a definition; `null` clears a field |
+| `delete` | public | refused | | change | Delete a definition and its grant; its run history stays |
+| `list` | public | allowed | | read | One page of the caller's tasks |
+| `status` | public | allowed | | read | One task's definition, state and recent runs |
+| `run` | public | refused | yes | add | Ask for a run of a task, or of an inline one-off; answers its `runId` |
+| `run_result` | public | allowed | | read | One run by id, in whatever state it is |
+| `runs` | public | allowed | | read | Ended runs, newest first, filtered |
+| `cancel` | public | refused | | change | Cancel one run, queued or in flight |
+| `upcoming` | public | allowed | | read | Runs in flight and asked for, and the coming fires |
+| `stats` | public | allowed | | read | Per task, runs and verdicts since an instant |
+| `run_batch` | public | refused | yes | add | Run one task over many inputs |
+| `batch` | public | allowed | | read | One batch and a page of its item results |
+| `batches` | public | allowed | | read | The caller's batches |
+| `batch_control` | public | refused | yes | change | Pause, resume, cancel, or re-run a batch's failures |
+| `due` | private | refused | | — | The occurrences due in a workspace, for the host to enqueue, and the runs to stop |
+| `begin_run` | private | refused | | — | A claimed occurrence: skip it, or the run to execute |
+| `end_run` | private | refused | | — | Record how a run ended; answers the notices to deliver |
+| `offer_event` | private | refused | | — | Offer a routed notification to a task |
+| `delete_workspace` | private | refused | | — | Purge every owner's tasks, runs and batches in a workspace |
 
 ## 2. Scope and principal
 
@@ -151,8 +157,7 @@ The public tools' behaviour, where a schema cannot state it.
   internals are the implementation's.
 
 **Outputs.** A success carries its payload in `structuredContent`; a public tool also carries a
-readable rendering in `content`. Every tool marked `unattended: "allowed"` is annotated
-`readOnlyHint: true`.
+readable rendering in `content`.
 
 - **Every private input and output, every shared schema, and every public input is closed**
   (`additionalProperties: false` at every level, enums closed). The host refuses what it does
@@ -563,8 +568,8 @@ The conformance runner (`runner/conformance.ts`) speaks only MCP to an implement
 only this document. An implementation is conformant when it holds every rule this file states;
 the runner checks at least:
 
-- every tool's schemas, the walls, and the principal rule (each private tool answers a
-  `person` with `forbidden`);
+- every tool's schemas and annotations, the walls, and the principal rule (each private tool
+  answers a `person` with `forbidden`);
 - the hint resource: `tasks://due/<workspaceId>` reads `{}` and accepts a subscription from
   `host` for its own workspace, and refuses (`-32602`, `forbidden`) another principal and another
   workspace's URI;
@@ -584,7 +589,7 @@ the runner checks at least:
 
 The document is also held by unit tests: it compiles whole as JSON Schema 2020-12, every
 `$ref` resolves, the shared `$defs` exist and only private tools refer to them, `grant` sits
-only on public tools refused to unattended runs, the outcome's pairings hold, and the input
+only on public tools refused to unattended runs, every public tool states its annotations, the outcome's pairings hold, and the input
 schedule is exactly one of its forms.
 
 Generate types for another language from the document's `$defs`; never write them by hand.

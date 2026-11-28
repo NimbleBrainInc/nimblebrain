@@ -6,7 +6,13 @@
  * file.
  */
 
-import type { ContractMeta } from "../../scripts/contract-source.ts";
+import type { ContractMeta, ToolAnnotations } from "../../scripts/contract-source.ts";
+
+const READ_ONLY: ToolAnnotations = { readOnlyHint: true };
+/** Saves or starts work and removes nothing. */
+const ADDITIVE: ToolAnnotations = { readOnlyHint: false, destructiveHint: false };
+/** Changes, stops or removes what is stored. */
+const DESTRUCTIVE: ToolAnnotations = { readOnlyHint: false, destructiveHint: true };
 
 export const CONTRACT = {
   $id: "https://schemas.nimblebrain.ai/contracts/tasks/v1/contract.json",
@@ -24,21 +30,26 @@ export const CONTRACT = {
   version: "1.0",
   cardinality: "singleton",
   tools: {
-    create: { visibility: "public", unattended: "refused", grant: true },
-    update: { visibility: "public", unattended: "refused", grant: true },
-    delete: { visibility: "public", unattended: "refused" },
-    list: { visibility: "public", unattended: "allowed" },
-    status: { visibility: "public", unattended: "allowed" },
-    run: { visibility: "public", unattended: "refused", grant: true },
-    run_result: { visibility: "public", unattended: "allowed" },
-    runs: { visibility: "public", unattended: "allowed" },
-    cancel: { visibility: "public", unattended: "refused" },
-    upcoming: { visibility: "public", unattended: "allowed" },
-    stats: { visibility: "public", unattended: "allowed" },
-    run_batch: { visibility: "public", unattended: "refused", grant: true },
-    batch: { visibility: "public", unattended: "allowed" },
-    batches: { visibility: "public", unattended: "allowed" },
-    batch_control: { visibility: "public", unattended: "refused", grant: true },
+    create: { visibility: "public", unattended: "refused", grant: true, annotations: ADDITIVE },
+    update: { visibility: "public", unattended: "refused", grant: true, annotations: DESTRUCTIVE },
+    delete: { visibility: "public", unattended: "refused", annotations: DESTRUCTIVE },
+    list: { visibility: "public", unattended: "allowed", annotations: READ_ONLY },
+    status: { visibility: "public", unattended: "allowed", annotations: READ_ONLY },
+    run: { visibility: "public", unattended: "refused", grant: true, annotations: ADDITIVE },
+    run_result: { visibility: "public", unattended: "allowed", annotations: READ_ONLY },
+    runs: { visibility: "public", unattended: "allowed", annotations: READ_ONLY },
+    cancel: { visibility: "public", unattended: "refused", annotations: DESTRUCTIVE },
+    upcoming: { visibility: "public", unattended: "allowed", annotations: READ_ONLY },
+    stats: { visibility: "public", unattended: "allowed", annotations: READ_ONLY },
+    run_batch: { visibility: "public", unattended: "refused", grant: true, annotations: ADDITIVE },
+    batch: { visibility: "public", unattended: "allowed", annotations: READ_ONLY },
+    batches: { visibility: "public", unattended: "allowed", annotations: READ_ONLY },
+    batch_control: {
+      visibility: "public",
+      unattended: "refused",
+      grant: true,
+      annotations: DESTRUCTIVE,
+    },
     due: { visibility: "private", unattended: "refused" },
     begin_run: { visibility: "private", unattended: "refused" },
     end_run: { visibility: "private", unattended: "refused" },

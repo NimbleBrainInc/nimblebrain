@@ -17,8 +17,18 @@ export interface ContractTool {
   unattended?: "allowed" | "refused";
   /** Whether the host stamps a run grant on a person's call to the tool. */
   grant?: true;
+  /** The MCP annotations a server lists for the tool; stated on every public tool. */
+  annotations?: ToolAnnotations;
   input: { $ref: string };
   output: { $ref: string };
+}
+
+/** The MCP tool annotations a contract document states for a public tool. */
+export interface ToolAnnotations {
+  readOnlyHint?: boolean;
+  destructiveHint?: boolean;
+  idempotentHint?: boolean;
+  openWorldHint?: boolean;
 }
 
 /** The parts of a contract document a server reads. */
@@ -37,6 +47,15 @@ export interface ContractDocument {
 /** The tool's visibility, or undefined when the contract has no such tool. */
 export function toolVisibility(doc: ContractDocument, tool: string): Visibility | undefined {
   return Object.hasOwn(doc.tools, tool) ? doc.tools[tool]?.visibility : undefined;
+}
+
+/**
+ * The annotations a server lists for a tool, from its entry in the document, or undefined for
+ * a tool the document states none for (every private tool).
+ */
+export function toolAnnotations(doc: ContractDocument, tool: string): ToolAnnotations | undefined {
+  const annotations = Object.hasOwn(doc.tools, tool) ? doc.tools[tool]?.annotations : undefined;
+  return annotations ? { ...annotations } : undefined;
 }
 
 /** The contract's tools of one visibility, in document order. */

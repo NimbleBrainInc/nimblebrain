@@ -107,7 +107,15 @@ interface SchemaRef {
 interface ContractDocument {
   $id: string;
   contract: string;
-  tools: Record<string, { visibility: "public" | "private"; input: SchemaRef; output: SchemaRef }>;
+  tools: Record<
+    string,
+    {
+      visibility: "public" | "private";
+      annotations?: Record<string, boolean>;
+      input: SchemaRef;
+      output: SchemaRef;
+    }
+  >;
   errors: {
     public: Array<{ code: string; prefix: string }>;
     private: Array<{ code: string }>;
@@ -208,7 +216,7 @@ export interface ListedTool {
   description?: string;
   inputSchema: unknown;
   outputSchema?: unknown;
-  annotations?: { readOnlyHint?: boolean };
+  annotations?: Record<string, unknown>;
 }
 
 /** One MCP connection under one context, as this runner's transport options carry it. */
@@ -740,10 +748,12 @@ async function publicSurface(h: Harness, opts: RunnerOptions, conn: Conn): Promi
       assert(refused, "events answered");
     });
   }
-  await h.run("read-only tools are annotated readOnlyHint", async () => {
+  await h.run("every public tool lists the document's annotations", async () => {
     const contract = new Set<string>(PUBLIC_TOOLS);
     for (const t of (await conn.listTools()).filter((x) => contract.has(x.name))) {
-      eq(t.annotations?.readOnlyHint === true, t.name !== "update", `${t.name} readOnlyHint`);
+      const want = CONTRACT.tools[t.name]?.annotations;
+      assert(want, `the document states no annotations for ${t.name}`);
+      for (const [k, v] of Object.entries(want)) eq(t.annotations?.[k], v, `${t.name}.${k}`);
     }
   });
   await h.run(`lists ${UI_URI} as an MCP App`, async () => {

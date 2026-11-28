@@ -19,8 +19,10 @@ version is one JSON document, emitted to the published tree at
   says whether a call made inside an unattended run may reach it; the host reads it from the
   document, never from a list of its own. A private tool is always `refused`. `grant: true`
   marks a tool the host stamps a run grant on, only ever a public tool refused to unattended
-  runs. `annotations`, when a contract states them, sit on public tools only and are what an
-  implementation lists for the tool. The emitter refuses anything else.
+  runs. Every public tool states its MCP `annotations` (`readOnlyHint`, and `destructiveHint`
+  beside `readOnlyHint: false`): they are what an implementation lists for the tool and what
+  the host reads to tell a write, never derived from another marking. A private tool carries
+  none. The emitter refuses anything else.
 - **The document's `$id` is stated in `source/`, never derived from its `contract` field.**
   `contract` is the identity (the name `implements[].contract` uses); the `$id` is where the
   document lives. The document is a valid JSON Schema 2020-12 document and compiles whole.

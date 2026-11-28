@@ -28,6 +28,7 @@ import {
   refuseUnlessAllowed,
   ToolCallError,
   type ToolErrorResult,
+  toolAnnotations,
   toolError,
   toolVisibility,
 } from "../../server-sdk/src/index.ts";
@@ -277,7 +278,7 @@ export function buildServer(opts: ServerOptions): Server {
 
   server.setRequestHandler("tools/list", async () => ({
     tools: Object.keys(CONTRACT.tools).map((name) => {
-      const annotations = CONTRACT.tools[name]?.annotations;
+      const annotations = toolAnnotations(CONTRACT, name);
       return {
         name,
         description: DESCRIPTIONS[name] ?? name,

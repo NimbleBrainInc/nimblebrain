@@ -110,6 +110,7 @@ interface ContractTool {
   visibility: "public" | "private";
   unattended: "allowed" | "refused";
   grant?: true;
+  annotations?: Record<string, boolean>;
   input: SchemaRef;
   output: SchemaRef;
 }
@@ -134,7 +135,6 @@ export const PUBLIC_TOOLS: readonly string[] = toolsWhere((t) => t.visibility ==
 export const PRIVATE_TOOLS: readonly string[] = toolsWhere((t) => t.visibility === "private");
 const GRANT_TOOLS = new Set(toolsWhere((t) => t.grant === true));
 const REFUSED_PUBLIC = toolsWhere((t) => t.visibility === "public" && t.unattended === "refused");
-const ALLOWED_TOOLS = toolsWhere((t) => t.unattended === "allowed");
 
 const PRIVATE_CODES = new Set(CONTRACT.errors.private.map((e) => e.code));
 const PUBLIC_CODES = new Map(CONTRACT.errors.public.map((e) => [e.code, e.prefix]));
@@ -325,7 +325,7 @@ export interface ListedTool {
   description?: string;
   inputSchema: unknown;
   outputSchema?: unknown;
-  annotations?: { readOnlyHint?: boolean };
+  annotations?: Record<string, unknown>;
 }
 
 /** One MCP client under one context; views share the client under another context. */
@@ -664,11 +664,27 @@ export function checkAbsent(tools: ListedTool[], names: readonly string[]): void
   assert(shown.length === 0, `private tools listed: ${shown.join(", ")}`);
 }
 
-/** Every tool the document marks `unattended: "allowed"` is annotated `readOnlyHint: true`. */
-export function checkReadOnlyHints(tools: ListedTool[]): void {
-  const allowed = new Set(ALLOWED_TOOLS);
-  for (const t of tools.filter((x) => allowed.has(x.name))) {
-    assert(t.annotations?.readOnlyHint === true, `${t.name} is not annotated readOnlyHint`);
+/**
+ * Every listed public tool carries the annotations its entry in the document states, and no
+ * listed private tool carries any.
+ */
+export function checkAnnotations(tools: ListedTool[]): void {
+  for (const t of tools) {
+    const entry = CONTRACT.tools[t.name];
+    if (!entry) continue;
+    if (entry.visibility === "private") {
+      const got = t.annotations;
+      assert(!got || Object.keys(got).length === 0, `${t.name} is annotated`);
+      continue;
+    }
+    const want = entry.annotations;
+    assert(want, `the document states no annotations for ${t.name}`);
+    for (const [k, v] of Object.entries(want)) {
+      assert(
+        t.annotations?.[k] === v,
+        `${t.name}.${k} is ${String(t.annotations?.[k])}, want ${v}`,
+      );
+    }
   }
 }
 
@@ -861,8 +877,8 @@ async function surfaceCases(c: FullCtx, host: Conn): Promise<void> {
   await h.run("tools/list as host matches the contract schemas", async () =>
     checkToolList(await host.listTools(), [...PUBLIC_TOOLS, ...PRIVATE_TOOLS]),
   );
-  await h.run("every tool allowed unattended is annotated readOnlyHint", async () =>
-    checkReadOnlyHints(await host.listTools()),
+  await h.run("every tool lists the document's annotations", async () =>
+    checkAnnotations(await host.listTools()),
   );
   await h.run("an unknown tool is unknown_tool", async () => {
     expectPublicError(await host.call("no_such_tool", {}), "unknown_tool", "no_such_tool");
@@ -2600,8 +2616,8 @@ async function publicSuite(h: Harness, opts: RunnerOptions, audit: Audit): Promi
       }
       assert(refused, "due answered");
     });
-    await h.run("every tool allowed unattended is annotated readOnlyHint", async () =>
-      checkReadOnlyHints(await conn.listTools()),
+    await h.run("every public tool lists the document's annotations", async () =>
+      checkAnnotations(await conn.listTools()),
     );
     await screenCases(h, conn);
     await h.run("invalid arguments are invalid_input naming the tool", async () => {

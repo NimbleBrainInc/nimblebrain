@@ -10,6 +10,9 @@
     "list": {
       "visibility": "public",
       "unattended": "allowed",
+      "annotations": {
+        "readOnlyHint": true
+      },
       "input": {
         "$ref": "#/$defs/list_input"
       },
@@ -20,6 +23,9 @@
     "get": {
       "visibility": "public",
       "unattended": "allowed",
+      "annotations": {
+        "readOnlyHint": true
+      },
       "input": {
         "$ref": "#/$defs/get_input"
       },
@@ -30,6 +36,9 @@
     "search": {
       "visibility": "public",
       "unattended": "allowed",
+      "annotations": {
+        "readOnlyHint": true
+      },
       "input": {
         "$ref": "#/$defs/search_input"
       },
@@ -40,6 +49,10 @@
     "update": {
       "visibility": "public",
       "unattended": "allowed",
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true
+      },
       "input": {
         "$ref": "#/$defs/update_input"
       },
@@ -50,6 +63,9 @@
     "stats": {
       "visibility": "public",
       "unattended": "allowed",
+      "annotations": {
+        "readOnlyHint": true
+      },
       "input": {
         "$ref": "#/$defs/stats_input"
       },
@@ -60,6 +76,9 @@
     "export": {
       "visibility": "public",
       "unattended": "allowed",
+      "annotations": {
+        "readOnlyHint": true
+      },
       "input": {
         "$ref": "#/$defs/export_input"
       },

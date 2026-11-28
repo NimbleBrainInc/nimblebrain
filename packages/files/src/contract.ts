@@ -18,12 +18,7 @@ import {
 /** Where the document lives in this repository: the published schema tree. */
 const CONTRACT_PATH = resolve(import.meta.dir, "../../../schemas/contracts/files/v1/contract.json");
 
-/** A tool's MCP annotations, as the document states them for a public tool. */
-export type Annotations = Record<string, boolean>;
-
-export const CONTRACT = JSON.parse(readFileSync(CONTRACT_PATH, "utf-8")) as ContractDocument & {
-  tools: Record<string, { annotations?: Annotations }>;
-};
+export const CONTRACT = JSON.parse(readFileSync(CONTRACT_PATH, "utf-8")) as ContractDocument;
 
 const ajv = new Ajv2020({ strict: false, allErrors: true });
 addFormats(ajv);

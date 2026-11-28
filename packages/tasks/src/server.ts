@@ -31,6 +31,7 @@ import {
   refuseUnlessAllowed,
   ToolCallError,
   type ToolErrorResult,
+  toolAnnotations,
   toolError,
   toolVisibility,
 } from "../../server-sdk/src/index.ts";
@@ -136,8 +137,9 @@ function success(result: Record<string, unknown>, readable: boolean) {
   };
 }
 
+/** Whether the document annotates the tool read-only, so it runs in a read transaction. */
 function isReadOnly(tool: string): boolean {
-  return CONTRACT.tools[tool]?.unattended === "allowed";
+  return toolAnnotations(CONTRACT, tool)?.readOnlyHint === true;
 }
 
 type Missing = "workspace" | "owner" | "now";
@@ -333,16 +335,19 @@ export function buildServer(opts: ServerOptions, subscribed: Set<string> = new S
   declareHostMeta(server, HOST_META);
 
   server.setRequestHandler("tools/list", async () => ({
-    tools: Object.keys(CONTRACT.tools).map((name) => ({
-      name,
-      description: DESCRIPTIONS[name] ?? name,
-      inputSchema: contractSchema(CONTRACT, name, "input") as { type: "object" },
-      outputSchema: contractSchema(CONTRACT, name, "output") as { type: "object" },
-      ...(isReadOnly(name) ? { annotations: { readOnlyHint: true } } : {}),
-      // MCP Apps: a host that renders views shows the saved task as a card under
-      // the call, fed its result. The model still reads the text result.
-      ...(name === "create" ? { _meta: { ui: { resourceUri: CARD_URI } } } : {}),
-    })),
+    tools: Object.keys(CONTRACT.tools).map((name) => {
+      const annotations = toolAnnotations(CONTRACT, name);
+      return {
+        name,
+        description: DESCRIPTIONS[name] ?? name,
+        inputSchema: contractSchema(CONTRACT, name, "input") as { type: "object" },
+        outputSchema: contractSchema(CONTRACT, name, "output") as { type: "object" },
+        ...(annotations ? { annotations } : {}),
+        // MCP Apps: a host that renders views shows the saved task as a card under
+        // the call, fed its result. The model still reads the text result.
+        ...(name === "create" ? { _meta: { ui: { resourceUri: CARD_URI } } } : {}),
+      };
+    }),
   }));
 
   server.setRequestHandler("tools/call", async (request) => {

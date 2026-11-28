@@ -11,6 +11,10 @@
       "visibility": "public",
       "unattended": "refused",
       "grant": true,
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false
+      },
       "input": {
         "$ref": "#/$defs/create_input"
       },
@@ -22,6 +26,10 @@
       "visibility": "public",
       "unattended": "refused",
       "grant": true,
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true
+      },
       "input": {
         "$ref": "#/$defs/update_input"
       },
@@ -32,6 +40,10 @@
     "delete": {
       "visibility": "public",
       "unattended": "refused",
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true
+      },
       "input": {
         "$ref": "#/$defs/delete_input"
       },
@@ -42,6 +54,9 @@
     "list": {
       "visibility": "public",
       "unattended": "allowed",
+      "annotations": {
+        "readOnlyHint": true
+      },
       "input": {
         "$ref": "#/$defs/list_input"
       },
@@ -52,6 +67,9 @@
     "status": {
       "visibility": "public",
       "unattended": "allowed",
+      "annotations": {
+        "readOnlyHint": true
+      },
       "input": {
         "$ref": "#/$defs/status_input"
       },
@@ -63,6 +81,10 @@
       "visibility": "public",
       "unattended": "refused",
       "grant": true,
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false
+      },
       "input": {
         "$ref": "#/$defs/run_input"
       },
@@ -73,6 +95,9 @@
     "run_result": {
       "visibility": "public",
       "unattended": "allowed",
+      "annotations": {
+        "readOnlyHint": true
+      },
       "input": {
         "$ref": "#/$defs/run_result_input"
       },
@@ -83,6 +108,9 @@
     "runs": {
       "visibility": "public",
       "unattended": "allowed",
+      "annotations": {
+        "readOnlyHint": true
+      },
       "input": {
         "$ref": "#/$defs/runs_input"
       },
@@ -93,6 +121,10 @@
     "cancel": {
       "visibility": "public",
       "unattended": "refused",
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true
+      },
       "input": {
         "$ref": "#/$defs/cancel_input"
       },
@@ -103,6 +135,9 @@
     "upcoming": {
       "visibility": "public",
       "unattended": "allowed",
+      "annotations": {
+        "readOnlyHint": true
+      },
       "input": {
         "$ref": "#/$defs/upcoming_input"
       },
@@ -113,6 +148,9 @@
     "stats": {
       "visibility": "public",
       "unattended": "allowed",
+      "annotations": {
+        "readOnlyHint": true
+      },
       "input": {
         "$ref": "#/$defs/stats_input"
       },
@@ -124,6 +162,10 @@
       "visibility": "public",
       "unattended": "refused",
       "grant": true,
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false
+      },
       "input": {
         "$ref": "#/$defs/run_batch_input"
       },
@@ -134,6 +176,9 @@
     "batch": {
       "visibility": "public",
       "unattended": "allowed",
+      "annotations": {
+        "readOnlyHint": true
+      },
       "input": {
         "$ref": "#/$defs/batch_input"
       },
@@ -144,6 +189,9 @@
     "batches": {
       "visibility": "public",
       "unattended": "allowed",
+      "annotations": {
+        "readOnlyHint": true
+      },
       "input": {
         "$ref": "#/$defs/batches_input"
       },
@@ -155,6 +203,10 @@
       "visibility": "public",
       "unattended": "refused",
       "grant": true,
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true
+      },
       "input": {
         "$ref": "#/$defs/batch_control_input"
       },

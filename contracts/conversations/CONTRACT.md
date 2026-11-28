@@ -43,20 +43,23 @@ The key words MUST, MUST NOT, SHOULD and MAY are as in RFC 2119.
 - **Each tool is `public` or `private`** (§3), **and `allowed` or `refused` unattended**: whether
   a call made inside an unattended run may reach it (host-context spec, §7). Every public tool
   is `allowed`; every private tool is `refused`.
+- **Every public tool states its MCP `annotations`** in its entry, and a server lists the tool
+  with exactly those. They are stated, never derived from another marking: a client decides
+  from them whether a call reads or writes. A private tool carries none; no agent sees it.
 
-| Tool | Visibility | Unattended | Operation |
-|---|---|---|---|
-| `list` | public | allowed | One page of the caller's conversations, newest first |
-| `get` | public | allowed | One conversation: its metadata and, by `expand`, its messages |
-| `search` | public | allowed | The caller's conversations whose title or message text contains a text |
-| `update` | public | allowed | Retitle a conversation |
-| `stats` | public | allowed | Token usage over a period |
-| `export` | public | allowed | A conversation as Markdown or JSON |
-| `create` | private | refused | Create a conversation |
-| `events` | private | refused | One page of a conversation's stored events, in order |
-| `append_events` | private | refused | Append events to a conversation |
-| `delete` | private | refused | Delete a conversation |
-| `delete_workspace` | private | refused | Delete every owner's conversations in a workspace |
+| Tool | Visibility | Unattended | Annotations | Operation |
+|---|---|---|---|---|
+| `list` | public | allowed | `readOnlyHint: true` | One page of the caller's conversations, newest first |
+| `get` | public | allowed | `readOnlyHint: true` | One conversation: its metadata and, by `expand`, its messages |
+| `search` | public | allowed | `readOnlyHint: true` | The caller's conversations whose title or message text contains a text |
+| `update` | public | allowed | `readOnlyHint: false`, `destructiveHint: true` | Retitle a conversation, replacing its title |
+| `stats` | public | allowed | `readOnlyHint: true` | Token usage over a period |
+| `export` | public | allowed | `readOnlyHint: true` | A conversation as Markdown or JSON |
+| `create` | private | refused | — | Create a conversation |
+| `events` | private | refused | — | One page of a conversation's stored events, in order |
+| `append_events` | private | refused | — | Append events to a conversation |
+| `delete` | private | refused | — | Delete a conversation |
+| `delete_workspace` | private | refused | — | Delete every owner's conversations in a workspace |
 
 ## 2. Scope and principal
 
@@ -159,9 +162,8 @@ workspace makes its storage again.
 ## 5. Results and the screen
 
 A success carries its payload in `structuredContent`, valid against the tool's output schema.
-A public tool also carries a human- and model-readable rendering in `content`. Every public
-tool except `update` is annotated `readOnlyHint: true`. Outputs are open: a client ignores
-fields it does not know.
+A public tool also carries a human- and model-readable rendering in `content`. Outputs are
+open: a client ignores fields it does not know.
 
 - `list` rows carry `active`, whether a reply is generating now. An implementation that cannot
   know reports `false`, and the host overlays the true value.
@@ -229,7 +231,7 @@ bun --no-env-file contracts/conversations/runner/conformance.ts \
 ```
 
 - **The whole contract**: `--server <url>` with `--carriage meta`, so the runner states each
-  call's host context (several scopes and both principals) as the host does. It checks every tool, the screen, the walls,
+  call's host context (several scopes and both principals) as the host does. It checks every tool and its annotations, the screen, the walls,
   and that each private tool answers a `person` with `forbidden` and changes nothing. An
   implementation is conformant when this run reports no failure.
 - **A host's agent-facing surface**: `--public-only` checks only the public tools, as a

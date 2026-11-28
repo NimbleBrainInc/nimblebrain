@@ -25,6 +25,7 @@ import {
   refuseUnlessAllowed,
   ToolCallError,
   type ToolErrorResult,
+  toolAnnotations,
   toolError,
   toolVisibility,
 } from "../../server-sdk/src/index.ts";
@@ -282,14 +283,13 @@ export function buildServer(opts: ServerOptions): Server {
 
   server.setRequestHandler("tools/list", async () => ({
     tools: Object.keys(CONTRACT.tools).map((name) => {
-      const visibility = toolVisibility(CONTRACT, name);
-      const readOnly = (visibility === "public" && name !== "update") || name === "events";
+      const annotations = toolAnnotations(CONTRACT, name);
       return {
         name,
         description: DESCRIPTIONS[name] ?? name,
         inputSchema: contractSchema(CONTRACT, name, "input") as { type: "object" },
         outputSchema: contractSchema(CONTRACT, name, "output") as { type: "object" },
-        ...(readOnly ? { annotations: { readOnlyHint: true } } : {}),
+        ...(annotations ? { annotations } : {}),
       };
     }),
   }));

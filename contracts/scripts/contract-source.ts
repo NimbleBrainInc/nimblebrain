@@ -35,8 +35,10 @@ export interface ContractToolEntry {
   grant?: true;
   /**
    * The MCP tool annotations an implementation lists for this tool, stated
-   * where the document can be checked against what a server lists. Only on a
-   * public tool: a private one is never listed to an agent.
+   * where the document can be checked against what a server lists. Required on
+   * every public tool (`readOnlyHint`, and `destructiveHint` beside
+   * `readOnlyHint: false`), never derived from another marking; absent on a
+   * private one, which is never listed to an agent.
    */
   annotations?: ToolAnnotations;
 }
