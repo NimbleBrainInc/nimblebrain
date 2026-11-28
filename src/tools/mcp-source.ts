@@ -3013,6 +3013,9 @@ export class McpSource implements ToolSource {
    * `input_required` one included, which has no structured content and would
    * fail. The client checks the typed result against the schema it was
    * served. The input schema stays, for `Mcp-Param-*` header mirroring.
+   * Once the SDK returns an `input_required` answer before its output check
+   * (modelcontextprotocol/typescript-sdk#3249), the full definition can go
+   * back.
    */
   private callToolForCaller(
     toolName: string,
