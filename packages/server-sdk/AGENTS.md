@@ -15,10 +15,11 @@ It covers four things:
   (`nimblebrain_server_sdk.host_context`) is held to the same list in
   `packages/server-sdk-py/tests/test_host_context.py`: add a fixture to both.
 - **Tool errors**: `toolError`, `ToolCallError`, the `{ code, error }` result every contract
-  uses.
+  uses. `code` is from the contract's closed list; `error` is the server's own free text, so
+  the SDK takes it as given and the document states none.
 - **The principal rule and the contract document**: `refuseUnlessAllowed` refuses a private tool
-  to anyone but `host`, before input and scope; `toolVisibility`, `toolsOf`, `contractSchema`
-  and `publicErrorPrefix` read a contract's published `contract.json`. `contractSchema` returns
+  to anyone but `host`, before input and scope; `toolVisibility`, `toolsOf`, `toolAnnotations`
+  and `contractSchema` read a contract's published `contract.json`. `contractSchema` returns
   a tool's schema with the shared `$defs` it refers to bundled beside it, so the schema a
   server lists compiles on its own.
 - **Host metadata on the handshake** (`declareHostMeta`): carries a server's

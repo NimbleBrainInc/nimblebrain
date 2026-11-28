@@ -10,7 +10,6 @@ export {
   type ContractDocument,
   type ContractTool,
   contractSchema,
-  publicErrorPrefix,
   refuseUnlessAllowed,
   type ToolAnnotations,
   toolAnnotations,

@@ -38,7 +38,7 @@ export interface ContractDocument {
   version: string;
   tools: Record<string, ContractTool>;
   errors: {
-    public: Array<{ code: string; prefix: string }>;
+    public: Array<{ code: string }>;
     private: Array<{ code: string }>;
   };
   $defs: Record<string, Record<string, unknown>>;
@@ -109,13 +109,6 @@ export function contractSchema(
     defs[name] = shared;
   }
   return structuredClone({ ...schema, $defs: defs });
-}
-
-/** The prefix a public error's text begins with, from the document's `errors.public`. */
-export function publicErrorPrefix(doc: ContractDocument, code: string): string {
-  const entry = doc.errors.public.find((e) => e.code === code);
-  if (!entry) throw new Error(`${doc.contract}: no public error "${code}"`);
-  return entry.prefix;
 }
 
 /**

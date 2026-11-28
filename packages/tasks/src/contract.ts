@@ -9,11 +9,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import Ajv2020, { type ValidateFunction } from "ajv/dist/2020.js";
 import addFormats from "ajv-formats";
-import {
-  type ContractDocument,
-  publicErrorPrefix,
-  ToolCallError,
-} from "../../server-sdk/src/index.ts";
+import { type ContractDocument, ToolCallError } from "../../server-sdk/src/index.ts";
 
 /** Where the document lives in this repository: the published schema tree. */
 const CONTRACT_PATH = resolve(import.meta.dir, "../../../schemas/contracts/tasks/v1/contract.json");
@@ -48,9 +44,26 @@ export function sharedSchemaError(name: string, value: unknown): string | null {
   return validate(value) ? null : ajv.errorsText(validate.errors);
 }
 
-/** A public tool's failure: its code, and text beginning with the code's prefix. */
+/**
+ * The words this server opens each public error's text with. The text is free (`code` is the
+ * API), so these are this server's own, kept as the messages models already read.
+ */
+const LEADS: Record<string, string> = {
+  task_not_found: "No task with id ",
+  task_exists: "A task with id ",
+  run_not_found: "No run ",
+  batch_not_found: "Batch not found: ",
+  conflict: "Conflict: ",
+  grant_missing: "No run grant: ",
+  unattended_refused: "Not available in an unattended run: ",
+  scope_missing: "[tasks] no ",
+  invalid_input: "Invalid arguments for ",
+  unknown_tool: "Unknown tool ",
+};
+
+/** A public tool's failure: its code, and this server's text for it. */
 export function publicError(code: string, rest: string): ToolCallError {
-  return new ToolCallError(code, `${publicErrorPrefix(CONTRACT, code)}${rest}`);
+  return new ToolCallError(code, `${LEADS[code] ?? ""}${rest}`);
 }
 
 /** A private tool's failure. */

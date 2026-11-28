@@ -43,8 +43,8 @@ conversations. How to run it standalone is in `README.md`.
 - **Every `tools/call` is decided in one order** (`src/server.ts`): unknown tool (`unknown_tool`), private tool by anyone but `host`
   (`forbidden`), arguments against the input schema (`invalid_input`), workspace and owner
   present (`scope_missing`), then the tool.
-- **Errors are `{ code, error }`** from the contract's lists. A public error's text begins with
-  its contract prefix. A public failure with no contract code is a JSON-RPC internal error.
+- **Errors are `{ code, error }`** from the contract's lists. The text is this server's own,
+  which nothing asserts. A public failure with no contract code is a JSON-RPC internal error.
 - **An unexpected failure's detail goes only to stderr.** `internal_error` and the JSON-RPC
   internal error carry a fixed message; the detail (which can name a path) is logged, since
   no path crosses the contract (CONTRACT.md §8).

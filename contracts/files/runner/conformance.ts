@@ -144,7 +144,7 @@ interface ContractDocument {
   contract: string;
   tools: Record<string, ContractTool>;
   errors: {
-    public: Array<{ code: string; prefix: string }>;
+    public: Array<{ code: string }>;
     private: Array<{ code: string }>;
   };
   $defs: Record<string, Obj>;
@@ -160,7 +160,7 @@ export const PUBLIC_TOOLS: readonly string[] = toolsWhere((t) => t.visibility ==
 export const PRIVATE_TOOLS: readonly string[] = toolsWhere((t) => t.visibility === "private");
 
 const PRIVATE_CODES = new Set(CONTRACT.errors.private.map((e) => e.code));
-const PUBLIC_CODES = new Map(CONTRACT.errors.public.map((e) => [e.code, e.prefix]));
+const PUBLIC_CODES = new Set(CONTRACT.errors.public.map((e) => e.code));
 
 /** The allowlist, as the document's `create` input states it (CONTRACT.md §7). */
 const ALLOWLIST: readonly string[] = (() => {
@@ -173,12 +173,6 @@ const ALLOWLIST: readonly string[] = (() => {
     .split(",")
     .map((s) => s.trim());
 })();
-
-function publicPrefix(code: string): string {
-  const prefix = PUBLIC_CODES.get(code);
-  if (prefix === undefined) throw new Error(`the contract has no public error "${code}"`);
-  return prefix;
-}
 
 /** A tool's schema as a server lists it: the `$defs` entry its `$ref` names (CONTRACT.md §1). */
 export function contractSchema(tool: string, kind: "input" | "output"): Obj {
@@ -410,11 +404,8 @@ function auditError(audit: Audit, tool: string, r: CallResult, visibility: strin
     }
     return;
   }
-  const prefix = PUBLIC_CODES.get(body.code);
-  if (prefix === undefined) {
+  if (!PUBLIC_CODES.has(body.code)) {
     audit.errorViolations.push(`${tool}: ${body.code} is not in errors.public`);
-  } else if (!body.error.startsWith(prefix)) {
-    audit.errorViolations.push(`${tool}: "${body.error.slice(0, 80)}" lacks prefix "${prefix}"`);
   }
 }
 
@@ -453,12 +444,14 @@ function expectCode(r: CallResult, code: string, what: string): void {
   assert(got === code, `${what}: code ${String(got)}, want ${code}`);
 }
 
-/** A public error with `code` whose text begins with its prefix (and `rest`). */
-function expectPublicError(r: CallResult, code: string, what: string, rest = ""): void {
+/**
+ * A public error with `code`, from `errors.public`. Its `error` is free text, so only its
+ * presence is checked: `code` is the API.
+ */
+function expectPublicError(r: CallResult, code: string, what: string): void {
   const { code: got, error } = errorBody(r);
   assert(got === code, `${what}: code ${String(got)}, want ${code}`);
-  const want = `${publicPrefix(code)}${rest}`;
-  assert(String(error).startsWith(want), `${what}: error "${error}" does not begin "${want}"`);
+  assert(typeof error === "string", `${what}: error is not text`);
 }
 
 function expectForbidden(r: CallResult, what: string): void {
@@ -733,7 +726,7 @@ async function surfaceCases(c: FullCtx): Promise<void> {
     const templates = out.resourceTemplates.map((t) => t.uriTemplate);
     assert(templates.includes("files://{id}"), `templates: ${templates.join(", ")}`);
   });
-  await h.run("an unknown tool is unknown_tool, with its prefix", async () => {
+  await h.run("an unknown tool is unknown_tool", async () => {
     expectPublicError(await host.call("no_such_tool", {}), "unknown_tool", "no_such_tool");
   });
 }
@@ -849,13 +842,8 @@ async function scopeCases(c: FullCtx): Promise<void> {
     },
   );
   await h.run("invalid arguments are invalid_input; a public one names the tool", async () => {
-    expectPublicError(await person.call("create", {}), "invalid_input", "create", '"create"');
-    expectPublicError(
-      await person.call("read", { id: "a", maxBytes: 0 }),
-      "invalid_input",
-      "read",
-      '"read"',
-    );
+    expectPublicError(await person.call("create", {}), "invalid_input", "create");
+    expectPublicError(await person.call("read", { id: "a", maxBytes: 0 }), "invalid_input", "read");
     expectCode(
       await host.call("resolve", { version: VERSION, uris: ["files://x"], extra: true }),
       "invalid_input",
@@ -906,7 +894,6 @@ async function createCases(c: FullCtx): Promise<void> {
           await person.call("create", { manifest, body }),
           "invalid_input",
           `body ${body}`,
-          '"create"',
         );
       }
       eq(Number((await okCall(person, "list", {})).total), before, "total");
@@ -1226,7 +1213,6 @@ async function listCases(c: FullCtx): Promise<void> {
         await person.call("list", { tags: [tag], kinds: ["data"], limit: 2, cursor }),
         "invalid_input",
         "other filters",
-        '"list"',
       );
       expectPublicError(
         await person.call("list", { tags: [tag], sort: "size", limit: 2, cursor }),
@@ -1476,13 +1462,8 @@ async function readCases(c: FullCtx): Promise<void> {
       eq(out.extractedText, null, "whole");
     },
   );
-  await h.run("read of an absent file is file_not_found naming it", async () => {
-    expectPublicError(
-      await person.call("read", { id: "fl-absent" }),
-      "file_not_found",
-      "read",
-      "fl-absent",
-    );
+  await h.run("read of an absent file is file_not_found", async () => {
+    expectPublicError(await person.call("read", { id: "fl-absent" }), "file_not_found", "read");
   });
 }
 
@@ -1559,12 +1540,7 @@ async function folderCases(c: FullCtx): Promise<void> {
         "child",
       );
       eq((await okCall(person, "delete_folder", { id })).deleted, true, "top");
-      expectPublicError(
-        await person.call("delete_folder", { id }),
-        "folder_not_found",
-        "again",
-        id,
-      );
+      expectPublicError(await person.call("delete_folder", { id }), "folder_not_found", "again");
     },
   );
   await h.run("move moves every id or none", async () => {
@@ -2161,7 +2137,7 @@ async function closingCases(c: FullCtx): Promise<void> {
     const text = JSON.stringify(read.contents);
     for (const url of audit.urls) assert(!text.includes(url), "the screen holds a transfer URL");
   });
-  await h.run("every error is from the contract's closed lists, with its prefix", async () => {
+  await h.run("every error is from the contract's closed lists", async () => {
     eq(audit.errorViolations, [], "violations");
   });
 }
@@ -2255,8 +2231,8 @@ async function publicSuite(h: Harness, opts: RunnerOptions, audit: Audit): Promi
         }
       }
     });
-    await h.run("invalid arguments are invalid_input naming the tool", async () => {
-      expectPublicError(await conn.call("create", {}), "invalid_input", "create", '"create"');
+    await h.run("invalid arguments are invalid_input", async () => {
+      expectPublicError(await conn.call("create", {}), "invalid_input", "create");
     });
     await h.run("create, read, list, tag and delete a file", async () => {
       const name = `${unique("public")}.md`;
@@ -2276,7 +2252,7 @@ async function publicSuite(h: Harness, opts: RunnerOptions, audit: Audit): Promi
       eq((await okCall(conn, "delete", { id: made.id })).deleted, true, "delete");
       expectPublicError(await conn.call("info", { id: made.id }), "file_not_found", "info");
     });
-    await h.run("every error is from the contract's closed lists, with its prefix", async () => {
+    await h.run("every error is from the contract's closed lists", async () => {
       eq(audit.errorViolations, [], "violations");
     });
   } finally {

@@ -47,7 +47,8 @@ How to run it standalone is in `README.md`.
   `src/server.ts`), beside the readable text; `structuredContent` is the contract's payload
   alone. The chat renders the link with a Download button, which is how the skill hands a
   person a file.
-- **Errors are `{ code, error }`**; a public error's text is its prefix then the id or detail.
+- **Errors are `{ code, error }`**; `code` is the contract's, and the text is this server's own
+  (`LEADS` in `src/contract.ts`), which nothing asserts.
   An unexpected failure answers `internal_error` (private) or a JSON-RPC internal error
   (public) with a fixed message; its detail goes only to stderr.
 

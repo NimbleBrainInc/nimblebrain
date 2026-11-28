@@ -510,8 +510,10 @@ The document's `errors` is the closed list. A failed call writes nothing.
 - **Public tools, and a tool name the server does not have**: `isError: true`, text JSON
   `{ code, error }`. `code` is one of `task_not_found`, `task_exists`, `run_not_found`,
   `batch_not_found`, `conflict`, `grant_missing`, `unattended_refused`, `scope_missing`,
-  `invalid_input`, `unknown_tool`, and `error` begins with that code's prefix in
-  `errors.public`. A caller decides on `code`, never on the text.
+  `invalid_input`, `unknown_tool`.
+- **`code` is the API; `error` is free text** for people and models. An implementation words
+  it as it likes and MAY change it in any release (`contracts/VERSIONING.md` §4); a caller
+  decides on `code`, never on the text.
 - **Private tools**: `isError: true`, text JSON `{ code, error }`. `code` is one of
   `forbidden`, `invalid_input`, `scope_missing`, `token_stale`, `run_not_found`,
   `task_not_found`, `internal_error`. `error` is diagnostic only.

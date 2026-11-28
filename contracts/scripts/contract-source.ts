@@ -16,10 +16,12 @@ export type Visibility = "public" | "private";
  */
 export type Unattended = "allowed" | "refused";
 
+/**
+ * One error a contract's tools may answer. `code` is the API a caller decides on; the
+ * `error` text beside it is free, so the document states none.
+ */
 export interface ContractError {
   code: string;
-  /** A public error's `error` begins with this text. */
-  prefix?: string;
   meaning: string;
 }
 

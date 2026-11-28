@@ -26,7 +26,6 @@ import {
   type CallContext,
   contractSchema,
   declareHostMeta,
-  publicErrorPrefix,
   readHostContext,
   refuseUnlessAllowed,
   ToolCallError,
@@ -171,8 +170,7 @@ function scopeOf(tool: string, ctx: CallContext): pub.Caller | { missing: Missin
 
 function refusalBefore(tool: string, args: Args, ctx: CallContext): ToolErrorResult | null {
   const visibility = toolVisibility(CONTRACT, tool);
-  if (!visibility)
-    return toolError("unknown_tool", `${publicErrorPrefix(CONTRACT, "unknown_tool")}"${tool}"`);
+  if (!visibility) return toolError("unknown_tool", `Unknown tool "${tool}"`);
   const forbidden = refuseUnlessAllowed(CONTRACT, tool, ctx);
   if (forbidden) return forbidden;
   if (
@@ -182,16 +180,14 @@ function refusalBefore(tool: string, args: Args, ctx: CallContext): ToolErrorRes
   ) {
     return toolError(
       "unattended_refused",
-      `${publicErrorPrefix(CONTRACT, "unattended_refused")}"${tool}" authors, starts or stops work.`,
+      `Not available in an unattended run: "${tool}" authors, starts or stops work.`,
     );
   }
   const invalid = inputError(tool, args);
   if (invalid !== null) {
     return toolError(
       "invalid_input",
-      visibility === "public"
-        ? `${publicErrorPrefix(CONTRACT, "invalid_input")}"${tool}": ${invalid}`
-        : invalid,
+      visibility === "public" ? `Invalid arguments for "${tool}": ${invalid}` : invalid,
     );
   }
   return null;
@@ -209,13 +205,13 @@ function scopeMissing(tool: string, missing: Missing): ToolErrorResult {
   if (missing === "now") {
     return toolError(
       "scope_missing",
-      `${publicErrorPrefix(CONTRACT, "scope_missing")}now in the host context: every call is judged at the host's instant.`,
+      `[tasks] no now in the host context: every call is judged at the host's instant.`,
     );
   }
   const what = missing === "workspace" ? "workspace" : "authenticated identity";
   return toolError(
     "scope_missing",
-    `${publicErrorPrefix(CONTRACT, "scope_missing")}${what} in scope: tasks are read and written only within one workspace, for one owner.`,
+    `[tasks] no ${what} in scope: tasks are read and written only within one workspace, for one owner.`,
   );
 }
 
@@ -267,7 +263,7 @@ export async function callTool(
   if (CONTRACT.tools[tool]?.grant === true && !ctx.grant) {
     return toolError(
       "grant_missing",
-      `${publicErrorPrefix(CONTRACT, "grant_missing")}the host stamped no run grant on this call to "${tool}"; nothing was written.`,
+      `No run grant: the host stamped no run grant on this call to "${tool}"; nothing was written.`,
     );
   }
   const visibility = toolVisibility(CONTRACT, tool);

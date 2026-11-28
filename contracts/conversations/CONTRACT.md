@@ -185,9 +185,10 @@ The document's `errors` is the closed list. A failed call writes nothing.
   `error` is diagnostic only.
 - **Public tools, and a tool name the server does not have**: `isError: true`, text JSON
   `{ code, error }`. `code` is one of `conversation_not_found`, `no_current_conversation`,
-  `scope_missing`, `invalid_input`, `unknown_tool`, and `error` begins with that code's
-  prefix in `errors.public`, the text models already read. A caller decides on `code`, never
-  on the text.
+  `scope_missing`, `invalid_input`, `unknown_tool`.
+- **`code` is the API; `error` is free text** for people and models. An implementation words
+  it as it likes and MAY change it in any release (`contracts/VERSIONING.md` §4); a caller
+  decides on `code`, never on the text.
 - Refusals before any tool runs (a missing or invalid credential, a context that contradicts a
   transport-verified dimension, `context_mismatch` in the host-context spec) belong to the
   transport.

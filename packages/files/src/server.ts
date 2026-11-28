@@ -23,7 +23,6 @@ import {
   type CallContext,
   contractSchema,
   declareHostMeta,
-  publicErrorPrefix,
   readHostContext,
   refuseUnlessAllowed,
   ToolCallError,
@@ -162,7 +161,7 @@ function scopeOf(tool: string, ctx: CallContext): pub.Caller | { missing: "works
 function refusalBefore(tool: string, args: Args, ctx: CallContext): ToolErrorResult | null {
   const visibility = toolVisibility(CONTRACT, tool);
   if (!visibility) {
-    return toolError("unknown_tool", `${publicErrorPrefix(CONTRACT, "unknown_tool")}"${tool}"`);
+    return toolError("unknown_tool", `Unknown tool "${tool}"`);
   }
   const forbidden = refuseUnlessAllowed(CONTRACT, tool, ctx);
   if (forbidden) return forbidden;
@@ -170,9 +169,7 @@ function refusalBefore(tool: string, args: Args, ctx: CallContext): ToolErrorRes
   if (invalid !== null) {
     return toolError(
       "invalid_input",
-      visibility === "public"
-        ? `${publicErrorPrefix(CONTRACT, "invalid_input")}"${tool}": ${invalid}`
-        : invalid,
+      visibility === "public" ? `Invalid arguments for "${tool}": ${invalid}` : invalid,
     );
   }
   return null;
@@ -185,7 +182,7 @@ function scopeMissing(tool: string, missing: "workspace" | "owner"): ToolErrorRe
   const what = missing === "workspace" ? "no workspace" : "no authenticated identity";
   return toolError(
     "scope_missing",
-    `${publicErrorPrefix(CONTRACT, "scope_missing")}${what} in scope: files are read and written only within one workspace, for one owner.`,
+    `Scope missing: ${what} in scope: files are read and written only within one workspace, for one owner.`,
   );
 }
 

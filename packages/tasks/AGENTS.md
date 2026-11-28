@@ -39,7 +39,8 @@ in `README.md`.
   context's `now`), `grant_missing` (any
   tool marked `grant: true` called with no grant), then the tool. A private tool called by the
   host with `unattended: true` runs: the contract has no private code for it.
-- **Errors are `{ code, error }`**; a public error's text is its prefix then the id or detail.
+- **Errors are `{ code, error }`**; `code` is the contract's, and the text is this server's own
+  (`LEADS` in `src/contract.ts`), which nothing asserts.
   An unexpected failure answers `internal_error` (private) or a JSON-RPC internal error
   (public) with a fixed message; its detail goes only to stderr.
 

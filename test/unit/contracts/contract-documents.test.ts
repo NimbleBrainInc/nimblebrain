@@ -32,7 +32,10 @@ interface Document {
   version: string;
   cardinality: string;
   tools: Record<string, ToolEntry>;
-  errors: { public: Array<{ code: string; prefix?: string }>; private: Array<{ code: string }> };
+  errors: {
+    public: Array<{ code: string; meaning: string }>;
+    private: Array<{ code: string; meaning: string }>;
+  };
   $defs: Record<string, Record<string, unknown>>;
 }
 
@@ -120,8 +123,10 @@ describe.each(Object.entries(DOCUMENTS))("the %s contract document", (_name, doc
     }
   });
 
-  test("every public error has a prefix", () => {
-    for (const error of doc.errors.public) expect(error.prefix).toBeString();
+  test("states no error text: code is the API", () => {
+    for (const error of [...doc.errors.public, ...doc.errors.private]) {
+      expect(Object.keys(error).sort()).toEqual(["code", "meaning"]);
+    }
   });
 });
 
@@ -705,9 +710,6 @@ describe("the files contract document", () => {
       "type_not_allowed",
       "unknown_tool",
     ]);
-    expect(doc.errors.public.find((e) => e.code === "scope_missing")?.prefix).toBe(
-      "Scope missing: ",
-    );
     expect(doc.errors.private.map((e) => e.code).sort()).toEqual([
       "forbidden",
       "internal_error",

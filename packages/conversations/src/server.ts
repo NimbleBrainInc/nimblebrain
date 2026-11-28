@@ -20,7 +20,6 @@ import {
   type CallContext,
   contractSchema,
   declareHostMeta,
-  publicErrorPrefix,
   readHostContext,
   refuseUnlessAllowed,
   ToolCallError,
@@ -113,7 +112,7 @@ function resolveId(id: unknown, ctx: CallContext): string {
   if (!current || !CONVERSATION_ID_RE.test(current)) {
     throw new ToolCallError(
       "no_current_conversation",
-      `${publicErrorPrefix(CONTRACT, "no_current_conversation")} \`id\` may be omitted only inside a chat, where it defaults to the current conversation; from anywhere else, pass the id returned by conversations__list or conversations__search.`,
+      `No conversation in scope. \`id\` may be omitted only inside a chat, where it defaults to the current conversation; from anywhere else, pass the id returned by conversations__list or conversations__search.`,
     );
   }
   return current;
@@ -225,7 +224,7 @@ function scopeMissing(visibility: "public" | "private", missing: "workspace" | "
   const what = missing === "workspace" ? "workspace" : "authenticated identity";
   return toolError(
     "scope_missing",
-    `${publicErrorPrefix(CONTRACT, "scope_missing")}${what} in scope: conversations are read and written only within one workspace, for one owner.`,
+    `[conversations] no ${what} in scope: conversations are read and written only within one workspace, for one owner.`,
   );
 }
 
@@ -241,7 +240,7 @@ export async function callTool(
 ): Promise<ReturnType<typeof success> | ToolErrorResult> {
   const visibility = toolVisibility(CONTRACT, name);
   if (!visibility) {
-    return toolError("unknown_tool", `${publicErrorPrefix(CONTRACT, "unknown_tool")}"${name}"`);
+    return toolError("unknown_tool", `Unknown tool "${name}"`);
   }
   const refused = refuseUnlessAllowed(CONTRACT, name, ctx);
   if (refused) return refused;
@@ -249,9 +248,7 @@ export async function callTool(
   if (invalid !== null) {
     return toolError(
       "invalid_input",
-      visibility === "public"
-        ? `${publicErrorPrefix(CONTRACT, "invalid_input")}"${name}": ${invalid}`
-        : invalid,
+      visibility === "public" ? `Invalid arguments for "${name}": ${invalid}` : invalid,
     );
   }
   const scope = scopeOf(name, ctx);

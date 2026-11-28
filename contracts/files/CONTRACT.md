@@ -473,8 +473,10 @@ The document's `errors` is the closed list. A failed call writes nothing.
 - **Public tools, and a tool name the server does not have**: `isError: true`, text JSON
   `{ code, error }`. `code` is one of `file_not_found`, `folder_not_found`, `conflict`,
   `not_paged`, `extraction_failed`, `too_large`, `type_not_allowed`, `scope_missing`,
-  `invalid_input`, `unknown_tool`, and `error` begins with that code's prefix in
-  `errors.public`. A caller decides on `code`, never on the text.
+  `invalid_input`, `unknown_tool`.
+- **`code` is the API; `error` is free text** for people and models. An implementation words
+  it as it likes and MAY change it in any release (`contracts/VERSIONING.md` §4); a caller
+  decides on `code`, never on the text.
 - **Private tools**: `isError: true`, text JSON `{ code, error }`. `code` is one of
   `forbidden`, `invalid_input`, `scope_missing`, `too_large`, `type_not_allowed`,
   `upload_not_found`, `upload_incomplete`, `internal_error`. `error` is diagnostic only. A URI
@@ -534,10 +536,8 @@ difference:
 - **`search`'s `limit` is an integer from 1 to 200.**
 - **`create`'s body is bounded** at 4 MiB decoded (`too_large`), and its type must be on the
   allowlist (`type_not_allowed`), the same one every door's intake enforces.
-- **Errors are `{ code, error }`** with the closed codes of §11, not a bare `{ error }`. The
-  texts keep `File not found: ` and `Folder not found: `; a taken folder name, a folder moved
-  into itself and a non-empty folder are `Conflict: …`; a bad base64 body is
-  `Invalid arguments for "create": …`.
+- **Errors are `{ code, error }`** with the closed codes of §11, not a bare `{ error }`. A
+  caller decides on `code`; the text is free (§11).
 - **Annotations are stated for every tool**: `destructiveHint: true` on `tag`, `move`,
   `update_folder`, `delete` and `delete_folder`, `destructiveHint: false` on `create` and
   `create_folder`, and `idempotentHint: false` on

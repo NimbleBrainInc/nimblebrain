@@ -9,11 +9,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import Ajv2020, { type ValidateFunction } from "ajv/dist/2020.js";
 import addFormats from "ajv-formats";
-import {
-  type ContractDocument,
-  publicErrorPrefix,
-  ToolCallError,
-} from "../../server-sdk/src/index.ts";
+import { type ContractDocument, ToolCallError } from "../../server-sdk/src/index.ts";
 
 /** Where the document lives in this repository: the published schema tree. */
 const CONTRACT_PATH = resolve(import.meta.dir, "../../../schemas/contracts/files/v1/contract.json");
@@ -47,9 +43,26 @@ export function outputError(tool: string, value: unknown): string | null {
   return validate(value) ? null : ajv.errorsText(validate.errors);
 }
 
-/** A public tool's failure: its code, and text beginning with the code's prefix. */
+/**
+ * The words this server opens each public error's text with. The text is free (`code` is the
+ * API), so these are this server's own, kept as the messages models already read.
+ */
+const LEADS: Record<string, string> = {
+  file_not_found: "File not found: ",
+  folder_not_found: "Folder not found: ",
+  conflict: "Conflict: ",
+  not_paged: "Not a paged document: ",
+  extraction_failed: "Text extraction failed: ",
+  too_large: "Too large: ",
+  type_not_allowed: "Type not allowed: ",
+  scope_missing: "Scope missing: ",
+  invalid_input: "Invalid arguments for ",
+  unknown_tool: "Unknown tool ",
+};
+
+/** A public tool's failure: its code, and this server's text for it. */
 export function publicError(code: string, rest: string): ToolCallError {
-  return new ToolCallError(code, `${publicErrorPrefix(CONTRACT, code)}${rest}`);
+  return new ToolCallError(code, `${LEADS[code] ?? ""}${rest}`);
 }
 
 /** A private tool's failure. */
