@@ -333,11 +333,12 @@ in the workspace, and any storage held for it. Idempotent.
 
 ## 6. The clock rule
 
-**Every instant the implementation decides on or records is the context's `now`, or an
-argument naming a horizon or a past instant**: `due`'s `until`, the outcome's `startedAt` and
-`endedAt`, an event's `receivedAt`, a schedule's `at` and a read's `since`. It MUST NOT read
-a clock. The host stamps `now` on every call (`contracts/host-context/CONTEXT.md` §2), so every
-decision is the host's clock and a stated `now` reproduces it.
+**This contract follows the host context's clock rule** (`contracts/host-context/CONTEXT.md`
+§2): every instant the implementation decides on or records is the context's `now`, or an
+argument naming a horizon or a past instant (`due`'s `until`, the outcome's `startedAt` and
+`endedAt`, an event's `receivedAt`, a schedule's `at` and a read's `since`), and a call without
+`now` fails `scope_missing`. It MUST NOT read a clock: it takes no decision outside a call, so
+the rule's exception names nothing here, and a stated `now` reproduces every decision.
 
 - **A schedule saved or changed is anchored on the `now` of the next `due`** for its workspace:
   that call computes its first occurrence.

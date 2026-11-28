@@ -49,12 +49,22 @@ The key words MUST, MUST NOT, SHOULD and MAY are as in RFC 2119.
   dimension the host cannot verify is left out, never guessed or defaulted.
 - **The host stamps `now`, its clock when it sends the request, on every request.** One
   instant per request, so every decision a call makes is taken on one clock, the host's, and
-  a test or a replay can state it. A plugin never falls back to its own clock for a decision a
-  contract assigns to the call's `now`: a call without it fails as that contract says for a
-  missing context, and a contract that reads `now` says so.
-- **A decision made outside any host call uses the plugin's own clock, and its contract says
-  so.** Serving a transfer URL, or a sweep the plugin runs on a timer, has no request whose
-  `now` it could take; the contract names each such decision, so its clock is never a guess.
+  a test or a replay can state it.
+
+**The clock rule.** A contract adopts it by stating so and pointing here; it then holds for
+every tool of that contract:
+
+- **Every instant the implementation records, and every period it computes, is the call's
+  `now`**: a record's creation and update times, an expiry it issues, a window or a budget
+  period it judges, a default `since` it reads from. An instant the call names as an argument
+  (a horizon, a past instant) is that argument; nothing else is read from a clock.
+- **A call without `now` reads and writes nothing**: it fails `scope_missing`, the contract's
+  code for a missing context. The implementation never falls back to its own clock for it.
+- **The one exception is a decision taken outside any call**: a timer, a sweep, a request
+  that is not a tool call (serving a transfer URL). No request carries a `now` for it, so it
+  runs on the implementation's own clock, and the contract names each such decision, so its
+  clock is never a guess. An instant such a decision is judged against was issued on the same
+  clock, so one comparison never mixes two clocks.
 
 ## 3. A server believes it only from the host
 
