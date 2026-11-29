@@ -162,6 +162,59 @@ export const STABLE_UPTIME_MS = 60_000;
  */
 export const MAX_SUPERVISED_RESTARTS = 8;
 
+/** What the supervisor needs of the source it restarts. */
+export interface RestartTarget {
+  /** Stopped deliberately, so never restarted. */
+  isStopped(): boolean;
+  isAlive(): boolean;
+  restart(): Promise<boolean>;
+}
+
+/**
+ * Restart `target` with backoff each time it exits. `exited` reports an exit and
+ * `connected` a successful connect. The count of exits in a row resets only when the
+ * connection that exited had stayed up {@link STABLE_UPTIME_MS}; a restart that fails
+ * adds to it, so a server that never comes back stops being retried after
+ * {@link MAX_SUPERVISED_RESTARTS}.
+ */
+export function superviseRestarts(
+  name: string,
+  target: RestartTarget,
+): { exited(): void; connected(): void } {
+  let strikes = 0;
+  let connectedAt: number | null = null;
+  let pending: ReturnType<typeof setTimeout> | null = null;
+  const exited = () => {
+    if (pending || target.isStopped()) return;
+    if (connectedAt !== null && Date.now() - connectedAt >= STABLE_UPTIME_MS) strikes = 0;
+    connectedAt = null;
+    strikes += 1;
+    if (strikes > MAX_SUPERVISED_RESTARTS) {
+      log.error(
+        `[plugins] ${name} exited ${MAX_SUPERVISED_RESTARTS} times in a row; the next call that needs it starts it`,
+      );
+      return;
+    }
+    const delay = restartDelayMs(strikes);
+    log.warn(`[plugins] ${name} exited; restarting in ${delay} ms (attempt ${strikes})`);
+    pending = setTimeout(() => {
+      pending = null;
+      // Shut down while waiting, or already back through another path.
+      if (target.isStopped() || target.isAlive()) return;
+      void target.restart().then((ok) => {
+        if (!ok && !target.isStopped()) exited();
+      });
+    }, delay);
+    pending.unref?.();
+  };
+  return {
+    exited,
+    connected() {
+      connectedAt = Date.now();
+    },
+  };
+}
+
 /** The scope of the kernel's own contract call in flight. Never exported. */
 const hostCalls = new AsyncLocalStorage<HostScope>();
 
@@ -388,13 +441,14 @@ async function startBoundServer(
   // every successful connect, and the client's identity tells a reconnect apart.
   const reconnected = new Set<() => void>();
   let lastClient: object | null = null;
-  let upSince = 0;
+  const supervisor = superviseRestarts(name, source);
+  supervise = supervisor.exited;
   source.subscribeToolsChanged(() => {
     const client = source.getClient();
     if (!client || client === lastClient) return;
     const previous = lastClient;
     lastClient = client;
-    upSince = Date.now();
+    supervisor.connected();
     if (previous === null) return;
     log.info(`[plugins] ${name} reconnected`);
     for (const listener of reconnected) {
@@ -407,31 +461,6 @@ async function startBoundServer(
       }
     }
   });
-
-  let strikes = 0;
-  let pending: ReturnType<typeof setTimeout> | null = null;
-  supervise = () => {
-    if (pending || source.isStopped()) return;
-    if (Date.now() - upSince >= STABLE_UPTIME_MS) strikes = 0;
-    strikes += 1;
-    if (strikes > MAX_SUPERVISED_RESTARTS) {
-      log.error(
-        `[plugins] ${name} exited ${MAX_SUPERVISED_RESTARTS} times in a row; the next call that needs it starts it`,
-      );
-      return;
-    }
-    const delay = restartDelayMs(strikes);
-    log.warn(`[plugins] ${name} exited; restarting in ${delay} ms (attempt ${strikes})`);
-    pending = setTimeout(() => {
-      pending = null;
-      // Shut down while waiting, or already back through another path.
-      if (source.isStopped() || source.isAlive()) return;
-      void source.restart().then((ok) => {
-        if (!ok && !source.isStopped()) supervise();
-      });
-    }, delay);
-    pending.unref?.();
-  };
 
   try {
     await source.start();

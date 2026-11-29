@@ -254,12 +254,14 @@ registry, and resolving the plugins an operator configures (ADR-0068, ADR-0076).
   sum. A server that does not start refuses the boot, naming the contract, plugin
   and server, and the ones that started are stopped. One that exits is restarted by its
   supervisor (a `source.crashed` through the sink its source is given) after
-  `restartDelayMs`: 500 ms doubling to 30 s per exit in a row, the count reset by a connection
-  up `STABLE_UPTIME_MS`, at most `MAX_SUPERVISED_RESTARTS` in a row, each logged. Sooner, the
-  next call that needs it restarts it (the kernel's own call, or an agent's through
+  `restartDelayMs`: 500 ms doubling to 30 s per exit or failed restart in a row, the count
+  reset only when the connection that exited had stayed up `STABLE_UPTIME_MS`, at most
+  `MAX_SUPERVISED_RESTARTS` in a row, each logged. Sooner, the next call that needs it
+  restarts it (the kernel's own call, or an agent's through
   `McpSource` recovery); a call in flight when it exited is not retried. Shutdown settles
   queued writes, then stops it; a stopped server is never restarted, and a supervised restart
-  still waiting finds it stopped and does nothing.
+  still waiting finds it stopped and does nothing; a stop that lands during a restart wins
+  (`McpSource` does not start it, or stops the connection it just made).
 - **A contract that moves bytes by URL is fetched through the SSRF-guarded fetch**
   (`createSsrfGuardedFetch`, `src/tools/ssrf-guarded-fetch.ts`) with redirects refused, against
   the binding's authorised destinations: its own server's origin, a per-binding

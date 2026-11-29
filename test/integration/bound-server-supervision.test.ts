@@ -7,6 +7,7 @@
  *   well inside the worker's poll interval (`DUE_INTERVAL_MS`).
  * - Killed again at once, it waits longer before its restart (`restartDelayMs`).
  * - Killed and then shut down before its restart, it stays down.
+ * - Shut down while its restart is stopping or starting it, it stays down.
  */
 
 import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
@@ -155,4 +156,49 @@ describe("a bound server that exits as the runtime shuts down", () => {
       rmSync(workDir, { recursive: true, force: true });
     }
   }, 30_000);
+});
+
+describe("a bound server shut down while its restart is under way", () => {
+  // The restart is stop() then start(); the shutdown's stop() lands in each in turn.
+  for (const during of ["stop", "start"] as const) {
+    test(`stays down when the shutdown lands during the restart's ${during}`, async () => {
+      const workDir = mkdtempSync(join(tmpdir(), `nb-bound-supervision-${during}-`));
+      try {
+        const runtime = await boot(workDir);
+        const server = tasksServer(runtime);
+        const source = server.source;
+        let reconnects = 0;
+        server.onReconnected(() => {
+          reconnects += 1;
+        });
+        const original = source[during].bind(source);
+        let shutdownStop: Promise<void> | null = null;
+        const restarted = new Promise<boolean>((resolve) => {
+          const spy = spyOn(source, "restart").mockImplementationOnce(async () => {
+            spy.mockRestore();
+            const phase = spyOn(source, during).mockImplementationOnce(async () => {
+              phase.mockRestore();
+              const running = original();
+              shutdownStop = source.stop();
+              await running;
+            });
+            const ok = await source.restart();
+            resolve(ok);
+            return ok;
+          });
+        });
+        const pid = pidOf(server);
+        process.kill(pid, "SIGKILL");
+        expect(await restarted).toBe(false);
+        await shutdownStop;
+        await Bun.sleep(500);
+        expect(source.isStopped()).toBe(true);
+        expect(source.getClient()).toBeNull();
+        expect(reconnects).toBe(0);
+        await runtime.shutdown();
+      } finally {
+        rmSync(workDir, { recursive: true, force: true });
+      }
+    }, 30_000);
+  }
 });
