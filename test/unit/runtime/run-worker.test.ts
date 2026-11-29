@@ -109,7 +109,8 @@ function harness(
   /** The workspace of each `due` call and each hint watch opened, in order. */
   const dues: string[] = [];
   const watches: string[] = [];
-  const connection = {};
+  let connection = {};
+  const reconnectListeners = new Set<() => void>();
   const server: TasksServer = {
     hostVersion: "1.0",
     async call(tool, args, scope) {
@@ -130,6 +131,10 @@ function harness(
     },
     connection: () => connection,
     onResourceUpdated: () => () => {},
+    onReconnected: (listener) => {
+      reconnectListeners.add(listener);
+      return () => reconnectListeners.delete(listener);
+    },
   };
   const worker = createRunWorker({
     server,
@@ -147,7 +152,12 @@ function harness(
     metered: () => undefined,
     workerId: "worker-test",
   });
-  return { worker, grant, spend, ends, dues, watches, ...q };
+  /** The server restarted: a new connection, announced to the worker. */
+  const reconnect = () => {
+    connection = {};
+    for (const listener of reconnectListeners) listener();
+  };
+  return { worker, grant, spend, ends, dues, watches, reconnect, ...q };
 }
 
 /** Let every pending microtask (and the fake queue's promises) run. */
@@ -405,5 +415,34 @@ describe("run worker — a workspace created after start", () => {
     await flush();
     expect(h.watches).toEqual([]);
     expect(h.dues).toEqual([]);
+  });
+});
+
+describe("run worker — a bound server that reconnects", () => {
+  const noRun: Handler = async () => ({ decision: "skip" });
+
+  it("watches every served workspace again and asks due at once", async () => {
+    const h = harness({ begin_run: noRun }, { workspaceIds: async () => [WS, "ws-b"] });
+    current = h.worker;
+    await h.worker.start();
+    await flush();
+    expect(h.watches.sort()).toEqual(["ws-a", "ws-b"]);
+    const duesBefore = h.dues.length;
+
+    h.reconnect();
+    await flush();
+    expect(h.watches.sort()).toEqual(["ws-a", "ws-a", "ws-b", "ws-b"]);
+    expect(h.dues.length).toBe(duesBefore + 2);
+  });
+
+  it("listens no more once stopped", async () => {
+    const h = harness({ begin_run: noRun });
+    await h.worker.start();
+    await flush();
+    await h.worker.stop();
+    const dues = h.dues.length;
+    h.reconnect();
+    await flush();
+    expect(h.dues.length).toBe(dues);
   });
 });
