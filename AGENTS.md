@@ -87,6 +87,7 @@ Nested `AGENTS.md` files (each with a `CLAUDE.md` symlink) hold the rules for on
 | [`src/runtime/AGENTS.md`](./src/runtime/AGENTS.md) | Run admission at the run-start door: slots, queue, fair share, leases; spend accounts reserved before each model call; the run worker over the tasks contract (due, claim, begin, run, end, notices, event offers) |
 | [`src/execution/AGENTS.md`](./src/execution/AGENTS.md) | The agent runtime seam behind the door: what a runtime receives and emits, capabilities the door checks, the generic ACP runtime and its drivers, the tool projection |
 | [`src/providers/AGENTS.md`](./src/providers/AGENTS.md) | Providers (ADR-0076): the interface is the contract, a conformance suite per interface, the filesystem implementation ships, `multiProcess`, the work queue's first consumer |
+| [`src/scheduling/AGENTS.md`](./src/scheduling/AGENTS.md) | The kernel scheduler: periodic work is a job on `Runtime.getScheduler()`, never a hand-built timer; `nextAt` paces, `every` is the backstop; `exclusive` and opaque keys; the fake clock; what is not a job |
 | [`src/workspace/AGENTS.md`](./src/workspace/AGENTS.md) | Workspace roots and `assertWorkspaceRootExists`, deleted workspaces (tombstone, restore, the purge reconcile), write authorization, opaque ids, provisioning the first workspace |
 | [`src/orchestrator/AGENTS.md`](./src/orchestrator/AGENTS.md) | The workspace wall: tool-name shape as scope, `routeToolCall`, name parsing, skill walling |
 | [`src/tools/AGENTS.md`](./src/tools/AGENTS.md) | `CredentialStore`, credential refs, OAuth records, credential ownership; long-running (task-augmented) MCP tools |
@@ -170,6 +171,7 @@ src/
 │   ├── providers/ who brokers auth and session (providers/<vendor>/ behind the seam)
 │   └── gateways/  hosted-MCP vendors that broker nothing and take one account key
 ├── providers/     Infrastructure the kernel uses and no agent calls: interfaces plus local implementations (see providers/AGENTS.md)
+├── scheduling/    The kernel scheduler: the one owner of time, periodic jobs (see scheduling/AGENTS.md)
 ├── platform/      The kernel's own apps — in-process MCP servers, one directory each (see platform/AGENTS.md)
 ├── catalogs/      The AI Catalog listings the operator configures, and Browse built from them (see catalogs/AGENTS.md)
 ├── plugins/       Agent Plugins: the one manifest reader, the ai.nimblebrain extension, the contract registry, operator-configured plugins (see plugins/AGENTS.md)
