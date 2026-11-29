@@ -117,6 +117,11 @@ down at its time is knowable only there.
   (fsynced, renamed) with the log's new length. An append is committed by that replace and by
   nothing else, so the log never holds more or less than the state says. A call that throws
   evicts the workspace from memory.
+- **A call that changed nothing writes nothing.** The commit compares the state's
+  serialization with the one last committed or loaded; equal, with no blob, ended run or
+  compaction, it writes no file and makes no directory, so the host's `due` poll costs no
+  fsync. Mutators change plain objects across modules, so a dirty flag would rely on every
+  site setting it; the comparison can only over-detect (a reordered key), never miss.
 - **Loading cuts the log to its committed length** before anything reads or appends: an
   append whose commit never landed, or a torn tail, is gone, and the host's retry records the
   call once. Compaction (retention) writes the log whole to the next generation's file, which
