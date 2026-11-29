@@ -180,7 +180,7 @@ export interface RunWorkerDeps {
   limitsOf(limits: WorkSpec["limits"]): EffectiveRunLimits;
   /** Whether `ownerId` is a member of `workspaceId` now. */
   isMember(workspaceId: string, ownerId: string): Promise<boolean>;
-  /** Every workspace the kernel serves now: read at start, on each interval, and on a hint for one not served. */
+  /** Every workspace the kernel serves now: read at start and on a hint for one not served. */
   workspaceIds(): Promise<string[]>;
   /** Listen for each workspace created from now on; returns an unsubscribe. */
   onWorkspaceCreated(listener: (workspaceId: string) => void): () => void;
@@ -206,7 +206,7 @@ export interface RunWorker {
   start(): Promise<void>;
   /** Stop: no more claims; runs in flight are stopped and report their end, within a grace period. */
   stop(): Promise<void>;
-  /** Serve a workspace now (one restored, or reached first); the interval finds it otherwise. */
+  /** Serve a workspace now (one restored, or reached first without the store's create). */
   serve(workspaceId: string): void;
   /** Stop serving a workspace (being deleted): no more `due`, its runs stopped. */
   drop(workspaceId: string): Promise<void>;
@@ -1059,7 +1059,9 @@ export function createRunWorker(deps: RunWorkerDeps): RunWorker {
   return {
     async start() {
       // A workspace is served from the moment it exists: one created from now
-      // on at its creation, every other by the listing below.
+      // on at its creation, every other by the listing below. Nothing re-lists
+      // on the interval: a restore and a first reach call `serve`, and a delete
+      // calls `drop`, so the interval only polls what is served.
       const unsubscribes = [
         deps.onWorkspaceCreated((workspaceId) => serve(workspaceId)),
         deps.server.onResourceUpdated((uri) => {
@@ -1075,9 +1077,7 @@ export function createRunWorker(deps: RunWorkerDeps): RunWorker {
       };
       await refresh();
       const due = setInterval(() => {
-        void refresh().then(() => {
-          for (const workspaceId of served.keys()) poll(workspaceId);
-        });
+        for (const workspaceId of served.keys()) poll(workspaceId);
       }, DUE_INTERVAL_MS);
       const claims = setInterval(() => void pump(), CLAIM_POLL_MS);
       due.unref?.();

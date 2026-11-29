@@ -1,6 +1,7 @@
 /**
  * The run worker serves a workspace from the moment it exists, so "Run now" in
- * it ends promptly rather than at the worker's next listing (`DUE_INTERVAL_MS`).
+ * it ends promptly rather than at the worker's next poll (`DUE_INTERVAL_MS`). The
+ * interval never lists workspaces again: creation, restore and first reach serve one.
  *
  * - A workspace created after boot, which nothing else has reached, is served
  *   at its creation: its first run ends within a short bound.
@@ -25,7 +26,7 @@ import { createEchoModel } from "../helpers/echo-model.ts";
 import { answer, callTasks, waitForRun } from "../helpers/tasks-plugin.ts";
 
 const OWNER = DEV_IDENTITY;
-/** Well under the worker's listing interval: a run that waited for it fails. */
+/** Well under the worker's poll interval: a run that waited for it fails. */
 const PROMPT_MS = 2_000;
 
 let workDir: string;

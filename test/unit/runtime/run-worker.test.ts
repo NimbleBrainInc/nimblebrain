@@ -4,6 +4,7 @@ import { createRunAdmission } from "../../../src/runtime/admission.ts";
 import { createRunGrants, newRunGrantKey } from "../../../src/runtime/run-grant.ts";
 import {
   createRunWorker,
+  DUE_INTERVAL_MS,
   RUN_ITEM_KIND,
   type RunOutcome,
   type RunWorker,
@@ -405,5 +406,50 @@ describe("run worker — a workspace created after start", () => {
     await flush();
     expect(h.watches).toEqual([]);
     expect(h.dues).toEqual([]);
+  });
+});
+
+describe("run worker — the interval", () => {
+  const noRun: Handler = async () => ({ decision: "skip" });
+
+  it("polls what is served without listing workspaces again", async () => {
+    useFakeTimers();
+    let created: (workspaceId: string) => void = () => {};
+    const workspaceIds = jest.fn(async () => [WS]);
+    const h = harness(
+      { begin_run: noRun },
+      {
+        workspaceIds,
+        onWorkspaceCreated: (listener) => {
+          created = listener;
+          return () => {};
+        },
+      },
+    );
+    current = h.worker;
+    await h.worker.start();
+    await flush();
+    created("ws-later");
+    await flush();
+    const before = (id: string) => h.dues.filter((d) => d === id).length;
+    const atStart = { a: before(WS), later: before("ws-later") };
+
+    await advance(3 * DUE_INTERVAL_MS, 5_000);
+    expect(workspaceIds).toHaveBeenCalledTimes(1);
+    expect(before(WS)).toBeGreaterThanOrEqual(atStart.a + 3);
+    expect(before("ws-later")).toBeGreaterThanOrEqual(atStart.later + 3);
+  });
+
+  it("stops polling a dropped workspace", async () => {
+    useFakeTimers();
+    const h = harness({ begin_run: noRun });
+    current = h.worker;
+    await h.worker.start();
+    await flush();
+    await h.worker.drop(WS);
+    const atDrop = h.dues.length;
+
+    await advance(3 * DUE_INTERVAL_MS, 5_000);
+    expect(h.dues.length).toBe(atDrop);
   });
 });
