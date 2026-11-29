@@ -365,6 +365,25 @@ export function checkAbsent(tools: ListedTool[], names: readonly string[]): void
 }
 
 /**
+ * Every listed public tool carries exactly the annotations its entry in the document states, no
+ * more, and no listed private tool carries any.
+ */
+export function checkAnnotations(tools: ListedTool[]): void {
+  for (const t of tools) {
+    const entry = CONTRACT.tools[t.name];
+    if (!entry) continue;
+    if (entry.visibility === "private") {
+      const got = t.annotations;
+      assert(!got || Object.keys(got).length === 0, `${t.name} is annotated`);
+      continue;
+    }
+    const want = entry.annotations;
+    assert(want, `the document states no annotations for ${t.name}`);
+    eq(t.annotations ?? {}, want, `${t.name} annotations`);
+  }
+}
+
+/**
  * A cursor walk never repeats a conversation and never skips one that existed when the first
  * page was read (CONTRACT.md §4). Conversations created later are not constrained.
  */
@@ -742,14 +761,9 @@ async function publicSurface(h: Harness, opts: RunnerOptions, conn: Conn): Promi
       assert(refused, "events answered");
     });
   }
-  await h.run("every public tool lists the document's annotations", async () => {
-    const contract = new Set<string>(PUBLIC_TOOLS);
-    for (const t of (await conn.listTools()).filter((x) => contract.has(x.name))) {
-      const want = CONTRACT.tools[t.name]?.annotations;
-      assert(want, `the document states no annotations for ${t.name}`);
-      for (const [k, v] of Object.entries(want)) eq(t.annotations?.[k], v, `${t.name}.${k}`);
-    }
-  });
+  await h.run("every public tool lists the document's annotations", async () =>
+    checkAnnotations(await conn.listTools()),
+  );
   await h.run(`lists ${UI_URI} as an MCP App`, async () => {
     const { resources } = await conn.client.listResources();
     const r = resources.find((x) => x.uri === UI_URI);

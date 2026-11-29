@@ -658,8 +658,8 @@ export function checkAbsent(tools: ListedTool[], names: readonly string[]): void
 }
 
 /**
- * Every listed public tool carries the annotations its entry in the document states, and no
- * listed private tool carries any.
+ * Every listed public tool carries exactly the annotations its entry in the document states, no
+ * more, and no listed private tool carries any.
  */
 export function checkAnnotations(tools: ListedTool[]): void {
   for (const t of tools) {
@@ -672,12 +672,7 @@ export function checkAnnotations(tools: ListedTool[]): void {
     }
     const want = entry.annotations;
     assert(want, `the document states no annotations for ${t.name}`);
-    for (const [k, v] of Object.entries(want)) {
-      assert(
-        t.annotations?.[k] === v,
-        `${t.name}.${k} is ${String(t.annotations?.[k])}, want ${v}`,
-      );
-    }
+    eq(t.annotations ?? {}, want, `${t.name} annotations`);
   }
 }
 

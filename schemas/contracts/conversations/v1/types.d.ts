@@ -82,7 +82,7 @@ export type GetOutput = {
     /** Aggregated text across all text blocks. */
     content: string;
     /** Ordered content blocks — the primary structure for rendering. */
-    blocks: {
+    blocks: ({
       type: "text";
       text: string;
       [key: string]: unknown;
@@ -128,7 +128,7 @@ export type GetOutput = {
         [key: string]: unknown;
       }[];
       [key: string]: unknown;
-    }[];
+    })[];
     timestamp: string;
     userId?: string;
     /** All tool calls flattened out of blocks. */

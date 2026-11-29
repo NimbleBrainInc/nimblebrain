@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { type TSchema, Type } from "@sinclair/typebox";
 import Ajv2020 from "ajv/dist/2020.js";
 import addFormats from "ajv-formats";
@@ -977,6 +978,41 @@ describe("the types emitted beside each document", () => {
       }
     },
   );
+
+  test("an array of a union holds any mix of its alternatives, and never one bare", () => {
+    const dir = mkdtempSync(join(tmpdir(), "contract-types-"));
+    const at = (name: string) => resolve(ROOT, `schemas/contracts/${name}/v1/types`);
+    const fixture = join(dir, "arrays.ts");
+    writeFileSync(
+      fixture,
+      [
+        `import type { ResolveOutput } from ${JSON.stringify(at("files"))};`,
+        `import type { GetOutput } from ${JSON.stringify(at("conversations"))};`,
+        `type Files = ResolveOutput["files"];`,
+        `declare const hit: Extract<Files[number], { found: true }>;`,
+        `export const files: Files = [hit, { uri: "files://a", found: false }];`,
+        `// @ts-expect-error one entry is not an array of entries`,
+        `export const bare: Files = { uri: "files://a", found: false };`,
+        `type Blocks = GetOutput["messages"][number]["blocks"];`,
+        `declare const tool: Extract<Blocks[number], { type: "tool" }>;`,
+        `export const blocks: Blocks = [{ type: "text", text: "a" }, { type: "reasoning", text: "b" }, tool];`,
+        `// @ts-expect-error one block is not an array of blocks`,
+        `export const one: Blocks = { type: "text", text: "a" };`,
+      ].join("\n"),
+    );
+    try {
+      const program = ts.createProgram([fixture], { strict: true, noEmit: true, types: [] });
+      const problems = ts
+        .getPreEmitDiagnostics(program)
+        .map((d) => ts.flattenDiagnosticMessageText(d.messageText, "\n"));
+      expect(problems).toEqual([]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+    expect(
+      tsType({ type: "array", items: { anyOf: [{ type: "object" }, { type: "string" }] } }, "x"),
+    ).toMatch(/^\(\{[\s\S]*\} \| string\)\[\]$/);
+  });
 
   test("an open object takes any other key; a closed one does not", () => {
     expect(tsType({ type: "object", properties: { a: { type: "string" } } }, "x")).toContain(

@@ -92,9 +92,20 @@ function jsdoc(description: unknown, pad: string): string {
   return `${pad}/**\n${lines.map((l) => `${pad} * ${l}`.trimEnd()).join("\n")}\n${pad} */\n`;
 }
 
-/** Wrap a type that holds a top-level union so it can sit in an array or an intersection. */
+/** Whether a type has a `|` or `&` outside every bracket and string literal. */
+function hasTopLevelOperator(t: string): boolean {
+  let depth = 0;
+  for (const c of t.replace(/"(?:[^"\\]|\\.)*"/g, '""')) {
+    if ("{([<".includes(c)) depth++;
+    else if ("})]>".includes(c)) depth--;
+    else if (depth === 0 && (c === "|" || c === "&")) return true;
+  }
+  return false;
+}
+
+/** Wrap a union or intersection so it can sit in an array or an intersection as one operand. */
 function grouped(t: string): string {
-  return /^[\w$."[\]<>, ]+$/.test(t) || t.startsWith("{") ? t : `(${t})`;
+  return hasTopLevelOperator(t) ? `(${t})` : t;
 }
 
 function union(types: string[]): string {

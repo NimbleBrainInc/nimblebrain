@@ -414,7 +414,7 @@ export type ResolveInput = {
 
 export type ResolveOutput = {
   /** One entry per requested URI, in the order asked. */
-  files: {
+  files: ({
     /** A file's URI: files://<id>, bare (CONTRACT.md §4). */
     uri: string;
     found: true;
@@ -453,7 +453,7 @@ export type ResolveOutput = {
     /** A file's URI: files://<id>, bare (CONTRACT.md §4). */
     uri: string;
     found: false;
-  }[];
+  })[];
 };
 
 export type DeleteWorkspaceInput = {

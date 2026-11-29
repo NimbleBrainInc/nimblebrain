@@ -283,6 +283,25 @@ export interface ListedTool {
   annotations?: Record<string, unknown>;
 }
 
+/**
+ * Every listed public tool carries exactly the annotations its entry in the document states, no
+ * more, and no listed private tool carries any.
+ */
+export function checkAnnotations(tools: ListedTool[]): void {
+  for (const t of tools) {
+    const entry = CONTRACT.tools[t.name];
+    if (!entry) continue;
+    if (entry.visibility === "private") {
+      const got = t.annotations;
+      assert(!got || Object.keys(got).length === 0, `${t.name} is annotated`);
+      continue;
+    }
+    const want = entry.annotations;
+    assert(want, `the document states no annotations for ${t.name}`);
+    eq(t.annotations ?? {}, want, `${t.name} annotations`);
+  }
+}
+
 interface Conn {
   ctx: Context;
   client: Client;
@@ -699,21 +718,7 @@ async function surfaceCases(c: FullCtx): Promise<void> {
   });
   await h.run(
     "every public tool lists the document's annotations; no private tool has any",
-    async () => {
-      const tools = new Map((await host.listTools()).map((t) => [t.name, t]));
-      for (const name of PUBLIC_TOOLS) {
-        const want = CONTRACT.tools[name]?.annotations;
-        assert(want, `the document states no annotations for ${name}`);
-        const got = tools.get(name)?.annotations ?? {};
-        for (const [k, v] of Object.entries(want)) {
-          assert(got[k] === v, `${name}.${k} is ${String(got[k])}, want ${v}`);
-        }
-      }
-      for (const name of PRIVATE_TOOLS) {
-        const got = tools.get(name)?.annotations;
-        assert(!got || Object.keys(got).length === 0, `${name} is annotated`);
-      }
-    },
+    async () => checkAnnotations(await host.listTools()),
   );
   await h.run("the screen ui://files/browser is served as an MCP App", async () => {
     const read = await host.client.readResource({ uri: SCREEN_URI });
@@ -2223,14 +2228,9 @@ async function publicSuite(h: Harness, opts: RunnerOptions, audit: Audit): Promi
       }
       assert(refused, "resolve answered");
     });
-    await h.run("every public tool lists the document's annotations", async () => {
-      const tools = new Map((await conn.listTools()).map((t) => [t.name, t]));
-      for (const name of PUBLIC_TOOLS) {
-        for (const [k, v] of Object.entries(CONTRACT.tools[name]?.annotations ?? {})) {
-          assert(tools.get(name)?.annotations?.[k] === v, `${name}.${k}`);
-        }
-      }
-    });
+    await h.run("every public tool lists the document's annotations", async () =>
+      checkAnnotations(await conn.listTools()),
+    );
     await h.run("invalid arguments are invalid_input", async () => {
       expectPublicError(await conn.call("create", {}), "invalid_input", "create");
     });
