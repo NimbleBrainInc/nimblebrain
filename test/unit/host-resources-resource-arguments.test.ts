@@ -6,6 +6,7 @@ import {
   parseResourceArgumentsDeclaration,
   RESOURCE_ARGUMENTS_EXTENSION_ID,
   type RecordArgumentsGrant,
+  type ResourceArgumentsContext,
   type ResourceServingSource,
   TokenBucketRateLimit,
 } from "../../src/host-resources/index.ts";
@@ -40,6 +41,7 @@ function resolverOver(
     maxSize?: number;
     maxUris?: number;
     readTimeoutMs?: number;
+    signal?: AbortSignal;
     rateLimit?: TokenBucketRateLimit;
     grant?: RecordArgumentsGrant | null;
   } = {},
@@ -54,13 +56,14 @@ function resolverOver(
     ...(opts.maxUris !== undefined ? { maxUris: opts.maxUris } : {}),
     ...(opts.readTimeoutMs !== undefined ? { readTimeoutMs: opts.readTimeoutMs } : {}),
   });
+  const requestCtx: ResourceArgumentsContext = opts.signal ? { ...ctx, signal: opts.signal } : ctx;
   return {
     /** The entries a call carries. */
     resolve: async (uris: { uri: string; declared: boolean }[]) =>
-      (await resolver.resolve(uris, ctx)).entries,
+      (await resolver.resolve(uris, requestCtx)).entries,
     /** The audit records of the same resolution. */
     resolutions: async (uris: { uri: string; declared: boolean }[]) =>
-      (await resolver.resolve(uris, ctx)).resolutions,
+      (await resolver.resolve(uris, requestCtx)).resolutions,
   };
 }
 
@@ -232,6 +235,43 @@ describe("createResourceArgumentsResolver", () => {
     expect(entries["crm://signals/1"]).toMatchObject({ error: { code: "unavailable" } });
     expect(signal?.aborted).toBe(true);
     expect(performance.now() - started).toBeLessThan(1000);
+  });
+
+  it("does not start a read when the caller is already cancelled", async () => {
+    const caller = new AbortController();
+    caller.abort();
+    const crm = servingSource("crm", ["crm://signals/{id}"], { "crm://signals/1": "{}" });
+    const entries = await resolverOver({ [WS_A]: [crm] }, { signal: caller.signal }).resolve(
+      declared("crm://signals/1"),
+    );
+    expect(entries["crm://signals/1"]).toMatchObject({ error: { code: "unavailable" } });
+    expect(crm.reads).toEqual([]);
+  });
+
+  it("aborts a read when the caller cancels mid-request", async () => {
+    const caller = new AbortController();
+    let servingSignal: AbortSignal | undefined;
+    let notifyStarted: () => void = () => {};
+    const started = new Promise<void>((resolve) => {
+      notifyStarted = resolve;
+    });
+    const crm: ResourceServingSource = {
+      name: "crm",
+      resourceTemplates: async () => [{ uriTemplate: "crm://signals/{id}" }],
+      readResourceContents: async (_uri, opts) => {
+        servingSignal = opts?.signal;
+        notifyStarted();
+        return new Promise<null>(() => {});
+      },
+    };
+    const pending = resolverOver({ [WS_A]: [crm] }, { signal: caller.signal }).resolve(
+      declared("crm://signals/1"),
+    );
+    await started;
+    caller.abort();
+    const entries = await pending;
+    expect(entries["crm://signals/1"]).toMatchObject({ error: { code: "unavailable" } });
+    expect(servingSignal?.aborted).toBe(true);
   });
 
   it("never resolves from a connector in another workspace", async () => {

@@ -41,7 +41,7 @@ function crmServer(): Server {
   }));
   server.setRequestHandler("resources/read", async (request) => {
     if (request.params.uri !== "crm://signals/42") {
-      throw new Error("resource not found");
+      throw new Error("not found");
     }
     return { contents: [{ uri: request.params.uri, mimeType: "application/json", text: SIGNAL }] };
   });
@@ -88,6 +88,16 @@ describe("McpSource resource arguments", () => {
   const started: McpSource[] = [];
   afterEach(async () => {
     await Promise.all(started.splice(0).map((s) => s.stop()));
+  });
+
+  it("rejects a resource-argument read when the source has no active client", async () => {
+    const crm = new McpSource(
+      "crm",
+      { type: "inProcess", createServer: async () => linked(crmServer()) },
+      NoopSink,
+    );
+    await expect(crm.readResourceContents("crm://signals/42")).rejects.toThrow("no active client");
+    expect(await crm.readResource("crm://signals/42")).toBeNull();
   });
 
   it("surfaces an owner failure to the resolver while preserving the UI reader's null", async () => {

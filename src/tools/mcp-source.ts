@@ -2712,7 +2712,8 @@ export class McpSource implements ToolSource {
   /**
    * Read a resource and return the server's `contents` as they came, every
    * entry, or null when the server returned no resource. Unlike the UI reader,
-   * transport and auth failures reject so the caller can report unavailable.
+   * connection failures reject so the caller can report unavailable; a
+   * server-answered error still reads as a missing resource.
    * For a reader that hands the result on rather than rendering it: the
    * `ai.nimblebrain/resource-arguments` resolver passes it to another connector.
    */
@@ -2767,10 +2768,10 @@ export class McpSource implements ToolSource {
     // recovery) is NOT a missing resource — log it ONLY on the app-surface path
     // (the resource proxy passes `logFailures`), where a failure is anomalous.
     // Discovery probes stay silent so a connector that simply lacks a probed
-    // resource never spams. The null (404) is preserved either way; this only
-    // makes the anomalous case visible.
+    // resource never spams. The UI reader returns null; the resource-argument
+    // reader rejects connection failures so the caller can retry.
     const logAndNull = (err: unknown): null => {
-      if (opts?.failOnUnavailable) throw err;
+      if (opts?.failOnUnavailable && classifyConnectionFailure(err) !== "none") throw err;
       if (opts?.logFailures) {
         log.warn("[mcp] readResource failed", {
           uri,
@@ -2801,7 +2802,8 @@ export class McpSource implements ToolSource {
           idempotent: true,
           // Reads are conservative on unclassifiable errors: a malformed result
           // (ZodError) or a server-defined code must NOT restart-storm the whole
-          // source — surface it as a null. Recognized transport failures and
+          // source — return null to the UI reader and reject connection failures
+          // for the resource-argument reader. Recognized transport failures and
           // session loss still recover across the deploy window.
           recoverUnknown: false,
           delays: SESSION_RECOVERY_DELAYS_MS,
