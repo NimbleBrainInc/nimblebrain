@@ -1,7 +1,11 @@
 import { describe, expect, it } from "bun:test";
 import { watchGatewayProviders } from "../../../src/runtime/model-gateway-providers.ts";
+import { createFakeClock } from "../../../src/scheduling/fake-clock.ts";
+import { createScheduler } from "../../../src/scheduling/scheduler.ts";
 
 const GATEWAY = "http://model-gateway.test/";
+const SECOND = 1_000;
+const MINUTE = 60 * SECOND;
 
 /** A gateway fetch that answers each call from `answers` in turn (the last repeats). */
 function gatewayAnswering(answers: (() => Response)[]) {
@@ -14,96 +18,104 @@ function gatewayAnswering(answers: (() => Response)[]) {
   return { fetch, urls };
 }
 
-async function until(check: () => boolean, ms = 2_000): Promise<void> {
-  const deadline = Date.now() + ms;
-  while (!check() && Date.now() < deadline) await Bun.sleep(2);
+/** A started scheduler on a fake clock, and the times (from its start) of each ask. */
+function watching(answers: (() => Response)[]) {
+  const clock = createFakeClock();
+  const t0 = clock.now();
+  const scheduler = createScheduler({ clock });
+  scheduler.start();
+  const gw = gatewayAnswering(answers);
+  const asked: number[] = [];
+  const fetch = ((...args: Parameters<typeof globalThis.fetch>) => {
+    asked.push(clock.now() - t0);
+    return gw.fetch(...args);
+  }) as typeof globalThis.fetch;
+  const watch = watchGatewayProviders({ url: GATEWAY, fetch }, scheduler, { clock });
+  return { clock, scheduler, watch, urls: gw.urls, asked };
 }
 
 describe("watchGatewayProviders", () => {
-  it("asks the gateway once and keeps the providers the runtime can build", async () => {
-    const gw = gatewayAnswering([
+  it("asks the gateway at once and keeps the providers the runtime can build", async () => {
+    const { clock, watch, urls, scheduler } = watching([
       () => Response.json({ providers: ["anthropic", "google", "mistral"] }),
     ]);
-    const watch = watchGatewayProviders({ url: GATEWAY, fetch: gw.fetch });
-    await until(() => watch.served() !== undefined);
+    await clock.flush();
     expect(watch.served()).toEqual(["anthropic", "google"]);
-    expect(gw.urls).toEqual(["http://model-gateway.test/providers"]);
-    watch.stop();
+    expect(urls).toEqual(["http://model-gateway.test/providers"]);
+    expect(scheduler.status()[0]).toMatchObject({ name: "gateway.providers", exclusive: false });
+    await scheduler.stop(0);
   });
 
-  it("knows nothing until the gateway answers, retrying with a growing wait", async () => {
-    const gw = gatewayAnswering([
+  it("knows nothing until the gateway answers, retrying after 2 s, then twice the last wait", async () => {
+    const { clock, watch, asked, scheduler } = watching([
       () => new Response(null, { status: 503 }),
       () => Response.json({ unexpected: true }),
+      () => new Response(null, { status: 502 }),
       () => Response.json({ providers: ["openai"] }),
     ]);
-    const watch = watchGatewayProviders(
-      { url: GATEWAY, fetch: gw.fetch },
-      { retryInitialMs: 5, retryMaxMs: 20 },
-    );
+    await clock.flush();
     expect(watch.served()).toBeUndefined();
-    await until(() => watch.served() !== undefined);
+    await clock.advance(14 * SECOND);
+    expect(asked).toEqual([0, 2 * SECOND, 6 * SECOND, 14 * SECOND]);
     expect(watch.served()).toEqual(["openai"]);
-    expect(gw.urls).toHaveLength(3);
-    watch.stop();
+    await scheduler.stop(0);
+  });
+
+  it("caps the retry wait at five minutes", async () => {
+    const { clock, asked, scheduler } = watching([() => new Response(null, { status: 503 })]);
+    await clock.advance(20 * MINUTE);
+    const gaps = asked.slice(1).map((at, i) => at - (asked[i] ?? 0));
+    expect(gaps.slice(0, 8)).toEqual([2, 4, 8, 16, 32, 64, 128, 256].map((s) => s * SECOND));
+    expect(gaps.slice(8).every((gap) => gap === 5 * MINUTE)).toBe(true);
+    await scheduler.stop(0);
   });
 
   it("stops asking once stopped", async () => {
-    const gw = gatewayAnswering([() => new Response(null, { status: 503 })]);
-    const watch = watchGatewayProviders(
-      { url: GATEWAY, fetch: gw.fetch },
-      { retryInitialMs: 5, retryMaxMs: 5 },
-    );
-    await until(() => gw.urls.length >= 1);
-    watch.stop();
-    const asked = gw.urls.length;
-    await Bun.sleep(30);
-    expect(gw.urls.length).toBeLessThanOrEqual(asked + 1);
+    const { clock, watch, urls, scheduler } = watching([() => new Response(null, { status: 503 })]);
+    await clock.flush();
+    await watch.stop();
+    await clock.advance(10 * MINUTE);
+    expect(urls).toHaveLength(1);
     expect(watch.served()).toBeUndefined();
+    await scheduler.stop(0);
   });
 
   it("learns that the gateway enforces grants only when it says so", async () => {
-    const saying = gatewayAnswering([
+    const answers = [
       () => Response.json({ providers: ["anthropic"], grants: true }),
-    ]);
-    const silent = gatewayAnswering([() => Response.json({ providers: ["anthropic"] })]);
-    const loose = gatewayAnswering([
+      () => Response.json({ providers: ["anthropic"] }),
       () => Response.json({ providers: ["anthropic"], grants: "yes" }),
-    ]);
-    const watches = [saying, silent, loose].map((gw) =>
-      watchGatewayProviders({ url: GATEWAY, fetch: gw.fetch }),
-    );
-    expect(watches.map((w) => w.enforcesGrants())).toEqual([false, false, false]);
-    await until(() => watches.every((w) => w.served() !== undefined));
-    expect(watches.map((w) => w.enforcesGrants())).toEqual([true, false, false]);
-    for (const w of watches) w.stop();
+    ];
+    const watches = answers.map((answer) => watching([answer]));
+    expect(watches.map((w) => w.watch.enforcesGrants())).toEqual([false, false, false]);
+    for (const w of watches) await w.clock.flush();
+    expect(watches.map((w) => w.watch.enforcesGrants())).toEqual([true, false, false]);
+    for (const w of watches) await w.scheduler.stop(0);
   });
 
-  it("asks again, and learns a change the gateway made after the runtime started", async () => {
-    const gw = gatewayAnswering([
+  it("asks again every minute, and learns a change the gateway made after the runtime started", async () => {
+    const { clock, watch, asked, scheduler } = watching([
       () => Response.json({ providers: ["anthropic"] }),
       () => Response.json({ providers: ["anthropic", "openai"], grants: true }),
     ]);
-    const watch = watchGatewayProviders({ url: GATEWAY, fetch: gw.fetch }, { refreshMs: 5 });
-    await until(() => watch.served() !== undefined);
+    await clock.flush();
     expect(watch.enforcesGrants()).toBe(false);
-    await until(() => watch.enforcesGrants());
+    await clock.advance(MINUTE);
+    expect(asked).toEqual([0, MINUTE]);
+    expect(watch.enforcesGrants()).toBe(true);
     expect(watch.served()).toEqual(["anthropic", "openai"]);
-    watch.stop();
+    await scheduler.stop(0);
   });
 
   it("keeps the last answer while the gateway cannot be reached", async () => {
-    const gw = gatewayAnswering([
+    const { clock, watch, asked, scheduler } = watching([
       () => Response.json({ providers: ["anthropic"], grants: true }),
       () => new Response(null, { status: 503 }),
     ]);
-    const watch = watchGatewayProviders(
-      { url: GATEWAY, fetch: gw.fetch },
-      { refreshMs: 5, retryInitialMs: 5, retryMaxMs: 5 },
-    );
-    await until(() => gw.urls.length >= 4);
+    await clock.advance(MINUTE + 6 * SECOND);
+    expect(asked).toEqual([0, MINUTE, MINUTE + 2 * SECOND, MINUTE + 6 * SECOND]);
     expect(watch.served()).toEqual(["anthropic"]);
     expect(watch.enforcesGrants()).toBe(true);
-    watch.stop();
+    await scheduler.stop(0);
   });
 });

@@ -5,10 +5,13 @@
  * can reach is its answer, generated from its own config.
  *
  * - The answer changes when the gateway is redeployed, which the runtime does not
- *   see, so it is asked when the runtime starts and again every `REFRESH_MS`. A
- *   failed ask retries after twice the last wait, up to `RETRY_MAX_MS`, and an
- *   answer already given stands until a new one replaces it: a gateway that is
- *   briefly unreachable has not changed what it serves or enforces.
+ *   see, so it is asked when the runtime starts and again every `REFRESH_MS`,
+ *   by the scheduler job `gateway.providers`. A failed ask is an expected
+ *   failure, so it returns its retry as `nextAt`: `RETRY_INITIAL_MS`, then
+ *   twice the last wait, up to `RETRY_MAX_MS`, which is also the job's
+ *   backstop. An answer already given stands until a new one replaces it: a
+ *   gateway that is briefly unreachable has not changed what it serves or
+ *   enforces.
  * - Until it answers, `served()` is `undefined` and the runtime treats every
  *   provider it knows as served, so the gateway being slow or down at boot
  *   never blocks the boot or empties the model list. A model the gateway does
@@ -25,44 +28,48 @@
 
 import { MODEL_PROVIDERS, type ModelGatewayAccess } from "../model/registry.ts";
 import { log } from "../observability/log.ts";
+import { realClock } from "../scheduling/clock.ts";
+import type { Clock, JobHandle, Scheduler } from "../scheduling/types.ts";
 
 const RETRY_INITIAL_MS = 2_000;
 const RETRY_MAX_MS = 5 * 60_000;
 const REFRESH_MS = 60_000;
+/** One ask's own bound; the job's deadline sits past it. */
+const ASK_TIMEOUT_MS = 10_000;
 
 export interface GatewayProviders {
   /** The providers the gateway serves, or `undefined` until it has answered. */
   served(): readonly string[] | undefined;
   /** Whether the gateway said it enforces a credential's grant; false until it answers. */
   enforcesGrants(): boolean;
-  /** Stop asking (the runtime is shutting down). */
-  stop(): void;
+  /** Stop asking: cancel the job. */
+  stop(): Promise<void>;
 }
 
 export function watchGatewayProviders(
   gateway: ModelGatewayAccess,
-  opts: { retryInitialMs?: number; retryMaxMs?: number; refreshMs?: number } = {},
+  scheduler: Scheduler,
+  opts: {
+    retryInitialMs?: number;
+    retryMaxMs?: number;
+    refreshMs?: number;
+    /** The scheduler's clock, which a returned `nextAt` is read on. */
+    clock?: Clock;
+  } = {},
 ): GatewayProviders {
+  const clock = opts.clock ?? realClock;
   const url = `${gateway.url.replace(/\/+$/, "")}/providers`;
   let served: readonly string[] | undefined;
   let grants = false;
   let lastReason: string | undefined;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  let stopped = false;
   const initialWait = opts.retryInitialMs ?? RETRY_INITIAL_MS;
   let wait = initialWait;
   const maxWait = opts.retryMaxMs ?? RETRY_MAX_MS;
   const refresh = opts.refreshMs ?? REFRESH_MS;
 
-  const askAgainIn = (ms: number): void => {
-    if (stopped) return;
-    timer = setTimeout(() => void ask(), ms);
-    timer.unref?.();
-  };
-
-  const ask = async (): Promise<void> => {
+  const ask = async (signal: AbortSignal): Promise<{ nextAt: number }> => {
     try {
-      const body = await fetchProviders(gateway.fetch, url);
+      const body = await fetchProviders(gateway.fetch, url, signal);
       const nextServed = parseProviders(body);
       const nextGrants = (body as { grants?: unknown } | null)?.grants === true;
       // Logged when the answer changes, not on every refresh.
@@ -76,7 +83,7 @@ export function watchGatewayProviders(
       grants = nextGrants;
       lastReason = undefined;
       wait = initialWait;
-      askAgainIn(refresh);
+      return { nextAt: clock.now() + refresh };
     } catch (err) {
       const reason = err instanceof Error ? err.message : String(err);
       // Logged when the reason changes, not on every retry.
@@ -89,24 +96,38 @@ export function watchGatewayProviders(
         );
       }
       lastReason = reason;
-      askAgainIn(wait);
+      const nextAt = clock.now() + wait;
       wait = Math.min(wait * 2, maxWait);
+      return { nextAt };
     }
   };
-  void ask();
+
+  const handle: JobHandle = scheduler.register({
+    name: "gateway.providers",
+    // Asked at once: until it answers, every provider is offered.
+    atBoot: true,
+    // The backstop is the longest retry wait; every shorter wait is a `nextAt`.
+    every: Math.max(maxWait, refresh),
+    jitter: 0,
+    deadlineMs: ASK_TIMEOUT_MS + 5_000,
+    run: ({ signal }) => ask(signal),
+  });
 
   return {
     served: () => served,
     enforcesGrants: () => grants,
-    stop() {
-      stopped = true;
-      if (timer) clearTimeout(timer);
-    },
+    stop: () => handle.cancel(),
   };
 }
 
-async function fetchProviders(fetch: typeof globalThis.fetch, url: string): Promise<unknown> {
-  const res = await fetch(url, { signal: AbortSignal.timeout(10_000) });
+async function fetchProviders(
+  fetch: typeof globalThis.fetch,
+  url: string,
+  signal: AbortSignal,
+): Promise<unknown> {
+  const res = await fetch(url, {
+    signal: AbortSignal.any([signal, AbortSignal.timeout(ASK_TIMEOUT_MS)]),
+  });
   if (!res.ok) throw new Error(`GET /providers answered ${res.status}`);
   return res.json();
 }

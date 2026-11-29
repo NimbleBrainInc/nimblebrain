@@ -149,8 +149,14 @@ describe("a required catalog", () => {
       });
     }
     const c = await workspace(rt, "C");
-    // Creating it starts a pass for it; the next pass runs after that one.
-    await rt.reconcileRequiredPlugins({ wsIds: [] });
+    // Creating it wakes the job's slot for it, which runs its pass.
+    const ran = () =>
+      rt
+        .getScheduler()
+        .status()
+        .find((slot) => slot.name === "plugins.required" && slot.key === c)?.outcome;
+    for (let i = 0; i < 500 && ran() !== "ok"; i++) await Bun.sleep(10);
+    expect(ran()).toBe("ok");
     expect((await state(rt, c)).connectors).toEqual([LINEAR_SERVER, NOTION_SERVER]);
   });
 
