@@ -63,8 +63,32 @@ describe("McpSource.resourceTemplates", () => {
     }
   });
 
-  it("retries an initial listing failure instead of caching an empty result", async () => {
+  it("caches MethodNotFound as empty until a fresh lookup", async () => {
     const source = await startSource();
+    try {
+      let attempts = 0;
+      spyOn(source.getClient(), "listResourceTemplates").mockImplementation(async () => {
+        attempts++;
+        if (attempts === 1) throw Object.assign(new Error("Method not found"), { code: -32601 });
+        return { resourceTemplates: [{ uriTemplate: "crm://contacts/{id}", name: "contact" }] };
+      });
+
+      expect(await source.resourceTemplates()).toEqual([]);
+      expect(await source.resourceTemplates()).toEqual([]);
+      expect(attempts).toBe(1);
+      expect(await source.resourceTemplates({ fresh: true })).toEqual([
+        { uriTemplate: "crm://contacts/{id}", name: "contact" },
+      ]);
+      expect(attempts).toBe(2);
+    } finally {
+      await source.stop();
+    }
+  });
+
+  it("retries a transient listing failure after the retry window", async () => {
+    const source = await startSource();
+    let now = 1_000;
+    const clock = spyOn(Date, "now").mockImplementation(() => now);
     try {
       let attempts = 0;
       spyOn(source.getClient(), "listResourceTemplates").mockImplementation(async () => {
@@ -74,10 +98,35 @@ describe("McpSource.resourceTemplates", () => {
       });
 
       expect(await source.resourceTemplates()).toEqual([]);
+      expect(await source.resourceTemplates()).toEqual([]);
+      expect(attempts).toBe(1);
+      now += 30_000;
       expect(await source.resourceTemplates()).toEqual([
         { uriTemplate: "crm://contacts/{id}", name: "contact" },
       ]);
       expect(attempts).toBe(2);
+    } finally {
+      clock.mockRestore();
+      await source.stop();
+    }
+  });
+
+  it("lets a fresh lookup bypass the transient retry window", async () => {
+    const source = await startSource();
+    try {
+      const listing = spyOn(source.getClient(), "listResourceTemplates")
+        .mockRejectedValueOnce(new Error("temporary outage"))
+        .mockResolvedValueOnce({
+          resourceTemplates: [{ uriTemplate: "crm://contacts/{id}", name: "contact" }],
+        });
+
+      expect(await source.resourceTemplates()).toEqual([]);
+      expect(await source.resourceTemplates()).toEqual([]);
+      expect(listing).toHaveBeenCalledTimes(1);
+      expect(await source.resourceTemplates({ fresh: true })).toEqual([
+        { uriTemplate: "crm://contacts/{id}", name: "contact" },
+      ]);
+      expect(listing).toHaveBeenCalledTimes(2);
     } finally {
       await source.stop();
     }
@@ -85,13 +134,18 @@ describe("McpSource.resourceTemplates", () => {
 
   it("collects every page before memoizing the listing", async () => {
     const source = await startSource();
+    let now = 1_000;
+    const clock = spyOn(Date, "now").mockImplementation(() => now);
     try {
       const listing = spyOn(source.getClient(), "listResourceTemplates").mockImplementation(
-        async (params) => {
+        async (params, options) => {
           if (params?.cursor === "page-2") {
+            expect(options?.timeout).toBe(4_000);
             return { resourceTemplates: [{ uriTemplate: "crm://deals/{id}", name: "deal" }] };
           }
           expect(params).toBeUndefined();
+          expect(options?.timeout).toBe(5_000);
+          now += 1_000;
           return {
             resourceTemplates: [{ uriTemplate: "crm://contacts/{id}", name: "contact" }],
             nextCursor: "page-2",
@@ -107,6 +161,7 @@ describe("McpSource.resourceTemplates", () => {
       expect(await source.resourceTemplates()).toBe(templates);
       expect(listing).toHaveBeenCalledTimes(2);
     } finally {
+      clock.mockRestore();
       await source.stop();
     }
   });
@@ -172,6 +227,8 @@ describe("McpSource.resourceTemplates", () => {
       expect(await source.resourceTemplates()).toEqual([]);
       expect(listing).toHaveBeenCalledTimes(2);
       expect(await source.resourceTemplates()).toEqual([]);
+      expect(listing).toHaveBeenCalledTimes(2);
+      expect(await source.resourceTemplates({ fresh: true })).toEqual([]);
       expect(listing).toHaveBeenCalledTimes(4);
     } finally {
       await source.stop();
