@@ -448,6 +448,23 @@ describe("Scheduler: keyed jobs", () => {
     await scheduler.stop(0);
   });
 
+  it("drops a key a listing removed while it waited for capacity, without running it", async () => {
+    const { clock, scheduler } = setup();
+    const rec = recorder(clock, { hold: true });
+    let keys = ["a", "b"];
+    scheduler.register(job({ run: rec.run, atBoot: true, keys: async () => keys, concurrency: 1 }));
+    scheduler.start();
+    await clock.flush();
+    expect(rec.runs.map((r) => r.ctx.key)).toEqual(["a"]);
+    keys = ["a"];
+    await clock.advance(MINUTE);
+    rec.finish();
+    await clock.flush();
+    expect(rec.runs.map((r) => r.ctx.key)).toEqual(["a"]);
+    expect(scheduler.status().map((s) => s.key)).toEqual(["a"]);
+    await scheduler.stop(0);
+  });
+
   it("gives a woken key no listing named a slot of its own", async () => {
     const { clock, scheduler } = setup();
     const rec = recorder(clock);

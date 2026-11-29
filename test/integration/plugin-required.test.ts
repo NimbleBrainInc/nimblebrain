@@ -176,6 +176,48 @@ describe("a required catalog", () => {
     expect((await restarted.getWorkspaceStore().get(wsId))?.plugins).toEqual(before?.plugins);
   });
 
+  test("passes that share a workspace run one after another; a disjoint one does not wait", async () => {
+    const first = await boot([]);
+    const a = await workspace(first, "A");
+    const b = await workspace(first, "B");
+    const rt = await boot([requiredListing(BOTH)]);
+    // Queues behind the boot passes, so nothing is left to do or in flight.
+    await rt.reconcileRequiredPlugins();
+
+    // Each pass reads the listings once as it starts; the first read holds until released.
+    const listings = rt.getCatalogListings();
+    let release = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let started = 0;
+    rt.getCatalogListings = () => {
+      started++;
+      if (started > 1) return listings;
+      return {
+        ...listings,
+        snapshots: async () => {
+          await gate;
+          return listings.snapshots();
+        },
+      };
+    };
+
+    const held = rt.reconcileRequiredPlugins({ wsIds: [a] });
+    for (let i = 0; i < 500 && started === 0; i++) await Bun.sleep(1);
+    expect(started).toBe(1);
+    const queued = rt.reconcileRequiredPlugins({ wsIds: [a] });
+    const disjoint = await rt.reconcileRequiredPlugins({ wsIds: [b] });
+    expect(disjoint.failed).toEqual([]);
+    // The disjoint pass ran to its end; the one sharing A has not started.
+    expect(started).toBe(2);
+
+    release();
+    expect((await held).failed).toEqual([]);
+    expect((await queued).failed).toEqual([]);
+    expect(started).toBe(3);
+  });
+
   test("a person cannot uninstall a required item, by address or by its connector", async () => {
     const rt = await boot([requiredListing(BOTH)]);
     const wsId = await workspace(rt, "A");

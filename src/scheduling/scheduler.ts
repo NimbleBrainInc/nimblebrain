@@ -331,15 +331,20 @@ class KernelScheduler implements Scheduler {
         await this.sleepToward(entry, slot);
         continue;
       }
-      if (entry.keyed) await entry.acquire();
-      try {
-        if (this.live(entry)) await this.runOnce(entry, slot);
-      } finally {
-        if (entry.keyed) entry.release();
-      }
+      await this.runHeld(entry, slot);
     }
     if (droppable(slot) && entry.slots.get(slot.key ?? "") === slot) {
       entry.slots.delete(slot.key ?? "");
+    }
+  }
+
+  /** Run the slot once inside the job's concurrency, unless the job or the key went while it waited. */
+  private async runHeld(entry: Entry, slot: Slot): Promise<void> {
+    if (entry.keyed) await entry.acquire();
+    try {
+      if (this.live(entry) && !droppable(slot)) await this.runOnce(entry, slot);
+    } finally {
+      if (entry.keyed) entry.release();
     }
   }
 
