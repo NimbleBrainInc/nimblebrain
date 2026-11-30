@@ -53,7 +53,8 @@ export interface TaskDetail {
   id: string;
   name: string;
   enabled: boolean;
-  prompt: string;
+  /** The prompt every run starts from. */
+  body: string;
   description?: string;
   /** Absent: no schedule (manual only). */
   schedule?: ScheduleForm;
@@ -61,7 +62,8 @@ export interface TaskDetail {
   kind?: string;
   onceDone?: { at: string; outcome: string };
   skills?: string[];
-  allowedTools?: string[];
+  /** The tool globs its runs may call; `["*"]` is every tool. */
+  allowedTools: string[];
   inputSchema?: Record<string, unknown>;
   outputSchema?: Record<string, unknown>;
   maxIterations?: number;

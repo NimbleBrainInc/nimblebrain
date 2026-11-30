@@ -1,6 +1,7 @@
 import { type ReactNode, useEffect, useState } from "react";
 import { StatusIcon } from "../icons.tsx";
 import { healthOf, type TaskHealth } from "../lib/attention.ts";
+import { isEveryTool } from "../lib/editorDraft.ts";
 import { askMessage } from "../lib/needs-you.ts";
 import { inputSummary, runTime } from "../lib/plain.ts";
 import { readResult } from "../lib/runResult.ts";
@@ -183,8 +184,8 @@ function DoesSection({ d }: { d: TaskDetail }) {
           .
         </p>
       ) : null}
-      {d.prompt && <p className="prose">{d.prompt}</p>}
-      {!d.prompt && !d.skills?.length && <p className="muted">No prompt.</p>}
+      {d.body && <p className="prose">{d.body}</p>}
+      {!d.body && !d.skills?.length && <p className="muted">No prompt.</p>}
       {d.inputSchema && (
         <>
           <h3 className="sub-heading">Input</h3>
@@ -221,7 +222,7 @@ function LimitsSection({ d }: { d: TaskDetail }) {
         <Row label="Token budget">{budgetText(d.tokenBudget)}</Row>
         <Row label="Model">{d.model || "Workspace default"}</Row>
         <Row label="Tools">
-          {d.allowedTools?.length ? <code>{d.allowedTools.join(", ")}</code> : "All tools"}
+          {isEveryTool(d.allowedTools) ? "All tools" : <code>{d.allowedTools.join(", ")}</code>}
         </Row>
       </dl>
     </Disclosure>

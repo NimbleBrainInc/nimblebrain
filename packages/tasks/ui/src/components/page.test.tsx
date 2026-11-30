@@ -37,7 +37,8 @@ beforeAll(async () => {
 const DETAIL: TaskDetail = {
   id: "digest",
   name: "Digest",
-  prompt: "Summarize the week's activity.",
+  allowedTools: ["*"],
+  body: "Summarize the week's activity.",
   schedule: { cron: "0 7 * * 1-5", timezone: "UTC" },
   scheduleHuman: "Weekdays at 7:00 AM",
   enabled: true,

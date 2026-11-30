@@ -34,21 +34,26 @@ They are listed on the **Scheduled** page. Say "run" for one execution.
 1. If a tool the job needs is not in your tool list, look for it once with
    `nb__search`. If its connector is missing, say which one to install and stop.
 2. Write `body` as the job: what to read, what to make, where to deliver it.
-   Set `allowedTools` to one `<connector>__*` glob per connector it uses.
+   **`allowedTools` is required**: one `<connector>__*` glob per connector it
+   uses, and only those. A run can call nothing else, and the person's approval
+   covers exactly that list. `["*"]` means every tool; use it only when the
+   person asks for it.
    **A scheduled run cannot create, edit, run or cancel scheduled tasks**, so
    never write instructions that ask it to, and never list `tasks__create`,
    `tasks__update`, `tasks__run` or `tasks__cancel`: `tasks__create` refuses
    them. Work that needs another scheduled task is set up now, in chat.
 3. If the person has not said what it does or when, ask. Otherwise name it
-   yourself and call `tasks__create` once, shaped like:
+   yourself and call `tasks__create` once (a name already in use answers
+   `task_exists`: the task is saved, so find it with `tasks__list`), shaped like:
    `{"manifest": {"name": "Weekday file summary", "schedule": {"cron": "0 8 * * 1-5", "timezone": "America/New_York"}, "allowedTools": ["files__*"]}, "body": "Summarize my files in one line."}`
 4. Say in a sentence what it does and when it runs next, and offer a test run.
 
 ## Change, run, or check one
 
 - **Change an existing task with `tasks__update {taskId, manifest}`, never
-  `tasks__create` again.** Find its id with `tasks__list`. "Move it to 9am" is
-  an update of `schedule`.
+  `tasks__create` again.** Its id is the one `tasks__create` answered, or find
+  it with `tasks__list`. "Move it to 9am" is an update of `schedule`; "call it
+  Morning digest" an update of `name`.
 - **Run now:** `tasks__run {taskId}` answers at once with the run's `runId`;
   the run is queued and starts when a slot is free. Follow it with
   `tasks__run_result {runId}` until its `execution` is no longer `queued` or
@@ -82,9 +87,10 @@ No schedule: it runs only when asked. `enabled: false` pauses the schedule.
   item with `errorCode: exceeds_share` cost more than the budget could give one
   run; `tasks__batch_control` `rerun_failed` with a higher `budgetUsd` runs it again.
 - **Checked results:** an `outputSchema` makes each run answer JSON that
-  matches it; a run whose answer does not match reads `Poor result`. Review
-  runs with `tasks__runs {label: "Needs review"}`.
-- **A one-off:** `tasks__run {definition: {body, manifest: {name}}}`.
+  matches it; a run whose answer does not match has `verdict: "fail"`. Review
+  them with `tasks__runs {verdict: "fail"}`, and partial results with
+  `tasks__runs {execution: "incomplete"}`.
+- **A one-off:** `tasks__run {definition: {body, manifest: {name, allowedTools}}}`.
 - **Something went wrong:** `tasks__status` shows `disabledReason`; a failed
   run's `error` and `activityLog` are in `tasks__run_result`. Fix the cause with
   `tasks__update` before re-enabling.

@@ -18,7 +18,8 @@ let createRoot: typeof ReactDOMClient.createRoot;
 const DETAIL: TaskDetail = {
   id: "berlin-digest",
   name: "Berlin digest",
-  prompt: "Summarize the morning's email.",
+  allowedTools: ["*"],
+  body: "Summarize the morning's email.",
   schedule: { cron: "0 9 * * *", timezone: "Europe/Berlin" },
   scheduleHuman: "Every day at 9:00 AM Europe/Berlin",
   enabled: true,

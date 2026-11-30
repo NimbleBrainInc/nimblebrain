@@ -26,7 +26,13 @@ export function taskRecord(
 ): Record<string, unknown> {
   const used = usageAt(task, at);
   return withDefined(
-    { id: task.id, name: task.name, enabled: task.enabled, prompt: task.prompt },
+    {
+      id: task.id,
+      name: task.name,
+      enabled: task.enabled,
+      body: task.prompt,
+      allowedTools: [...task.allowedTools],
+    },
     {
       description: task.description,
       schedule: task.schedule,
@@ -34,7 +40,6 @@ export function taskRecord(
       kind: task.kind,
       onceDone: task.onceDone,
       skills: task.skills,
-      allowedTools: task.allowedTools,
       inputSchema: task.inputSchema,
       outputSchema: task.outputSchema,
       maxIterations: task.maxIterations,

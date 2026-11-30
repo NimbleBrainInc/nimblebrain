@@ -70,7 +70,7 @@ export function SavedCardBody({
         <dt>When</dt>
         <dd>{when}</dd>
         <dt>Does</dt>
-        <dd className="saved-card-prompt">{task.prompt || task.description || "Its skills"}</dd>
+        <dd className="saved-card-prompt">{task.body || task.description || "Its skills"}</dd>
         {next && (
           <>
             <dt>Next</dt>

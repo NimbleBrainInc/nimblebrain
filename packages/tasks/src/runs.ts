@@ -455,13 +455,14 @@ export function poorResultNotice(run: RunRecord): Notice {
 }
 
 /** Why a task was turned off, in words that name nothing of the task. */
-export type DisableCause = "failures" | "budget" | "grant" | "fire_ceiling";
+export type DisableCause = "failures" | "budget" | "grant" | "no_grant" | "fire_ceiling";
 
 const DISABLE_BODIES: Record<DisableCause, string> = {
   failures: "It failed repeatedly, so its schedule is off until its owner turns it back on.",
   budget: "Its token budget is spent, so its schedule is off until its owner turns it back on.",
   grant:
     "Its run grant no longer admits runs (its owner's sign-in or membership changed). Its owner turns it back on by saving it again.",
+  no_grant: "It has no run grant, so it cannot run. Its owner turns it back on by saving it again.",
   fire_ceiling:
     "It fired from events more often in an hour than its ceiling allows, so it is off until its owner breaks the loop and turns it back on.",
 };

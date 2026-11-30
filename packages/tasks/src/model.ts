@@ -41,7 +41,7 @@ export interface DefinitionFields {
   skills?: string[];
   model?: string;
   thinkingEffort?: "low" | "medium" | "high" | "xhigh" | "max";
-  allowedTools?: string[];
+  allowedTools: string[];
   maxIterations?: number;
   maxInputTokens?: number;
   maxRunDurationMs?: number;
@@ -72,6 +72,7 @@ export interface TaskDef extends DefinitionFields {
    * a task deleted and created again under the same id is a new one.
    */
   uid: string;
+  /** Minted when the definition is saved (`newTaskId`), never derived from the name. */
   id: string;
   ownerId: string;
   name: string;
@@ -79,8 +80,11 @@ export interface TaskDef extends DefinitionFields {
   schedule?: Schedule;
   kind: "saved" | "oneoff";
   enabled: boolean;
-  /** The run grant of the latest grant-marked call that named this definition, verbatim. */
-  grant: string;
+  /**
+   * The run grant the host last stored for this definition (`store_grant`), verbatim. Absent
+   * until the host stores one: `begin_run` then answers skip `grant_missing`.
+   */
+  grant?: string;
   createdAt: string;
   updatedAt: string;
   /**
@@ -106,11 +110,6 @@ export interface TaskDef extends DefinitionFields {
   lastRunAt?: string;
   lastRunLabel?: string;
   usage: WindowUsage;
-  /**
-   * The context `now` of the first `due` after the definition was saved: the instant a
-   * one-off's retention is judged from, once the host has listed it.
-   */
-  seenAt?: string;
   /** Events this task accepted, by `source` NUL `id`, with the host's `now` they arrived at. */
   eventsSeen?: Record<string, string>;
 }
@@ -233,6 +232,7 @@ export interface Fence {
 
 /** What `begin_run` answered a run with, kept so a repeat answers the same. */
 export interface RunAnswer {
+  taskId: string;
   grant: string;
   work: Record<string, unknown>;
 }
@@ -288,7 +288,10 @@ export interface KeyEntry {
 /** Everything a workspace holds except ended runs, which are kept in their own log. */
 export interface WorkspaceState {
   version: 1;
-  /** Definitions by owner, then by task id. */
+  /**
+   * Definitions by owner, then by task id. The owner is the caller's id, so it is read and
+   * written only through `records.ts`, which never lets it reach a prototype.
+   */
   tasks: Record<string, Record<string, TaskDef>>;
   /** Runs asked for, begun, or provisionally interrupted: every run whose `end_run` has not landed. */
   open: Record<string, RunRecord>;

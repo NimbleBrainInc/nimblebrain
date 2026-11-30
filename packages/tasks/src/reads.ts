@@ -8,7 +8,7 @@ import { type Input, taskNotFound } from "./contract.ts";
 import { firesSince } from "./flow.ts";
 import type { RunRecord, TaskDef } from "./model.ts";
 import type { Caller } from "./public.ts";
-import { findTask } from "./records.ts";
+import { findTask, ownerTasks as tasksOf } from "./records.ts";
 import { labelOf } from "./runs.ts";
 import {
   DEFAULT_EVENT_MAX_FIRES_PER_HOUR,
@@ -25,7 +25,7 @@ const DEFAULT_UPCOMING_DAYS = 7;
 const FREQUENT_THRESHOLD = 24;
 
 function ownerTasks(tx: Tx, caller: Caller): TaskDef[] {
-  return Object.values(tx.ws.state.tasks[caller.ownerId] ?? {});
+  return Object.values(tasksOf(tx.ws.state, caller.ownerId));
 }
 
 function ownerOpen(tx: Tx, caller: Caller): RunRecord[] {

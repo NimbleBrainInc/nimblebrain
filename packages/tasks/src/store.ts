@@ -81,6 +81,11 @@ export interface Tx {
   readBlob<T>(name: string): T | undefined;
   /** Something `due` answers changed: the hint is sent once the call commits. */
   changed(): void;
+  /**
+   * The call saved a definition the host grants next (CONTRACT.md §9): its hint waits for
+   * `store_grant`, so the host does not claim the definition before its grant is stored.
+   */
+  awaitGrant(): void;
 }
 
 export class Store {
@@ -107,7 +112,9 @@ export class Store {
     try {
       const result = fn(effects.tx);
       this.#committed.set(workspaceId, effects.commit(this.#committed.get(workspaceId)));
-      if (effects.hint) for (const listener of this.#listeners) listener(workspaceId);
+      if (effects.hint && !effects.awaitingGrant) {
+        for (const listener of this.#listeners) listener(workspaceId);
+      }
       return result;
     } catch (err) {
       this.#evict(workspaceId);
@@ -128,6 +135,14 @@ export class Store {
   ): T {
     const dir = this.#dir(workspaceId);
     return fn(this.#load(workspaceId), (name) => readBlobFile(dir, name));
+  }
+
+  /** Every workspace the store holds storage for. */
+  workspaceIds(): string[] {
+    if (!existsSync(this.#root)) return [];
+    return readdirSync(this.#root, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory() && isPathSegment(entry.name))
+      .map((entry) => entry.name);
   }
 
   /** Remove every record and file held for the workspace. */
@@ -173,6 +188,7 @@ class Effects {
   readonly #drops = new Set<string>();
   #compact = false;
   hint = false;
+  awaitingGrant = false;
   readonly tx: Tx;
 
   constructor(dir: string, ws: Workspace) {
@@ -201,6 +217,9 @@ class Effects {
         this.#puts.has(name) ? (this.#puts.get(name) as T) : readBlobFile<T>(this.#dir, name),
       changed: () => {
         this.hint = true;
+      },
+      awaitGrant: () => {
+        this.awaitingGrant = true;
       },
     };
   }

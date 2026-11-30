@@ -16,7 +16,7 @@ import {
 const DETAIL: TaskDetail = {
   id: "research",
   name: "Research",
-  prompt: "Research {{company}}",
+  body: "Research {{company}}",
   scheduleHuman: "Daily",
   schedule: { cron: "0 8 * * *", timezone: "UTC" },
   enabled: true,
@@ -154,7 +154,7 @@ describe("updateArgs", () => {
       taskId: "research",
       manifest: {
         outputSchema: null,
-        allowedTools: null,
+        allowedTools: ["*"],
         schedule: null,
         maxIterations: 20,
       },

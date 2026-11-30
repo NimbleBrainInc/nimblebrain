@@ -162,12 +162,13 @@ export function draftFromDetail(d: TaskDetail): EditorDraft {
     ...inputOf(d.inputSchema),
     name: d.name,
     description: d.description ?? "",
-    doMode: d.skills?.length && !d.prompt ? "skill" : "prompt",
-    prompt: d.prompt ?? "",
+    doMode: d.skills?.length && !d.body ? "skill" : "prompt",
+    prompt: d.body ?? "",
     skill: (d.skills ?? []).join(", "),
     outputJson: json(d.outputSchema),
     enabled: d.enabled,
-    allowedTools: (d.allowedTools ?? []).join(", "),
+    // Every tool reads as the empty field, whose placeholder says so.
+    allowedTools: isEveryTool(d.allowedTools) ? "" : d.allowedTools.join(", "),
     model: d.model ?? "",
     ...(d.thinkingEffort && THINKING_EFFORTS.includes(d.thinkingEffort)
       ? { thinkingEffort: d.thinkingEffort as ThinkingEffort }
@@ -176,6 +177,11 @@ export function draftFromDetail(d: TaskDetail): EditorDraft {
     maxRunDurationSec: d.maxRunDurationMs ? String(d.maxRunDurationMs / 1000) : "",
     maxInputTokens: str(d.maxInputTokens),
   };
+}
+
+/** Whether a tool list is every tool: `["*"]`, or a list naming `*`. */
+export function isEveryTool(tools: readonly string[] | undefined): boolean {
+  return !tools?.length || tools.includes("*");
 }
 
 /** Split the comma-separated tools field into patterns, dropping blanks. */
@@ -222,7 +228,7 @@ export interface BuiltDefinition {
   skills?: string[];
   inputSchema?: Record<string, unknown>;
   outputSchema?: Record<string, unknown>;
-  allowedTools?: string[];
+  allowedTools: string[];
   model?: string;
   thinkingEffort?: ThinkingEffort;
   maxIterations?: number;
@@ -273,8 +279,9 @@ function readBudget(d: EditorDraft, out: BuiltDefinition): void {
 }
 
 function readLimits(d: EditorDraft, out: BuiltDefinition): void {
+  // The contract asks for the list stated: an empty field is every tool, `["*"]`.
   const tools = parseToolList(d.allowedTools);
-  if (tools.length > 0) out.allowedTools = tools;
+  out.allowedTools = tools.length > 0 ? tools : ["*"];
   if (d.model.trim()) out.model = d.model.trim();
   if (d.thinkingEffort) out.thinkingEffort = d.thinkingEffort;
   out.maxIterations = positive(d.maxIterations, "Max steps", out.problems);
@@ -332,7 +339,7 @@ export function scheduleArg(spec: ScheduleSpec): Record<string, unknown> {
 
 /** Read every field of the draft, collecting what is wrong rather than stopping at the first. */
 export function buildDefinition(d: EditorDraft): BuiltDefinition {
-  const out: BuiltDefinition = { problems: [], body: "" };
+  const out: BuiltDefinition = { problems: [], body: "", allowedTools: ["*"] };
   readDoing(d, out);
   readSchemas(d, out);
   readLimits(d, out);
