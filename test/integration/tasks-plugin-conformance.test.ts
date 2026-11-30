@@ -39,7 +39,7 @@ const HOST_META_KEY = "ai.nimblebrain/host";
 const PANEL_URI = "ui://tasks/panel";
 
 /** Every case of the full run: the runner's case list, all of which must pass. */
-const FULL_CASES = 103;
+const FULL_CASES = 98;
 /** Public-only mode against an implementation: it serves the private tools it implements. */
 const PUBLIC_ONLY_EXPECTED_FAILURE = "no private tool is listed";
 
@@ -107,11 +107,10 @@ describe("tasks plugin: the whole contract", () => {
       "tools/list as host matches the contract schemas",
       "every private tool answers a person with forbidden and changes nothing",
       "every refused public tool answers an unattended call unattended_refused",
-      "a saved definition is not listed until its store_grant lands, and is not disabled",
-      "an update with new tools while a run is queued: the claim skips grant_pending, then it runs under a new key",
-      "an update that states no tools stores no grant; the grant it has still runs",
-      "overlapping saves: a grant for an earlier revision is grant_stale and releases nothing; the same grant again is a no-op",
-      "begin_run answers the grant stored after create, verbatim, beside its taskId",
+      "create answers the subject at the consent marking; begin_run answers it as taskId with the saved tools",
+      "an update that states no tools keeps the tools, and names no consent",
+      "an update that states its tools names the subject; its next run has them",
+      "a run by taskId answers no task, so it names no consent",
       'allowedTools is required; ["*"] is kept as every tool',
       "due answers nextAt, the earliest occurrence owed after until",
       "delete cancels the task's open runs: queued ends, begun is in due's cancel",
@@ -119,7 +118,6 @@ describe("tasks plugin: the whole contract", () => {
       "a schedule's first occurrence comes from due's now, never the wall clock",
       "at most once: a higher token is answered skip with the earlier run interrupted",
       "end_run is first-wins: a repeat answers the first's notices and changes nothing",
-      "a grant never appears outside begin_run's run answer",
       "delete_workspace purges every owner's tasks, runs and batches, idempotently",
       "the host's subscription is told when due changes",
     ]) {
@@ -295,7 +293,7 @@ describe("tasks plugin: transports and handshake", () => {
     try {
       const tools = (await client.listTools()).tools.map((t) => t.name).sort();
       expect(tools).toEqual([...PUBLIC_TOOLS, ...PRIVATE_TOOLS].sort());
-      expect(tools).toHaveLength(21);
+      expect(tools).toHaveLength(20);
       const now = "2031-03-01T00:00:00.000Z";
       const meta = (principal: "host" | "person") => ({
         "ai.nimblebrain/context": { workspaceId: WORKSPACE, ownerId: "usr_stdio", principal, now },

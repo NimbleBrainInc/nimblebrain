@@ -162,7 +162,7 @@ describe("updateArgs", () => {
     });
   });
 
-  test("every edit states its tools, so the host re-stamps the run grant", () => {
+  test("every edit states its tools, so the host records the run consent again", () => {
     const d = draftFromDetail(DETAIL);
     expect(
       updateArgs("research", d, { ...d, prompt: "Research {{company}} briefly" }).args,

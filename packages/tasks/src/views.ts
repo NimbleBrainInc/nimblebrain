@@ -1,8 +1,7 @@
 /**
  * The records as public outputs carry them (CONTRACT.md §4). Every view is
  * built field by field from what the contract's output schemas name, so no
- * stored field reaches a caller by accident: the run grant above all never
- * does (§9).
+ * stored field reaches a caller by accident.
  */
 
 import { bucketOf, costOf, countsOf, passRateOf, sharingOf } from "./batches.ts";
@@ -31,7 +30,6 @@ export function taskRecord(
       name: task.name,
       enabled: task.enabled,
       body: task.prompt,
-      revision: task.revision ?? 0,
       allowedTools: [...task.allowedTools],
     },
     {

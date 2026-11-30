@@ -1,13 +1,13 @@
 /**
  * The plugin's storage on the local filesystem, one directory per workspace:
  *
- *   <data>/workspaces/<workspaceId>/state.json     everything but ended runs: definitions
- *                                                   (with their grants), open runs, fences,
+ *   <data>/workspaces/<workspaceId>/state.json     everything but ended runs: definitions,
+ *                                                   open runs, fences,
  *                                                   batches and their items, idempotency keys
  *   <data>/workspaces/<workspaceId>/runs-<n>.jsonl ended runs, one JSON record per line
  *   <data>/workspaces/<workspaceId>/blobs/<name>.json  write-once data too large for the state:
  *                                                   a run's input, the answer begin_run gave
- *                                                   (grant and work spec), a run's result, a
+ *                                                   (its work spec), a run's result, a
  *                                                   batch's item inputs
  *
  * - **Every call is one transaction** ({@link Store.mutate}): it changes the workspace in
@@ -32,7 +32,6 @@
  * - **The workspace id is a path segment**; the owner is never part of a path.
  */
 
-import { randomBytes } from "node:crypto";
 import {
   appendFileSync,
   closeSync,
@@ -82,11 +81,6 @@ export interface Tx {
   readBlob<T>(name: string): T | undefined;
   /** Something `due` answers changed: the hint is sent once the call commits. */
   changed(): void;
-  /**
-   * This server process's id, minted when the store is opened. A definition is pending its
-   * grant only under the process that recorded its latest save (`TaskDef.pendingInstance`).
-   */
-  instance: string;
 }
 
 export class Store {
@@ -95,7 +89,6 @@ export class Store {
   /** Each cached workspace's state as `state.json` holds it (or would, when it has none). */
   readonly #committed = new Map<string, string>();
   readonly #listeners = new Set<(workspaceId: string) => void>();
-  readonly #instance = randomBytes(8).toString("hex");
 
   constructor(dataDir: string) {
     this.#root = join(dataDir, "workspaces");
@@ -110,7 +103,7 @@ export class Store {
   /** Run `fn` against the workspace and commit what it did; nothing is kept when it throws. */
   mutate<T>(workspaceId: string, fn: (tx: Tx) => T): T {
     const ws = this.#load(workspaceId);
-    const effects = new Effects(this.#dir(workspaceId), ws, this.#instance);
+    const effects = new Effects(this.#dir(workspaceId), ws);
     try {
       const result = fn(effects.tx);
       this.#committed.set(workspaceId, effects.commit(this.#committed.get(workspaceId)));
@@ -127,7 +120,7 @@ export class Store {
   /** Run a read-only `fn` against the workspace; nothing is committed. */
   view<T>(workspaceId: string, fn: (tx: Tx) => T): T {
     const ws = this.#load(workspaceId);
-    return fn(new Effects(this.#dir(workspaceId), ws, this.#instance).tx);
+    return fn(new Effects(this.#dir(workspaceId), ws).tx);
   }
 
   /** Read the workspace. A workspace with no storage reads as an empty one. */
@@ -192,7 +185,7 @@ class Effects {
   hint = false;
   readonly tx: Tx;
 
-  constructor(dir: string, ws: Workspace, instance: string) {
+  constructor(dir: string, ws: Workspace) {
     this.#dir = dir;
     this.#ws = ws;
     this.tx = {
@@ -219,7 +212,6 @@ class Effects {
       changed: () => {
         this.hint = true;
       },
-      instance,
     };
   }
 

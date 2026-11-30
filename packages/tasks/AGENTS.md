@@ -16,7 +16,7 @@ in `README.md`.
   package. Biome refuses any other import that leaves the package.
 - **The contract document is the interface.** `tools/list` serves each tool's schemas from the
   document unchanged, inputs are validated against them (formats asserted), and visibility,
-  unattended and grant marking come from it. Private answers are checked against their closed
+  unattended and consent marking come from it. Private answers are checked against their closed
   schemas before they leave (`server.ts`). Changing a tool's shape is a contract change.
 - **`plugin.json` and `mcp.json` follow Agent Plugins 1.0.0**; NimbleBrain's declaration is only
   `extensions["ai.nimblebrain"].implements`. Trust, presence and location are the operator's.
@@ -36,8 +36,8 @@ in `README.md`.
   HTTP listens on loopback and warns otherwise).
 - **Every `tools/call` is decided in one order** (`src/server.ts`): `unknown_tool`, `forbidden`
   (private tool, principal not `host`), `unattended_refused` (public tool marked refused, call
-  with `unattended: true`), `invalid_input`, `scope_missing` (public tools, `offer_event` and
-  `store_grant` need a workspace and an owner; the other private tools a workspace; every tool
+  with `unattended: true`), `invalid_input`, `scope_missing` (public tools and
+  `offer_event` need a workspace and an owner; the other private tools a workspace; every tool
   the context's `now`), then the tool. A private tool called by the host with
   `unattended: true` runs: the contract has no private code for it.
 - **Errors are `{ code, error }`**; `code` is the contract's, and the text is this server's own
@@ -75,29 +75,12 @@ runs on this process's own timer and clock (`startRetention`, `src/server.ts`; s
   occurrence (a schedule placed, a once marked listed or missed); otherwise the store's
   unchanged-state check writes nothing.
 - **Fencing** (`state.fences`, per ref): the highest token and what it was answered. The same
-  token repeats the answer (a run's task id, grant and work spec are read back from the answer blob); a
+  token repeats the answer (a run's task id and work spec are read back from the answer blob); a
   lower one is `token_stale`; a higher one after a run was answered marks that run
   interrupted, provisionally, and answers skip with `interrupted: { runId, token }`, the token
   that received its work. Every later claim answers the same `interrupted` until that run's
   `end_run` lands, so a second takeover never strands it. `end_run` is accepted from
   the run's token only, first-wins: an ended run answers its stored notices.
-- **Revisions and grants pending** (`src/records.ts`): a call that states `allowedTools`
-  (`create`, `update` with them, an inline `run` or `run_batch`) raises the definition's
-  `revision`, answered as `task.revision`, and records `pendingInstance` (this process's
-  `Tx.instance`). `store_grant` stores a grant only for the current revision (another is
-  `grant_stale`; the same grant again is a no-op) and records `grantRevision`. Pending
-  (`grantPending`) is keyed to the latest save, never counted: this process recorded it and
-  `grantRevision` is not `revision`. While pending, `due` lists none of its work and `begin_run`
-  of its work answers skip `grant_pending`, recording and disabling nothing. A save made while the task had work a `due`
-  may have listed (a queued run, a placed `nextRunAt`) bumps `generation`, which every ref
-  carries as `~<n>`, so that work is listed again under a new key after the grant lands (the
-  host's queue settled the old key on the skip), and a claim of an older generation skips
-  without ending anything. A marker left by an earlier process is not pending.
-- **Only a grant for the current revision runs**: not pending, `begin_run` answers skip
-  `grant_missing` with no grant, `grant_invalid` with one for an earlier revision; either records
-  the run skipped and disables the definition with a notice (a scheduled
-  one moves `nextRunAt` on, a batch run pauses its batch). That is the crash backstop: a
-  restart between a save and its `store_grant`.
 - **What a claim checks**: scheduled: the occurrence is still `nextRunAt`, the task enabled,
   not already running, its budget not spent. A once listed by a `due` (`onceListed`) is never
   judged late again: it runs however long the host's queue held it; requested: the run still
@@ -115,13 +98,11 @@ runs on this process's own timer and clock (`startRetention`, `src/server.ts`; s
   unrecovered tool failures, the output-schema verdict; then the task's state: run count,
   budget window usage, last run, the failure streak (backoff, auto-disable, the one run-failed
   notice per stretch), a once retired, the next occurrence; then the batch's item.
-- **Grants**: the host stores them with `store_grant` after a person's successful `create`,
-  `update`, or inline `run` or `run_batch` that states `allowedTools`, which answer `task: { id,
-  allowedTools }` at the document's pointers (`grantSubject`, `src/public.ts`). `store_grant`
-  replaces the stored grant of the caller's own task (another owner's is `task_not_found`),
-  ends its wait (above) and raises the change hint, so the host claims the work it held. No public call reads or writes a grant; `delete` drops it with the definition. It
-  leaves the plugin only in `begin_run`'s run answer, beside the run's `taskId`; views are built
-  field by field (`src/views.ts`) and notices carry ids only.
+- **Run consent is the host's** (CONTRACT.md §9): the consent-marked tools (`create`,
+  `update`, an inline `run` or `run_batch`) answer the task's id at the document's pointer
+  (`task.id`; `savedOneoff`, `src/public.ts`), and the plugin keeps nothing for consent. A
+  saved definition's work is listed at once, and `begin_run` answers the work's
+  `allowedTools` as last saved; the host narrows each run to those and its own record.
 - **The change hint** `tasks://due/<workspaceId>`: the store raises a change after any
   committed call that alters what `due` answers (a definition saved or deleted, a run asked
   for or cancelled, a batch moved, an event accepted, a run ended), and the transport sends
@@ -133,8 +114,7 @@ runs on this process's own timer and clock (`startRetention`, `src/server.ts`; s
 
 ## Storage (`src/store.ts`)
 
-- **Layout:** `<data>/workspaces/<workspaceId>/state.json` (definitions with their grants,
-  open runs, fences, batches and their items, idempotency keys, and the ended-runs log's file
+- **Layout:** `<data>/workspaces/<workspaceId>/state.json` (definitions, open runs, fences, batches and their items, idempotency keys, and the ended-runs log's file
   and committed length), `runs-<n>.jsonl` (ended runs, one record per line),
   `blobs/<name>.json` (write-once: a run's input, the answer `begin_run` gave, a run's result,
   a batch's inputs).
@@ -184,7 +164,7 @@ the sidebar placement (`HOST_META`), through the server SDK's `declareHostMeta`.
   owner (`savedTaskNamed`): `create` and a rename to a taken name answer `task_exists`, so a
   model retrying a lost `create` saves one task.
 - **`allowedTools` is required** on every definition (`["*"]` is every tool) and an update
-  replaces it, never clears it: the grant signs the list as saved.
+  replaces it, never clears it: the host records the list as saved as its owner's consent.
 - **Limits of its own** answer `quota_exceeded`: 1,000 saved tasks per owner
   (`MAX_SAVED_TASKS`) and 20 open (running or paused) batches per owner (`MAX_OPEN_BATCHES`).
 - **`delete` cancels the task's open runs**: its running or paused batches are cancelled, a
@@ -205,11 +185,11 @@ the sidebar placement (`HOST_META`), through the server SDK's `declareHostMeta`.
   (the host was down) is missed.
 - **Budget windows are UTC calendar days and months.** A spent window refuses every claim
   (recorded skipped), whatever triggered it.
-- **`grant_invalid` and `membership_revoked` disable the definition at once** with a notice; the
-  owner's next `update` that states `allowedTools` re-stamps it and `enabled: true` turns it
-  back on. The screen's switch states the task's tools when it turns one on, and its editor
+- **`consent_missing` and `membership_revoked` disable the definition at once** with a notice;
+  the owner's next `update` that states `allowedTools` records consent again and
+  `enabled: true` turns it back on. The screen's switch states the task's tools when it turns one on, and its editor
   always saves them, with "All tools" an explicit choice (`["*"]`), never an empty field.
-- **Every auto-disable raises a notice** (failure streak, budget, grant, fire ceiling).
+- **Every auto-disable raises a notice** (failure streak, budget, consent, fire ceiling).
 - **The fire ceiling is judged when an event arrives**, on the offer's context `now`, and refuses that event
   (`denied`, `event_fire_ceiling`).
 - **Event runs carry their events as `notes`** (data); the host frames them.
@@ -235,7 +215,7 @@ the sidebar placement (`HOST_META`), through the server SDK's `declareHostMeta`.
 ## Tests
 
 - `test/integration/tasks-plugin-default.test.ts` boots the runtime with its defaults and
-  drives the plugin through the kernel: grants, run now, schedules, cancel, events, batches,
+  drives the plugin through the kernel: run consent, run now, schedules, cancel, events, batches,
   notices, forged authority, unattended refusal, the public-only runner at `/mcp/<wsId>`, and
   workspace delete; `test/integration/tasks-off.test.ts` covers tasks off and chat off.
 - `test/integration/tasks-plugin-conformance.test.ts` runs the contract's runner
@@ -245,7 +225,6 @@ the sidebar placement (`HOST_META`), through the server SDK's `declareHostMeta`.
   handshake placement.
 - `test/unit/plugins/tasks-plugin.test.ts`: the store's commit point and recovery, the
   failure policy, once schedules, budget windows, a batch's budget stops, retention on its own
-  timer and its guards, internal failures. Its `call` plays the host: it stores a grant after
-  each successful definition-saving call, as the kernel does.
+  timer and its guards, internal failures, and that nothing waits on the host's consent.
 - `test/unit/plugins/server-sdk-handshake.test.ts` guards `declareHostMeta` against an MCP SDK
   that renames the members it wraps.

@@ -10,7 +10,7 @@
  *      `unattended_refused`;
  *   4. arguments that fail the tool's input schema are `invalid_input`;
  *   5. a call missing what its tool is walled to, or the context's `now`, is
- *      `scope_missing` (public tools, `offer_event` and `store_grant`: a workspace and an
+ *      `scope_missing` (public tools and `offer_event`: a workspace and an
  *      owner; the other private tools: a workspace; every tool: `now`, the instant the call
  *      is judged at);
  *   6. the tool runs, walled to that scope, as one store transaction.
@@ -152,7 +152,6 @@ const PRIVATE: Handlers = {
   due: (tx, caller, args) => due(tx, caller.now, args),
   begin_run: (tx, caller, args) => beginRun(tx, caller.now, args),
   end_run: (tx, _caller, args) => endRun(tx, args),
-  store_grant: (tx, caller, args) => pub.storeGrant(tx, caller, args),
   offer_event: (tx, caller, args) => offerEvent(tx, caller, args),
 };
 
@@ -196,8 +195,7 @@ function instantOf(now: string | undefined): string | undefined {
 /** The scope a tool is walled to and the instant it is judged at, or what is missing. */
 function scopeOf(tool: string, ctx: CallContext): pub.Caller | { missing: Missing } {
   if (!ctx.workspaceId || !isPathSegment(ctx.workspaceId)) return { missing: "workspace" };
-  const needsOwner =
-    toolVisibility(CONTRACT, tool) === "public" || tool === "offer_event" || tool === "store_grant";
+  const needsOwner = toolVisibility(CONTRACT, tool) === "public" || tool === "offer_event";
   if (needsOwner && !ctx.ownerId) return { missing: "owner" };
   const now = instantOf(ctx.now);
   if (now === undefined) return { missing: "now" };

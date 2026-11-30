@@ -34,10 +34,9 @@ Each request carries the host context
   "now": "2026-01-01T12:00:00.000Z" }
 ```
 
-After a person's successful `create` or `update` (or `run` and `run_batch` with an inline
-`definition`), the host stores its run grant for the task the answer names with the private
-`store_grant({ version, subject, grant })`; a task with no stored grant is skipped
-`grant_missing` when it comes due.
+After a person's successful `create` or `update` that states `allowedTools` (or `run` and
+`run_batch` with an inline `definition`), the host records the person's run consent for the
+task the answer names in its own store; the server keeps nothing for it.
 
 Over Streamable HTTP, at `/mcp`, every request presents the host's credential:
 

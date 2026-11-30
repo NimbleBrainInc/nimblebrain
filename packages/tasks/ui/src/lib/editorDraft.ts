@@ -284,7 +284,7 @@ function readBudget(d: EditorDraft, out: BuiltDefinition): void {
 }
 
 /**
- * The tools its runs may call, as the run grant signs them: every tool only
+ * The tools its runs may call, as its owner consents to them: every tool only
  * when All tools is ticked, else the names in the field. An empty field is a
  * problem to show, never widened to every tool.
  */
@@ -393,10 +393,10 @@ export function createArgs(d: EditorDraft): { args?: Record<string, unknown>; pr
 
 /**
  * `update`'s arguments: what changed from the stored task, `null` for a field
- * cleared, and always `allowedTools`. The host issues a run grant only for a
+ * cleared, and always `allowedTools`. The host records run consent only for a
  * call that states the tools, so every save states them: an edit of the body
- * alone, or a save of an unchanged form, re-stamps the grant of a task that
- * was turned off for a missing or invalid one.
+ * alone, or a save of an unchanged form, records the consent of a task that was
+ * turned off for want of it.
  */
 export function updateArgs(
   taskId: string,
