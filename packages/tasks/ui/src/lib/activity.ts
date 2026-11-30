@@ -1,5 +1,6 @@
 /** How the Activity view reads a run: who started it, and the filters over that. */
 import type { RunLabel, TaskBatch, TaskRun } from "../types.ts";
+import { runLabel } from "./outcome.ts";
 
 export type StartedBy = "schedule" | "event" | "manual" | "batch" | "retry" | "not_started";
 
@@ -28,6 +29,7 @@ export function startedByOf(run: Pick<TaskRun, "batchId" | "retryOf" | "trigger"
 }
 
 export interface ActivityFilters {
+  /** The derived label (`runLabel`) a run must read as. */
   label: RunLabel | "all";
   taskId: string | "all";
   startedBy: StartedBy | "all";
@@ -51,7 +53,7 @@ export function sinceOf(range: ActivityFilters["range"], now = Date.now()): stri
 export function filterRuns(runs: TaskRun[], f: ActivityFilters): TaskRun[] {
   return runs.filter(
     (r) =>
-      (f.label === "all" || r.label === f.label) &&
+      (f.label === "all" || runLabel(r) === f.label) &&
       (f.startedBy === "all" || startedByOf(r) === f.startedBy),
   );
 }

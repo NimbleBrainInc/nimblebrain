@@ -23,7 +23,7 @@ const ROOT = resolve(import.meta.dir, "../../..");
 interface ToolEntry {
   visibility: string;
   unattended: string;
-  grant?: { subject: string; tools: string; statedTools: string };
+  grant?: { scope: string; subject: string; tools: string; statedTools: string };
   annotations?: Record<string, boolean>;
   input: { $ref: string };
   output: { $ref: string };
@@ -120,7 +120,8 @@ describe.each(Object.entries(DOCUMENTS))("the %s contract document", (_name, doc
   test("a grant sits only on a public tool refused to unattended runs", () => {
     for (const entry of Object.values(doc.tools)) {
       if (entry.grant === undefined) continue;
-      expect(Object.keys(entry.grant).sort()).toEqual(["statedTools", "subject", "tools"]);
+      expect(Object.keys(entry.grant).sort()).toEqual(["scope", "statedTools", "subject", "tools"]);
+      expect(entry.grant.scope).toBe("definition");
       expect(entry.visibility).toBe("public");
       expect(entry.unattended).toBe("refused");
     }
@@ -225,6 +226,7 @@ describe("the tasks contract document", () => {
       expect(at(doc.$defs[`${tool}_input`], grant.statedTools)?.type, tool).toBe("array");
     }
     expect(doc.tools.create?.grant).toEqual({
+      scope: "definition",
       subject: "/task/id",
       tools: "/task/allowedTools",
       statedTools: "/manifest/allowedTools",
@@ -955,7 +957,12 @@ describe("the emitter", () => {
     shared,
   });
 
-  const GRANT = { subject: "/saved/id", tools: "/saved/tools", statedTools: "/tools" };
+  const GRANT = {
+    scope: "definition",
+    subject: "/saved/id",
+    tools: "/saved/tools",
+    statedTools: "/tools",
+  };
   const Tools = Type.Array(Type.String());
   const saveTool = tool(
     Type.Object({ tools: Tools }),
@@ -1017,6 +1024,7 @@ describe("the emitter", () => {
       /grant\.statedTools/,
     );
     expect(() => emit(withGrant(GRANT, false))).toThrow(/no private store_grant/);
+    expect(() => emit(withGrant({ ...GRANT, scope: "" }))).toThrow(/names no scope/);
   });
 
   test("refuses annotations on a private tool", () => {

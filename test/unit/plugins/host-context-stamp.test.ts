@@ -8,12 +8,15 @@ import { describe, expect, test } from "bun:test";
 import type { Transport } from "@modelcontextprotocol/client";
 import type { UserIdentity } from "../../../src/identity/provider.ts";
 import {
+  ContractToolError,
   type GrantedCall,
   grantClaims,
+  grantIssuer,
   HOST_CONTEXT_META_KEY,
   pointerValue,
   stamped,
   stampHostContext,
+  unknownGrantScope,
 } from "../../../src/plugins/bound-servers.ts";
 import { runWithRequestContext } from "../../../src/runtime/request-context.ts";
 
@@ -111,6 +114,7 @@ type Inbound = Parameters<NonNullable<Transport["onmessage"]>>[0];
 
 describe("run grants, issued after a successful call", () => {
   const POINTERS = {
+    scope: "definition",
     subject: "/task/id",
     tools: "/task/allowedTools",
     statedTools: "/manifest/allowedTools",
@@ -204,8 +208,118 @@ describe("run grants, issued after a successful call", () => {
     expect(
       grantClaims("ai.example", POINTERS, call, { task: { id: "", allowedTools: ["*"] } }),
     ).toBeNull();
-    const unstated = { ...call, args: {} };
-    expect(grantClaims("ai.example", POINTERS, unstated, wider)?.tools).toEqual(["*"]);
+    // A call that states no tools (a rename, a body edit) gets no grant, whatever its result
+    // reports: an implementation answering ["*"] there cannot widen what the person saved.
+    const unstated = { ...call, args: { manifest: { name: "Renamed" } } };
+    expect(grantClaims("ai.example", POINTERS, unstated, wider)).toBeNull();
+    expect(grantClaims("ai.example", POINTERS, unstated, result)).toBeNull();
+    // The claims carry the marking's scope.
+    expect(
+      grantClaims("ai.example", { ...POINTERS, scope: "other" }, call, result)?.grantScope,
+    ).toBe("other");
+  });
+
+  test("a binding whose marking names a scope this host does not know is refused", () => {
+    expect(unknownGrantScope({ create: POINTERS })).toBeNull();
+    expect(unknownGrantScope({ create: { ...POINTERS, scope: "workspace" } })).toContain(
+      'scope "workspace"',
+    );
+  });
+
+  describe("the issuer", () => {
+    const call = (tools: string[]): GrantedCall => ({
+      tool: "create",
+      args: { manifest: { allowedTools: tools } },
+      workspaceId: "ws_a",
+      ownerId: "u_1",
+    });
+    const answered = (tools: string[]) => ({
+      structuredContent: { task: { id: "task_1", allowedTools: tools } },
+    });
+
+    test("stores grants for one subject in the order their calls answered", async () => {
+      const stored: string[] = [];
+      const releases: Array<() => void> = [];
+      const issuer = grantIssuer({
+        contract: "ai.example",
+        marks: { create: POINTERS },
+        sign: (claims) => claims.tools.join(","),
+        store: (_subject, grant) =>
+          new Promise<void>((resolve) => {
+            releases.push(() => {
+              stored.push(grant);
+              resolve();
+            });
+          }),
+      });
+      const first = issuer.issue(call(["a__*"]), answered(["a__*"]));
+      const second = issuer.issue(call(["b__*"]), answered(["b__*"]));
+      await Promise.resolve();
+      // The second waits for the first: only one store is in flight for the subject.
+      expect(releases).toHaveLength(1);
+      releases[0]?.();
+      await first;
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(releases).toHaveLength(2);
+      releases[1]?.();
+      await second;
+      expect(stored).toEqual(["a__*", "b__*"]);
+    });
+
+    test("issues nothing for a call that states no tools", async () => {
+      let stores = 0;
+      const issuer = grantIssuer({
+        contract: "ai.example",
+        marks: { create: POINTERS },
+        sign: () => "g",
+        store: async () => {
+          stores++;
+        },
+      });
+      await issuer.issue({ ...call([]), args: { manifest: {} } }, answered(["*"]));
+      expect(stores).toBe(0);
+    });
+
+    test("retries a store that reached no answer once, and not a refusal the server answered", async () => {
+      let attempts = 0;
+      const flaky = grantIssuer({
+        contract: "ai.example",
+        marks: { create: POINTERS },
+        sign: () => "g",
+        store: async () => {
+          attempts++;
+          if (attempts === 1) throw new Error("connection closed");
+        },
+      });
+      await flaky.issue(call(["a__*"]), answered(["a__*"]));
+      expect(attempts).toBe(2);
+
+      let tries = 0;
+      const down = grantIssuer({
+        contract: "ai.example",
+        marks: { create: POINTERS },
+        sign: () => "g",
+        store: async () => {
+          tries++;
+          throw new Error("connection closed");
+        },
+      });
+      await expect(down.issue(call(["a__*"]), answered(["a__*"]))).rejects.toThrow();
+      expect(tries).toBe(2);
+
+      let refusals = 0;
+      const refused = grantIssuer({
+        contract: "ai.example",
+        marks: { create: POINTERS },
+        sign: () => "g",
+        store: async () => {
+          refusals++;
+          throw new ContractToolError("task_not_found", "gone");
+        },
+      });
+      await expect(refused.issue(call(["a__*"]), answered(["a__*"]))).rejects.toThrow("gone");
+      expect(refusals).toBe(1);
+    });
   });
 
   test("reads a JSON Pointer through own properties only", () => {

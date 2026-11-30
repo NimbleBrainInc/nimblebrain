@@ -58,7 +58,7 @@ export function taskRecord(
       runCount: task.runCount,
       consecutiveErrors: task.consecutiveErrors,
       lastRunAt: task.lastRunAt,
-      lastRunLabel: task.lastRunLabel,
+      lastRun: task.lastRun,
       nextRunAt: task.enabled ? task.nextRunAt : undefined,
       disabledAt: task.disabledAt,
       disabledReason: task.disabledReason,
@@ -81,7 +81,7 @@ export function taskSummary(task: TaskDef): Record<string, unknown> {
       onceDone: task.onceDone,
       runCount: task.runCount,
       lastRunAt: task.lastRunAt,
-      lastRunLabel: task.lastRunLabel,
+      lastRun: task.lastRun,
       nextRunAt: task.enabled ? task.nextRunAt : undefined,
       disabledAt: task.disabledAt,
       disabledReason: task.disabledReason,
@@ -143,21 +143,6 @@ function scalarFields(
     }
   }
   return Object.keys(out).length > 0 ? out : undefined;
-}
-
-/** The label an item's run reads as. */
-function itemLabel(item: BatchItem): string | undefined {
-  const fixed: Record<string, string> = { queued: "Queued", running: "Running" };
-  if (item.state !== "done") return fixed[item.state];
-  const byExecution: Record<string, string> = {
-    failed: "Failed",
-    skipped: "Skipped",
-    cancelled: "Cancelled",
-  };
-  if (item.execution && byExecution[item.execution]) return byExecution[item.execution];
-  if (item.verdict === "fail") return "Poor result";
-  if (item.execution === "incomplete" || item.degraded) return "Needs review";
-  return "Succeeded";
 }
 
 export type ResultFilter =
@@ -231,7 +216,7 @@ function itemRow(item: BatchItem, index: number, input: unknown): Record<string,
       previousRunIds: item.previousRunIds,
       execution: item.execution,
       verdict: item.verdict,
-      label: itemLabel(item),
+      degraded: item.degraded,
       inputSummary: summarize(input),
       costUsd: item.costUsd,
       error: item.error,

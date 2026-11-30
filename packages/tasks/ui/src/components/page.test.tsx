@@ -3,6 +3,8 @@ import { beforeAll, describe, expect, test } from "bun:test";
 import { JSDOM } from "jsdom";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import { runLabel } from "../lib/outcome.ts";
+import { lastAs, runAs } from "../lib/run-fixtures.ts";
 import type { TaskDetail, TaskRun } from "../types.ts";
 
 type Mod<T> = T extends Promise<infer U> ? U : never;
@@ -52,11 +54,10 @@ const DETAIL: TaskDetail = {
   maxIterations: 10,
 };
 
-const run = (id: string, label: TaskRun["label"], startedAt: string): TaskRun => ({
+const run = (id: string, label: string, startedAt: string): TaskRun => ({
   id,
   taskId: "digest",
-  execution: "completed",
-  label,
+  ...runAs(label),
   startedAt,
 });
 
@@ -105,13 +106,12 @@ describe("TaskPageBody", () => {
     const review = {
       ...run("r2", "Needs review", new Date().toISOString()),
       resultPreview: "Three prospects found.",
-      execution: "incomplete",
     };
     const runs = [review, run("r1", "Succeeded", new Date(Date.now() - 86_400_000).toISOString())];
     const health = page.taskHealth(
       undefined,
       DETAIL,
-      { ...STATS, lastRun: { id: "r2", startedAt: review.startedAt, label: "Needs review" } },
+      { ...STATS, lastRun: { id: "r2", startedAt: review.startedAt, ...lastAs("Needs review") } },
       runs,
     );
     expect(health.word).toBe("Needs you");
@@ -293,7 +293,7 @@ describe("mergeNewest", () => {
       run("b", "Succeeded", "2026-10-03T00:00:00Z"),
     ];
     const merged = activity.mergeNewest(loaded, newest);
-    expect(merged.map((r) => [r.id, r.label])).toEqual([
+    expect(merged.map((r) => [r.id, runLabel(r)])).toEqual([
       ["c", "Succeeded"],
       ["b", "Succeeded"],
       ["a", "Failed"],

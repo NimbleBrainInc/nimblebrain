@@ -86,7 +86,7 @@ test("a run that ages out of the window leaves the figures with no data change",
       fail: 1,
       passRate: 0,
       costUsd: 0.4,
-      lastRun: { id: "run_1", startedAt: new Date().toISOString(), label: "Poor result" },
+      lastRun: { id: "run_1", startedAt: new Date().toISOString(), execution: "completed", verdict: "fail" },
     },
   ];
   const container = document.createElement("div");

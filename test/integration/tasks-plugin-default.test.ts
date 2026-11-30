@@ -261,6 +261,22 @@ describe("a task from chat-equivalent calls", () => {
     expect(grantOf(id)).toMatchObject({ s: id, t: ["*"] });
   });
 
+  it("a rename states no tools: no grant is issued, nothing waits, and the stored grant runs", async () => {
+    const stored = () => {
+      const state = JSON.parse(pluginState()) as {
+        tasks: Record<string, Record<string, { grant?: string; grantPending?: unknown }>>;
+      };
+      return state.tasks[OWNER.id]?.[idOf("Echo")];
+    };
+    const before = stored()?.grant;
+    answer(await tasks("update", { taskId: idOf("Echo"), manifest: { name: "Echo again" } }));
+    expect(stored()?.grant).toBe(before);
+    expect(stored()?.grantPending).toBeUndefined();
+    answer(await tasks("update", { taskId: idOf("Echo"), manifest: { name: "Echo" } }));
+    const ended = await waitForRun(runtime, OWNER, WS, (await runNow(idOf("Echo"))).runId);
+    expect(ended.run.execution).toBe("completed");
+  }, 30_000);
+
   it("an inline run's one-off gets its own grant, and runs", async () => {
     const asked = answer<{
       runId: string;
@@ -296,7 +312,7 @@ describe("a task from chat-equivalent calls", () => {
     expect(asked.taskId).toBe(idOf("Echo"));
     const ended = await waitForRun(runtime, OWNER, WS, asked.runId);
     expect(ended.run.execution).toBe("completed");
-    expect(ended.run.label).toBe("Succeeded");
+    expect(ended.run.label).toBeUndefined();
     expect(ended.result?.output).toContain("echo:");
   }, 30_000);
 

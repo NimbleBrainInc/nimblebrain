@@ -28,11 +28,13 @@ import { MAX_RUN_INPUT_BYTES, runInputProblem, schemaProblem } from "./json-sche
 import type { Batch, DefinitionFields, RunRecord, Schedule, TaskDef } from "./model.ts";
 import {
   activeRunOf,
+  awaitGrant,
   blobNames,
   clearDisableState,
   findBatch,
   findRun,
   findTask,
+  grantStored,
   keyName,
   newBatchId,
   newRunId,
@@ -230,8 +232,9 @@ export function create(tx: Tx, caller: Caller, args: Input<"create">) {
     );
   }
   putTask(tx.ws.state, task);
+  // The call states its tools, so the host issues its grant next (§9): it waits for it.
+  awaitGrant(tx.ws.state, task, tx.instance);
   tx.changed();
-  tx.awaitGrant();
   return {
     task: taskRecord(task, caller.workspaceId, Date.parse(caller.now)),
     message: `Task "${task.name}" created (id: ${task.id}).`,
@@ -275,8 +278,10 @@ export function update(tx: Tx, caller: Caller, args: Input<"update">) {
   if (JSON.stringify(task.tokenBudget) !== before.budget)
     task.usage = { window: "", input: 0, output: 0 };
   task.updatedAt = caller.now;
+  // Only a call that states its tools makes the host issue a grant (§9): the task then waits
+  // for it. One that does not keeps the grant it has, which still covers its tools.
+  if (manifest.allowedTools !== undefined) awaitGrant(tx.ws.state, task, tx.instance);
   tx.changed();
-  tx.awaitGrant();
   return {
     task: taskRecord(task, caller.workspaceId, Date.parse(caller.now)),
     updated: updated || manifest.enabled !== undefined,
@@ -526,8 +531,10 @@ export function run(tx: Tx, caller: Caller, args: Input<"run">) {
   const task = targetOf(tx, caller, "run", args);
   const problem = runInputProblem(task.inputSchema, args.input);
   if (problem) throw invalidInput("run", problem);
-  // With an inline definition, the one-off it saved, which the host grants (§9).
+  // With an inline definition, the one-off it saved, which the host grants (§9): it waits
+  // for that grant. A failure below writes nothing, this mark included.
   const saved = args.definition !== undefined ? { task: grantSubject(task) } : {};
+  if (args.definition !== undefined) awaitGrant(tx.ws.state, task, tx.instance);
   const keyed =
     args.idempotencyKey === undefined
       ? undefined
@@ -567,7 +574,6 @@ export function run(tx: Tx, caller: Caller, args: Input<"run">) {
   tx.ws.state.open[record.id] = record;
   if (keyed) tx.ws.state.keys[keyed] = { runId: record.id, taskId: task.id };
   tx.changed();
-  if (args.definition !== undefined) tx.awaitGrant();
   return { runId: record.id, taskId: task.id, ...saved };
 }
 
@@ -703,8 +709,10 @@ function newBatch(caller: Caller, task: TaskDef, args: Input<"run_batch">): Batc
 
 export function runBatch(tx: Tx, caller: Caller, args: Input<"run_batch">) {
   const task = targetOf(tx, caller, "run_batch", args);
-  // With an inline definition, the one-off it saved, which the host grants (§9).
+  // With an inline definition, the one-off it saved, which the host grants (§9): it waits
+  // for that grant. A failure below writes nothing, this mark included.
   const saved = args.definition !== undefined ? { task: grantSubject(task) } : {};
+  if (args.definition !== undefined) awaitGrant(tx.ws.state, task, tx.instance);
   const keyed =
     args.idempotencyKey === undefined
       ? undefined
@@ -739,7 +747,6 @@ export function runBatch(tx: Tx, caller: Caller, args: Input<"run_batch">) {
   if (keyed) tx.ws.state.keys[keyed] = { batchId: batch.id, taskId: task.id };
   pumpBatch(tx, batch, now);
   tx.changed();
-  if (args.definition !== undefined) tx.awaitGrant();
   return {
     batch: batchView(batch),
     ...saved,
@@ -812,9 +819,8 @@ export function storeGrant(
 ): { stored: true } {
   const task = findTask(tx.ws.state, caller.ownerId, args.subject);
   if (!task) throw privateError("task_not_found", `no task "${args.subject}" of this owner`);
-  task.grant = args.grant;
-  // The call that saved the definition held its hint for this (`awaitGrant`): what it made
-  // owed is the host's to claim now that its grant is stored.
+  grantStored(task, args.grant, tx.instance);
+  // The definition's work, held while it waited, is the host's to claim now.
   tx.changed();
   return { stored: true };
 }

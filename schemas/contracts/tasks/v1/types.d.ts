@@ -45,7 +45,7 @@ export type CreateInput = {
     model?: string;
     /** Reasoning depth for its runs. Omit for the workspace setting. */
     thinkingEffort?: "low" | "medium" | "high" | "xhigh" | "max";
-    /** Tool name globs its runs are narrowed to, matched by the host; `*` matches any run of characters. ["*"] is every tool the run may reach. Required: the run grant signs exactly this list. */
+    /** Tool name globs its runs are narrowed to, matched by the host; `*` matches any run of characters. ["*"] is every tool the run may reach. The run grant signs exactly this list. */
     allowedTools: string[];
     /** Max model iterations per run. The host lowers it to its ceiling. */
     maxIterations?: number;
@@ -142,8 +142,17 @@ export type CreateOutput = {
     runCount?: number;
     consecutiveErrors?: number;
     lastRunAt?: string;
-    /** Known values: Succeeded, Poor result, Needs review, Failed, Skipped, Cancelled, Queued, Running. Any other is unknown (CONTRACT.md §4). */
-    lastRunLabel?: string;
+    lastRun?: {
+      /** Known values: queued, running, skipped, completed, incomplete, failed, cancelled. Any other is unknown (CONTRACT.md §4). */
+      execution: string;
+      /** Known values: pass, fail, uncertain, not_assessed. Any other is unknown (CONTRACT.md §4). */
+      verdict?: string;
+      /** The run completed and may have left work undone: a tool failure it never recovered from, or it was told to wrap up at a limit. A reader words it as waiting for a person. */
+      degraded?: boolean;
+      /** Tools whose failure the run never recovered from. */
+      unrecoveredToolFailures?: string[];
+      [key: string]: unknown;
+    };
     nextRunAt?: string;
     disabledAt?: string;
     disabledReason?: string;
@@ -157,7 +166,7 @@ export type CreateOutput = {
 export type UpdateInput = {
   /** The task's id, as create or list returns it. */
   taskId: string;
-  /** Patch of the manifest (field names as create). Omitted fields keep their values; null clears one so its default applies. allowedTools is replaced, never cleared. */
+  /** Patch of the manifest (field names as create). Omitted fields keep their values; null clears one so its default applies. allowedTools is replaced, never cleared: an update that states it re-stamps the task's run grant over the list (the task waits to run until the grant is stored); one that omits it keeps the grant it has. */
   manifest?: {
     /** A new name, unique among your saved tasks. The id stays. */
     name?: string;
@@ -197,7 +206,7 @@ export type UpdateInput = {
     model?: string | null;
     /** null: the workspace setting. */
     thinkingEffort?: "low" | "medium" | "high" | "xhigh" | "max" | null;
-    /** Tool name globs its runs are narrowed to, matched by the host; `*` matches any run of characters. ["*"] is every tool the run may reach. Required: the run grant signs exactly this list. */
+    /** Tool name globs its runs are narrowed to, matched by the host; `*` matches any run of characters. ["*"] is every tool the run may reach. The run grant signs exactly this list. */
     allowedTools?: string[];
     /** null: the host's default. */
     maxIterations?: number | null;
@@ -294,8 +303,17 @@ export type UpdateOutput = {
     runCount?: number;
     consecutiveErrors?: number;
     lastRunAt?: string;
-    /** Known values: Succeeded, Poor result, Needs review, Failed, Skipped, Cancelled, Queued, Running. Any other is unknown (CONTRACT.md §4). */
-    lastRunLabel?: string;
+    lastRun?: {
+      /** Known values: queued, running, skipped, completed, incomplete, failed, cancelled. Any other is unknown (CONTRACT.md §4). */
+      execution: string;
+      /** Known values: pass, fail, uncertain, not_assessed. Any other is unknown (CONTRACT.md §4). */
+      verdict?: string;
+      /** The run completed and may have left work undone: a tool failure it never recovered from, or it was told to wrap up at a limit. A reader words it as waiting for a person. */
+      degraded?: boolean;
+      /** Tools whose failure the run never recovered from. */
+      unrecoveredToolFailures?: string[];
+      [key: string]: unknown;
+    };
     nextRunAt?: string;
     disabledAt?: string;
     disabledReason?: string;
@@ -350,8 +368,17 @@ export type ListOutput = {
     };
     runCount?: number;
     lastRunAt?: string;
-    /** Known values: Succeeded, Poor result, Needs review, Failed, Skipped, Cancelled, Queued, Running. Any other is unknown (CONTRACT.md §4). */
-    lastRunLabel?: string;
+    lastRun?: {
+      /** Known values: queued, running, skipped, completed, incomplete, failed, cancelled. Any other is unknown (CONTRACT.md §4). */
+      execution: string;
+      /** Known values: pass, fail, uncertain, not_assessed. Any other is unknown (CONTRACT.md §4). */
+      verdict?: string;
+      /** The run completed and may have left work undone: a tool failure it never recovered from, or it was told to wrap up at a limit. A reader words it as waiting for a person. */
+      degraded?: boolean;
+      /** Tools whose failure the run never recovered from. */
+      unrecoveredToolFailures?: string[];
+      [key: string]: unknown;
+    };
     nextRunAt?: string;
     disabledAt?: string;
     disabledReason?: string;
@@ -444,8 +471,17 @@ export type StatusOutput = {
     runCount?: number;
     consecutiveErrors?: number;
     lastRunAt?: string;
-    /** Known values: Succeeded, Poor result, Needs review, Failed, Skipped, Cancelled, Queued, Running. Any other is unknown (CONTRACT.md §4). */
-    lastRunLabel?: string;
+    lastRun?: {
+      /** Known values: queued, running, skipped, completed, incomplete, failed, cancelled. Any other is unknown (CONTRACT.md §4). */
+      execution: string;
+      /** Known values: pass, fail, uncertain, not_assessed. Any other is unknown (CONTRACT.md §4). */
+      verdict?: string;
+      /** The run completed and may have left work undone: a tool failure it never recovered from, or it was told to wrap up at a limit. A reader words it as waiting for a person. */
+      degraded?: boolean;
+      /** Tools whose failure the run never recovered from. */
+      unrecoveredToolFailures?: string[];
+      [key: string]: unknown;
+    };
     nextRunAt?: string;
     disabledAt?: string;
     disabledReason?: string;
@@ -456,8 +492,6 @@ export type StatusOutput = {
     taskId: string;
     /** Known values: queued, running, skipped, completed, incomplete, failed, cancelled. Any other is unknown (CONTRACT.md §4). */
     execution: string;
-    /** Known values: Succeeded, Poor result, Needs review, Failed, Skipped, Cancelled, Queued, Running. Any other is unknown (CONTRACT.md §4). */
-    label?: string;
     startedAt?: string;
     completedAt?: string;
     /** Known values: scheduled, manual, event. Any other is unknown (CONTRACT.md §4). */
@@ -481,6 +515,9 @@ export type StatusOutput = {
       assessedAt?: string;
       [key: string]: unknown;
     };
+    /** The run completed and may have left work undone: a tool failure it never recovered from, or it was told to wrap up at a limit. A reader words it as waiting for a person. */
+    degraded?: boolean;
+    /** Tools whose failure the run never recovered from. */
     unrecoveredToolFailures?: string[];
     /** Each tool in `unrecoveredToolFailures`, with the `errorReason` of its last failed call when the host gave one. */
     toolFailures?: {
@@ -519,7 +556,7 @@ export type RunInput = {
       model?: string;
       /** Reasoning depth for its runs. Omit for the workspace setting. */
       thinkingEffort?: "low" | "medium" | "high" | "xhigh" | "max";
-      /** Tool name globs its runs are narrowed to, matched by the host; `*` matches any run of characters. ["*"] is every tool the run may reach. Required: the run grant signs exactly this list. */
+      /** Tool name globs its runs are narrowed to, matched by the host; `*` matches any run of characters. ["*"] is every tool the run may reach. The run grant signs exactly this list. */
       allowedTools: string[];
       /** Max model iterations per run. The host lowers it to its ceiling. */
       maxIterations?: number;
@@ -581,8 +618,6 @@ export type RunResultOutput = {
     taskId: string;
     /** Known values: queued, running, skipped, completed, incomplete, failed, cancelled. Any other is unknown (CONTRACT.md §4). */
     execution: string;
-    /** Known values: Succeeded, Poor result, Needs review, Failed, Skipped, Cancelled, Queued, Running. Any other is unknown (CONTRACT.md §4). */
-    label?: string;
     startedAt?: string;
     completedAt?: string;
     /** Known values: scheduled, manual, event. Any other is unknown (CONTRACT.md §4). */
@@ -606,6 +641,9 @@ export type RunResultOutput = {
       assessedAt?: string;
       [key: string]: unknown;
     };
+    /** The run completed and may have left work undone: a tool failure it never recovered from, or it was told to wrap up at a limit. A reader words it as waiting for a person. */
+    degraded?: boolean;
+    /** Tools whose failure the run never recovered from. */
     unrecoveredToolFailures?: string[];
     /** Each tool in `unrecoveredToolFailures`, with the `errorReason` of its last failed call when the host gave one. */
     toolFailures?: {
@@ -689,8 +727,6 @@ export type RunsOutput = {
     taskId: string;
     /** Known values: queued, running, skipped, completed, incomplete, failed, cancelled. Any other is unknown (CONTRACT.md §4). */
     execution: string;
-    /** Known values: Succeeded, Poor result, Needs review, Failed, Skipped, Cancelled, Queued, Running. Any other is unknown (CONTRACT.md §4). */
-    label?: string;
     startedAt?: string;
     completedAt?: string;
     /** Known values: scheduled, manual, event. Any other is unknown (CONTRACT.md §4). */
@@ -714,6 +750,9 @@ export type RunsOutput = {
       assessedAt?: string;
       [key: string]: unknown;
     };
+    /** The run completed and may have left work undone: a tool failure it never recovered from, or it was told to wrap up at a limit. A reader words it as waiting for a person. */
+    degraded?: boolean;
+    /** Tools whose failure the run never recovered from. */
     unrecoveredToolFailures?: string[];
     /** Each tool in `unrecoveredToolFailures`, with the `errorReason` of its last failed call when the host gave one. */
     toolFailures?: {
@@ -839,15 +878,27 @@ export type StatsOutput = {
     costUsd?: number;
     lastRun?: {
       id: string;
-      /** Known values: Succeeded, Poor result, Needs review, Failed, Skipped, Cancelled, Queued, Running. Any other is unknown (CONTRACT.md §4). */
-      label: string;
+      /** Known values: queued, running, skipped, completed, incomplete, failed, cancelled. Any other is unknown (CONTRACT.md §4). */
+      execution: string;
+      /** Known values: pass, fail, uncertain, not_assessed. Any other is unknown (CONTRACT.md §4). */
+      verdict?: string;
+      /** The run completed and may have left work undone: a tool failure it never recovered from, or it was told to wrap up at a limit. A reader words it as waiting for a person. */
+      degraded?: boolean;
+      /** Tools whose failure the run never recovered from. */
+      unrecoveredToolFailures?: string[];
       startedAt?: string;
       [key: string]: unknown;
     };
     recent?: {
       id: string;
-      /** Known values: Succeeded, Poor result, Needs review, Failed, Skipped, Cancelled, Queued, Running. Any other is unknown (CONTRACT.md §4). */
-      label: string;
+      /** Known values: queued, running, skipped, completed, incomplete, failed, cancelled. Any other is unknown (CONTRACT.md §4). */
+      execution: string;
+      /** Known values: pass, fail, uncertain, not_assessed. Any other is unknown (CONTRACT.md §4). */
+      verdict?: string;
+      /** The run completed and may have left work undone: a tool failure it never recovered from, or it was told to wrap up at a limit. A reader words it as waiting for a person. */
+      degraded?: boolean;
+      /** Tools whose failure the run never recovered from. */
+      unrecoveredToolFailures?: string[];
       startedAt?: string;
       error?: string;
       /** Each tool in `unrecoveredToolFailures`, with the `errorReason` of its last failed call when the host gave one. */
@@ -876,7 +927,7 @@ export type RunBatchInput = {
       model?: string;
       /** Reasoning depth for its runs. Omit for the workspace setting. */
       thinkingEffort?: "low" | "medium" | "high" | "xhigh" | "max";
-      /** Tool name globs its runs are narrowed to, matched by the host; `*` matches any run of characters. ["*"] is every tool the run may reach. Required: the run grant signs exactly this list. */
+      /** Tool name globs its runs are narrowed to, matched by the host; `*` matches any run of characters. ["*"] is every tool the run may reach. The run grant signs exactly this list. */
       allowedTools: string[];
       /** Max model iterations per run. The host lowers it to its ceiling. */
       maxIterations?: number;
@@ -1061,8 +1112,8 @@ export type BatchOutput = {
     execution?: string;
     /** Known values: pass, fail, uncertain, not_assessed. Any other is unknown (CONTRACT.md §4). */
     verdict?: string;
-    /** Known values: Succeeded, Poor result, Needs review, Failed, Skipped, Cancelled, Queued, Running. Any other is unknown (CONTRACT.md §4). */
-    label?: string;
+    /** The run completed and may have left work undone: a tool failure it never recovered from, or it was told to wrap up at a limit. A reader words it as waiting for a person. */
+    degraded?: boolean;
     inputSummary?: string;
     costUsd?: number;
     error?: string;
@@ -1237,7 +1288,7 @@ export type BeginRunInput = {
 
 export type BeginRunOutput = {
   decision: "skip";
-  /** Diagnostic only. */
+  /** Diagnostic, except two values (CONTRACT.md §9): grant_pending, the definition waits for the grant its last save issues and the work is listed again under a new key once it is stored (nothing is disabled); grant_missing, the definition has no grant and was disabled. */
   reason: string;
   /** An earlier claim's run that began and never ended. The host stops it if it still runs, and ends it with end_run (interrupted), usage from its metering. */
   interrupted?: {
@@ -1281,7 +1332,7 @@ export type StoreGrantInput = {
   grant: string;
 };
 
-/** Stored durably before this answer. */
+/** Stored durably before this answer. The definition is no longer pending, and the change hint is raised so the host lists its work. */
 export type StoreGrantOutput = {
   stored: true;
 };

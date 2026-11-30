@@ -47,13 +47,16 @@ export interface ContractToolEntry {
 }
 
 /**
- * Where the host reads what a grant binds, as JSON Pointers (RFC 6901). `subject`
- * and `tools` point into the call's `structuredContent`: the id of what the
- * grant authorizes (a string) and the tool globs its runs are narrowed to (an
- * array of strings). `statedTools` points into the call's arguments: where the
- * caller stated those globs, which the result's must equal.
+ * What a grant admits, and where the host reads what it binds, as JSON Pointers
+ * (RFC 6901). `scope` names what the grant admits (`definition`: runs of the one
+ * definition `subject` names; host-context §6). `subject` and `tools` point into
+ * the call's `structuredContent`: the id of what the grant authorizes (a string)
+ * and the tool globs its runs are narrowed to (an array of strings). `statedTools`
+ * points into the call's arguments: where the caller states those globs. A grant is
+ * issued only when the arguments hold a value there, equal as a set to the result's.
  */
 export interface GrantMarking {
+  scope: string;
   subject: string;
   tools: string;
   statedTools: string;

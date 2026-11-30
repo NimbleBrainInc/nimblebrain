@@ -2,6 +2,7 @@
 import { describe, expect, test } from "bun:test";
 import type { LiveRun, TaskRun, TaskStats, TaskSummary } from "../types.ts";
 import { byUrgency, headline, healthOf, recentFailures } from "./attention.ts";
+import { lastAs, runAs } from "./run-fixtures.ts";
 
 const TASK: TaskSummary = {
   id: "digest",
@@ -12,21 +13,20 @@ const TASK: TaskSummary = {
   runCount: 3,
 };
 
-const stats = (label: NonNullable<TaskStats["lastRun"]>["label"]): TaskStats => ({
+const stats = (label: string): TaskStats => ({
   taskId: "digest",
   runs: 3,
   pass: 2,
   fail: 1,
   passRate: 0.67,
   costUsd: 1,
-  lastRun: { id: "run_1", startedAt: "2026-10-04T00:00:00Z", label },
+  lastRun: { id: "run_1", startedAt: "2026-10-04T00:00:00Z", ...lastAs(label) },
 });
 
-const run = (id: string, label: TaskRun["label"], day: number, error?: string): TaskRun => ({
+const run = (id: string, label: string, day: number, error?: string): TaskRun => ({
   id,
   taskId: "digest",
-  execution: label === "Failed" ? "failed" : "completed",
-  label,
+  ...runAs(label),
   startedAt: new Date(Date.UTC(2026, 9, 1 + day)).toISOString(),
   ...(error ? { error } : {}),
 });
@@ -88,8 +88,7 @@ describe("healthOf, most urgent rule first", () => {
     });
     expect(healthOf({ ...TASK, enabled: false }, stats("Needs review"))).toMatchObject({
       word: "Needs you",
-      reason: "Open the last run to see what it needs.",
-      action: "review",
+      reason: "This task stopped before it finished.",
       needsYou: true,
     });
   });
@@ -100,7 +99,7 @@ describe("healthOf, most urgent rule first", () => {
   });
   test("two failures in the last ten, with the last run fine, is flaky", () => {
     const recent = ["Succeeded", "Failed", "Succeeded", "Failed", "Succeeded"].map((l, i) =>
-      run(`r${i}`, l as TaskRun["label"], i),
+      run(`r${i}`, l, i),
     );
     expect(healthOf(TASK, stats("Succeeded"), undefined, recent)).toMatchObject({
       word: "Flaky",
@@ -113,7 +112,7 @@ describe("healthOf, most urgent rule first", () => {
   });
   test("a streak is counted from the runs when the task list carries none", () => {
     const recent = ["Succeeded", "Failed", "Failed", "Failed"].map((l, i) =>
-      run(`s${i}`, l as TaskRun["label"], i, "Expired."),
+      run(`s${i}`, l, i, "Expired."),
     );
     expect(healthOf(TASK, stats("Failed"), undefined, recent).reason).toBe(
       "Failed 3 times in a row: Expired.",

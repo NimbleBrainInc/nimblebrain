@@ -20,10 +20,11 @@
  *
  * The same transport issues run grants (§6): the answer to a successful `person`
  * call to a tool the contract document marks with a `grant`, with a workspace
- * and an owner and outside any run, is held until the host has read what the
- * grant binds at the marking's pointers, signed it, and stored it with the
- * contract's private `store_grant`. Nothing here names a contract: the pointers
- * and the tools come from the document.
+ * and an owner, outside any run, and whose arguments state the tools, is held
+ * until the host has read what the grant binds at the marking's pointers,
+ * signed it under the marking's scope, and stored it with the contract's private
+ * `store_grant`. Nothing here names a contract: the scope, the pointers and the
+ * tools come from the document.
  *
  * A server whose connection closes unexpectedly is restarted by its supervisor
  * with backoff ({@link restartDelayMs}); a deliberate stop never is. Whatever
@@ -38,7 +39,7 @@ import { getDefaultEnvironment, StdioClientTransport } from "@modelcontextprotoc
 import type { EventSink, ToolResult } from "../engine/types.ts";
 import { log } from "../observability/log.ts";
 import { getRequestContext } from "../runtime/request-context.ts";
-import { type RunGrantClaims, sameToolSet } from "../runtime/run-grant.ts";
+import { KNOWN_GRANT_SCOPES, type RunGrantClaims, sameToolSet } from "../runtime/run-grant.ts";
 import { CONTRACT_SOURCE_NAMES } from "../tools/identity-sources.ts";
 import { McpSource } from "../tools/mcp-source.ts";
 import type { ContractBinding, GrantPointers } from "./contracts.ts";
@@ -97,9 +98,6 @@ export type CallGuard = (tool: string, workspaceId: string | undefined) => strin
 /** Signs the run grant a grant-marked call's success issues. */
 export type GrantSigner = (claims: RunGrantClaims) => string;
 
-/** The grant scope version 1 of the host context defines (host-context §6). */
-export const DEFINITION_GRANT_SCOPE = "definition";
-
 /** A successful person call to a grant-marked tool, as the host issues its grant. */
 export interface GrantedCall {
   tool: string;
@@ -130,10 +128,18 @@ export function pointerValue(value: unknown, pointer: string): unknown {
 
 const isText = (v: unknown): v is string => typeof v === "string" && v.length > 0;
 
+/** A non-empty array of non-empty strings: a tool list a grant can sign. */
+const isToolList = (v: unknown): v is string[] =>
+  Array.isArray(v) && v.length > 0 && v.every(isText);
+
 /**
  * The claims a successful result of `call` binds, or null when it gets no grant
- * (host-context §6): a non-empty string at `subject` and a non-empty array of strings at
- * `tools` in the result, which equal, as a set, what the arguments state at `statedTools`.
+ * (host-context §6): the arguments state the tools (a non-empty array of strings at
+ * `statedTools`), and the result holds a non-empty string at `subject` and, at `tools`, an
+ * array equal to the stated one as a set. A call that states no tools changed nothing a grant
+ * binds, so the grant stored before still covers its subject; a result whose tools differ
+ * from the stated ones would widen or narrow what the person said, so it gets none. The
+ * claims carry the marking's scope.
  */
 export function grantClaims(
   contract: string,
@@ -141,20 +147,16 @@ export function grantClaims(
   call: GrantedCall,
   structured: unknown,
 ): RunGrantClaims | null {
+  const stated = pointerValue(call.args, pointers.statedTools);
+  if (!isToolList(stated)) return null;
   const subject = pointerValue(structured, pointers.subject);
   const tools = pointerValue(structured, pointers.tools);
-  if (!isText(subject) || !Array.isArray(tools) || tools.length === 0 || !tools.every(isText)) {
-    return null;
-  }
-  const stated = pointerValue(call.args, pointers.statedTools);
-  if (stated !== undefined) {
-    if (!Array.isArray(stated) || !stated.every(isText) || !sameToolSet(stated, tools)) return null;
-  }
+  if (!isText(subject) || !isToolList(tools) || !sameToolSet(stated, tools)) return null;
   return {
     contract,
     workspaceId: call.workspaceId,
     ownerId: call.ownerId,
-    grantScope: DEFINITION_GRANT_SCOPE,
+    grantScope: pointers.scope,
     subject,
     tools,
   };
@@ -162,6 +164,69 @@ export function grantClaims(
 
 /** The private tool a contract that marks grants serves, which the host stores each grant with. */
 export const STORE_GRANT_TOOL = "store_grant";
+
+/** Why a contract's grant markings cannot bind here (a scope this host does not know), or null. */
+export function unknownGrantScope(marks: Readonly<Record<string, GrantPointers>>): string | null {
+  for (const [tool, pointers] of Object.entries(marks)) {
+    if (!KNOWN_GRANT_SCOPES.has(pointers.scope)) {
+      return `${tool}'s grant marking names scope "${pointers.scope}", which this runtime does not know`;
+    }
+  }
+  return null;
+}
+
+/**
+ * The issuer of a binding's run grants (host-context §6): after a successful person call to
+ * a grant-marked tool that stated its tools, sign what its result binds and store it, as
+ * host, in the call's workspace and owner. Issuance is serialized per (contract, workspace,
+ * owner, subject), so grants for one subject are stored in the order their calls answered
+ * and the last stored is the latest call's. A store that reached no answer (the server
+ * restarted between the call and its grant) is sent once more, since `store_grant` is
+ * idempotent; a refusal the server answered (the task was deleted meanwhile) is final. A
+ * second failure rejects, for the caller to log.
+ */
+export function grantIssuer(opts: {
+  contract: string;
+  marks: Readonly<Record<string, GrantPointers>>;
+  sign: GrantSigner;
+  store: (
+    subject: string,
+    grant: string,
+    scope: { workspaceId: string; ownerId: string },
+  ) => Promise<unknown>;
+}): GrantIssuing {
+  const { contract, marks, sign, store } = opts;
+  const issuing = new Map<string, Promise<void>>();
+  const storeOnce = async (subject: string, grant: string, granted: GrantedCall) => {
+    const scope = { workspaceId: granted.workspaceId, ownerId: granted.ownerId };
+    await store(subject, grant, scope).catch((err) => {
+      if (err instanceof ContractToolError) throw err;
+      return store(subject, grant, scope);
+    });
+  };
+  return {
+    marks,
+    issue(granted, result) {
+      const pointers = marks[granted.tool];
+      const claims = pointers
+        ? grantClaims(contract, pointers, granted, result.structuredContent)
+        : null;
+      // No tools stated, no subject in the result, or tools other than those stated.
+      if (!claims) return Promise.resolve();
+      const key = JSON.stringify([contract, claims.workspaceId, claims.ownerId, claims.subject]);
+      const grant = sign(claims);
+      const mine = (issuing.get(key) ?? Promise.resolve()).then(() =>
+        storeOnce(claims.subject, grant, granted),
+      );
+      const settled = mine.catch(() => {});
+      issuing.set(key, settled);
+      void settled.then(() => {
+        if (issuing.get(key) === settled) issuing.delete(key);
+      });
+      return mine;
+    },
+  };
+}
 
 /** A contract tool's `{ code, error }` failure, as the server answered it. */
 export class ContractToolError extends Error {
@@ -409,8 +474,11 @@ export function stamped(transport: Transport, grants?: GrantIssuing): Transport 
             void grants
               .issue(granted, result)
               .catch((err) => {
-                log.warn("[plugins] a run grant was not stored", {
+                // The call's answer still reaches its caller: what it saved stands, and waits
+                // to run until a later save that states its tools stores a grant.
+                log.warn("[plugins] a run grant was not stored after one retry", {
                   tool: granted.tool,
+                  workspaceId: granted.workspaceId,
                   error: err instanceof Error ? err.message : String(err),
                 });
               })
@@ -455,6 +523,38 @@ export type ResultOverlays = ReadonlyMap<
  */
 export type ServerEnvironments = ReadonlyMap<string, Readonly<Record<string, string>>>;
 
+/**
+ * The issuer of a binding's run grants, or undefined when its contract marks none. Refuses a
+ * binding that marks grants with no grant key to sign them, no private `store_grant` to store
+ * them, or a scope this runtime does not know.
+ */
+function bindGrants(
+  name: string,
+  binding: ContractBinding,
+  signGrant: GrantSigner | undefined,
+  store: (
+    subject: string,
+    grant: string,
+    scope: { workspaceId: string; ownerId: string },
+  ) => Promise<unknown>,
+): GrantIssuing | undefined {
+  const marks = binding.grants;
+  if (Object.keys(marks).length === 0) return undefined;
+  if (!signGrant) {
+    throw new Error(
+      `[plugins] ${name}: the contract marks grant tools and the runtime holds no grant key`,
+    );
+  }
+  if (!binding.privateTools.includes(STORE_GRANT_TOOL)) {
+    throw new Error(
+      `[plugins] ${name}: the contract marks grant tools and has no private store_grant`,
+    );
+  }
+  const unknown = unknownGrantScope(marks);
+  if (unknown) throw new Error(`[plugins] ${name}: ${unknown}`);
+  return grantIssuer({ contract: binding.contract, marks, sign: signGrant, store });
+}
+
 /** Start one binding's server and connect to it. */
 async function startBoundServer(
   resolved: ResolvedPlugins,
@@ -487,39 +587,9 @@ async function startBoundServer(
     throw new Error(`[plugins] ${name}: the runtime has no source name for ${binding.contract}`);
   }
   mkdirSync(plugin.dataDir, { recursive: true });
-  const marks = binding.grants;
-  const marksGrants = Object.keys(marks).length > 0;
-  if (marksGrants && !signGrant) {
-    throw new Error(
-      `[plugins] ${name}: the contract marks grant tools and the runtime holds no grant key`,
-    );
-  }
-  if (marksGrants && !binding.privateTools.includes(STORE_GRANT_TOOL)) {
-    throw new Error(
-      `[plugins] ${name}: the contract marks grant tools and has no private store_grant`,
-    );
-  }
-  // After a successful person call to a grant-marked tool: sign what its result binds and
-  // store it, as host, in the call's workspace and owner (host-context §6).
-  const grants: GrantIssuing | undefined =
-    marksGrants && signGrant
-      ? {
-          marks,
-          async issue(granted, result) {
-            const pointers = marks[granted.tool];
-            const claims = pointers
-              ? grantClaims(binding.contract, pointers, granted, result.structuredContent)
-              : null;
-            // No task in the result (a run by id), or tools other than those stated.
-            if (!claims) return;
-            await call(
-              STORE_GRANT_TOOL,
-              { version: binding.hostVersion, subject: claims.subject, grant: signGrant(claims) },
-              { workspaceId: granted.workspaceId, ownerId: granted.ownerId },
-            );
-          },
-        }
-      : undefined;
+  const grants = bindGrants(name, binding, signGrant, (subject, grant, scope) =>
+    call(STORE_GRANT_TOOL, { version: binding.hostVersion, subject, grant }, scope),
+  );
   const unattendedRefused = new Set(binding.unattendedRefused);
   // Set once the source exists: a crash is reported through the sink it is given.
   let supervise: () => void = () => {};

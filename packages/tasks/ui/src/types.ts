@@ -1,11 +1,23 @@
 /**
  * The tasks contract's public outputs as this screen reads them
  * (`schemas/contracts/tasks/v1/contract.json`, `<tool>_output`). Outputs are
- * open: a field may be absent, and a value of a named set (execution, label,
- * a batch's state, a verdict, …) may be one this screen does not know, which it
+ * open: a field may be absent, and a value of a named set (execution, a
+ * batch's state, a verdict, …) may be one this screen does not know, which it
  * shows verbatim and treats as unknown (CONTRACT.md §4). So those are typed as
- * strings, with the known values as constants beside them.
+ * strings, with the known values as constants beside them. No run carries a
+ * word of its own: the screen derives it (`runLabel`, `lib/outcome.ts`).
  */
+
+/** A run's last outcome as a task record and a `list` row carry it. */
+export interface LastRun {
+  /** A {@link RunExecution}; another value is unknown. */
+  execution: string;
+  /** pass, fail, uncertain or not_assessed; another value is unknown. */
+  verdict?: string;
+  unrecoveredToolFailures?: string[];
+  /** Completed but may have left work undone (a tool failure never recovered from, or told to wrap up at a limit): it needs review. */
+  degraded?: boolean;
+}
 
 /** A schedule in the form it was written: exactly one of these key sets. */
 export interface ScheduleForm {
@@ -38,7 +50,7 @@ export interface TaskSummary {
   onceDone?: { at: string; outcome: string };
   runCount?: number;
   lastRunAt?: string;
-  lastRunLabel?: string;
+  lastRun?: LastRun;
   nextRunAt?: string;
   disabledAt?: string;
   disabledReason?: string;
@@ -82,7 +94,7 @@ export interface TaskDetail {
   runCount?: number;
   consecutiveErrors?: number;
   lastRunAt?: string;
-  lastRunLabel?: string;
+  lastRun?: LastRun;
   nextRunAt?: string;
   disabledAt?: string;
   disabledReason?: string;
@@ -101,7 +113,7 @@ export type RunExecution =
   | "failed"
   | "cancelled";
 
-/** The one label a run reads as. */
+/** The one label a run reads as, derived from its execution and verdict (`runLabel`). */
 export type RunLabel =
   | "Succeeded"
   | "Poor result"
@@ -118,8 +130,12 @@ export interface TaskRun {
   taskId: string;
   /** A {@link RunExecution}; another value is unknown and reads as ended. */
   execution: string;
-  /** A {@link RunLabel}; another value is shown verbatim. */
-  label: string;
+  /** Its deliverable's assessment, once it has one. */
+  assessment?: {
+    /** pass, fail, uncertain or not_assessed; another value is unknown. */
+    verdict: string;
+    reason?: { code: string; message: string };
+  };
   /** Absent only while queued. */
   startedAt?: string;
   completedAt?: string;
@@ -128,6 +144,8 @@ export interface TaskRun {
   transient?: boolean;
   resultPreview?: string;
   unrecoveredToolFailures?: string[];
+  /** Completed but may have left work undone (a tool failure never recovered from, or told to wrap up at a limit): it needs review. */
+  degraded?: boolean;
   /** Each tool in `unrecoveredToolFailures`, with the reason its last failed call failed. */
   toolFailures?: { name: string; errorReason?: string }[];
   inputTokens?: number;
@@ -187,6 +205,7 @@ export interface TaskRunResult extends TaskRunResultBody {
   runId: string;
   taskId: string;
   execution: string;
+  /** Derived from the run (`runLabel`). */
   label: string;
 }
 
@@ -243,7 +262,8 @@ export interface BatchItemResult {
   previousRunIds?: string[];
   execution?: string;
   verdict?: string;
-  label?: string;
+  /** Completed but may have left work undone (a tool failure never recovered from, or told to wrap up at a limit): it needs review. */
+  degraded?: boolean;
   inputSummary?: string;
   costUsd?: number;
   error?: string;
@@ -321,13 +341,12 @@ export interface TaskStats {
   fail: number;
   passRate?: number;
   costUsd?: number;
-  lastRun?: { id: string; label: string; startedAt?: string };
+  lastRun?: LastRun & { id: string; startedAt?: string };
   /** The newest runs, newest first (batch runs left out). */
-  recent?: {
+  recent?: (LastRun & {
     id: string;
-    label: string;
     startedAt?: string;
     error?: string;
     toolFailures?: { name: string; errorReason?: string }[];
-  }[];
+  })[];
 }

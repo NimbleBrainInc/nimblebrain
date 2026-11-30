@@ -110,8 +110,12 @@ type Obj = Record<string, unknown>;
 interface SchemaRef {
   $ref: string;
 }
-/** Where a host reads what a run grant binds: JSON Pointers into a call's result and arguments. */
+/**
+ * What a run grant admits (`scope`) and where a host reads what it binds: JSON Pointers into a
+ * call's result and arguments.
+ */
 interface GrantMarking {
+  scope: string;
   subject: string;
   tools: string;
   statedTools: string;
@@ -390,23 +394,21 @@ const isTextList = (v: unknown): v is string[] =>
 
 /**
  * What a successful call to a grant-marked tool binds (CONTRACT.md §9): the subject and the
- * tools at the marking's pointers in the result, or null when it binds nothing (no task in
- * the result) or names tools other than the arguments state.
+ * tools at the marking's pointers in the result, or null when it gets no grant: the arguments
+ * state no tools, the result names no task, or its tools are not the stated ones as a set.
  */
 export function grantSubject(
   marking: GrantMarking,
   args: Obj,
   result: unknown,
 ): { subject: string; tools: string[] } | null {
+  const stated = pointerValue(args, marking.statedTools);
+  if (!isTextList(stated)) return null;
   const subject = pointerValue(result, marking.subject);
   const tools = pointerValue(result, marking.tools);
   if (typeof subject !== "string" || subject.length === 0 || !isTextList(tools)) return null;
-  const stated = pointerValue(args, marking.statedTools);
-  if (stated !== undefined) {
-    const set = (l: string[]) => [...new Set(l)].sort().join("\n");
-    if (!isTextList(stated) || set(stated) !== set(tools)) return null;
-  }
-  return { subject, tools };
+  const set = (l: string[]) => [...new Set(l)].sort().join("\n");
+  return set(stated) === set(tools) ? { subject, tools } : null;
 }
 
 /**
@@ -901,7 +903,7 @@ async function beginRun(host: Host, occ: Occurrence, token: number, now: number)
 async function runResult(conn: Conn, runId: string): Promise<Obj> {
   return okCall(conn, "run_result", { runId });
 }
-/** A run's `execution`: how it ended, or that it has not. A `label` is a screen's words. */
+/** A run's `execution`: how it ended, or that it has not. A screen words a run from it and its verdict. */
 async function execution(conn: Conn, runId: string): Promise<string> {
   return String(obj((await runResult(conn, runId)).run, "run").execution);
 }
@@ -1227,32 +1229,76 @@ async function wallCases(c: FullCtx): Promise<void> {
 
 // ── Grants ───────────────────────────────────────────────────────────────
 
-async function grantMissingCase(c: FullCtx): Promise<void> {
-  const { host, person } = scenario(c, "grant-missing");
+/**
+ * A definition saved by a call that states its tools waits for the grant the host issues
+ * (CONTRACT.md §9): none of its work is listed until `store_grant` lands, and a claim of work
+ * listed before the save is skipped `grant_pending`, disabling nothing. (`grant_missing`,
+ * the crash backstop, needs the implementation restarted, which this runner cannot do.)
+ */
+async function grantPendingCases(c: FullCtx): Promise<void> {
+  const { host, person } = scenario(c, "grant-pending");
   const t = CLOCK_START;
   await c.h.run(
-    "a definition with no stored grant is skipped grant_missing, disabled, with a notice",
+    "a saved definition is not listed until its store_grant lands, and is not disabled",
     async () => {
       const taskId = await createTask(
         person,
-        { name: taskName(c.audit, "ungranted") },
-        "never granted",
+        { name: taskName(c.audit, "pending"), schedule: { intervalMs: HOUR } },
+        "waits",
         { noGrant: true },
       );
-      const { runId, occ } = await requestRun(host, person, taskId, t);
-      const answer = await host.begin(occ.ref, 1, t);
-      eq([answer.decision, answer.reason], ["skip", "grant_missing"], "the claim");
-      assert(!("grant" in answer), "a skip carries a grant");
-      assert(list(answer.notices, "notices").length > 0, "no notice");
-      eq(obj((await okCall(person, "status", { taskId })).task, "task").enabled, false, "enabled");
-      eq(await execution(person, runId), "skipped", "the run");
-      // The owner's next update stores a grant, and enabled: true turns the task back on.
-      const g = newGrant(c.audit, "regranted");
-      await okCall(person.as({ grant: g }), "update", { taskId, manifest: { enabled: true } });
-      const again = await requestRun(host, person, taskId, t + MINUTE);
-      const run = await beginRun(host, again.occ, 1, t + MINUTE);
-      eq([run.taskId, run.grant], [taskId, g], "the run after the update");
-      await host.end(again.runId, 1, outcome({ start: t + MINUTE }));
+      eq((await host.dueAll(t, t + DAY)).occurrences, [], "occurrences before store_grant");
+      eq(obj((await okCall(person, "status", { taskId })).task, "task").enabled, true, "enabled");
+      const g = newGrant(c.audit, "pending");
+      const [occ] = await occurrencesOf(host, t, () =>
+        okCall(host.conn.as({ owner: person.ctx.owner }), "store_grant", {
+          version: VERSION,
+          subject: taskId,
+          grant: g,
+        }),
+      );
+      assert(occ, "store_grant listed no occurrence");
+      const answer = await beginRun(host, occ, 1, t);
+      eq([answer.taskId, answer.grant], [taskId, g], "the run after store_grant");
+      await host.end(String(answer.runId), 1, outcome({ start: t }));
+      await okCall(person, "update", { taskId, manifest: { schedule: null } });
+    },
+  );
+  await c.h.run(
+    "an update with new tools while a run is queued: the claim skips grant_pending, then it runs under a new key",
+    async () => {
+      const now = t + DAY;
+      const taskId = await createTask(
+        person,
+        { name: taskName(c.audit, "requeued"), allowedTools: ["files__*"] },
+        "x",
+      );
+      const { runId, occ } = await requestRun(host, person, taskId, now);
+      await okCall(
+        person,
+        "update",
+        { taskId, manifest: { allowedTools: ["gmail__*"] } },
+        { noGrant: true },
+      );
+      const skipped = await host.begin(occ.ref, 1, now);
+      eq([skipped.decision, skipped.reason], ["skip", "grant_pending"], "the claim");
+      assert(!("grant" in skipped), "a skip carries a grant");
+      eq(obj((await okCall(person, "status", { taskId })).task, "task").enabled, true, "enabled");
+      eq(await execution(person, runId), "queued", "the run");
+      const g = newGrant(c.audit, "requeued");
+      const [again] = await occurrencesOf(host, now, () =>
+        okCall(host.conn.as({ owner: person.ctx.owner }), "store_grant", {
+          version: VERSION,
+          subject: taskId,
+          grant: g,
+        }),
+      );
+      assert(again, "store_grant listed no occurrence");
+      assert(again.key !== occ.key, "the run was listed again under the key its skip settled");
+      const answer = await beginRun(host, again, 1, now);
+      eq([answer.runId, answer.grant], [runId, g], "the run after store_grant");
+      eq(obj(answer.work, "work").allowedTools, ["gmail__*"], "work.allowedTools");
+      await host.end(runId, 1, outcome({ start: now }));
     },
   );
 }
@@ -1263,10 +1309,10 @@ async function grantCases(c: FullCtx): Promise<void> {
   const t = CLOCK_START;
   const g = (what: string) => newGrant(audit, what);
   let scheduled = "";
+  const g1 = g("create");
   await h.run(
     "begin_run answers the grant stored after create, verbatim, beside its taskId",
     async () => {
-      const g1 = g("create");
       scheduled = await createTask(
         person.as({ grant: g1 }),
         {
@@ -1284,11 +1330,26 @@ async function grantCases(c: FullCtx): Promise<void> {
       await host.end(String(answer.runId), 1, outcome({ start: t, output: "ok" }));
     },
   );
-  await h.run("every update stores a new grant for the definition", async () => {
+  await h.run(
+    "an update that states no tools stores no grant; the grant it has still runs",
+    async () => {
+      await okCall(person.as({ grant: g("renamed") }), "update", {
+        taskId: scheduled,
+        manifest: { name: taskName(audit, "renamed"), description: "renamed" },
+      });
+      const later = t + DAY;
+      const [occ] = (await host.dueAll(later, later + DAY)).occurrences;
+      assert(occ, "no next occurrence after a rename");
+      const answer = await beginRun(host, occ, 1, later);
+      eq(answer.grant, g1, "the grant create stored");
+      await host.end(String(answer.runId), 1, outcome({ start: later }));
+    },
+  );
+  await h.run("an update that states its tools stores a new grant for the definition", async () => {
     const g2 = g("update");
     await okCall(person.as({ grant: g2 }), "update", {
       taskId: scheduled,
-      manifest: { description: "re-stamped" },
+      manifest: { description: "re-stamped", allowedTools: ["files__*"] },
     });
     const later = t + 2 * DAY;
     const [occ] = (await host.dueAll(later, later + DAY)).occurrences;
@@ -2873,7 +2934,7 @@ const FLOW_GROUPS: Array<[string, (c: FullCtx) => Promise<void>]> = [
   ["unattended", unattendedCases],
   ["scope", scopeCases],
   ["walls", wallCases],
-  ["grant_missing", grantMissingCase],
+  ["grant_pending", grantPendingCases],
   ["grants", grantCases],
   ["definitions", definitionCases],
   ["nextAt", nextAtCases],

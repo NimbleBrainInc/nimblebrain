@@ -11,6 +11,7 @@
       "visibility": "public",
       "unattended": "refused",
       "grant": {
+        "scope": "definition",
         "subject": "/task/id",
         "tools": "/task/allowedTools",
         "statedTools": "/manifest/allowedTools"
@@ -30,6 +31,7 @@
       "visibility": "public",
       "unattended": "refused",
       "grant": {
+        "scope": "definition",
         "subject": "/task/id",
         "tools": "/task/allowedTools",
         "statedTools": "/manifest/allowedTools"
@@ -89,6 +91,7 @@
       "visibility": "public",
       "unattended": "refused",
       "grant": {
+        "scope": "definition",
         "subject": "/task/id",
         "tools": "/task/allowedTools",
         "statedTools": "/definition/manifest/allowedTools"
@@ -174,6 +177,7 @@
       "visibility": "public",
       "unattended": "refused",
       "grant": {
+        "scope": "definition",
         "subject": "/task/id",
         "tools": "/task/allowedTools",
         "statedTools": "/definition/manifest/allowedTools"
@@ -528,10 +532,12 @@
             },
             "allowedTools": {
               "minItems": 1,
-              "description": "Tool name globs its runs are narrowed to, matched by the host; `*` matches any run of characters. [\"*\"] is every tool the run may reach. Required: the run grant signs exactly this list.",
+              "maxItems": 100,
+              "description": "Tool name globs its runs are narrowed to, matched by the host; `*` matches any run of characters. [\"*\"] is every tool the run may reach. The run grant signs exactly this list.",
               "type": "array",
               "items": {
                 "minLength": 1,
+                "maxLength": 256,
                 "type": "string"
               }
             },
@@ -777,9 +783,32 @@
             "lastRunAt": {
               "type": "string"
             },
-            "lastRunLabel": {
-              "description": "Known values: Succeeded, Poor result, Needs review, Failed, Skipped, Cancelled, Queued, Running. Any other is unknown (CONTRACT.md §4).",
-              "type": "string"
+            "lastRun": {
+              "type": "object",
+              "required": [
+                "execution"
+              ],
+              "properties": {
+                "execution": {
+                  "description": "Known values: queued, running, skipped, completed, incomplete, failed, cancelled. Any other is unknown (CONTRACT.md §4).",
+                  "type": "string"
+                },
+                "verdict": {
+                  "description": "Known values: pass, fail, uncertain, not_assessed. Any other is unknown (CONTRACT.md §4).",
+                  "type": "string"
+                },
+                "degraded": {
+                  "description": "The run completed and may have left work undone: a tool failure it never recovered from, or it was told to wrap up at a limit. A reader words it as waiting for a person.",
+                  "type": "boolean"
+                },
+                "unrecoveredToolFailures": {
+                  "description": "Tools whose failure the run never recovered from.",
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              }
             },
             "nextRunAt": {
               "type": "string"
@@ -812,7 +841,7 @@
         },
         "manifest": {
           "additionalProperties": false,
-          "description": "Patch of the manifest (field names as create). Omitted fields keep their values; null clears one so its default applies. allowedTools is replaced, never cleared.",
+          "description": "Patch of the manifest (field names as create). Omitted fields keep their values; null clears one so its default applies. allowedTools is replaced, never cleared: an update that states it re-stamps the task's run grant over the list (the task waits to run until the grant is stored); one that omits it keeps the grant it has.",
           "type": "object",
           "properties": {
             "name": {
@@ -997,10 +1026,12 @@
             },
             "allowedTools": {
               "minItems": 1,
-              "description": "Tool name globs its runs are narrowed to, matched by the host; `*` matches any run of characters. [\"*\"] is every tool the run may reach. Required: the run grant signs exactly this list.",
+              "maxItems": 100,
+              "description": "Tool name globs its runs are narrowed to, matched by the host; `*` matches any run of characters. [\"*\"] is every tool the run may reach. The run grant signs exactly this list.",
               "type": "array",
               "items": {
                 "minLength": 1,
+                "maxLength": 256,
                 "type": "string"
               }
             },
@@ -1294,9 +1325,32 @@
             "lastRunAt": {
               "type": "string"
             },
-            "lastRunLabel": {
-              "description": "Known values: Succeeded, Poor result, Needs review, Failed, Skipped, Cancelled, Queued, Running. Any other is unknown (CONTRACT.md §4).",
-              "type": "string"
+            "lastRun": {
+              "type": "object",
+              "required": [
+                "execution"
+              ],
+              "properties": {
+                "execution": {
+                  "description": "Known values: queued, running, skipped, completed, incomplete, failed, cancelled. Any other is unknown (CONTRACT.md §4).",
+                  "type": "string"
+                },
+                "verdict": {
+                  "description": "Known values: pass, fail, uncertain, not_assessed. Any other is unknown (CONTRACT.md §4).",
+                  "type": "string"
+                },
+                "degraded": {
+                  "description": "The run completed and may have left work undone: a tool failure it never recovered from, or it was told to wrap up at a limit. A reader words it as waiting for a person.",
+                  "type": "boolean"
+                },
+                "unrecoveredToolFailures": {
+                  "description": "Tools whose failure the run never recovered from.",
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              }
             },
             "nextRunAt": {
               "type": "string"
@@ -1442,9 +1496,32 @@
               "lastRunAt": {
                 "type": "string"
               },
-              "lastRunLabel": {
-                "description": "Known values: Succeeded, Poor result, Needs review, Failed, Skipped, Cancelled, Queued, Running. Any other is unknown (CONTRACT.md §4).",
-                "type": "string"
+              "lastRun": {
+                "type": "object",
+                "required": [
+                  "execution"
+                ],
+                "properties": {
+                  "execution": {
+                    "description": "Known values: queued, running, skipped, completed, incomplete, failed, cancelled. Any other is unknown (CONTRACT.md §4).",
+                    "type": "string"
+                  },
+                  "verdict": {
+                    "description": "Known values: pass, fail, uncertain, not_assessed. Any other is unknown (CONTRACT.md §4).",
+                    "type": "string"
+                  },
+                  "degraded": {
+                    "description": "The run completed and may have left work undone: a tool failure it never recovered from, or it was told to wrap up at a limit. A reader words it as waiting for a person.",
+                    "type": "boolean"
+                  },
+                  "unrecoveredToolFailures": {
+                    "description": "Tools whose failure the run never recovered from.",
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                }
               },
               "nextRunAt": {
                 "type": "string"
@@ -1692,9 +1769,32 @@
             "lastRunAt": {
               "type": "string"
             },
-            "lastRunLabel": {
-              "description": "Known values: Succeeded, Poor result, Needs review, Failed, Skipped, Cancelled, Queued, Running. Any other is unknown (CONTRACT.md §4).",
-              "type": "string"
+            "lastRun": {
+              "type": "object",
+              "required": [
+                "execution"
+              ],
+              "properties": {
+                "execution": {
+                  "description": "Known values: queued, running, skipped, completed, incomplete, failed, cancelled. Any other is unknown (CONTRACT.md §4).",
+                  "type": "string"
+                },
+                "verdict": {
+                  "description": "Known values: pass, fail, uncertain, not_assessed. Any other is unknown (CONTRACT.md §4).",
+                  "type": "string"
+                },
+                "degraded": {
+                  "description": "The run completed and may have left work undone: a tool failure it never recovered from, or it was told to wrap up at a limit. A reader words it as waiting for a person.",
+                  "type": "boolean"
+                },
+                "unrecoveredToolFailures": {
+                  "description": "Tools whose failure the run never recovered from.",
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              }
             },
             "nextRunAt": {
               "type": "string"
@@ -1765,10 +1865,6 @@
                 "description": "Known values: queued, running, skipped, completed, incomplete, failed, cancelled. Any other is unknown (CONTRACT.md §4).",
                 "type": "string"
               },
-              "label": {
-                "description": "Known values: Succeeded, Poor result, Needs review, Failed, Skipped, Cancelled, Queued, Running. Any other is unknown (CONTRACT.md §4).",
-                "type": "string"
-              },
               "startedAt": {
                 "type": "string"
               },
@@ -1835,7 +1931,12 @@
                   }
                 }
               },
+              "degraded": {
+                "description": "The run completed and may have left work undone: a tool failure it never recovered from, or it was told to wrap up at a limit. A reader words it as waiting for a person.",
+                "type": "boolean"
+              },
               "unrecoveredToolFailures": {
+                "description": "Tools whose failure the run never recovered from.",
                 "type": "array",
                 "items": {
                   "type": "string"
@@ -1953,10 +2054,12 @@
                 },
                 "allowedTools": {
                   "minItems": 1,
-                  "description": "Tool name globs its runs are narrowed to, matched by the host; `*` matches any run of characters. [\"*\"] is every tool the run may reach. Required: the run grant signs exactly this list.",
+                  "maxItems": 100,
+                  "description": "Tool name globs its runs are narrowed to, matched by the host; `*` matches any run of characters. [\"*\"] is every tool the run may reach. The run grant signs exactly this list.",
                   "type": "array",
                   "items": {
                     "minLength": 1,
+                    "maxLength": 256,
                     "type": "string"
                   }
                 },
@@ -2152,10 +2255,6 @@
               "description": "Known values: queued, running, skipped, completed, incomplete, failed, cancelled. Any other is unknown (CONTRACT.md §4).",
               "type": "string"
             },
-            "label": {
-              "description": "Known values: Succeeded, Poor result, Needs review, Failed, Skipped, Cancelled, Queued, Running. Any other is unknown (CONTRACT.md §4).",
-              "type": "string"
-            },
             "startedAt": {
               "type": "string"
             },
@@ -2222,7 +2321,12 @@
                 }
               }
             },
+            "degraded": {
+              "description": "The run completed and may have left work undone: a tool failure it never recovered from, or it was told to wrap up at a limit. A reader words it as waiting for a person.",
+              "type": "boolean"
+            },
             "unrecoveredToolFailures": {
+              "description": "Tools whose failure the run never recovered from.",
               "type": "array",
               "items": {
                 "type": "string"
@@ -2504,10 +2608,6 @@
                 "description": "Known values: queued, running, skipped, completed, incomplete, failed, cancelled. Any other is unknown (CONTRACT.md §4).",
                 "type": "string"
               },
-              "label": {
-                "description": "Known values: Succeeded, Poor result, Needs review, Failed, Skipped, Cancelled, Queued, Running. Any other is unknown (CONTRACT.md §4).",
-                "type": "string"
-              },
               "startedAt": {
                 "type": "string"
               },
@@ -2574,7 +2674,12 @@
                   }
                 }
               },
+              "degraded": {
+                "description": "The run completed and may have left work undone: a tool failure it never recovered from, or it was told to wrap up at a limit. A reader words it as waiting for a person.",
+                "type": "boolean"
+              },
               "unrecoveredToolFailures": {
+                "description": "Tools whose failure the run never recovered from.",
                 "type": "array",
                 "items": {
                   "type": "string"
@@ -2942,15 +3047,30 @@
                 "type": "object",
                 "required": [
                   "id",
-                  "label"
+                  "execution"
                 ],
                 "properties": {
                   "id": {
                     "type": "string"
                   },
-                  "label": {
-                    "description": "Known values: Succeeded, Poor result, Needs review, Failed, Skipped, Cancelled, Queued, Running. Any other is unknown (CONTRACT.md §4).",
+                  "execution": {
+                    "description": "Known values: queued, running, skipped, completed, incomplete, failed, cancelled. Any other is unknown (CONTRACT.md §4).",
                     "type": "string"
+                  },
+                  "verdict": {
+                    "description": "Known values: pass, fail, uncertain, not_assessed. Any other is unknown (CONTRACT.md §4).",
+                    "type": "string"
+                  },
+                  "degraded": {
+                    "description": "The run completed and may have left work undone: a tool failure it never recovered from, or it was told to wrap up at a limit. A reader words it as waiting for a person.",
+                    "type": "boolean"
+                  },
+                  "unrecoveredToolFailures": {
+                    "description": "Tools whose failure the run never recovered from.",
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
                   },
                   "startedAt": {
                     "type": "string"
@@ -2963,15 +3083,30 @@
                   "type": "object",
                   "required": [
                     "id",
-                    "label"
+                    "execution"
                   ],
                   "properties": {
                     "id": {
                       "type": "string"
                     },
-                    "label": {
-                      "description": "Known values: Succeeded, Poor result, Needs review, Failed, Skipped, Cancelled, Queued, Running. Any other is unknown (CONTRACT.md §4).",
+                    "execution": {
+                      "description": "Known values: queued, running, skipped, completed, incomplete, failed, cancelled. Any other is unknown (CONTRACT.md §4).",
                       "type": "string"
+                    },
+                    "verdict": {
+                      "description": "Known values: pass, fail, uncertain, not_assessed. Any other is unknown (CONTRACT.md §4).",
+                      "type": "string"
+                    },
+                    "degraded": {
+                      "description": "The run completed and may have left work undone: a tool failure it never recovered from, or it was told to wrap up at a limit. A reader words it as waiting for a person.",
+                      "type": "boolean"
+                    },
+                    "unrecoveredToolFailures": {
+                      "description": "Tools whose failure the run never recovered from.",
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
                     },
                     "startedAt": {
                       "type": "string"
@@ -3061,10 +3196,12 @@
                 },
                 "allowedTools": {
                   "minItems": 1,
-                  "description": "Tool name globs its runs are narrowed to, matched by the host; `*` matches any run of characters. [\"*\"] is every tool the run may reach. Required: the run grant signs exactly this list.",
+                  "maxItems": 100,
+                  "description": "Tool name globs its runs are narrowed to, matched by the host; `*` matches any run of characters. [\"*\"] is every tool the run may reach. The run grant signs exactly this list.",
                   "type": "array",
                   "items": {
                     "minLength": 1,
+                    "maxLength": 256,
                     "type": "string"
                   }
                 },
@@ -3606,9 +3743,9 @@
                 "description": "Known values: pass, fail, uncertain, not_assessed. Any other is unknown (CONTRACT.md §4).",
                 "type": "string"
               },
-              "label": {
-                "description": "Known values: Succeeded, Poor result, Needs review, Failed, Skipped, Cancelled, Queued, Running. Any other is unknown (CONTRACT.md §4).",
-                "type": "string"
+              "degraded": {
+                "description": "The run completed and may have left work undone: a tool failure it never recovered from, or it was told to wrap up at a limit. A reader words it as waiting for a person.",
+                "type": "boolean"
               },
               "inputSummary": {
                 "type": "string"
@@ -4159,7 +4296,7 @@
               "type": "string"
             },
             "reason": {
-              "description": "Diagnostic only.",
+              "description": "Diagnostic, except two values (CONTRACT.md §9): grant_pending, the definition waits for the grant its last save issues and the work is listed again under a new key once it is stored (nothing is disabled); grant_missing, the definition has no grant and was disabled.",
               "type": "string"
             },
             "interrupted": {
@@ -4220,7 +4357,7 @@
             },
             "grant": {
               "minLength": 1,
-              "maxLength": 4096,
+              "maxLength": 262144,
               "description": "The run grant stored for the definition, verbatim. The host verifies it and takes the run's owner from it.",
               "type": "string"
             },
@@ -4298,7 +4435,7 @@
         },
         "grant": {
           "minLength": 1,
-          "maxLength": 4096,
+          "maxLength": 262144,
           "description": "The run grant, to store for the task verbatim, replacing any stored before.",
           "type": "string"
         }
@@ -4306,7 +4443,7 @@
     },
     "store_grant_output": {
       "additionalProperties": false,
-      "description": "Stored durably before this answer.",
+      "description": "Stored durably before this answer. The definition is no longer pending, and the change hint is raised so the host lists its work.",
       "type": "object",
       "required": [
         "stored"
@@ -4564,10 +4701,12 @@
             },
             "allowedTools": {
               "minItems": 1,
+              "maxItems": 100,
               "description": "Tool name globs, opaque to the implementation, matched by the host; [\"*\"] is every tool. The host runs the work only when this list equals, as a set, the tools its run grant signs.",
               "type": "array",
               "items": {
                 "minLength": 1,
+                "maxLength": 256,
                 "type": "string"
               }
             },

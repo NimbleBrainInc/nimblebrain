@@ -50,10 +50,12 @@ export interface ContractDefinition {
 }
 
 /**
- * Where the host reads what a run grant binds (host-context §6), as JSON Pointers:
- * `subject` and `tools` into the call's result, `statedTools` into its arguments.
+ * What a run grant admits (`scope`) and where the host reads what it binds (host-context §6),
+ * as JSON Pointers: `subject` and `tools` into the call's result, `statedTools` into its
+ * arguments.
  */
 export interface GrantPointers {
+  scope: string;
   subject: string;
   tools: string;
   statedTools: string;
@@ -186,14 +188,20 @@ function toolMarks(
   };
 }
 
-/** A tool's `grant` marking, checked: three JSON Pointers. */
+/**
+ * A tool's `grant` marking, checked: a scope and three JSON Pointers. Whether this host knows
+ * the scope is the bind's check (`startBoundServer`), so a registry reads any document.
+ */
 function grantPointers(tool: string, grant: unknown, fail: (what: string) => never): GrantPointers {
-  const { subject, tools, statedTools } = (grant ?? {}) as Record<string, unknown>;
+  const { scope, subject, tools, statedTools } = (grant ?? {}) as Record<string, unknown>;
   const isPointer = (p: unknown): p is string => typeof p === "string" && p.startsWith("/");
+  if (typeof scope !== "string" || scope.length === 0) {
+    fail(`tools.${tool}.grant must name its scope`);
+  }
   if (!isPointer(subject) || !isPointer(tools) || !isPointer(statedTools)) {
     fail(`tools.${tool}.grant must name subject, tools and statedTools as JSON Pointers`);
   }
-  return { subject, tools, statedTools };
+  return { scope, subject, tools, statedTools };
 }
 
 /** `major.minor` as numbers, or null when it is not that shape. */

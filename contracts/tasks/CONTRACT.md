@@ -22,7 +22,8 @@ The key words MUST, MUST NOT, SHOULD and MAY are as in RFC 2119.
   "$id": "https://schemas.nimblebrain.ai/contracts/tasks/v1/contract.json",
   "contract": "ai.nimblebrain.tasks", "version": "1.0", "cardinality": "singleton",
   "tools": { "create": { "visibility": "public", "unattended": "refused",
-                         "grant": { "subject": "/task/id", "tools": "/task/allowedTools",
+                         "grant": { "scope": "definition", "subject": "/task/id",
+                                    "tools": "/task/allowedTools",
                                     "statedTools": "/manifest/allowedTools" },
                          "input": { "$ref": "#/$defs/create_input" },
                          "output": { "$ref": "#/$defs/create_output" } }, "…": {} },
@@ -44,8 +45,9 @@ The key words MUST, MUST NOT, SHOULD and MAY are as in RFC 2119.
   lists such a schema with the shared `$defs` it names bundled beside it. A public tool's
   schema is whole, with no `$ref`, so any MCP client reads it.
 - **Each tool is `public` or `private`** (§3), **`allowed` or `refused` unattended** (§10), and
-  **the public tools that save a definition carry a `grant` marking** (§9): where the host reads
-  what a run grant binds in the call's result, and where the caller stated its tools.
+  **the public tools that save a definition carry a `grant` marking** (§9): what a run grant
+  admits (`scope`), where the host reads what it binds in the call's result, and where the
+  caller states its tools.
 - **Every public tool states its MCP `annotations`** in its entry, and a server lists the tool
   with exactly those. They are stated, never derived from another marking: a client decides
   from them whether a call reads, writes or destroys. A private tool carries none. The
@@ -128,11 +130,15 @@ The public tools' behaviour, where a schema cannot state it.
   `update` may rename a task; a name another of the owner's saved tasks has fails
   `task_exists`. Names compare exactly. A one-off's name only labels it and need not be unique.
 - **Bounds.** `name` is at most 200 characters, `description` at most 2000, and `body` at most
-  65,536. The schemas state each.
+  65,536. `allowedTools` holds 1 to 100 entries of 1 to 256 characters each, so a run grant
+  over any list the contract accepts fits its own bound (§9). The schemas state each.
 - **`allowedTools` is required on every definition** (`create`'s manifest and an inline
   `definition`'s), with at least one entry; `update` replaces it and never clears it. `["*"]`
   means every tool the host lets a run reach: stated, never implied by an absent list, because
   the run grant signs the list as written (§9), so the person who saves the task decides it.
+  An `update` that states `allowedTools` re-stamps the task's grant over that list and leaves
+  the task pending until it is stored (§9); one that omits it (a rename, a body edit) keeps the
+  grant it has, which still covers the tools it did not change.
 - **The schedule** is written as exactly one of `{ cron, timezone }`, `{ at }`,
   `{ intervalMs }`, or `{ match, debounceMs?, maxFiresPerHour? }` (fires on routed
   notifications, §5.6), or left out (runs only when asked). A cron always names its IANA
@@ -164,10 +170,11 @@ The public tools' behaviour, where a schema cannot state it.
 - **One status vocabulary.** A run's `execution` (`queued`, `running`, `skipped`, `completed`,
   `incomplete`, `failed`, `cancelled`) says how it ended, or that it has not, and its
   assessment's `verdict` whether its deliverable was acceptable. Both are derived, never
-  stored, and `runs` filters on them. A `label` (`Succeeded`, `Poor result`, `Needs review`,
-  `Failed`, `Skipped`, `Cancelled`, `Queued`, `Running`) is optional English an implementation
-  MAY add for a reader; nothing decides on it, and a screen words a run from `execution` and
-  `verdict`.
+  stored, and `runs` filters on them. A completed run that may have left work undone (a tool
+  failure it never recovered from, or told to wrap up at a limit) carries `degraded: true`.
+  No output carries words for a run's state: a reader words it from `execution`, `verdict`
+  and `degraded`. A task's `lastRun`, `stats`' `lastRun` and `recent`, and a batch item carry
+  the same fields.
 - **`delete` cancels the task's open runs.** A queued run ends `cancelled` at once; a run the
   host has begun is asked to stop, listed in `due`'s `cancel` (§5.3) until its `end_run`
   lands. A running or paused batch of the task is cancelled with them.
@@ -197,7 +204,7 @@ readable rendering in `content`.
   (`additionalProperties: false` at every level, enums closed). The host refuses what it does
   not know (§15).
 - **Public outputs are open.** A client ignores a field it does not know. A value that names one
-  of a set (`execution`, `label`, a batch's `state`, `verdict`, `pause.reason`, `errorCode`,
+  of a set (`execution`, a batch's `state`, `verdict`, `pause.reason`, `errorCode`,
   `scheduleType`, `kind`, `trigger`, an item's `state`) is typed as a string whose description
   lists the values 1.0 defines, because a later minor may add one.
 - **A client treats a value it does not know as unknown**: it shows it verbatim, never matches
@@ -289,11 +296,12 @@ runs**, runs it, and enforces every limit. Nothing runs except through this flow
    - `{ decision: "skip", reason, interrupted?, notices? }` for an occurrence that is no longer
      owed (the definition changed, was disabled or deleted, the run was cancelled while queued,
      a budget is spent). It records what its own records need, and the skip settles the item.
-     `reason` is diagnostic, except that a definition with no stored grant answers `skip` with
-     `reason: "grant_missing"`: the implementation records the run skipped, disables the
-     definition and answers a notice. A definition saved without a grant (the host stopped
-     between the call and `store_grant`) so fails closed, and the owner's next `update` stores
-     one (§9).
+     `reason` is diagnostic, except two values (§9). **`grant_pending`**: the definition waits
+     for the grant its last save issued, or was saved with its tools after this occurrence was
+     listed. The implementation records nothing and disables nothing, and lists the work again,
+     under a new key, once the grant is stored. **`grant_missing`**: the definition has no
+     stored grant and is not pending; the implementation records the run skipped, disables the
+     definition and answers a notice.
    - `{ decision: "run", runId, taskId, grant, work }`: the run's id, minted by the
      implementation; the id of the definition it runs; that definition's stored grant (§9); and
      the work spec (§7).
@@ -337,7 +345,7 @@ runs**, runs it, and enforces every limit. Nothing runs except through this flow
 
 13. **The host calls `end_run({ version, runId, token, outcome })`** once the run ends, however
     it ended (§8), with the token whose `begin_run` answered the run. The implementation records
-    the run, derives its execution, label, assessment and failure streak, decides the next
+    the run, derives its execution, assessment and failure streak, decides the next
     occurrence (a backoff, a retry, a batch's next item), and answers `{ notices }`.
 14. **`end_run` is first-wins.** The first `end_run` accepted for a run stands and replaces a
     provisional interrupted record. A later one with the same token (a retry, or a dying worker
@@ -497,7 +505,8 @@ when the host knows which one refused it.
   implementation MUST NOT count it toward a failure streak. **`grant_invalid` and
   `membership_revoked` disable the definition at once**, not through the streak, and the
   implementation answers a notice: the grant no longer admits runs, and the owner's next
-  `update` of the definition (§9) both re-stamps it and, with `enabled: true`, enables it.
+  `update` of the definition that states `allowedTools` (§9) re-stamps it and, with
+  `enabled: true`, enables it.
 - **`errorReason`** is one of `bad_input` (rejected for its arguments), `tool_error` (answered an
   error), `denied` (refused by policy), `timeout`, `unavailable` (could not be reached). A call
   that ran nothing is left out of `toolCalls`.
@@ -512,56 +521,90 @@ host-context spec's (§6 there); for this contract:
 
 - **`create` and `update` carry a `grant` marking, and so do `run` and `run_batch`**, whose
   result holds a task only for an inline `definition`. Each is `refused` unattended, so no call
-  a run makes ever causes a grant. The marking is `{ "subject": "/task/id", "tools":
-  "/task/allowedTools", "statedTools": "/manifest/allowedTools" }` on `create` and `update`,
-  and the same with `"statedTools": "/definition/manifest/allowedTools"` on `run` and
-  `run_batch`.
-- **The host issues a grant only after the call succeeds**, because only the result names the
-  task (an id the implementation mints). After a successful `person` call with a workspace and
-  an owner, the host reads `subject` (the task's id) and `tools` (its `allowedTools`) from the
-  result's `structuredContent` at the marking's pointers. A result with no non-empty string at
-  `subject`, or no non-empty array of strings at `tools`, gets no grant: that is `run` or
-  `run_batch` by `taskId`, which saves no definition. When the arguments hold a list at
-  `statedTools`, the result's `tools` MUST equal it as a set, or the host issues nothing: an
-  implementation cannot widen the tools the person stated.
-- **The claims** the host signs are `{ contract, workspaceId, ownerId, grant_scope, subject,
-  tools }`: `ai.nimblebrain.tasks`, the call's workspace and owner, `grant_scope:
-  "definition"` (the grant admits runs of one definition), the task's id, and its tool list as
-  a set. The format is the host's and opaque to the implementation.
-- **Every successful `update` re-stamps**: the host issues a new grant over the task's tools as
-  they now stand, so editing a task with a person present renews its authority, and an edit of
-  `allowedTools` signs the new list.
+  a run makes ever causes a grant. The marking is `{ "scope": "definition", "subject":
+  "/task/id", "tools": "/task/allowedTools", "statedTools": "/manifest/allowedTools" }` on
+  `create` and `update`, and the same with `"statedTools": "/definition/manifest/allowedTools"`
+  on `run` and `run_batch`.
+- **The host issues a grant only when the call's arguments state tools**, and only after the
+  call succeeds, because only the result names the task (an id the implementation mints).
+  After a successful `person` call with a workspace and an owner, the host issues a grant when,
+  and only when, all of these hold: the arguments hold a non-empty array of strings at
+  `statedTools`; the result's `structuredContent` holds a non-empty string at `subject` (the
+  task's id); and it holds at `tools` an array equal to the stated one as a set. Otherwise it
+  issues nothing. So a call that states no tools (`update` of a name, a body or a schedule;
+  `run` or `run_batch` by `taskId`) never gets a grant, whatever its result reports, and keeps
+  the grant stored before, which still covers the tools that call did not change; and an
+  implementation cannot widen the tools the person stated, because a result naming other tools
+  gets no grant.
+- **The claims** the host signs are `{ contract, workspaceId, ownerId, grantScope, subject,
+  tools }`: `ai.nimblebrain.tasks`, the call's workspace and owner, the marking's `scope` as
+  `grantScope`, the task's id, and its tool list as a set. The format is the host's and opaque
+  to the implementation.
+- **`grantScope`** is `definition` in 1.0: the grant admits runs of the one definition its
+  subject names. The host reads it from the marking, never from a constant of its own, and
+  refuses to bind an implementation of a document whose marking names a scope it does not
+  know. Every other value is reserved for a later version.
+- **Every `update` that states `allowedTools` re-stamps**: the host issues a new grant over the
+  list as stated, so editing a task's tools with a person present renews its authority. Saving
+  a task with its tools is how its owner recovers it after `grant_missing`, `grant_invalid`, or
+  a change of the host's signing key.
 - **The host stores it with `store_grant({ version, subject, grant })`**, as `host`, walled to
   the call's workspace and owner. The implementation stores it for the owner's task whose id is
   `subject`, replacing the grant stored before, and answers `{ stored: true }` once it is
   durable; a `subject` that names no task of that owner fails `task_not_found` and stores
   nothing. `delete` drops the grant with the definition.
+- **The host issues grants for one task in order.** It serializes issuance per (contract,
+  workspace, owner, subject): a grant is signed and stored only after the one before it for
+  the same subject has been stored or refused, so the grant stored last is the latest call's.
+  The answer to the call reaches its caller after its `store_grant` is answered.
+- **A failed `store_grant`** that reached no answer (the implementation restarted) is sent once
+  more; one the implementation refused (`task_not_found`: the task was deleted meanwhile) is
+  not. If the second attempt fails, the host logs it and delivers the call's answer anyway: the
+  definition is saved and stays pending, so its work does not run, until a later save that
+  states its tools stores a grant, or until the implementation restarts, after which it runs on
+  the grant it already had or, with none, is skipped `grant_missing` and disabled with a notice
+  telling its owner to save it with its tools.
+- **Pending.** A call to a grant-marked tool that states its tools and answers a task leaves
+  that definition **pending**: it waits for the grant the host issues for that call. While a
+  definition is pending, `due` lists none of its occurrences (scheduled, requested, batch or
+  event), and `begin_run` of an occurrence of it, listed before the save, answers `skip` with
+  `reason: "grant_pending"`, recording nothing and disabling nothing. A definition is pending
+  until every grant its saves issued has been stored; `store_grant` raises the change hint
+  (§5.1), and the next `due` lists its work under keys it has not listed before, since the
+  queue settled the old ones on the skip. So a run queued when an `update` changes the task's
+  tools runs once, with the new tools and the new grant, and never meets the old grant with
+  the new tools. Pending is the implementation's own state, held only by the process that
+  recorded the save: an implementation that restarts holds no pending definitions, since the
+  host's issuance for them was lost with the connection. A definition it then finds with no
+  stored grant is missing, not pending.
 - **It returns the stored grant verbatim in `begin_run`'s run answer**, beside the run's
-  `taskId`, and nowhere else: no public output, notice, log or error carries it.
-- **A definition with no stored grant runs nothing.** `begin_run` answers `skip` with `reason:
-  "grant_missing"`, disables the definition and answers a notice (§5.2). A host that stopped
-  between a call and its `store_grant` leaves exactly that, so the gap fails closed; the owner's
-  next `update` stores a grant, and with `enabled: true` turns the task back on.
+  `taskId`, and nowhere else: no public output, notice, log or error carries it. A grant is at
+  most 262,144 characters, and the host MUST issue grants within that bound for every
+  `allowedTools` list the contract accepts (§4).
+- **A definition with no stored grant runs nothing.** `begin_run` of a definition that is
+  neither pending nor holding a grant answers `skip` with `reason: "grant_missing"`, disables
+  the definition and answers a notice (§5.2): the backstop for a host or an implementation that
+  stopped between a save and its `store_grant`. The owner's next `update` that states
+  `allowedTools` stores a grant, and with `enabled: true` turns the task back on.
 - **The host MUST refuse any run whose work the grant does not cover.** Before admitting a run
   it checks the grant's signature against its signing key; that it names this contract and the
-  call's workspace; that its `grant_scope` is one it knows; that its `subject` is the answer's
+  call's workspace; that its `grantScope` is one it knows; that its `subject` is the answer's
   `taskId`; that its `tools` equal the work's `allowedTools` as a set; and that its owner is a
   member of the workspace now. The run acts as the grant's owner. A failed check ends the run
   `not_started` with `grant_invalid` (`membership_revoked` for the membership check), and the
   implementation disables the definition (§8). When the host's signing key changes, every
-  stored grant fails `grant_invalid` until an `update` re-stamps its definition.
-- **`grant_scope`** is `definition` in 1.0. A host refuses a grant whose scope it does not know;
-  every other value is reserved for a later version. A grant has no expiry: membership is
-  checked at every run.
+  stored grant fails `grant_invalid` until an `update` that states its tools re-stamps its
+  definition. A grant has no expiry: membership is checked at every run.
 - **Threat model.** The implementation is trusted with every grant it holds. A grant stops
   forgery (no person, agent or implementation can mint one for another owner, workspace or
   contract) and self-propagation (no unattended run ever causes one, so a run cannot set up more
-  work under anyone's authority). It binds one task and its tools: a grant cannot admit a run of
-  another task, or of its own task with tools its owner did not save, so an implementation can
-  neither reuse one task's authority for another nor widen what a run may call. It does not bind
-  the prompt: an implementation that holds a grant can change what the task's runs are told to
-  do, within those tools, as its owner. What a run may do is bounded by the owner's membership,
-  the tools the owner saved, and the host's door.
+  work under anyone's authority). It binds one task and the tools its owner stated: a grant
+  cannot admit a run of another task, or of its own task with tools its owner did not state,
+  and the host issues one only over tools the call stated, so an implementation can neither
+  reuse one task's authority for another nor widen what a run may call. It does not bind the
+  prompt: an implementation that holds a grant can change what the task's runs are told to do,
+  within those tools, as its owner. What a run may do is bounded by the owner's membership, the
+  tools the owner stated, and the host's door.
 
 ## 10. Unattended calls
 
@@ -678,9 +721,12 @@ the runner checks at least:
 - grants: what each grant-marked tool's result holds at the marking's pointers (a task after
   `create`, `update` and an inline `run` or `run_batch`, none after a run by `taskId`), the
   result's `tools` equal to the stated list, `store_grant` storing a grant that `begin_run` then
-  answers verbatim beside the run's `taskId`, `task_not_found` for another owner's task, and a
-  definition with no stored grant answered `skip` with `grant_missing` and disabled with a
-  notice;
+  answers verbatim beside the run's `taskId`, an `update` that states no tools leaving the grant
+  it had in force, `task_not_found` for another owner's task, a definition saved with its tools
+  not listed until its `store_grant` lands and not disabled meanwhile, and a run queued before
+  an `update` of its tools skipped `grant_pending` and then run under a new key with the new
+  tools and grant (`grant_missing` needs the implementation restarted, which the runner cannot
+  do; the implementation's own tests hold it);
 - that a grant never appears outside `begin_run`'s run answer;
 - the clock rule, with a stated context `now` on every call: `scope_missing` without one, a
   later `due` page judged at the first page's instant, `nextAt` the earliest occurrence after
@@ -700,8 +746,8 @@ the runner checks at least:
 
 The document is also held by unit tests: it compiles whole as JSON Schema 2020-12, every
 `$ref` resolves, the shared `$defs` exist and only private tools refer to them, a `grant`
-marking sits only on public tools refused to unattended runs and its pointers name a string
-and an array in the tool's output and an array in its input, every public tool states its
+marking sits only on public tools refused to unattended runs, names its scope, and its pointers
+name a string and an array in the tool's output and an array in its input, every public tool states its
 annotations, the outcome's pairings hold, and the input schedule is exactly one of its forms.
 
 TypeScript types are emitted from the document's `$defs` beside it, at

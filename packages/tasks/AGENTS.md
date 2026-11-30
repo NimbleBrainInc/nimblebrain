@@ -81,10 +81,19 @@ runs on this process's own timer and clock (`startRetention`, `src/server.ts`; s
   that received its work. Every later claim answers the same `interrupted` until that run's
   `end_run` lands, so a second takeover never strands it. `end_run` is accepted from
   the run's token only, first-wins: an ended run answers its stored notices.
-- **A definition with no stored grant runs nothing**: whatever claimed it, `begin_run` answers
-  skip `grant_missing`, records the run skipped, disables the definition with a notice (a
-  scheduled one moves `nextRunAt` on, a batch run pauses its batch). The host stops between a
-  call and its `store_grant` only by crashing, so this fails closed.
+- **Grants pending** (`grantPending`, `src/records.ts`): a call that states `allowedTools`
+  (`create`, `update` with them, an inline `run` or `run_batch`) marks its definition pending
+  under this process's `Tx.instance`, counting the grants awaited; `store_grant` counts one
+  down. While pending, `due` lists none of its work and `begin_run` of its work answers skip
+  `grant_pending`, recording and disabling nothing. A save made while the task had work a `due`
+  may have listed (a queued run, a placed `nextRunAt`) bumps `generation`, which every ref
+  carries as `~<n>`, so that work is listed again under a new key after the grant lands (the
+  host's queue settled the old key on the skip), and a claim of an older generation skips
+  without ending anything. A marker left by an earlier process is not pending.
+- **A definition with no stored grant, not pending, runs nothing**: `begin_run` answers skip
+  `grant_missing`, records the run skipped, disables the definition with a notice (a scheduled
+  one moves `nextRunAt` on, a batch run pauses its batch). That is the crash backstop: a
+  restart between a save and its `store_grant`.
 - **What a claim checks**: scheduled: the occurrence is still `nextRunAt`, the task enabled,
   not already running, its budget not spent. A once listed by a `due` (`onceListed`) is never
   judged late again: it runs however long the host's queue held it; requested: the run still
@@ -98,16 +107,15 @@ runs on this process's own timer and clock (`startRetention`, `src/server.ts`; s
   per token cap, `task-batch:<batch id>` in USD), `exclusiveKey: task:<uid>` (none for a batch
   run) and the trigger. No prompt text wraps any of it.
 - **`end_run`** derives the record from the outcome (`src/runs.ts`): its start (the outcome's,
-  except an `interrupted` close keeps the `begin_run`'s context `now`, since that host never saw the run), status, execution and
-  label, unrecovered tool failures, the output-schema verdict; then the task's state: run count,
+  except an `interrupted` close keeps the `begin_run`'s context `now`, since that host never saw the run), status, execution,
+  unrecovered tool failures, the output-schema verdict; then the task's state: run count,
   budget window usage, last run, the failure streak (backoff, auto-disable, the one run-failed
   notice per stretch), a once retired, the next occurrence; then the batch's item.
 - **Grants**: the host stores them with `store_grant` after a person's successful `create`,
-  `update`, or inline `run` or `run_batch`, which answer `task: { id, allowedTools }` at the
-  document's pointers (`grantSubject`, `src/public.ts`). `store_grant` replaces the stored grant
-  of the caller's own task (another owner's is `task_not_found`) and raises the change hint the
-  saving call held back (`tx.awaitGrant()`), so the host never claims a new or edited
-  definition before its grant is stored. No public call reads or writes a grant; `delete` drops it with the definition. It
+  `update`, or inline `run` or `run_batch` that states `allowedTools`, which answer `task: { id,
+  allowedTools }` at the document's pointers (`grantSubject`, `src/public.ts`). `store_grant`
+  replaces the stored grant of the caller's own task (another owner's is `task_not_found`),
+  ends its wait (above) and raises the change hint, so the host claims the work it held. No public call reads or writes a grant; `delete` drops it with the definition. It
   leaves the plugin only in `begin_run`'s run answer, beside the run's `taskId`; views are built
   field by field (`src/views.ts`) and notices carry ids only.
 - **The change hint** `tasks://due/<workspaceId>`: the store raises a change after any
@@ -194,7 +202,9 @@ the sidebar placement (`HOST_META`), through the server SDK's `declareHostMeta`.
 - **Budget windows are UTC calendar days and months.** A spent window refuses every claim
   (recorded skipped), whatever triggered it.
 - **`grant_invalid` and `membership_revoked` disable the definition at once** with a notice; the
-  owner's next `update` re-stamps it and `enabled: true` turns it back on.
+  owner's next `update` that states `allowedTools` re-stamps it and `enabled: true` turns it
+  back on. The screen's switch states the task's tools when it turns one on, and its editor
+  always saves them, with "All tools" an explicit choice (`["*"]`), never an empty field.
 - **Every auto-disable raises a notice** (failure streak, budget, grant, fire ceiling).
 - **The fire ceiling is judged when an event arrives**, on the offer's context `now`, and refuses that event
   (`denied`, `event_fire_ceiling`).

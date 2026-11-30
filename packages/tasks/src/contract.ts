@@ -101,7 +101,7 @@ export const DESCRIPTIONS: Record<string, string> = {
   create:
     'Save a task: a prompt (`body`) and a manifest with its name, the tools its runs may call (`allowedTools`, required: one `<connector>__*` glob per connector, or ["*"] for every tool), an optional schedule (exactly one of {cron, timezone}, {at}, {intervalMs}, or {match} for routed notifications), and run-time policy. Answers the task with the id this server minted. Refuses a name one of your tasks already has. Runs act as you, unattended, with those tools.',
   update:
-    "Patch a task by `taskId`: give only the fields to change; `null` clears one. `name` renames it (the id stays). A new schedule is placed in time on the next check. `enabled: true` turns a disabled task back on.",
+    "Patch a task by `taskId`: give only the fields to change; `null` clears one. `name` renames it (the id stays). A new schedule is placed in time on the next check. `enabled: true` turns a disabled task back on. Giving `allowedTools` re-stamps the task's run grant over them (the task waits to run until it is stored); without it the grant it has stays.",
   delete:
     "Delete a task and its run grant, and cancel its queued and running runs. Its run history stays readable with runs.",
   list: "One page of your tasks in this workspace (saved ones by default), with their schedule in words, last run label and next run. Follow `nextCursor`.",
@@ -127,7 +127,8 @@ export const DESCRIPTIONS: Record<string, string> = {
   due: "The occurrences due in the workspace at or before `until`, judged at `now`, for the host to enqueue; `cancel`, the begun runs to stop; and `nextAt`, the earliest occurrence after `until`.",
   begin_run:
     "A claimed occurrence: skip it, or the run to execute, its task, its grant and its work spec.",
-  store_grant: "Store the run grant the host issued for a task, replacing the one stored before.",
+  store_grant:
+    "Store the run grant the host issued for a task, replacing the one stored before. The task stops waiting for it, and its work is listed.",
   end_run: "Record how a run ended; answers the notices to deliver.",
   offer_event: "Offer a routed notification to an event-scheduled task.",
   delete_workspace:

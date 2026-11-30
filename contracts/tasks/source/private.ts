@@ -20,6 +20,8 @@
 
 import { type Static, type TSchema, Type } from "@sinclair/typebox";
 import {
+  MAX_ALLOWED_TOOLS,
+  MAX_TOOL_GLOB_LENGTH,
   MaxInputTokensField,
   MaxIterationsField,
   MaxRunDurationField,
@@ -42,8 +44,16 @@ const RunId = Opaque("The run's id, minted by the implementation.", 128);
 
 const Token = (description: string) => Type.Integer({ minimum: 0, description });
 
+/**
+ * The longest run grant, in characters (CONTRACT.md §9). Sized so a host's grant over any
+ * `allowedTools` list the contract accepts fits: 100 entries of 256 characters is at most
+ * 154 KB of claims even when every character is escaped, and this leaves room for the rest.
+ */
+const MAX_GRANT_LENGTH = 262_144;
+
 /** A run grant, opaque to the implementation, stored and returned verbatim (CONTRACT.md §9). */
-const Grant = (description: string) => Type.String({ minLength: 1, maxLength: 4096, description });
+const Grant = (description: string) =>
+  Type.String({ minLength: 1, maxLength: MAX_GRANT_LENGTH, description });
 
 /** The version of this contract the host consumes, which bounds what the implementation answers. */
 const Version = Type.String({
@@ -140,8 +150,9 @@ const AgentWorkSpec = Type.Object(
           "The JSON Schema the deliverable must match. The host renders the instruction.",
       }),
     ),
-    allowedTools: Type.Array(Type.String({ minLength: 1 }), {
+    allowedTools: Type.Array(Type.String({ minLength: 1, maxLength: MAX_TOOL_GLOB_LENGTH }), {
       minItems: 1,
+      maxItems: MAX_ALLOWED_TOOLS,
       description:
         'Tool name globs, opaque to the implementation, matched by the host; ["*"] is every tool. The host runs the work only when this list equals, as a set, the tools its run grant signs.',
     }),
@@ -480,7 +491,13 @@ export const PRIVATE_SCHEMAS = {
       Type.Object(
         {
           decision: Type.Literal("skip"),
-          reason: Type.String({ description: "Diagnostic only." }),
+          reason: Type.String({
+            description:
+              "Diagnostic, except two values (CONTRACT.md §9): grant_pending, the definition " +
+              "waits for the grant its last save issues and the work is listed again under a " +
+              "new key once it is stored (nothing is disabled); grant_missing, the definition " +
+              "has no grant and was disabled.",
+          }),
           interrupted: Type.Optional(
             Type.Object(
               { runId: RunId, token: Token("The token whose claim received its work spec.") },
@@ -544,7 +561,12 @@ export const PRIVATE_SCHEMAS = {
       {
         stored: Type.Literal(true),
       },
-      { ...CLOSED, description: "Stored durably before this answer." },
+      {
+        ...CLOSED,
+        description:
+          "Stored durably before this answer. The definition is no longer pending, and the " +
+          "change hint is raised so the host lists its work.",
+      },
     ),
   },
   offer_event: {

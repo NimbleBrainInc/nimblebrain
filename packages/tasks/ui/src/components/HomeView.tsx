@@ -9,7 +9,7 @@ import {
 } from "../lib/attention.ts";
 import { stripLabel } from "../lib/describe.ts";
 import { askMessage } from "../lib/needs-you.ts";
-import { outcomeOf } from "../lib/outcome.ts";
+import { outcomeOf, runLabel } from "../lib/outcome.ts";
 import { shortSchedule } from "../lib/schedule-label.ts";
 import type {
   LiveRun,
@@ -139,9 +139,10 @@ export function recentFromStats(list: TaskStats[]): Map<string, TaskRun[]> {
     (t.recent ?? []).map((r) => ({
       id: r.id,
       taskId: t.taskId,
-      // `stats` gives each recent run its label only; its execution is not needed here.
-      execution: "",
-      label: r.label,
+      execution: r.execution,
+      ...(r.verdict ? { assessment: { verdict: r.verdict } } : {}),
+      ...(r.unrecoveredToolFailures ? { unrecoveredToolFailures: r.unrecoveredToolFailures } : {}),
+      ...(r.degraded ? { degraded: true } : {}),
       startedAt: r.startedAt,
       ...(r.error ? { error: r.error } : {}),
       ...(r.toolFailures ? { toolFailures: r.toolFailures } : {}),
@@ -203,7 +204,7 @@ const ACTION_LABEL: Record<HealthAction, string> = {
 /** The latest runs as squares, oldest to newest, each in its outcome's tone; empty slots first. */
 function RunCells({ runs }: { runs: TaskRun[] }) {
   const pad = Math.max(0, STRIP_RUNS - runs.length);
-  const words = runs.map((r) => outcomeOf(r.label).word);
+  const words = runs.map((r) => outcomeOf(runLabel(r)).word);
   return (
     <span className="run-cells" role="img" aria-label={stripLabel(words)}>
       {Array.from({ length: pad }, (_, i) => (
@@ -213,8 +214,8 @@ function RunCells({ runs }: { runs: TaskRun[] }) {
       {runs.map((r) => (
         <i
           key={r.id}
-          className={`cell tone-${outcomeOf(r.label).tone}`}
-          title={`${outcomeOf(r.label).word} · ${relativeTime(r.startedAt)}`}
+          className={`cell tone-${outcomeOf(runLabel(r)).tone}`}
+          title={`${outcomeOf(runLabel(r)).word} · ${relativeTime(r.startedAt)}`}
         />
       ))}
     </span>

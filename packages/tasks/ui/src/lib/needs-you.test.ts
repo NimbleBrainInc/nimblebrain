@@ -11,12 +11,12 @@ import {
   RUN_REFUSED_TASK_TOOLS,
 } from "./needs-you.ts";
 import { outcomeOf } from "./outcome.ts";
+import { runAs } from "./run-fixtures.ts";
 
 const run = (label: string, extra: Partial<TaskRun> = {}): TaskRun => ({
   id: "run_1",
   taskId: "digest",
-  execution: "completed",
-  label,
+  ...runAs(label),
   ...extra,
 });
 
@@ -110,7 +110,7 @@ describe("failuresOf", () => {
 });
 
 describe("attentionOf", () => {
-  test("Needs review from tool failures, from a limit, or nothing to say", () => {
+  test("Needs review from tool failures, from a limit, or from stopping short", () => {
     expect(
       attentionOf(
         run("Needs review", { toolFailures: [{ name: "tasks__update", errorReason: "denied" }] }),
@@ -132,7 +132,7 @@ describe("attentionOf", () => {
     ).toBe(
       "This task reached its input-token limit before it finished, so part of its work may be undone.",
     );
-    expect(attentionOf(run("Needs review"))).toBeNull();
+    expect(attentionOf(run("Needs review"))).toBe("This task stopped before it finished.");
   });
   test("a poor result says its output missed its shape; a failure only with tool failures", () => {
     expect(attentionOf(run("Poor result"))).toBe(outcomeOf("Poor result").reason ?? "");

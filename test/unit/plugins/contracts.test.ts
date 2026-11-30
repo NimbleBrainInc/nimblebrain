@@ -81,6 +81,7 @@ describe("loadContracts", () => {
       ["create", "run", "run_batch", "update"].sort(),
     );
     expect(tasks?.grants.create).toEqual({
+      scope: "definition",
       subject: "/task/id",
       tools: "/task/allowedTools",
       statedTools: "/manifest/allowedTools",
@@ -119,7 +120,12 @@ describe("loadContracts", () => {
   });
 
   test("refuses a grant on a tool that is not public and refused unattended", () => {
-    const grant = { subject: "/task/id", tools: "/task/allowedTools", statedTools: "/tools" };
+    const grant = {
+      scope: "definition",
+      subject: "/task/id",
+      tools: "/task/allowedTools",
+      statedTools: "/tools",
+    };
     expect(() =>
       parseContractDefinition(
         doc({ tools: { list: { visibility: "public", unattended: "allowed", grant } } }),
@@ -128,11 +134,22 @@ describe("loadContracts", () => {
     ).toThrow(/grant is allowed only on a public tool refused unattended/);
   });
 
+  test("refuses a grant marking with no scope", () => {
+    for (const scope of [undefined, "", 7]) {
+      const grant = { scope, subject: "/task/id", tools: "/t", statedTools: "/s" };
+      expect(() =>
+        parseContractDefinition(
+          doc({ tools: { save: { visibility: "public", unattended: "refused", grant } } }),
+          "f.json",
+        ),
+      ).toThrow(/grant must name its scope/);
+    }
+  });
+
   test("refuses a grant marking that is not three JSON Pointers", () => {
     for (const grant of [
-      true,
-      { subject: "/task/id", tools: "/task/allowedTools" },
-      { subject: "task.id", tools: "/t", statedTools: "/s" },
+      { scope: "definition", subject: "/task/id", tools: "/task/allowedTools" },
+      { scope: "definition", subject: "task.id", tools: "/t", statedTools: "/s" },
     ]) {
       expect(() =>
         parseContractDefinition(

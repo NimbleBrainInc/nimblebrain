@@ -23,7 +23,7 @@
  *
  * The emitter refuses a source whose schemas and declared tools disagree, a
  * private tool that is not `unattended: "refused"`, a `grant` on a private
- * tool or on one an unattended run may call, a grant whose pointers name no `subject` string
+ * tool or on one an unattended run may call, a grant with no `scope`, a grant whose pointers name no `subject` string
  * and `tools` array in the tool's output or no `statedTools` array in its input, a grant in a
  * contract with no private `store_grant`, annotations on a private tool, a public tool
  * that does not state its annotations (`readOnlyHint`, and `destructiveHint` when it writes),
@@ -135,7 +135,7 @@ function schemaAt(schema: unknown, pointer: string): Record<string, unknown> | u
 }
 
 /**
- * Throw unless a grant marking's pointers name what the host reads: `subject` a string and
+ * Throw unless a grant marking names a scope and its pointers name what the host reads: `subject` a string and
  * `tools` an array in the tool's output, `statedTools` an array in its input. The contract
  * must serve the private `store_grant` the host stores each grant through.
  */
@@ -148,7 +148,10 @@ function checkGrant(
   const { meta } = source;
   const input = JSON.parse(JSON.stringify(pair.input));
   const output = JSON.parse(JSON.stringify(pair.output));
-  const want: Array<[keyof GrantMarking, unknown, string]> = [
+  if (typeof grant.scope !== "string" || grant.scope.length === 0) {
+    throw new Error(`${meta.contract}: "${tool}"'s grant names no scope`);
+  }
+  const want: Array<["subject" | "tools" | "statedTools", unknown, string]> = [
     ["subject", output, "string"],
     ["tools", output, "array"],
     ["statedTools", input, "array"],

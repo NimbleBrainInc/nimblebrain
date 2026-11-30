@@ -15,10 +15,11 @@ const ADDITIVE: ToolAnnotations = { readOnlyHint: false, destructiveHint: false 
 const DESTRUCTIVE: ToolAnnotations = { readOnlyHint: false, destructiveHint: true };
 
 /**
- * What a grant binds, read from a saved definition's result (`task`), and where the caller
- * stated its tools (CONTRACT.md §9).
+ * What a grant binds, read from a saved definition's result (`task`), where the caller stated
+ * its tools, and what the grant admits: runs of the one definition (CONTRACT.md §9).
  */
 const SAVED = {
+  scope: "definition",
   subject: "/task/id",
   tools: "/task/allowedTools",
   statedTools: "/manifest/allowedTools",

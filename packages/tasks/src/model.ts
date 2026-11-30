@@ -64,6 +64,15 @@ export interface WindowUsage {
   output: number;
 }
 
+/** How a run ended, in the fields a reader words it from. */
+export interface LastRunOutcome {
+  execution: string;
+  verdict?: string;
+  /** Completed, and may have left work undone (an unrecovered tool failure, a wrap-up). */
+  degraded?: true;
+  unrecoveredToolFailures?: string[];
+}
+
 /** A task definition and the state the plugin keeps for it. */
 export interface TaskDef extends DefinitionFields {
   /**
@@ -85,6 +94,20 @@ export interface TaskDef extends DefinitionFields {
    * until the host stores one: `begin_run` then answers skip `grant_missing`.
    */
   grant?: string;
+  /**
+   * The definition waits for grants (CONTRACT.md §9): a save that stated `allowedTools` made
+   * the host issue one, and `awaiting` of those are not stored yet. Pending only while
+   * `instance` is this server process's (`Tx.instance`): a marker left by an earlier process
+   * means its grant was lost with it, so the definition runs on the grant it has, or reads as
+   * missing. While pending, `due` lists none of its work and `begin_run` skips it.
+   */
+  grantPending?: { instance: string; awaiting: number };
+  /**
+   * Counts the saves that stated `allowedTools` while the task had work a `due` may have
+   * listed. Occurrence refs carry it (`~<generation>`), so that work is skipped when claimed,
+   * without ending it, and listed again under a new key once the save's grant is stored.
+   */
+  generation?: number;
   createdAt: string;
   updatedAt: string;
   /**
@@ -108,7 +131,8 @@ export interface TaskDef extends DefinitionFields {
   disabledAt?: string;
   disabledReason?: string;
   lastRunAt?: string;
-  lastRunLabel?: string;
+  /** How the last run (not a batch's) ended, as `status` and `list` return it. */
+  lastRun?: LastRunOutcome;
   usage: WindowUsage;
   /** Events this task accepted, by `source` NUL `id`, with the host's `now` they arrived at. */
   eventsSeen?: Record<string, string>;

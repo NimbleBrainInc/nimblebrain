@@ -252,11 +252,19 @@ export const MaxRunDurationField = Type.Integer({
   description: "Max wall-clock per run, in ms. The host lowers it to its ceiling.",
 });
 
-const AllowedToolsField = Type.Array(Type.String({ minLength: 1 }), {
-  minItems: 1,
-  description:
-    'Tool name globs its runs are narrowed to, matched by the host; `*` matches any run of characters. ["*"] is every tool the run may reach. Required: the run grant signs exactly this list.',
-});
+/** The most entries an `allowedTools` list holds, and the longest entry (CONTRACT.md §4). */
+export const MAX_ALLOWED_TOOLS = 100;
+export const MAX_TOOL_GLOB_LENGTH = 256;
+
+const AllowedToolsField = Type.Array(
+  Type.String({ minLength: 1, maxLength: MAX_TOOL_GLOB_LENGTH }),
+  {
+    minItems: 1,
+    maxItems: MAX_ALLOWED_TOOLS,
+    description:
+      'Tool name globs its runs are narrowed to, matched by the host; `*` matches any run of characters. ["*"] is every tool the run may reach. The run grant signs exactly this list.',
+  },
+);
 
 const SkillsField = Type.Array(Type.String({ minLength: 1 }), {
   minItems: 1,
@@ -338,7 +346,9 @@ const UpdateManifest = Type.Object(
     additionalProperties: false,
     description:
       "Patch of the manifest (field names as create). Omitted fields keep their values; null " +
-      "clears one so its default applies. allowedTools is replaced, never cleared.",
+      "clears one so its default applies. allowedTools is replaced, never cleared: an update " +
+      "that states it re-stamps the task's run grant over the list (the task waits to run until " +
+      "the grant is stored); one that omits it keeps the grant it has.",
   },
 );
 
@@ -465,16 +475,6 @@ const EXECUTIONS = [
 
 /** The executions of a run that has ended. */
 const ENDED_EXECUTIONS = ["skipped", "completed", "incomplete", "failed", "cancelled"] as const;
-
-/** The labels an ended run reads as. */
-const ENDED_LABELS = [
-  "Succeeded",
-  "Poor result",
-  "Needs review",
-  "Failed",
-  "Skipped",
-  "Cancelled",
-] as const;
 
 /** The verdicts a run's assessment can hold. `uncertain` is reserved for judging (CONTRACT.md §15). */
 const ASSESSMENT_VERDICTS = ["pass", "fail", "uncertain", "not_assessed"] as const;
@@ -727,8 +727,24 @@ export const TasksBatchesInput = Type.Object(
 
 const RUN_TRIGGERS = ["scheduled", "manual", "event"] as const;
 
-const TaskRunLabel = OpenString([...ENDED_LABELS, "Queued", "Running"] as const);
 const TaskRunExecution = OpenString(EXECUTIONS);
+const TaskRunVerdict = OpenString(ASSESSMENT_VERDICTS);
+const UnrecoveredToolFailures = Type.Array(Type.String(), {
+  description: "Tools whose failure the run never recovered from.",
+});
+const Degraded = Type.Boolean({
+  description:
+    "The run completed and may have left work undone: a tool failure it never recovered from, " +
+    "or it was told to wrap up at a limit. A reader words it as waiting for a person.",
+});
+
+/** How the task's last run (not a batch's) ended: what a reader words it from. */
+const LastRunOutcome = Type.Object({
+  execution: TaskRunExecution,
+  verdict: Type.Optional(TaskRunVerdict),
+  degraded: Type.Optional(Degraded),
+  unrecoveredToolFailures: Type.Optional(UnrecoveredToolFailures),
+});
 
 const TaskTokenBudget = Type.Object({
   maxInputTokens: Type.Optional(Type.Number()),
@@ -773,7 +789,7 @@ const TaskRecord = Type.Object({
   runCount: Type.Optional(Type.Number()),
   consecutiveErrors: Type.Optional(Type.Number()),
   lastRunAt: Type.Optional(Type.String()),
-  lastRunLabel: Type.Optional(TaskRunLabel),
+  lastRun: Type.Optional(LastRunOutcome),
   nextRunAt: Type.Optional(Type.String()),
   disabledAt: Type.Optional(Type.String()),
   disabledReason: Type.Optional(Type.String()),
@@ -793,7 +809,7 @@ const TaskSummary = Type.Object({
   ),
   runCount: Type.Optional(Type.Number()),
   lastRunAt: Type.Optional(Type.String()),
-  lastRunLabel: Type.Optional(TaskRunLabel),
+  lastRun: Type.Optional(LastRunOutcome),
   nextRunAt: Type.Optional(Type.String()),
   disabledAt: Type.Optional(Type.String()),
   disabledReason: Type.Optional(Type.String()),
@@ -836,7 +852,6 @@ const TaskRunView = Type.Object(
     id: Type.String(),
     taskId: Type.String(),
     execution: TaskRunExecution,
-    label: Type.Optional(TaskRunLabel),
     startedAt: Type.Optional(Type.String()),
     completedAt: Type.Optional(Type.String()),
     trigger: Type.Optional(OpenString(RUN_TRIGGERS)),
@@ -844,7 +859,8 @@ const TaskRunView = Type.Object(
     transient: Type.Optional(Type.Boolean()),
     resultPreview: Type.Optional(Type.String()),
     assessment: Type.Optional(TaskRunAssessment),
-    unrecoveredToolFailures: Type.Optional(Type.Array(Type.String())),
+    degraded: Type.Optional(Degraded),
+    unrecoveredToolFailures: Type.Optional(UnrecoveredToolFailures),
     toolFailures: Type.Optional(TaskRunToolFailures),
     inputTokens: Type.Optional(Type.Number()),
     outputTokens: Type.Optional(Type.Number()),
@@ -966,7 +982,7 @@ const TaskBatchItemView = Type.Object({
   previousRunIds: Type.Optional(Type.Array(Type.String())),
   execution: Type.Optional(TaskRunExecution),
   verdict: Type.Optional(OpenString(ASSESSMENT_VERDICTS)),
-  label: Type.Optional(TaskRunLabel),
+  degraded: Type.Optional(Degraded),
   inputSummary: Type.Optional(Type.String()),
   costUsd: Type.Optional(Type.Number()),
   error: Type.Optional(Type.String()),
@@ -1168,7 +1184,10 @@ export const TasksStatsOutput = Type.Object({
       lastRun: Type.Optional(
         Type.Object({
           id: Type.String(),
-          label: TaskRunLabel,
+          execution: TaskRunExecution,
+          verdict: Type.Optional(TaskRunVerdict),
+          degraded: Type.Optional(Degraded),
+          unrecoveredToolFailures: Type.Optional(UnrecoveredToolFailures),
           startedAt: Type.Optional(Type.String()),
         }),
       ),
@@ -1176,7 +1195,10 @@ export const TasksStatsOutput = Type.Object({
         Type.Array(
           Type.Object({
             id: Type.String(),
-            label: TaskRunLabel,
+            execution: TaskRunExecution,
+            verdict: Type.Optional(TaskRunVerdict),
+            degraded: Type.Optional(Degraded),
+            unrecoveredToolFailures: Type.Optional(UnrecoveredToolFailures),
             startedAt: Type.Optional(Type.String()),
             error: Type.Optional(Type.String()),
             toolFailures: Type.Optional(TaskRunToolFailures),

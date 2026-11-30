@@ -40,3 +40,15 @@ export function savedTaskOf(data: unknown): SavedTaskState | null {
   const t = task as Partial<SavedTaskState>;
   return typeof t.id === "string" && typeof t.enabled === "boolean" ? (t as SavedTaskState) : null;
 }
+
+/**
+ * The manifest a switch saves. Turning a task on states its tools as they stand, so the save
+ * re-stamps its run grant: a task turned off for its grant runs again only after a save that
+ * states its tools. Turning one off states nothing else.
+ */
+export function switchManifest(
+  enabled: boolean,
+  tools: readonly string[] | undefined,
+): { enabled: boolean; allowedTools?: string[] } {
+  return enabled && tools && tools.length > 0 ? { enabled, allowedTools: [...tools] } : { enabled };
+}

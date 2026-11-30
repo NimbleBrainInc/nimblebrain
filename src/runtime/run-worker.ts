@@ -57,7 +57,12 @@ import {
   RunDeadlineExceededError,
   WorkspaceMembershipRevokedError,
 } from "./errors.ts";
-import { KNOWN_GRANT_SCOPES, type RunGrants, sameToolSet } from "./run-grant.ts";
+import {
+  KNOWN_GRANT_SCOPES,
+  type RunGrantClaims,
+  type RunGrants,
+  sameToolSet,
+} from "./run-grant.ts";
 import type { SpendBalances, SpendHold } from "./spend.ts";
 import type { TaskRequest, TaskResult } from "./types.ts";
 
@@ -807,9 +812,11 @@ export function createRunWorker(deps: RunWorkerDeps): RunWorker {
     workspaceId: string,
     answer: Extract<BeginAnswer, { decision: "run" }>,
   ): Promise<{ outcome?: RunOutcome; ownerId?: string }> {
-    const uncovered = grantRefusal(answer, workspaceId);
-    if (uncovered) return { outcome: notStarted("grant_invalid", false, uncovered) };
-    const ownerId = deps.grants.verify(answer.grant)?.ownerId ?? "";
+    const covered = grantCoverage(answer, workspaceId);
+    if ("refusal" in covered) {
+      return { outcome: notStarted("grant_invalid", false, covered.refusal) };
+    }
+    const { ownerId } = covered.claims;
     if (!(await deps.isMember(workspaceId, ownerId))) {
       const why = "The run's owner is no longer a member of the workspace.";
       return { outcome: notStarted("membership_revoked", false, why), ownerId };
@@ -818,27 +825,29 @@ export function createRunWorker(deps: RunWorkerDeps): RunWorker {
   }
 
   /**
-   * Why the answer's grant does not cover its run (CONTRACT.md §9), or null when it does:
-   * this host's signature; this contract and workspace; a scope this host knows; the
-   * answer's `taskId` as its subject; and the work's `allowedTools`, as a set, as its tools.
+   * The answer's grant, verified once: its claims when it covers the run (CONTRACT.md §9),
+   * or why not: this host's signature; this contract and workspace; a scope this host knows;
+   * the answer's `taskId` as its subject; and the work's `allowedTools`, as a set, as its tools.
    */
-  function grantRefusal(
+  function grantCoverage(
     answer: Extract<BeginAnswer, { decision: "run" }>,
     workspaceId: string,
-  ): string | null {
+  ): { claims: RunGrantClaims } | { refusal: string } {
     const claims = deps.grants.verify(answer.grant);
-    if (!claims) return "The run's grant is not one this host signed.";
+    if (!claims) return { refusal: "The run's grant is not one this host signed." };
     if (claims.contract !== TASKS_CONTRACT || claims.workspaceId !== workspaceId) {
-      return "The run's grant names another contract or workspace.";
+      return { refusal: "The run's grant names another contract or workspace." };
     }
     if (!KNOWN_GRANT_SCOPES.has(claims.grantScope)) {
-      return `The run's grant has a scope this host does not know (${claims.grantScope}).`;
+      return {
+        refusal: `The run's grant has a scope this host does not know (${claims.grantScope}).`,
+      };
     }
-    if (claims.subject !== answer.taskId) return "The run's grant names another task.";
+    if (claims.subject !== answer.taskId) return { refusal: "The run's grant names another task." };
     if (!sameToolSet(claims.tools, answer.work.allowedTools)) {
-      return "The run's tools are not the tools its grant signs.";
+      return { refusal: "The run's tools are not the tools its grant signs." };
     }
-    return null;
+    return { claims };
   }
 
   /**

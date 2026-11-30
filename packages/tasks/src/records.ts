@@ -172,3 +172,37 @@ export const blobNames = {
   result: (runId: string) => `result-${runId}`,
   batch: (batchId: string) => `batch-${batchId}`,
 };
+
+// ── Grants pending ───────────────────────────────────────────────────────
+
+/**
+ * Whether `task` waits for a grant its saves issued (CONTRACT.md §9): marked by this server
+ * process and not yet stored. A marker an earlier process left is not pending.
+ */
+export function grantPending(task: TaskDef, instance: string): boolean {
+  return task.grantPending?.instance === instance && task.grantPending.awaiting > 0;
+}
+
+/**
+ * A save that stated `allowedTools` succeeded, so the host issues a grant for it: the
+ * definition waits for one more grant. When it has work a `due` may already have listed (a
+ * queued run, a placed occurrence), that work is listed under a new generation once the
+ * grant lands, so a claim of it made before then skips without ending it and its old key,
+ * settled by that skip, is not the one listed again.
+ */
+export function awaitGrant(state: WorkspaceState, task: TaskDef, instance: string): void {
+  const awaiting = grantPending(task, instance) ? (task.grantPending?.awaiting ?? 0) : 0;
+  task.grantPending = { instance, awaiting: awaiting + 1 };
+  const listed =
+    task.nextRunAt !== undefined ||
+    Object.values(state.open).some((r) => r.taskUid === task.uid && r.status === "queued");
+  if (listed) task.generation = (task.generation ?? 0) + 1;
+}
+
+/** `store_grant` landed: keep the grant, and wait for one fewer. */
+export function grantStored(task: TaskDef, grant: string, instance: string): void {
+  task.grant = grant;
+  const awaiting = grantPending(task, instance) ? (task.grantPending?.awaiting ?? 1) - 1 : 0;
+  if (awaiting > 0) task.grantPending = { instance, awaiting };
+  else delete task.grantPending;
+}

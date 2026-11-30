@@ -29,9 +29,33 @@ export function needsReview(run: RunRow): boolean {
   return run.execution === "completed" && (run.unrecoveredToolFailures?.length ?? 0) > 0;
 }
 
+/** One page of `tasks__runs` for an `execution` value, at the cursor a previous page gave. */
+export type RunsPage = (
+  execution: "incomplete" | "completed",
+  cursor: string | undefined,
+) => Promise<{ runs: RunRow[]; nextCursor?: string | null }>;
+
+/**
+ * How many runs wait for a person, read from both `execution` streams and following each
+ * one's `nextCursor` until the count reaches `REVIEW_LIMIT` or both streams end.
+ */
+export async function countRunsNeedingReview(page: RunsPage): Promise<number> {
+  let count = 0;
+  for (const execution of ["incomplete", "completed"] as const) {
+    let cursor: string | undefined;
+    do {
+      const answer = await page(execution, cursor);
+      count += answer.runs.filter(needsReview).length;
+      if (count >= REVIEW_LIMIT) return REVIEW_LIMIT;
+      cursor = answer.nextCursor ?? undefined;
+    } while (cursor !== undefined);
+  }
+  return count;
+}
+
 /**
  * How many of the member's automation runs in this workspace wait for a person
- * (`needsReview`, over `tasks__runs` filtered on `execution`), or `null` until it loads for
+ * (`countRunsNeedingReview`), or `null` until it loads for
  * this workspace. A failed read is 0: the count is a shortcut, and the Scheduled page is the
  * place that reports errors.
  *
@@ -45,12 +69,14 @@ export function useRunsNeedingReview(workspaceId: string | undefined): number | 
   useEffect(() => {
     if (!workspaceId) return;
     let cancelled = false;
-    const page = (execution: "incomplete" | "completed") =>
-      callTool("tasks", "runs", { execution, limit: REVIEW_LIMIT }, { workspaceId }).then((res) =>
-        parseToolResponse<{ runs: RunRow[] }>(res).runs.filter(needsReview),
-      );
-    Promise.all([page("incomplete"), page("completed")])
-      .then(([partial, failing]) => Math.min(partial.length + failing.length, REVIEW_LIMIT))
+    const page: RunsPage = (execution, cursor) =>
+      callTool(
+        "tasks",
+        "runs",
+        { execution, limit: REVIEW_LIMIT, ...(cursor !== undefined ? { cursor } : {}) },
+        { workspaceId },
+      ).then((res) => parseToolResponse<{ runs: RunRow[]; nextCursor?: string | null }>(res));
+    countRunsNeedingReview(page)
       .catch(() => 0)
       .then((count) => {
         if (!cancelled) setLoaded({ workspaceId, count });
