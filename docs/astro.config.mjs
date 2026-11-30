@@ -120,6 +120,7 @@ export default defineConfig({
               { label: 'Quickstart', slug: 'quickstart' },
               { label: 'Installation', slug: 'installation' },
               { label: 'Core Concepts', slug: 'concepts' },
+              { label: 'Architecture', slug: 'concepts/architecture' },
               { label: 'MCP Apps', slug: 'concepts/mcp-apps' },
             ],
           },

@@ -9,6 +9,8 @@ Scheduled tasks are unattended agent runs, listed under **Scheduled** in the sid
 
 Each task is a prompt plus an optional schedule. When it fires, or when you run it, the runtime starts an agent run framed around producing a deliverable rather than a back-and-forth conversation.
 
+Tasks are kept by the tasks plugin, which every instance runs by default; the runtime asks it what is due and runs it. [Architecture](/concepts/architecture/#how-a-scheduled-task-is-defined) covers who owns what.
+
 ## What a task is
 
 A task has:
@@ -364,6 +366,7 @@ A batch's record and its items are kept with the task's runs. An item whose run 
 
 ## What's next
 
+- [Architecture](/concepts/architecture/#how-a-scheduled-task-fires) — how the tasks plugin and the runtime define, queue and fire a task
 - [Chat](/using/chat) — the interactive counterpart to a scheduled run
 - [Connectors](/using/connectors) — install the connectors a task posts to in its own workspace
 - [Workspaces](/using/workspaces) — workspace ownership and the per-workspace wall

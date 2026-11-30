@@ -1,0 +1,459 @@
+---
+title: Architecture
+description: How the NimbleBrain runtime is built — the kernel's parts, the system plugins and their contracts, how scheduled tasks are defined and fired, and what runs in one process today.
+---
+
+import { Aside } from '@astrojs/starlight/components';
+
+The runtime is a **kernel** and the **plugins** it reaches over MCP. The kernel owns what has
+to be in one place: who is acting and in which workspace, the doors requests come through, the
+agent loop, tool routing, time, and the rules applied to every call. Conversations, scheduled
+tasks and files are not kernel code. Each is a **system plugin**, a separate MCP server that
+stores its own records, which the kernel reaches only through a published, versioned
+**contract**.
+
+`npx nimblebrain` runs the kernel with the three default system plugins and the local
+filesystem behind them, with nothing to configure. An operator can turn any of them off, or put
+another implementation of the same contract in its place, written in any language.
+
+This page is for three readers: someone running NimbleBrain who wants to know what the parts
+are, an operator deciding what to run and replace, and someone implementing a contract.
+
+```
+   web shell (browser)      MCP clients, app iframes       connector webhooks
+          │                           │                            │
+          ▼                           ▼                            ▼
+┌──────────────────────────────── kernel ─────────────────────────────────┐
+│  doors      REST /v1 · chat stream · /mcp/<workspace> · inbound hooks   │
+│  identity and workspaces: who is calling, and which one workspace       │
+│  run door ──► engine (agent loop) ──► tool router                       │
+│  plugin binding: contract documents, host context, supervision          │
+│  scheduler (kernel jobs) · run worker · providers (work queue)          │
+│  kernel-owned data                                                      │
+└──────┬─────────────────┬─────────────────┬──────────────────┬───────────┘
+       │ MCP (stdio)     │ MCP (stdio)     │ MCP (stdio)      │ MCP (HTTP)
+       ▼                 ▼                 ▼                  ▼
+ conversations         tasks             files           connectors
+ plugin                plugin            plugin          (remote MCP servers)
+```
+
+## The kernel's parts
+
+### Doors
+
+Every request enters through a door. A door takes the workspace from the URL it was sent to and
+the identity from the sign-in, checks that the identity is a member of that workspace, and only
+then runs anything.
+
+| Door | Who uses it | What it carries |
+|---|---|---|
+| REST, `/v1/…` | the web shell | Workspace routes under `/v1/workspaces/<id>/…`: tool calls, resource reads, uploads, file downloads. Identity routes with no workspace: `/v1/bootstrap`, the `/v1/events` stream. |
+| Chat stream | the web shell | `POST /v1/workspaces/<id>/chat/start` starts a turn; `GET /v1/workspaces/<id>/conversations/<id>/events` streams it as server-sent events. These routes answer only while a conversations plugin is bound. |
+| `/mcp/<workspace>` | MCP clients (Claude, Claude Code, Cursor, another NimbleBrain), and app iframes through the shell's bridge | A Streamable HTTP MCP server for one workspace. It lists that workspace's tools and the caller's own tools, and nothing from another workspace. Bare `/mcp` is refused. See [MCP Endpoint Reference](/connect/mcp-endpoint/). |
+| Web | people | The shell is a browser app served beside the API. It uses the REST and chat doors, and renders each plugin's screens in sandboxed iframes, which reach tools only through `/mcp/<workspace>`. |
+| Inbound hooks | a connector's vendor | Webhook deliveries addressed to a declared hook. See [Inbound Webhooks](/host/webhooks/). |
+
+### Identity and workspaces
+
+The operator chooses one identity provider in [`instance.json`](/config/instance-json/) (`dev`,
+OIDC or WorkOS); the runtime never picks one for itself. A **workspace** is the boundary: its
+members, its connectors, its routes. A session reaches exactly one workspace, the one its URL
+names, plus the caller's own tools and connections. No tool name, header or body field can name
+another workspace, so reaching one is not refused case by case: it cannot be written. See
+[Workspaces](/using/workspaces/).
+
+### The run door and the engine
+
+Every agent run passes one door, whether a person typed a message or a scheduled task fired. The
+door decides the run: its workspace, who it acts as, its tools and skills, its model, its limits
+and spend accounts, and which agent runtime executes it. The **engine** then runs the agent loop
+described in [Core Concepts](/concepts/#agent-loop): call the model, run the tools it asked
+for, repeat until it answers. The built-in runtime runs the loop in the kernel; an external agent
+runtime is a worker the kernel reaches over the network and hands the same decided run.
+
+Unattended runs take a **run slot** before they start (`runs.maxConcurrentRuns`, see
+[`runs`](/config/nimblebrain-json/#runs)). A freed slot goes to the workspace holding the fewest,
+so one busy workspace cannot starve the others. A chat turn takes no slot: a person waiting is
+not capacity the runtime schedules.
+
+### The tool router
+
+The model sees one flat list of tools. The router decides where each call goes from the shape of
+its name alone:
+
+| Kind | Name | Where it comes from | Scope |
+|---|---|---|---|
+| Kernel tools | `nb__*`, and the kernel's own in-process apps (`skills__*`, `usage__*`, `notifications__*`, `compose__*`, hooks) | The kernel | The session's workspace, or the caller where a tool needs no workspace |
+| Connector tools | `<connector>__<tool>`; a personal connector's are `my_<connector>__<tool>` | The remote MCP servers installed in the workspace, or the caller's own, granted there | The session's workspace |
+| Contract tools | `conversations__*`, `tasks__*`, `files__*` | The public tools of the plugin bound to each contract | The caller: owned by the person, outside any workspace's registry, and walled by the plugin to the workspace and owner in each call |
+
+The prefix of a contract tool is the kernel's, chosen per contract. Whichever plugin implements
+the tasks contract, its tools are `tasks__*`.
+
+### Plugin binding
+
+For each contract it consumes, the kernel finds the enabled plugin whose manifest says it
+implements that contract, checks the version (same major, minor at least the kernel's) and that a
+contract allowing one implementation has exactly one, then starts the plugin's server from its
+`mcp.json` over stdio, with a minimal environment and its own data directory,
+`<work directory>/plugin-data/<plugin>`. It reaches the server through one MCP connection, which
+agents, the `/mcp` door, the app bridge and the kernel's own calls all share.
+
+The kernel reads what to do with each tool from the **contract document**, never from a list of
+its own:
+
+- **Private tools are hidden.** They are left out of every tool listing and refused before they
+  reach the server. The server's own refusal of any caller but the host is the boundary; hiding
+  them is tidiness.
+- **Some tools are refused unattended.** A tool the document marks `unattended: "refused"` is
+  never offered to a scheduled run and is refused if a run calls it.
+- **Some tools carry a run grant.** On a person's call to a tool marked `grant: true`, the kernel
+  stamps a grant: its signed record that this person, in this workspace, set up work that will
+  run as them later.
+- **Writes are announced.** After a successful call to a public tool that writes
+  (`readOnlyHint: false`), the kernel tells the caller's open views to refresh.
+
+**The host context is stamped on every call.** Every request to a plugin server carries
+`params._meta["ai.nimblebrain/context"]`: the principal (`host` for the kernel's own code,
+`person` for everyone else), the workspace, the owner, the conversation or run the call is made
+inside, the kernel's clock (`now`), and, where they apply, the grant and the `unattended` flag.
+The kernel writes it in one place, the connection's send, and overwrites any value a caller
+supplied. The rule is
+[`contracts/host-context/CONTEXT.md`](https://github.com/NimbleBrainInc/nimblebrain/blob/main/contracts/host-context/CONTEXT.md).
+
+**Plugin processes are supervised.** The bound servers start together at boot, and one that does
+not start refuses the boot, naming the contract and plugin. One that exits is restarted after a
+delay that starts at half a second and doubles to 30 seconds, up to eight times in a row; the
+count resets once a connection has stayed up for a minute. The next call that needs the server
+restarts it sooner. A call in flight when it exited is not retried. After any reconnect the
+kernel watches the plugin's change hints again and asks it what it missed.
+
+### The scheduler
+
+The scheduler is the one owner of time in a runtime process. Periodic work the kernel does on its
+own is a **kernel job**: it declares how often it runs, how long a run may take, whether it runs
+once per key (per workspace, say), and whether it must run in only one process, and the scheduler
+enforces all of it. The jobs, and what each talks to:
+
+| Job | What it does | Talks to | Registered |
+|---|---|---|---|
+| `connectors.health` | Checks each connector connection and restarts one whose transport dropped | The connectors' MCP servers | Always |
+| `connections.revalidate` | Re-checks brokered connections whose upstream account can lapse without an error, and marks stale ones for reconnect | The connector brokers (Composio, Smithery) | When a broker is configured |
+| `gateway.providers` | Asks the model gateway which model providers it serves | The model gateway | When a gateway is configured |
+| `workspace.purge` | Removes deleted workspaces whose retention window has passed: calls each bound plugin's `delete_workspace`, tears down connectors, deletes secrets and the workspace's records | The bound plugins, the credential store, kernel data | Always; at boot and hourly |
+| `plugins.required` | Keeps every workspace's items from `required` catalogs installed and current | The catalogs, workspace records | When a `required` catalog is attached; per workspace |
+
+Three loops keep timers of their own today: the run worker (below), the notification poller,
+which reads connectors' outboxes into each workspace's inbox, and the retry of notification
+route deliveries.
+
+### The run worker
+
+The run worker runs what the bound tasks plugin says is owed. It asks the plugin what is due in
+each workspace, puts each occurrence on the work queue, claims items when a run slot is free,
+asks the plugin for the run, runs it through the run door, and reports how it ended. With no
+tasks plugin bound there is no worker and nothing polls. The whole flow is in
+[How a scheduled task fires](#how-a-scheduled-task-fires).
+
+### Providers
+
+A **provider** is infrastructure the kernel uses and no agent calls. It has no tools and no
+screen, and is never reached over MCP: it is a kernel interface whose doc comments are its
+contract, with a conformance suite every implementation passes.
+
+The one provider today is the **work queue**. An item is enqueued with a key, which makes a
+repeat one item, and a not-before time. A worker claims it under a lease and receives an attempt
+number and a fencing token; it extends the lease while it works and settles the item when done.
+Delivery is at least once and fenced: a worker that stops leaves the item to be claimed again
+with a higher token, and a store that keeps the highest token it has seen refuses the stale
+worker's writes. The runtime ships a filesystem implementation at `<work directory>/queue`,
+which serves one process and says so (`multiProcess: false`).
+
+Bytes are not a provider. The files plugin owns its storage and moves bytes to and from the
+kernel by short-lived URLs it issues.
+
+### Kernel-owned data
+
+What the kernel stores itself, under the work directory (`~/.nimblebrain` by default,
+`NB_WORK_DIR`):
+
+| Data | Where |
+|---|---|
+| Configuration | `nimblebrain.json`, and `instance.json` for identity |
+| Workspaces: members, connectors, installed-plugin records, notification routes, hooks | `workspaces/<id>/workspace.json`, and a `deleted.json` tombstone for a deleted one |
+| Each workspace's notification inbox | under the workspace's directory |
+| People: personal connectors, their skills, their per-workspace switches | `users/<id>/` |
+| Skills at the organization tier | `skills/` |
+| Credentials: connector tokens, API keys, the run-grant key | the credential store (see [Secrets](/config/secrets/)) |
+| The usage ledger: every model call and what it cost | `usage/<YYYY-MM>/` |
+| The work queue | `queue/` |
+
+The kernel stores no conversation, task, run or file. Each plugin's data lives in
+`plugin-data/<plugin>/`, which belongs to the plugin; the kernel never reads it.
+
+## The system plugins
+
+| Plugin | Contract | What it owns | Its screen |
+|---|---|---|---|
+| conversations | `ai.nimblebrain.conversations` | Chat history: every conversation's stored events, from which its messages, title and token usage are read | Conversations |
+| tasks | `ai.nimblebrain.tasks` | Unattended work: task definitions, schedules, run grants, runs and their results, batches | Scheduled |
+| files | `ai.nimblebrain.files` | Files: their bytes, records, folders, tags and extracted text | Files |
+
+Each plugin is one MCP server with two kinds of tool. **Public tools** are what people, agents,
+apps and MCP clients use, as `person`. **Private tools** are what the kernel uses to save and read
+what it depends on, as `host`; the server refuses them to anyone else with `forbidden` and
+changes nothing. Which tools are private is the contract's decision, not the plugin's.
+
+Who calls what:
+
+| Caller | Plugin | Tools |
+|---|---|---|
+| People, agents, apps, MCP clients (as `person`) | conversations | `list`, `get`, `search`, `update`, `stats`, `export` |
+| | tasks | `create`, `update`, `delete`, `list`, `status`, `run`, `run_result`, `runs`, `cancel`, `upcoming`, `stats`, `run_batch`, `batch`, `batches`, `batch_control` |
+| | files | `list`, `search`, `info`, `read`, `create`, `tag`, `move`, `delete`, `create_folder`, `update_folder`, `delete_folder` |
+| Run door and conversation routes: each chat turn's history | conversations | `create`†, `append_events`†, `events`†, `get`, `list`, `update`, `delete`† |
+| File intake: chat attachments, uploads | files | `begin_upload`†, `complete_upload`†, `delete` |
+| File serving: downloads, `files://` reads, a run's prompt, connectors' host resources | files | `resolve`†, `read`, `list` |
+| Run worker | tasks | `due`†, `begin_run`†, `end_run`†, and the change hint `tasks://due/<workspace>` |
+| Notification routes that name a task | tasks | `offer_event`† |
+| `workspace.purge` job | conversations, tasks, files | `delete_workspace`† |
+
+† A private tool: listed nowhere, and refused to anyone but the kernel. The kernel also calls
+some public tools as `host`, walled to one owner, and is answered as that owner's own call.
+
+### Bound by contract, never by name
+
+A plugin declares what it implements in its manifest, under `extensions["ai.nimblebrain"]`:
+
+```json
+"implements": [
+  { "contract": "ai.nimblebrain.tasks", "version": "1.0", "server": "tasks" }
+]
+```
+
+The kernel asks for the binding of `ai.nimblebrain.tasks` and gets whichever enabled plugin
+declared it. No kernel code names the built-in plugin, its directory or its server key. What the
+kernel offers follows from what is bound: chat is on exactly when a conversations plugin is
+bound, scheduled work when a tasks plugin is, files and attachments when a files plugin is.
+
+### Replacing one
+
+Which plugins run is the operator's decision, in the [`plugins`](/config/nimblebrain-json/#plugins)
+block of `nimblebrain.json`. Each contract allows one implementation, so turn the built-in one off
+beside yours:
+
+```json
+{
+  "plugins": {
+    "tasks": false,
+    "my-tasks": { "source": "./plugins/my-tasks", "system": true }
+  }
+}
+```
+
+- `source` is a directory in the [Agent Plugins](https://agent-plugins.org) format: `plugin.json`
+  with the `implements` declaration, and `mcp.json` with the server the runtime starts.
+- `system: true` is set only here; no manifest can make itself a system plugin, because a system
+  plugin holds records the kernel relies on.
+- The runtime starts a system plugin's servers over stdio. Pointing a contract's server at a
+  `url` instead is refused for now, until the kernel holds a credential to present to it.
+- `"tasks": false` alone turns scheduled work off. Chat, files, apps and `/mcp` work as before.
+
+To implement a contract, in any language, read its documents in the repository:
+
+| Contract | Rules | Document | Conformance runner |
+|---|---|---|---|
+| conversations | [`contracts/conversations/CONTRACT.md`](https://github.com/NimbleBrainInc/nimblebrain/blob/main/contracts/conversations/CONTRACT.md) | `schemas/contracts/conversations/v1/contract.json` | `contracts/conversations/runner/conformance.ts` |
+| tasks | [`contracts/tasks/CONTRACT.md`](https://github.com/NimbleBrainInc/nimblebrain/blob/main/contracts/tasks/CONTRACT.md) | `schemas/contracts/tasks/v1/contract.json` | `contracts/tasks/runner/conformance.ts` |
+| files | [`contracts/files/CONTRACT.md`](https://github.com/NimbleBrainInc/nimblebrain/blob/main/contracts/files/CONTRACT.md) | `schemas/contracts/files/v1/contract.json` | `contracts/files/runner/conformance.ts` |
+
+- **The document is the contract**: one JSON Schema 2020-12 file per version, published at its
+  `$id` (`https://schemas.nimblebrain.ai/contracts/<name>/v1/contract.json`). It holds every tool
+  with its visibility, unattended and grant markings, annotations, input and output schemas, and
+  the closed list of errors. Generate types for your language from its `$defs`.
+- **The host context** every call carries is one shared spec,
+  [`contracts/host-context/CONTEXT.md`](https://github.com/NimbleBrainInc/nimblebrain/blob/main/contracts/host-context/CONTEXT.md),
+  with readers in the TypeScript and Python server SDKs.
+- **Versions** follow one rule for every contract,
+  [`contracts/VERSIONING.md`](https://github.com/NimbleBrainInc/nimblebrain/blob/main/contracts/VERSIONING.md):
+  `major.minor`, a minor only adds, anything else is a new major.
+- **An implementation is valid when it passes the runner.** The runner speaks only MCP over
+  Streamable HTTP and reads only the document, so it checks a server written in any language:
+
+```bash
+bun --no-env-file contracts/tasks/runner/conformance.ts --server http://127.0.0.1:8080/mcp \
+  --carriage meta --workspace ws_test --owner user_test --scratch-workspace ws_scratch
+```
+
+`--scratch-workspace` names a disposable workspace for the cases that exercise the run flow;
+without it they are skipped. `--public-only` checks a host's agent-facing door instead: the
+public tools are served and no private tool is listed or answers.
+
+## How a scheduled task is defined
+
+A person or an agent defines a task through the tasks plugin's public tools; the Scheduled page
+calls the same tools.
+
+1. **The call.** `tasks__create` with a definition: a `manifest` (name, schedule, allowed tools,
+   limits, budget) and a `body`, the prompt. `tasks__update` changes one.
+2. **The kernel stamps it.** The call carries the host context: the person, the workspace, the
+   kernel's `now`. `create` is marked `grant: true`, so the kernel also stamps a run grant, signed
+   over the contract, the workspace and the owner.
+3. **The plugin stores it.** It checks the definition, stores it with the grant, and sends its
+   change hint for the workspace. It never reads the grant; it returns it verbatim when the task
+   runs.
+4. **The kernel keeps no copy.** No definition, schedule or grant is stored in the kernel. The
+   only trace of a task in the kernel is a queue item, once an occurrence is due: its key, its
+   time and an opaque reference.
+
+A run cannot define work. `create`, `update`, `delete`, `run`, `cancel`, `run_batch` and
+`batch_control` are refused inside a run, so a run that reads untrusted content cannot rewrite or
+multiply work that outlives it, and no run ever receives a grant. See
+[Scheduled tasks](/using/tasks/) for the definition's fields.
+
+## How a scheduled task fires
+
+```
+   tasks plugin                               kernel
+   ────────────                               ──────
+                       ◄─── due(until) ─────  run worker: every 30 s, and at once
+                                              when the plugin's change hint arrives
+   occurrences, and ─────────────────────►   enqueue each one on the work queue,
+   runs to cancel                             under its key, not before its time
+                                                      │
+                                              its time passes and a run slot is free
+                                                      ▼
+                                              claim the item: lease, attempt, token
+                       ◄─── begin_run ──────
+   skip, or ─────────────────────────────►   verify the grant: signature, contract,
+   { runId, grant, work }                     workspace, owner still a member
+                                                      ▼
+                                              run door: tools, skills, model, limits,
+                                              spend accounts; the engine runs the
+                                              agent as the owner, unattended
+                       ◄─── end_run ────────
+   notices ──────────────────────────────►   deliver notices to the workspace inbox,
+                                              settle the queue item
+```
+
+1. **Due.** For each workspace it serves, the run worker calls the private tool `due` as `host`,
+   every 30 seconds and at once when the plugin's change hint arrives. The hint is a subscription
+   to `tasks://due/<workspace>`; the plugin signals it when a definition is saved, a run is asked
+   for, or a run is cancelled. A lost hint only delays work, since the interval still runs. `due`
+   answers the occurrences owed in the workspace (each a key, an opaque reference and a
+   not-before time) and the runs to cancel.
+2. **Enqueue.** Each occurrence goes on the work queue under its key, so an occurrence listed on
+   every `due` until it begins is still one item.
+3. **Claim.** When the occurrence's time has passed and a run slot is free, the worker claims the
+   item under a lease and keeps extending it while the run lasts. A worker that loses its claim
+   stops the run.
+4. **Begin.** `begin_run` with the claim's attempt and token. The plugin answers `skip` (the task
+   changed, was disabled or deleted, or its budget is spent) or the run: a run id, the stored
+   grant, and the work spec (prompt, input, allowed tools, skills, limits, model, spend accounts,
+   output schema). The plugin fences by token, so a stale claim is refused, and it hands a run
+   out at most once: if a worker died after `begin_run`, the next claim learns the run was
+   interrupted, and the run is recorded, never run again, since running it again could repeat what
+   it already sent or wrote.
+5. **Check the grant.** The kernel verifies the grant's signature, that it names this contract
+   and this workspace, and that its owner is a member of the workspace now. A grant that fails
+   ends the run as not started.
+6. **Run.** The run door renders the work (the input and notes as data, never instructions; the
+   output-schema instruction), lowers each limit to the operator's ceiling, enforces the work's
+   spend accounts beside the operator's own, and runs the agent as the owner, walled to the
+   workspace. Every call the run makes carries `unattended: true`.
+7. **End.** `end_run` with how the run ended: its output, stop reason, usage, cost, each tool
+   call's name and result (never its input or output), and the files it wrote. The plugin records
+   the run, works out its label and verdict, decides the next occurrence, and answers the notices
+   to deliver. The kernel delivers each one to the workspace inbox once, then settles the queue
+   item.
+
+Cancelling is a change the plugin carries on `due`: a run listed under `cancel` is stopped by the
+kernel and ends `cancelled`.
+
+**Who owns what:**
+
+| | The tasks plugin | The kernel |
+|---|---|---|
+| Decides | What a task is, when each occurrence is due, whether a claimed one runs or is skipped, retries and backoff, failure streaks, budget balances, how long run data is kept | When to ask, when a run starts (the queue, run slots, fair share), whether the grant holds, which tools, skills, model and limits a run gets |
+| Does | Stores definitions, grants, runs and results; answers `due`, `begin_run`, `end_run` | Runs the agent; enforces limits and spend; meters usage; delivers notices |
+| Clock | Reads none: every decision is taken on the `now` the kernel stamps on the call | Its own, stamped on every call |
+
+## Two meanings of "job"
+
+| | Kernel job | Scheduled task |
+|---|---|---|
+| What it is | Periodic work the kernel does for itself: a health check, a purge, a reconcile | Work a person or agent set up: a prompt, a schedule, the tools it may use |
+| Defined by | Kernel code | A call to `tasks__create` |
+| Stored in | Nowhere; it is registered when the runtime starts | The tasks plugin |
+| Runs on | The scheduler | The run worker, through the work queue and the run door |
+| One execution is | A job run | A run, with a `runId`, a result and a label |
+
+An MCP task, the protocol's way of following a long tool call with `tasks/get`, is a third thing
+again, unrelated to both.
+
+**What the scheduler promises a kernel job:**
+
+- **No overlap.** A job (or one key of a keyed job) never runs twice at once. Asking for a run
+  while one is in progress causes at most one more run after it.
+- **No catching up.** However long a run took or the process slept, missed times cause one run,
+  not one per time missed.
+- **A backstop.** A job may ask for its next run sooner, and that is how it backs off; however its
+  requests go, it runs at least once per its declared interval.
+- **Deadlines.** A run past its deadline is told to stop. Its slot stays taken until it does.
+- **Failures are counted, not fatal.** A run that throws is logged and counted, and the job runs
+  again at its backstop.
+- **A clean stop.** At shutdown the scheduler stops first: no new run starts, and runs in flight
+  get a grace period while the services they use still run.
+- **Metrics.** `nb_job_runs_total{job,outcome}`, `nb_job_duration_seconds{job}` and
+  `nb_job_last_success_timestamp{job}`, labelled by job name only (see
+  [Observability](/deploy/observability/)).
+- **Ownership.** A job may declare it must run in only one process (`workspace.purge`,
+  `connections.revalidate`, `plugins.required` do). With one process, that process owns every such
+  job.
+
+## The rules
+
+- **The kernel reaches a plugin only through its contract's tools.** It never reads a plugin's
+  files or database. Whatever crosses the boundary is what the contract's schemas allow, so no
+  path, handle or query can leak through it.
+- **The kernel never names a plugin.** It binds by contract id, and the prefix agents see is the
+  kernel's, per contract. The shipped plugins are defaults in configuration, not special cases in
+  code.
+- **The host context is the only source of who, where and when.** No contract tool takes a
+  workspace, owner, principal or clock as input. The kernel stamps the context on every call from
+  facts it verified, and overwrites any a caller supplied, so no agent or app can claim to be the
+  kernel or act in another scope. A server believes the context only from a transport the host
+  holds: stdio, which only the process that started the server can write to.
+- **Plugins answer; the kernel acts.** The tasks plugin decides what is due and records how runs
+  ended; it never starts a run, calls a model or sends a notice. The files plugin decides who may
+  see a file; the kernel serves the bytes. The conversations plugin assigns each event its order;
+  the kernel decides what a turn writes.
+- **Swapping is by interface.** A plugin is replaced by another implementation of its contract
+  that passes the contract's runner; a provider by another implementation of its interface that
+  passes its conformance suite. Nothing else in the runtime changes.
+
+## Scale today
+
+The runtime runs as **one process**. A second process on the same work directory fails at boot,
+because the work queue locks its directory to one process. Running several replicas is not
+supported: see [Scaling to multiple replicas](/config/nimblebrain-json/#scaling-to-multiple-replicas)
+for what would go wrong.
+
+These interfaces are the seams where a shared implementation would go; each is honest about one
+process today:
+
+| Seam | What it is today |
+|---|---|
+| Work queue | An interface with claims, leases and fencing tokens. The shipped implementation is the filesystem one, which declares `multiProcess: false`. |
+| Leases | The scheduler's `exclusive` flag and a task's `exclusiveKey` name work that must happen once. Today the one process holds them in memory; there is no leases provider. |
+| Signals | Change hints and view refreshes reach the process that holds the connection, and so do the chat stream and `/v1/events`. There is no cross-process pub/sub provider. |
+| Binding a plugin by URL | `plugins.<name>.servers.<key>.url` names where a server runs, but binding a contract's server at a URL is refused until the kernel holds a credential to present to it. Every system plugin is started over stdio. |
+
+Other state is per process too: locks on workspace records, caches, OAuth flows in progress, and
+rate limiters.
+
+<Aside type="note">
+The design behind this page is recorded in the repository's decision records: ADR-0076 (the
+kernel runs apps through declared interfaces and knows none by name) and ADR-0077 (everything
+installed from a catalog is a plugin), in `adr/`.
+</Aside>
