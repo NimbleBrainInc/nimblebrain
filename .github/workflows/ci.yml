@@ -176,11 +176,14 @@ jobs:
       # the unit job, so the install must be explicit.
       - name: Install platform app UI dependencies
         run: bun run install:platform-apps
-      # The root unit suite (`test:unit`, the other half of `verify:test-unit`)
-      # runs once, in test-unit-bare-deps below: root deps alone are the stricter
-      # environment for it, and the web/app-UI installs here only serve `test:ui`.
+      # This job runs the rest of `verify:test-unit` (`test:ui` and `test:cli`).
+      # The root unit suite (`test:unit`) runs once, in test-unit-bare-deps below:
+      # root deps alone are the stricter environment for it, and the web/app-UI
+      # installs here only serve `test:ui`.
       - name: Web and platform app UI tests
         run: bun run test:ui
+      - name: CLI tests
+        run: bun run test:cli
 
   # The root unit suite must run on a fresh checkout with ONLY root deps — no
   # `web/` or `src/platform/*/ui` install. `test-unit` above installs both, so it
