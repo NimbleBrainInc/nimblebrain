@@ -49,7 +49,7 @@ def family(metric: MetricWrapperBase) -> dict[str, Any]:
         "labels": list(metric._labelnames),
     }
     if metric._type == "histogram":
-        out["buckets"] = [str(bound) for bound in metric._upper_bounds]  # ty: ignore[unresolved-attribute]
+        out["buckets"] = [str(bound) for bound in metric._upper_bounds]  # ty: ignore[missing-attribute]
     return out
 
 
