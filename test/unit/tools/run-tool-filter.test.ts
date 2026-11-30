@@ -5,7 +5,7 @@
  */
 
 import { describe, expect, test } from "bun:test";
-import { runToolFilter } from "../../../src/tools/tool-pattern.ts";
+import { runToolFilter, toolNameMatchesPattern } from "../../../src/tools/tool-pattern.ts";
 
 const TOOLS = [
   "files__read",
@@ -22,6 +22,14 @@ function reached(input: { allowedTools?: string[]; consentedTools?: string[] }):
 }
 
 describe("runToolFilter", () => {
+  test("every character but `*` matches itself, `?` included", () => {
+    expect(toolNameMatchesPattern("mai__send", "mail?__*")).toBe(false);
+    expect(toolNameMatchesPattern("mail?__send", "mail?__*")).toBe(true);
+    expect(
+      runToolFilter({ allowedTools: ["*"], consentedTools: ["mail?__*"] })?.("mai__send"),
+    ).toBe(false);
+  });
+
   test("neither list narrows nothing", () => {
     expect(runToolFilter({})).toBeUndefined();
   });

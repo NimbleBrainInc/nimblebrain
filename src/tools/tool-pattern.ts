@@ -28,7 +28,7 @@ export function toolNameMatchesPattern(toolName: string, pattern: string): boole
   // Glob → anchored regex. Escape everything with meaning in a regex except the
   // `*` we are implementing, so a pattern containing e.g. `.` matches literally.
   const regex = new RegExp(
-    `^${pattern.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*")}$`,
+    `^${pattern.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*")}$`,
   );
   return regex.test(toolName);
 }
