@@ -23,7 +23,9 @@
  *
  * The emitter refuses a source whose schemas and declared tools disagree, a
  * private tool that is not `unattended: "refused"`, a `grant` on a private
- * tool or on one an unattended run may call, annotations on a private tool, a public tool
+ * tool or on one an unattended run may call, a grant whose pointers name no `subject` string
+ * and `tools` array in the tool's output or no `statedTools` array in its input, a grant in a
+ * contract with no private `store_grant`, annotations on a private tool, a public tool
  * that does not state its annotations (`readOnlyHint`, and `destructiveHint` when it writes),
  * a `$ref` in a public tool's schema (public schemas are whole, for every MCP
  * client), a `$ref` that names no shared schema, and a nested `$defs` in any
@@ -45,6 +47,7 @@ import { SOURCE as TASKS } from "../tasks/source/index.ts";
 import type {
   ContractSource,
   ContractToolEntry,
+  GrantMarking,
   ToolAnnotations,
   Visibility,
 } from "./contract-source.ts";
@@ -108,12 +111,58 @@ function checkTool(source: ContractSource, tool: string, entry: ContractToolEntr
       `${meta.contract}: "${tool}" carries a grant, which only a public tool refused to unattended runs may`,
     );
   }
+  if (grant) checkGrant(source, tool, grant, pair);
   if (annotations && visibility !== "public") {
     throw new Error(`${meta.contract}: private tool "${tool}" carries annotations`);
   }
   if (visibility === "public") checkAnnotations(meta.contract, tool, annotations);
   for (const kind of ["input", "output"] as const) {
     checkToolSchema(source, `${tool}'s ${kind}`, visibility, pair[kind]);
+  }
+}
+
+/** The property schema a JSON Pointer names, walking `properties` from `schema`; undefined when it names none. */
+function schemaAt(schema: unknown, pointer: string): Record<string, unknown> | undefined {
+  if (!pointer.startsWith("/")) return undefined;
+  let at = schema as Record<string, unknown> | undefined;
+  for (const raw of pointer.slice(1).split("/")) {
+    const key = raw.replaceAll("~1", "/").replaceAll("~0", "~");
+    const props = at?.properties as Record<string, unknown> | undefined;
+    at = props && Object.hasOwn(props, key) ? (props[key] as Record<string, unknown>) : undefined;
+    if (!at) return undefined;
+  }
+  return at;
+}
+
+/**
+ * Throw unless a grant marking's pointers name what the host reads: `subject` a string and
+ * `tools` an array in the tool's output, `statedTools` an array in its input. The contract
+ * must serve the private `store_grant` the host stores each grant through.
+ */
+function checkGrant(
+  source: ContractSource,
+  tool: string,
+  grant: GrantMarking,
+  pair: { input: unknown; output: unknown },
+): void {
+  const { meta } = source;
+  const input = JSON.parse(JSON.stringify(pair.input));
+  const output = JSON.parse(JSON.stringify(pair.output));
+  const want: Array<[keyof GrantMarking, unknown, string]> = [
+    ["subject", output, "string"],
+    ["tools", output, "array"],
+    ["statedTools", input, "array"],
+  ];
+  for (const [key, schema, type] of want) {
+    const at = schemaAt(schema, grant[key]);
+    if (at?.type !== type) {
+      throw new Error(
+        `${meta.contract}: "${tool}"'s grant.${key} (${grant[key]}) names no ${type} in its ${schema === input ? "input" : "output"}`,
+      );
+    }
+  }
+  if (meta.tools.store_grant?.visibility !== "private") {
+    throw new Error(`${meta.contract}: "${tool}" carries a grant, and no private store_grant`);
   }
 }
 
@@ -185,7 +234,7 @@ export function emit(source: ContractSource): string {
     const pair = schemas[visibility][tool];
     if (!pair) throw new Error(`${meta.contract}: no schemas for "${tool}"`);
     const entry: Record<string, unknown> = { visibility, unattended };
-    if (grant) entry.grant = true;
+    if (grant) entry.grant = { ...grant };
     if (annotations) entry.annotations = annotations;
     for (const kind of ["input", "output"] as const) {
       const key = defKey(tool, kind);

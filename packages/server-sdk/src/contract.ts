@@ -15,8 +15,11 @@ export interface ContractTool {
   visibility: Visibility;
   /** Whether a call made inside an unattended run may reach the tool. */
   unattended?: "allowed" | "refused";
-  /** Whether the host stamps a run grant on a person's call to the tool. */
-  grant?: true;
+  /**
+   * Where the host reads what a run grant binds after a successful person call, as JSON
+   * Pointers: `subject` and `tools` into the result, `statedTools` into the arguments.
+   */
+  grant?: { subject: string; tools: string; statedTools: string };
   /** The MCP annotations a server lists for the tool; stated on every public tool. */
   annotations?: ToolAnnotations;
   input: { $ref: string };

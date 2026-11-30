@@ -42,7 +42,7 @@ const RunId = Opaque("The run's id, minted by the implementation.", 128);
 
 const Token = (description: string) => Type.Integer({ minimum: 0, description });
 
-/** A run grant, opaque to the implementation, returned verbatim (CONTRACT.md §9). */
+/** A run grant, opaque to the implementation, stored and returned verbatim (CONTRACT.md §9). */
 const Grant = (description: string) => Type.String({ minLength: 1, maxLength: 4096, description });
 
 /** The version of this contract the host consumes, which bounds what the implementation answers. */
@@ -140,12 +140,11 @@ const AgentWorkSpec = Type.Object(
           "The JSON Schema the deliverable must match. The host renders the instruction.",
       }),
     ),
-    allowedTools: Type.Optional(
-      Type.Array(Type.String({ minLength: 1 }), {
-        minItems: 1,
-        description: "Tool name globs, opaque to the implementation, matched by the host.",
-      }),
-    ),
+    allowedTools: Type.Array(Type.String({ minLength: 1 }), {
+      minItems: 1,
+      description:
+        'Tool name globs, opaque to the implementation, matched by the host; ["*"] is every tool. The host runs the work only when this list equals, as a set, the tools its run grant signs.',
+    }),
     skills: Type.Optional(
       Type.Array(Type.String({ minLength: 1 }), {
         minItems: 1,
@@ -160,7 +159,11 @@ const AgentWorkSpec = Type.Object(
           maxInputTokens: Type.Optional(MaxInputTokensField),
           maxRunDurationMs: Type.Optional(MaxRunDurationField),
         },
-        { ...CLOSED, description: "The definition's caps. The host lowers each to its ceiling." },
+        {
+          ...CLOSED,
+          description:
+            "The definition's caps, bounded only below. The host lowers each to its ceiling.",
+        },
       ),
     ),
     model: Type.Optional(
@@ -292,13 +295,13 @@ export const RunOutcome = Type.Object(
       Type.String({
         minLength: 1,
         description:
-          "With spend_limit: the account that stopped it, one the spec named or one the host holds.",
+          "With spend_limit, or not_started with error.code spend_limit: the account that stopped it, one the spec named or one the host holds.",
       }),
     ),
     spendStop: Type.Optional(
       StringEnum(["exhausted", "reserved"] as const, {
         description:
-          "With spend_limit: exhausted, the account's balance could not pay for another call; " +
+          "With spend_limit, or not_started with error.code spend_limit: exhausted, the account's balance could not pay for another call; " +
           "reserved, other runs' reservations held what was left.",
       }),
     ),
@@ -356,7 +359,21 @@ export const RunOutcome = Type.Object(
         else: { not: { required: ["wrapUpLimit"] } },
       },
       {
-        if: { properties: { stopReason: { not: { const: "spend_limit" } } } },
+        // The spend detail names the account that stopped the run: allowed with spend_limit
+        // and beside a not_started refusal for spend, and with no other stop.
+        if: {
+          not: {
+            anyOf: [
+              { properties: { stopReason: { const: "spend_limit" } } },
+              {
+                properties: {
+                  stopReason: { const: "not_started" },
+                  error: { properties: { code: { const: "spend_limit" } } },
+                },
+              },
+            ],
+          },
+        },
         // biome-ignore lint/suspicious/noThenProperty: JSON Schema's if/then keyword.
         then: { not: { anyOf: [{ required: ["spendAccountId"] }, { required: ["spendStop"] }] } },
       },
@@ -439,6 +456,13 @@ export const PRIVATE_SCHEMAS = {
             "until the host's end_run for it lands. Every page carries the whole list.",
         }),
         nextCursor: Type.Union([Type.String(), Type.Null()]),
+        nextAt: Type.Union([Instant("The earliest occurrence owed after until."), Type.Null()], {
+          description:
+            "The earliest notBefore of an occurrence the implementation owes after until, as its " +
+            "records stand at this listing's instant; null when it owes none. A later write " +
+            "(a definition saved, a run asked for or ended, an event accepted) may make it " +
+            "earlier and sends the change hint. The same on every page of one listing.",
+        }),
       },
       CLOSED,
     ),
@@ -448,10 +472,6 @@ export const PRIVATE_SCHEMAS = {
       {
         version: Version,
         ref: Opaque("The occurrence's ref, as due listed it."),
-        attempt: Type.Integer({
-          minimum: 1,
-          description: "The claim's attempt: above 1, an earlier claim may have begun the run.",
-        }),
         token: Token("The claim's fencing token, greater than every earlier claim's of this ref."),
       },
       CLOSED,
@@ -480,8 +500,13 @@ export const PRIVATE_SCHEMAS = {
         {
           decision: Type.Literal("run"),
           runId: RunId,
+          taskId: Type.String({
+            minLength: 1,
+            description:
+              "The id of the definition the run belongs to. The host runs it only when its grant's subject is this id.",
+          }),
           grant: Grant(
-            "The run grant stored with the definition, verbatim. The host verifies it and takes " +
+            "The run grant stored for the definition, verbatim. The host verifies it and takes " +
               "the run's owner from it.",
           ),
           work: Ref("work_spec", WorkSpec),
@@ -501,6 +526,26 @@ export const PRIVATE_SCHEMAS = {
       CLOSED,
     ),
     output: Type.Object({ notices: Notices }, CLOSED),
+  },
+  store_grant: {
+    input: Type.Object(
+      {
+        version: Version,
+        subject: Type.String({
+          minLength: 1,
+          description:
+            "The id of the task the grant authorizes: the subject the host read from the call it issued the grant after.",
+        }),
+        grant: Grant("The run grant, to store for the task verbatim, replacing any stored before."),
+      },
+      CLOSED,
+    ),
+    output: Type.Object(
+      {
+        stored: Type.Literal(true),
+      },
+      { ...CLOSED, description: "Stored durably before this answer." },
+    ),
   },
   offer_event: {
     input: Type.Object(

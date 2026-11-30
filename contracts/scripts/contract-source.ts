@@ -30,11 +30,12 @@ export interface ContractToolEntry {
   visibility: Visibility;
   unattended: Unattended;
   /**
-   * The host stamps a run grant into the host context of a `person` call to
-   * this tool (`contracts/host-context/CONTEXT.md`). Only on a public tool
-   * marked `unattended: "refused"`, so no run ever receives one.
+   * After a successful `person` call to this tool, the host issues a run grant
+   * for what the call saved and stores it through the contract's private
+   * `store_grant` (`contracts/host-context/CONTEXT.md` §6). Only on a public
+   * tool marked `unattended: "refused"`, so no run ever causes one.
    */
-  grant?: true;
+  grant?: GrantMarking;
   /**
    * The MCP tool annotations an implementation lists for this tool, stated
    * where the document can be checked against what a server lists. Required on
@@ -43,6 +44,19 @@ export interface ContractToolEntry {
    * private one, which is never listed to an agent.
    */
   annotations?: ToolAnnotations;
+}
+
+/**
+ * Where the host reads what a grant binds, as JSON Pointers (RFC 6901). `subject`
+ * and `tools` point into the call's `structuredContent`: the id of what the
+ * grant authorizes (a string) and the tool globs its runs are narrowed to (an
+ * array of strings). `statedTools` points into the call's arguments: where the
+ * caller stated those globs, which the result's must equal.
+ */
+export interface GrantMarking {
+  subject: string;
+  tools: string;
+  statedTools: string;
 }
 
 /** The MCP tool annotations a contract may require of a public tool. */

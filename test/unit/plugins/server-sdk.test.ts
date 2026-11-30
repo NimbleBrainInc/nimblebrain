@@ -40,12 +40,8 @@ const FIXTURES: unknown[] = [
   { principal: "host", workspaceId: "" },
   { principal: "host", ownerId: 7 },
   { principal: "person", conversationId: null },
-  { principal: "person", workspaceId: "ws_1", ownerId: "u", grant: "opaque.grant" },
   { principal: "person", unattended: true },
   { principal: "person", unattended: false },
-  { principal: "person", grant: "" },
-  { principal: "person", grant: "g".repeat(4097) },
-  { principal: "person", grant: 7 },
   { principal: "person", unattended: "true" },
   { principal: "host", workspaceId: "ws_1", ownerId: "u", runId: "run_1" },
   { principal: "person", runId: "" },
@@ -91,9 +87,10 @@ describe("the host context", () => {
       principal: "person",
       workspaceId: "ws_1",
     });
-    expect(
-      readHostContext(meta({ principal: "person", grant: "opaque.grant", unattended: true })),
-    ).toEqual({ principal: "person", grant: "opaque.grant", unattended: true });
+    expect(readHostContext(meta({ principal: "person", unattended: true }))).toEqual({
+      principal: "person",
+      unattended: true,
+    });
     expect(
       readHostContext(meta({ principal: "host", workspaceId: "ws_1", runId: "run_1" })),
     ).toEqual({ principal: "host", workspaceId: "ws_1", runId: "run_1" });
@@ -132,8 +129,8 @@ describe("the principal rule", () => {
     const listed = contractSchema(TASKS, "begin_run", "output");
     expect(Object.keys(listed.$defs as object).sort()).toEqual(["notice", "work_spec"]);
     const validate = new Ajv2020({ strict: false }).compile(listed);
-    const run = { decision: "run", runId: "run_1", grant: "g" };
-    const work = { kind: "agent", prompt: "Summarize." };
+    const run = { decision: "run", runId: "run_1", taskId: "task_1", grant: "g" };
+    const work = { kind: "agent", prompt: "Summarize.", allowedTools: ["*"] };
     expect(validate({ ...run, work })).toBe(true);
     expect(validate({ ...run, work: { ...work, extra: 1 } })).toBe(false);
     expect(contractSchema(TASKS, "list", "input")).toEqual(TASKS.$defs.list_input!);

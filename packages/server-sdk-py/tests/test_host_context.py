@@ -43,15 +43,8 @@ FIXTURES: list[tuple[Any, bool]] = [
     ({"principal": "host", "workspaceId": ""}, False),
     ({"principal": "host", "ownerId": 7}, False),
     ({"principal": "person", "conversationId": None}, False),
-    (
-        {"principal": "person", "workspaceId": "ws_1", "ownerId": "u", "grant": "opaque.grant"},
-        True,
-    ),
     ({"principal": "person", "unattended": True}, True),
     ({"principal": "person", "unattended": False}, True),
-    ({"principal": "person", "grant": ""}, False),
-    ({"principal": "person", "grant": "g" * 4097}, False),
-    ({"principal": "person", "grant": 7}, False),
     ({"principal": "person", "unattended": "true"}, False),
     ({"principal": "host", "workspaceId": "ws_1", "ownerId": "u", "runId": "run_1"}, True),
     ({"principal": "person", "runId": ""}, False),
@@ -112,9 +105,9 @@ def test_the_reader_returns_the_schemas_fields_and_ignores_unknown_ones() -> Non
     assert read_host_context(meta(FIXTURES[2][0])) == HostContext(
         principal="person", workspace_id="ws_1"
     )
-    assert read_host_context(
-        meta({"principal": "person", "grant": "opaque.grant", "unattended": True})
-    ) == HostContext(principal="person", grant="opaque.grant", unattended=True)
+    assert read_host_context(meta({"principal": "person", "unattended": True})) == HostContext(
+        principal="person", unattended=True
+    )
     assert read_host_context(
         meta({"principal": "host", "workspaceId": "ws_1", "runId": "run_1"})
     ) == HostContext(principal="host", workspace_id="ws_1", run_id="run_1")
@@ -132,11 +125,6 @@ def test_a_call_that_names_no_principal_is_not_host() -> None:
     assert not is_host(None)
     assert not is_host(HostContext(principal="person"))
     assert is_host(HostContext(principal="host"))
-
-
-def test_the_grant_is_left_out_of_the_repr() -> None:
-    context = HostContext(principal="person", grant="opaque.grant")
-    assert "opaque.grant" not in repr(context)
 
 
 mcp = FastMCP("context-probe")
