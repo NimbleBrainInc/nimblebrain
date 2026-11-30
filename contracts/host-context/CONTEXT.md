@@ -28,7 +28,6 @@ The key words MUST, MUST NOT, SHOULD and MAY are as in RFC 2119.
 | `conversationId` | no | the conversation the call is made inside, during a chat turn |
 | `runId` | no | the unattended run the call is made inside, during a run (§5) |
 | `now` | no | the host's clock when it sent the request: an RFC 3339 instant in UTC, `Z` only, fractional seconds allowed (§2) |
-| `grant` | no | the run grant for the call's workspace and owner, on a `person` call to a tool its contract marks `grant: true` (§6) |
 | `unattended` | no | `true` when the call is made inside an unattended run, with no person present (§7) |
 
 - **A value that fails the schema is no context.** The call then names no principal and has no
@@ -115,26 +114,63 @@ attributes.
 
 A run that no person starts (a scheduled task, a requested run picked up later) still acts
 for a person. The **run grant** is the host's signed record that a person, in a workspace, set
-up work under a contract that will run as them unattended.
+up one piece of work under a contract, with the tools it may call, to run as them unattended.
 
-- **A contract marks the tools that take a grant** with `"grant": true` in the tool's entry of
-  its document. Only a public tool marked `unattended: "refused"` may carry it.
-- **The host stamps `grant` only on a `person` call to a tool marked `grant: true`**, with a
-  workspace and an owner. It never stamps one on a `host` call, on another tool, or on a call
-  made inside an unattended run (those tools are refused there), so no run can obtain
-  authority for another run.
-- **The grant is signed by the host over its claims**: the contract's name, `workspaceId` and
-  `ownerId`. Its format is the host's to choose and to change, and it is opaque to the server.
-- **The server stores it verbatim and returns it verbatim.** It keeps the grant of the latest
-  grant-marked call that names a definition with that definition, and gives it back when the
-  host runs the definition (the contract says where). It never parses it, never shows it in a
-  public output, and never hands it to another server.
-- **The host decides whether it still holds.** Before admitting a run, the host verifies the
-  grant's signature with its signing key, that it names the contract and the workspace of the
-  call, and that its owner is a member of the workspace now; the run acts as that owner. A grant
-  that fails any check admits nothing. Membership is checked at every run, so a grant needs no
-  expiry. When the host's signing key changes, every grant signed with the old one fails, and
-  the next grant-marked call that names the definition stores a new one.
+- **A contract marks the tools whose success issues a grant** with a `grant` entry in the
+  tool's entry of its document: `{ "scope": <string>, "subject": <pointer>, "revision":
+  <pointer>, "tools": <pointer>, "statedTools": <pointer> }`. `scope` names what the grant admits; version 1 defines
+  `definition`, runs of the one definition `subject` names, and reserves every other value. The
+  others are JSON Pointers (RFC 6901). `subject` and `tools` point into the call's result
+  (`structuredContent`): the id of what the grant admits runs of, a string, and the tool globs
+  those runs are narrowed to, an array of strings. `revision` points into the result too: a
+  non-negative integer the server raises on every save of the subject that states its tools,
+  naming the save the grant is issued for. `statedTools` points into the call's
+  arguments, where the caller states those globs. Only a public tool marked `unattended:
+  "refused"` may carry it, and a contract that marks one serves a private `store_grant`. A host
+  reads the scope from the marking and refuses to bind a server to a document whose marking
+  names a scope it does not know.
+- **The host issues a grant after the call succeeds, never before**: what the grant names (an
+  id the implementation mints) exists only once the call has answered. It issues one only for a
+  `person` call to a grant-marked tool, with a workspace and an owner, made outside any
+  unattended run, that answered without `isError`. It never issues one for a `host` call, for
+  another tool, or for a call a run makes (those tools are refused there), so no run can
+  obtain authority for another run.
+- **It issues one only when the arguments state the tools, and reads what the grant binds from
+  the result.** The arguments MUST hold a non-empty array of strings at `statedTools`, the
+  result a non-empty string at `subject`, a non-negative integer at `revision`, and the
+  result at `tools` an array equal to the stated
+  one as a set; otherwise the host issues nothing. A call that states no tools changed nothing
+  a grant binds, so the grant stored before still covers its subject; a result naming tools
+  other than the stated ones would widen or narrow what the caller said. So a server cannot
+  widen the tools the caller stated, and cannot obtain a grant over tools nobody stated.
+- **The grant is signed by the host over its claims**: the contract's name, `workspaceId`,
+  `ownerId`, `grantScope` (the marking's `scope`), `subject`, `revision`, and `tools` as a set. The format
+  is the host's to choose and to change, and opaque to the server.
+- **The host stores it with the contract's private `store_grant({ version, subject, revision,
+  grant })`**, as `host`, walled to the call's workspace and owner. The server stores the grant
+  verbatim for `subject` only when `revision` is the subject's current revision, replacing the
+  one stored before, and answers once it is durable; for any other revision it refuses (a later
+  save superseded the grant) and stores nothing, and the host does not retry that. The same
+  grant for the same revision again changes nothing. It never parses
+  it, never shows it in a public output, and never hands it to another server; it gives it back
+  when the host runs the work (the contract says where), beside the id of the work's subject.
+  The host serializes issuance per (contract, workspace, owner, subject), so grants for one
+  subject are stored in the order their calls answered. A `store_grant` that reached no answer
+  is sent once more; a second failure is logged, and the call's answer is delivered anyway. A
+  contract says what its server does with a subject whose grant has not landed.
+- **The host decides whether it still holds, and MUST refuse any run whose work the grant does
+  not cover.** Before admitting a run, the host verifies the grant's signature with its signing
+  key; that it names the contract and the workspace of the call; that it knows its
+  `grantScope`, refusing one it does not; that its `subject` is the id the server answered the
+  run's work for; that its `tools` equal the work's tool list as a set; and that its owner is a
+  member of the workspace now. The run acts as that owner. A grant that fails any check admits
+  nothing. Membership is checked at every run, so a grant needs no expiry. When the host's
+  signing key changes, every grant signed with the old one fails, until the next grant-marked
+  call that states its tools issues a new one.
+- **What a grant binds, and what it does not.** It binds a person, a workspace, one subject and
+  its tools: a server cannot reuse it for other work or widen what a run may call. It does not
+  bind the rest of the work (a prompt, an input): a server holding a grant is trusted with what
+  the subject's runs are asked to do, within its tools, as its owner.
 
 ## 7. Unattended calls
 

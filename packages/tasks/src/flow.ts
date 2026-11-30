@@ -6,14 +6,21 @@
  *   `s:<task uid>:<epoch ms>`, so a changed time is a new key and the old one is skipped
  *   when claimed. Every other run (asked for with `run`, a batch item, a pending event
  *   occurrence) is a queued run record; its ref is `r:<run id>` and its key adds its
- *   `notBefore`.
+ *   `notBefore`. Either ref ends `~<generation>` once the task has one, so a save that
+ *   stated `allowedTools` relists its work under new keys.
+ * - **Grants pending.** A definition waiting for the grant of its latest save that stated
+ *   its tools (`grantPending`, keyed to its revision) has none of its work listed, and a claim of work listed before that save
+ *   answers skip `grant_pending`, ending nothing; `store_grant` raises the hint, and the work
+ *   is listed again under its new generation.
  * - **Fencing is per ref** (`state.fences`): the highest token seen and what it was
  *   answered. A repeat of that token answers the same; a lower one is `token_stale`; a
  *   higher one after a run was answered records that run interrupted, provisionally, and
  *   answers skip with `interrupted`. `end_run` is accepted once, from the token whose
  *   claim received the work spec.
- * - **The clock is the host's.** Every decision here is taken on the `now`/`until` of the
- *   call or on an outcome's `startedAt`/`endedAt`; nothing reads a clock.
+ * - **The clock is the host's.** Every decision a call makes here is taken on the
+ *   `now`/`until` of the call or on an outcome's `startedAt`/`endedAt`; nothing reads a
+ *   clock. Retention ({@link retain}) is the one decision outside any call: its caller passes
+ *   the implementation's own clock (CONTRACT.md §6).
  */
 
 import { batchAccount, batchRunEnded, batchRunRefused, pumpBatch, sharingOf } from "./batches.ts";
@@ -33,7 +40,10 @@ import {
   clearDisableState,
   disable,
   findTask,
+  grantCurrent,
+  grantPending,
   newRunId,
+  removeTask,
   runningRunOf,
   taskByUid,
 } from "./records.ts";
@@ -42,8 +52,8 @@ import {
   disabledNotice,
   endedUnstarted,
   executionOf,
-  labelOf,
   type Outcome,
+  outcomeOf,
   poorResultNotice,
   recordOutcome,
   resultOfRecord,
@@ -76,6 +86,8 @@ interface Occurrence {
   key: string;
   ref: string;
   notBefore?: string;
+  /** The uid of the once schedule this occurrence is, which listing it records. Never answered. */
+  onceOf?: string;
 }
 
 const DUE_PAGE = 500;
@@ -83,31 +95,59 @@ const DUE_PAGE = 500;
 /**
  * `due`: the occurrences owed in the workspace at or before `until`, judged at the call's
  * `now` on a first page and at the first page's `now`, which its cursor carries, on every
- * later one, so one listing is judged at one instant.
+ * later one, so one listing is judged at one instant. It writes only when it anchors or
+ * retires an occurrence; `nextAt` is the earliest occurrence owed after `until`.
  */
 export function due(
   tx: Tx,
   callNow: string,
   args: { until: string; cursor?: string; limit?: number },
-  retentionMs: number,
-): { occurrences: Occurrence[]; cancel: string[]; nextCursor: string | null } {
+): {
+  occurrences: Occurrence[];
+  cancel: string[];
+  nextCursor: string | null;
+  nextAt: string | null;
+} {
   const position = args.cursor === undefined ? undefined : decodeCursor(args.cursor);
   const now = position ? position.now : Date.parse(callNow);
   const until = Date.parse(args.until);
-  if (position === undefined) prune(tx, now, retentionMs);
   for (const task of allTasks(tx.ws.state)) anchor(tx, task, now);
-  const all = [...scheduledOccurrences(tx, until), ...requestedOccurrences(tx, until)].sort(
-    (a, b) => sortKey(a).localeCompare(sortKey(b)),
-  );
+  const owed = [...scheduledOccurrences(tx), ...requestedOccurrences(tx)];
+  const all = owed.filter((o) => dueAt(o) <= until).sort(bySortKey);
+  const nextAt = owed.reduce((min, o) => {
+    const at = dueAt(o);
+    return at > until && at < min ? at : min;
+  }, Number.POSITIVE_INFINITY);
+  // Produced: from here a once is owed to the host's queue, never judged late again.
+  for (const o of all) markListed(tx, o);
   const rest = position === undefined ? all : all.filter((o) => sortKey(o) > position.after);
   const limit = args.limit ?? DUE_PAGE;
   const page = rest.slice(0, limit);
   const last = page[page.length - 1];
   return {
-    occurrences: page,
+    occurrences: page.map(({ key, ref, notBefore }) =>
+      notBefore === undefined ? { key, ref } : { key, ref, notBefore },
+    ),
     cancel: cancelList(tx),
     nextCursor: rest.length > limit && last ? encodeCursor({ now, after: sortKey(last) }) : null,
+    nextAt: Number.isFinite(nextAt) ? iso(nextAt) : null,
   };
+}
+
+/** When an occurrence is due: its `notBefore`, or at once. */
+function dueAt(o: Occurrence): number {
+  return o.notBefore === undefined ? Number.NEGATIVE_INFINITY : Date.parse(o.notBefore);
+}
+
+function bySortKey(a: Occurrence, b: Occurrence): number {
+  return sortKey(a).localeCompare(sortKey(b));
+}
+
+/** A listed once is recorded as produced, so no later `due` judges it late. */
+function markListed(tx: Tx, o: Occurrence): void {
+  if (!o.onceOf) return;
+  const task = taskByUid(tx.ws.state, o.onceOf);
+  if (task?.nextRunAt !== undefined) task.onceListed = task.nextRunAt;
 }
 
 /** Occurrences sort by when they are due (at once first), then by key. */
@@ -146,7 +186,6 @@ function decodeCursor(cursor: string): DuePosition {
  * host's to run however long its queue holds it; nothing judges it late again.
  */
 function anchor(tx: Tx, task: TaskDef, now: number): void {
-  if (!task.seenAt) task.seenAt = iso(now);
   if (!task.enabled || task.inFlight || !isTimed(task.schedule) || task.onceDone) return;
   if (task.nextRunAt === undefined) setNextRunAt(task, nextOccurrence(task, now));
   const schedule = task.schedule;
@@ -174,28 +213,42 @@ function retireMissed(tx: Tx, task: TaskDef, now: number): Notice[] {
   return [];
 }
 
-function scheduledOccurrences(tx: Tx, until: number): Occurrence[] {
+/** The suffix a task's occurrence refs carry: its generation, once it has one. */
+function generationSuffix(task: TaskDef | undefined): string {
+  return task?.generation ? `~${task.generation}` : "";
+}
+
+/** A ref split from its generation suffix. */
+function splitGeneration(ref: string): { base: string; generation: number } {
+  const at = ref.lastIndexOf("~");
+  if (at < 0) return { base: ref, generation: 0 };
+  const generation = Number(ref.slice(at + 1));
+  return { base: ref.slice(0, at), generation: Number.isInteger(generation) ? generation : -1 };
+}
+
+/** Every timed schedule's next occurrence the workspace owes, whenever it is due. */
+function scheduledOccurrences(tx: Tx): Occurrence[] {
   const out: Occurrence[] = [];
   for (const task of allTasks(tx.ws.state)) {
     if (!task.enabled || task.inFlight || task.onceDone || task.nextRunAt === undefined) continue;
-    if (!isTimed(task.schedule)) continue;
+    if (!isTimed(task.schedule) || grantPending(task, tx.instance)) continue;
     const at = Date.parse(task.nextRunAt);
-    if (at > until) continue;
-    const ref = `s:${task.uid}:${at}`;
-    out.push({ key: ref, ref, notBefore: iso(at) });
-    // Produced: from here a once is owed to the host's queue, never judged late again.
-    if (task.schedule && "at" in task.schedule) task.onceListed = task.nextRunAt;
+    const ref = `s:${task.uid}:${at}${generationSuffix(task)}`;
+    const once = task.schedule && "at" in task.schedule ? { onceOf: task.uid } : {};
+    out.push({ key: ref, ref, notBefore: iso(at), ...once });
   }
   return out;
 }
 
-function requestedOccurrences(tx: Tx, until: number): Occurrence[] {
+/** Every queued run the workspace owes, whenever it is due. */
+function requestedOccurrences(tx: Tx): Occurrence[] {
   const out: Occurrence[] = [];
   for (const run of Object.values(tx.ws.state.open)) {
     if (run.status !== "queued") continue;
+    const task = taskByUid(tx.ws.state, run.taskUid);
+    if (task && grantPending(task, tx.instance)) continue;
     const notBefore = run.notBefore ? Date.parse(run.notBefore) : undefined;
-    if (notBefore !== undefined && notBefore > until) continue;
-    const ref = `r:${run.id}`;
+    const ref = `r:${run.id}${generationSuffix(task)}`;
     out.push(
       notBefore === undefined
         ? { key: ref, ref }
@@ -216,12 +269,14 @@ function cancelList(tx: Tx): string[] {
 // ── Retention ────────────────────────────────────────────────────────────
 
 /**
- * Remove the data of runs that ended more than the retention period before `now`: their
- * records, results, answers, inputs, fences and idempotency keys; skip fences and event
- * dedup entries as old; and one-offs with nothing left. Never an open run, a run of a
- * batch that is not settled, or a one-off a batch names.
+ * Retention, a decision outside any call (CONTRACT.md §6): `now` is the implementation's own
+ * clock, read by the timer that runs it. Remove the data of runs that ended more than the
+ * retention period before `now`: their records, results, answers, inputs, fences and
+ * idempotency keys; skip fences and event dedup entries as old; and one-offs with nothing left
+ * that were last saved before the cutoff. Never an open run, a run of a batch that is not
+ * settled, or a one-off a batch names.
  */
-function prune(tx: Tx, now: number, retentionMs: number): void {
+export function retain(tx: Tx, now: number, retentionMs: number): void {
   const cutoff = now - retentionMs;
   const { state } = tx.ws;
   const unsettled = new Set(
@@ -274,16 +329,21 @@ function pruneOneoffs(tx: Tx, cutoff: number): void {
   );
   for (const task of allTasks(state)) {
     if (task.kind !== "oneoff" || named.has(task.uid) || runUids.has(task.uid)) continue;
-    if (!task.seenAt || Date.parse(task.seenAt) >= cutoff) continue;
-    delete state.tasks[task.ownerId]?.[task.id];
-    if (Object.keys(state.tasks[task.ownerId] ?? {}).length === 0) delete state.tasks[task.ownerId];
+    if (Date.parse(task.updatedAt) >= cutoff) continue;
+    removeTask(state, task);
   }
 }
 
 // ── begin_run ────────────────────────────────────────────────────────────
 
 export type BeginAnswer =
-  | { decision: "run"; runId: string; grant: string; work: Record<string, unknown> }
+  | {
+      decision: "run";
+      runId: string;
+      taskId: string;
+      grant: string;
+      work: Record<string, unknown>;
+    }
   | {
       decision: "skip";
       reason: string;
@@ -292,11 +352,7 @@ export type BeginAnswer =
     };
 
 /** `begin_run`: a claimed occurrence, answered skip or run, fenced per ref. */
-export function beginRun(
-  tx: Tx,
-  now: string,
-  args: { ref: string; attempt: number; token: number },
-): BeginAnswer {
+export function beginRun(tx: Tx, now: string, args: { ref: string; token: number }): BeginAnswer {
   const { state } = tx.ws;
   const fence = Object.hasOwn(state.fences, args.ref) ? state.fences[args.ref] : undefined;
   if (fence && args.token < fence.token) {
@@ -328,7 +384,13 @@ function answerOf(tx: Tx, answer: FenceAnswer): BeginAnswer {
   if (answer.decision === "skip") return answer;
   const given = tx.readBlob<RunAnswer>(blobNames.answer(answer.runId));
   if (!given) throw new Error(`the answer to run ${answer.runId} is missing`);
-  return { decision: "run", runId: answer.runId, grant: given.grant, work: given.work };
+  return {
+    decision: "run",
+    runId: answer.runId,
+    taskId: given.taskId,
+    grant: given.grant,
+    work: given.work,
+  };
 }
 
 /**
@@ -362,13 +424,44 @@ function interrupt(
 
 /** Decide a first claim of a ref (or a higher claim after a skip) from the records. */
 function decide(tx: Tx, ref: string, token: number, now: number): BeginAnswer {
-  if (ref.startsWith("s:")) return decideScheduled(tx, ref, token, now);
-  if (ref.startsWith("r:")) return decideRequested(tx, ref, ref.slice(2), token, now);
+  const { base, generation } = splitGeneration(ref);
+  const task = ownerTaskOf(tx, base);
+  // Work of a definition waiting for its grant, or listed before its last save that stated
+  // its tools: listed again under a new key once the grant lands. Nothing ends or disables.
+  if (task && grantPending(task, tx.instance)) return GRANT_PENDING;
+  if (task && generation !== (task.generation ?? 0)) return RELISTED;
+  if (base.startsWith("s:")) return decideScheduled(tx, base, ref, token, now);
+  if (base.startsWith("r:")) return decideRequested(tx, ref, base.slice(2), token, now);
   return { decision: "skip", reason: "no occurrence has this ref" };
 }
 
-function decideScheduled(tx: Tx, ref: string, token: number, now: number): BeginAnswer {
-  const [, uid = "", atText = ""] = ref.split(":");
+/** The skip a claim of a pending definition's work answers (CONTRACT.md §9). */
+const GRANT_PENDING: BeginAnswer = { decision: "skip", reason: "grant_pending" };
+
+/** The skip a claim of work listed before the definition's last save answers. */
+const RELISTED: BeginAnswer = {
+  decision: "skip",
+  reason: "the task was saved since this was listed; it is listed again under a new key",
+};
+
+/** The task a ref's occurrence is work of, when it still exists. */
+function ownerTaskOf(tx: Tx, base: string): TaskDef | undefined {
+  const { state } = tx.ws;
+  if (base.startsWith("s:")) return taskByUid(state, base.split(":")[1] ?? "");
+  if (!base.startsWith("r:")) return undefined;
+  const runId = base.slice(2);
+  const run = Object.hasOwn(state.open, runId) ? state.open[runId] : undefined;
+  return run?.status === "queued" ? taskByUid(state, run.taskUid) : undefined;
+}
+
+function decideScheduled(
+  tx: Tx,
+  base: string,
+  ref: string,
+  token: number,
+  now: number,
+): BeginAnswer {
+  const [, uid = "", atText = ""] = base.split(":");
   const at = Number(atText);
   const task = taskByUid(tx.ws.state, uid);
   if (!task) return { decision: "skip", reason: "the task was deleted" };
@@ -491,6 +584,46 @@ function endUnstarted(
   tx.endRun(ended);
 }
 
+/**
+ * A definition with no grant for its current revision, and not pending, runs nothing
+ * (CONTRACT.md §9): `grant_missing` when it holds none, `grant_invalid` when the one it holds
+ * was issued for an earlier save (whose tools may differ). The run is recorded skipped, the
+ * definition disabled, and a notice answered. A batch run so refused pauses its batch.
+ */
+function grantRefused(
+  tx: Tx,
+  task: TaskDef,
+  run: RunRecord,
+  now: number,
+  reason: "grant_missing" | "grant_invalid",
+): BeginAnswer {
+  if (task.inFlight === run.id) {
+    delete task.inFlight;
+    advanceAfterSkip(task, now);
+  }
+  const why =
+    reason === "grant_missing"
+      ? "It has no run grant"
+      : "Its run grant is for an earlier save of its tools";
+  const notices: Notice[] = [];
+  const batch = run.batchId ? tx.ws.state.batches[run.batchId] : undefined;
+  if (batch) notices.push(...refuseBatchRun(tx, batch, run, why, now));
+  endUnstarted(
+    tx,
+    run,
+    "skipped",
+    `${why}: its owner saves it with its tools (allowedTools) to store one`,
+    iso(now),
+  );
+  // Waiting for a grant ended with the process that recorded the save (CONTRACT.md §9).
+  delete task.pendingInstance;
+  if (disable(task, `${why}. Save it with its tools to store one.`, iso(now))) {
+    notices.push(disabledNotice(run.id, task.ownerId, "no_grant", run.id));
+  }
+  tx.changed();
+  return { decision: "skip", reason, ...(notices.length > 0 ? { notices } : {}) };
+}
+
 /** Begin the run: record it running, keep the answer, and answer with the grant and the work spec. */
 function start(
   tx: Tx,
@@ -500,6 +633,10 @@ function start(
   token: number,
   now: number,
 ): BeginAnswer {
+  // Pending was answered before this (`decide`): only a grant for the current revision runs.
+  if (task.grant === undefined) return grantRefused(tx, task, run, now, "grant_missing");
+  if (!grantCurrent(task)) return grantRefused(tx, task, run, now, "grant_invalid");
+  const grant = task.grant;
   run.status = "running";
   run.startedAt = iso(now);
   run.ref = ref;
@@ -513,8 +650,8 @@ function start(
   const work = workSpec(tx, task, run, now, batch);
   const problem = sharedSchemaError("work_spec", work);
   if (problem) throw new Error(`the work spec of run ${run.id} fails its schema: ${problem}`);
-  tx.putBlob(blobNames.answer(run.id), { grant: task.grant, work } satisfies RunAnswer);
-  return { decision: "run", runId: run.id, grant: task.grant, work };
+  tx.putBlob(blobNames.answer(run.id), { taskId: task.id, grant, work } satisfies RunAnswer);
+  return { decision: "run", runId: run.id, taskId: task.id, grant, work };
 }
 
 /** The work spec of `run` (CONTRACT.md §7): data and limits, never prompt text around them. */
@@ -648,7 +785,7 @@ function budgetStop(task: TaskDef, run: RunRecord): string | null {
 /** A non-batch run's effect on its task: last run, failure streak, notices, next occurrence. */
 function applyToSchedule(task: TaskDef, run: RunRecord, outcome: Outcome, ended: number): Notice[] {
   task.lastRunAt = run.startedAt;
-  task.lastRunLabel = labelOf(run);
+  task.lastRun = outcomeOf(run);
   const notices: Notice[] = [];
   const code = outcome.error?.code;
   if (
@@ -658,7 +795,7 @@ function applyToSchedule(task: TaskDef, run: RunRecord, outcome: Outcome, ended:
     if (
       disable(
         task,
-        `Its run grant no longer admits runs (${code}). Save it again to re-stamp it.`,
+        `Its run grant no longer admits runs (${code}). Save it with its tools to re-stamp it.`,
         outcome.endedAt,
       )
     ) {

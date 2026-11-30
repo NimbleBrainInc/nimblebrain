@@ -10,7 +10,13 @@
     "create": {
       "visibility": "public",
       "unattended": "refused",
-      "grant": true,
+      "grant": {
+        "scope": "definition",
+        "subject": "/task/id",
+        "revision": "/task/revision",
+        "tools": "/task/allowedTools",
+        "statedTools": "/manifest/allowedTools"
+      },
       "annotations": {
         "readOnlyHint": false,
         "destructiveHint": false
@@ -25,7 +31,13 @@
     "update": {
       "visibility": "public",
       "unattended": "refused",
-      "grant": true,
+      "grant": {
+        "scope": "definition",
+        "subject": "/task/id",
+        "revision": "/task/revision",
+        "tools": "/task/allowedTools",
+        "statedTools": "/manifest/allowedTools"
+      },
       "annotations": {
         "readOnlyHint": false,
         "destructiveHint": true
@@ -80,7 +92,13 @@
     "run": {
       "visibility": "public",
       "unattended": "refused",
-      "grant": true,
+      "grant": {
+        "scope": "definition",
+        "subject": "/task/id",
+        "revision": "/task/revision",
+        "tools": "/task/allowedTools",
+        "statedTools": "/definition/manifest/allowedTools"
+      },
       "annotations": {
         "readOnlyHint": false,
         "destructiveHint": false
@@ -161,7 +179,13 @@
     "run_batch": {
       "visibility": "public",
       "unattended": "refused",
-      "grant": true,
+      "grant": {
+        "scope": "definition",
+        "subject": "/task/id",
+        "revision": "/task/revision",
+        "tools": "/task/allowedTools",
+        "statedTools": "/definition/manifest/allowedTools"
+      },
       "annotations": {
         "readOnlyHint": false,
         "destructiveHint": false
@@ -202,7 +226,6 @@
     "batch_control": {
       "visibility": "public",
       "unattended": "refused",
-      "grant": true,
       "annotations": {
         "readOnlyHint": false,
         "destructiveHint": true
@@ -244,6 +267,16 @@
         "$ref": "#/$defs/end_run_output"
       }
     },
+    "store_grant": {
+      "visibility": "private",
+      "unattended": "refused",
+      "input": {
+        "$ref": "#/$defs/store_grant_input"
+      },
+      "output": {
+        "$ref": "#/$defs/store_grant_output"
+      }
+    },
     "offer_event": {
       "visibility": "private",
       "unattended": "refused",
@@ -273,7 +306,7 @@
       },
       {
         "code": "task_exists",
-        "meaning": "create named a task whose id is already stored in scope. Nothing was written."
+        "meaning": "create, or update renaming a task, gave a name another of the owner's saved tasks in this workspace already has. Nothing was written."
       },
       {
         "code": "run_not_found",
@@ -288,10 +321,6 @@
         "meaning": "The call contradicts what is stored: an idempotencyKey repeated with another definition, a run of a task that already has one running or queued, a batch action its state refuses, a budget at or below what is spent. Nothing was written."
       },
       {
-        "code": "grant_missing",
-        "meaning": "A tool marked grant was called with no grant in its host context. Nothing was written."
-      },
-      {
         "code": "unattended_refused",
         "meaning": "A tool marked unattended \"refused\" was called with unattended: true in its host context. Nothing was read or written."
       },
@@ -301,7 +330,7 @@
       },
       {
         "code": "invalid_input",
-        "meaning": "The arguments do not match the tool's input schema, or a rule the schema cannot state (an unknown timezone, a cron that does not parse, an input that fails the task's inputSchema). Nothing was written."
+        "meaning": "The arguments do not match the tool's input schema, or a rule the schema cannot state (an unknown timezone, a cron that does not parse, an input that fails the task's inputSchema, a cursor this implementation did not give). Nothing was written."
       },
       {
         "code": "quota_exceeded",
@@ -323,7 +352,7 @@
       },
       {
         "code": "scope_missing",
-        "meaning": "The call reached the server with no workspace or no now in its host context, or offer_event with no owner. Nothing was read or written."
+        "meaning": "The call reached the server with no workspace or no now in its host context, or offer_event or store_grant with no owner. Nothing was read or written."
       },
       {
         "code": "token_stale",
@@ -335,11 +364,15 @@
       },
       {
         "code": "task_not_found",
-        "meaning": "offer_event named a task absent from the caller's scope."
+        "meaning": "offer_event or store_grant named a task absent from the caller's scope. Nothing was written."
       },
       {
         "code": "quota_exceeded",
         "meaning": "The implementation refused for a limit of its own configuration (a count, a size or a rate it allows, not one this contract states). Nothing was written."
+      },
+      {
+        "code": "grant_stale",
+        "meaning": "store_grant named a revision other than the definition's current one: a later save superseded the grant. Nothing was written; the host does not retry it."
       },
       {
         "code": "internal_error",
@@ -358,7 +391,8 @@
       "properties": {
         "manifest": {
           "required": [
-            "name"
+            "name",
+            "allowedTools"
           ],
           "additionalProperties": false,
           "description": "Task definition: identity, schedule, run-time policy.",
@@ -366,10 +400,12 @@
           "properties": {
             "name": {
               "minLength": 1,
-              "description": "Human-readable name; becomes the id.",
+              "maxLength": 200,
+              "description": "What the task is called. Unique among your saved tasks in this workspace; never its id.",
               "type": "string"
             },
             "description": {
+              "maxLength": 2000,
               "description": "What this task does.",
               "type": "string"
             },
@@ -476,14 +512,6 @@
               "description": "Whether its schedule fires. Default true.",
               "type": "boolean"
             },
-            "kind": {
-              "type": "string",
-              "enum": [
-                "saved",
-                "oneoff"
-              ],
-              "description": "`saved` (default), or `oneoff` for a task run once: hidden from list and deleted after the retention window."
-            },
             "skills": {
               "minItems": 1,
               "maxItems": 5,
@@ -512,29 +540,28 @@
             },
             "allowedTools": {
               "minItems": 1,
-              "description": "Tool name globs its runs are narrowed to, matched by the host. Omit for every tool.",
+              "maxItems": 100,
+              "description": "Tool name globs its runs are narrowed to, matched by the host; `*` matches any run of characters. [\"*\"] is every tool the run may reach. The run grant signs exactly this list.",
               "type": "array",
               "items": {
                 "minLength": 1,
+                "maxLength": 256,
                 "type": "string"
               }
             },
             "maxIterations": {
               "minimum": 1,
-              "maximum": 50,
-              "description": "Max model iterations per run. Default 25.",
+              "description": "Max model iterations per run. The host lowers it to its ceiling.",
               "type": "integer"
             },
             "maxInputTokens": {
-              "minimum": 1000,
-              "maximum": 1000000,
-              "description": "Input tokens one run may spend. Omit for no cap.",
+              "minimum": 1,
+              "description": "Input tokens one run may spend. The host lowers it to its ceiling.",
               "type": "integer"
             },
             "maxRunDurationMs": {
-              "minimum": 10000,
-              "maximum": 600000,
-              "description": "Max wall-clock per run, in ms. Default 120000.",
+              "minimum": 1,
+              "description": "Max wall-clock per run, in ms. The host lowers it to its ceiling.",
               "type": "integer"
             },
             "tokenBudget": {
@@ -577,6 +604,7 @@
           }
         },
         "body": {
+          "maxLength": 65536,
           "description": "The prompt every run starts from: the job, and where to deliver its result.",
           "type": "string"
         }
@@ -594,7 +622,9 @@
             "id",
             "name",
             "enabled",
-            "prompt"
+            "body",
+            "revision",
+            "allowedTools"
           ],
           "properties": {
             "id": {
@@ -606,8 +636,21 @@
             "enabled": {
               "type": "boolean"
             },
-            "prompt": {
+            "body": {
+              "description": "The prompt every run starts from.",
               "type": "string"
+            },
+            "revision": {
+              "minimum": 0,
+              "description": "The definition's revision: a number the implementation raises on every save that states allowedTools. The run grant issued for that save signs it, and store_grant stores a grant only for the current revision.",
+              "type": "integer"
+            },
+            "allowedTools": {
+              "description": "The tool globs its runs are narrowed to: what its run grant signs.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
             },
             "description": {
               "type": "string"
@@ -676,12 +719,6 @@
               }
             },
             "skills": {
-              "type": "array",
-              "items": {
-                "type": "string"
-              }
-            },
-            "allowedTools": {
               "type": "array",
               "items": {
                 "type": "string"
@@ -760,9 +797,32 @@
             "lastRunAt": {
               "type": "string"
             },
-            "lastRunLabel": {
-              "description": "Known values: Succeeded, Poor result, Needs review, Failed, Skipped, Cancelled, Queued, Running. Any other is unknown (CONTRACT.md §4).",
-              "type": "string"
+            "lastRun": {
+              "type": "object",
+              "required": [
+                "execution"
+              ],
+              "properties": {
+                "execution": {
+                  "description": "Known values: queued, running, skipped, completed, incomplete, failed, cancelled. Any other is unknown (CONTRACT.md §4).",
+                  "type": "string"
+                },
+                "verdict": {
+                  "description": "Known values: pass, fail, uncertain, not_assessed. Any other is unknown (CONTRACT.md §4).",
+                  "type": "string"
+                },
+                "degraded": {
+                  "description": "The run completed and may have left work undone: a tool failure it never recovered from, or it was told to wrap up at a limit. A reader words it as waiting for a person.",
+                  "type": "boolean"
+                },
+                "unrecoveredToolFailures": {
+                  "description": "Tools whose failure the run never recovered from.",
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              }
             },
             "nextRunAt": {
               "type": "string"
@@ -790,18 +850,26 @@
       "properties": {
         "taskId": {
           "minLength": 1,
-          "description": "The task's id, as list returns it.",
+          "description": "The task's id, as create or list returns it.",
           "type": "string"
         },
         "manifest": {
           "additionalProperties": false,
-          "description": "Patch of the manifest (field names as create). Omitted fields keep their values; null clears one so its default applies.",
+          "description": "Patch of the manifest (field names as create). Omitted fields keep their values; null clears one so its default applies. allowedTools is replaced, never cleared: an update that states it re-stamps the task's run grant over the list (the task waits to run until the grant is stored); one that omits it keeps the grant it has.",
           "type": "object",
           "properties": {
+            "name": {
+              "minLength": 1,
+              "maxLength": 200,
+              "description": "A new name, unique among your saved tasks. The id stays.",
+              "type": "string"
+            },
             "description": {
               "description": "New description, or null to remove it.",
               "anyOf": [
                 {
+                  "maxLength": 2000,
+                  "description": "What this task does.",
                   "type": "string"
                 },
                 {
@@ -971,29 +1039,22 @@
               ]
             },
             "allowedTools": {
-              "description": "null: every tool.",
-              "anyOf": [
-                {
-                  "minItems": 1,
-                  "description": "Tool name globs its runs are narrowed to, matched by the host. Omit for every tool.",
-                  "type": "array",
-                  "items": {
-                    "minLength": 1,
-                    "type": "string"
-                  }
-                },
-                {
-                  "type": "null"
-                }
-              ]
+              "minItems": 1,
+              "maxItems": 100,
+              "description": "Tool name globs its runs are narrowed to, matched by the host; `*` matches any run of characters. [\"*\"] is every tool the run may reach. The run grant signs exactly this list.",
+              "type": "array",
+              "items": {
+                "minLength": 1,
+                "maxLength": 256,
+                "type": "string"
+              }
             },
             "maxIterations": {
-              "description": "null: the default.",
+              "description": "null: the host's default.",
               "anyOf": [
                 {
                   "minimum": 1,
-                  "maximum": 50,
-                  "description": "Max model iterations per run. Default 25.",
+                  "description": "Max model iterations per run. The host lowers it to its ceiling.",
                   "type": "integer"
                 },
                 {
@@ -1002,12 +1063,11 @@
               ]
             },
             "maxInputTokens": {
-              "description": "null: no cap.",
+              "description": "null: the host's ceiling alone.",
               "anyOf": [
                 {
-                  "minimum": 1000,
-                  "maximum": 1000000,
-                  "description": "Input tokens one run may spend. Omit for no cap.",
+                  "minimum": 1,
+                  "description": "Input tokens one run may spend. The host lowers it to its ceiling.",
                   "type": "integer"
                 },
                 {
@@ -1016,12 +1076,11 @@
               ]
             },
             "maxRunDurationMs": {
-              "description": "null: the default.",
+              "description": "null: the host's default.",
               "anyOf": [
                 {
-                  "minimum": 10000,
-                  "maximum": 600000,
-                  "description": "Max wall-clock per run, in ms. Default 120000.",
+                  "minimum": 1,
+                  "description": "Max wall-clock per run, in ms. The host lowers it to its ceiling.",
                   "type": "integer"
                 },
                 {
@@ -1093,6 +1152,7 @@
           }
         },
         "body": {
+          "maxLength": 65536,
           "description": "New prompt. Omit to keep the current prompt.",
           "type": "string"
         }
@@ -1110,7 +1170,9 @@
             "id",
             "name",
             "enabled",
-            "prompt"
+            "body",
+            "revision",
+            "allowedTools"
           ],
           "properties": {
             "id": {
@@ -1122,8 +1184,21 @@
             "enabled": {
               "type": "boolean"
             },
-            "prompt": {
+            "body": {
+              "description": "The prompt every run starts from.",
               "type": "string"
+            },
+            "revision": {
+              "minimum": 0,
+              "description": "The definition's revision: a number the implementation raises on every save that states allowedTools. The run grant issued for that save signs it, and store_grant stores a grant only for the current revision.",
+              "type": "integer"
+            },
+            "allowedTools": {
+              "description": "The tool globs its runs are narrowed to: what its run grant signs.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
             },
             "description": {
               "type": "string"
@@ -1192,12 +1267,6 @@
               }
             },
             "skills": {
-              "type": "array",
-              "items": {
-                "type": "string"
-              }
-            },
-            "allowedTools": {
               "type": "array",
               "items": {
                 "type": "string"
@@ -1276,9 +1345,32 @@
             "lastRunAt": {
               "type": "string"
             },
-            "lastRunLabel": {
-              "description": "Known values: Succeeded, Poor result, Needs review, Failed, Skipped, Cancelled, Queued, Running. Any other is unknown (CONTRACT.md §4).",
-              "type": "string"
+            "lastRun": {
+              "type": "object",
+              "required": [
+                "execution"
+              ],
+              "properties": {
+                "execution": {
+                  "description": "Known values: queued, running, skipped, completed, incomplete, failed, cancelled. Any other is unknown (CONTRACT.md §4).",
+                  "type": "string"
+                },
+                "verdict": {
+                  "description": "Known values: pass, fail, uncertain, not_assessed. Any other is unknown (CONTRACT.md §4).",
+                  "type": "string"
+                },
+                "degraded": {
+                  "description": "The run completed and may have left work undone: a tool failure it never recovered from, or it was told to wrap up at a limit. A reader words it as waiting for a person.",
+                  "type": "boolean"
+                },
+                "unrecoveredToolFailures": {
+                  "description": "Tools whose failure the run never recovered from.",
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              }
             },
             "nextRunAt": {
               "type": "string"
@@ -1309,7 +1401,7 @@
       "properties": {
         "taskId": {
           "minLength": 1,
-          "description": "The task's id, as list returns it.",
+          "description": "The task's id, as create or list returns it.",
           "type": "string"
         }
       }
@@ -1357,7 +1449,7 @@
           "type": "integer"
         },
         "cursor": {
-          "description": "Opaque pagination cursor from a previous response's `nextCursor`. Omit for the first page.",
+          "description": "Opaque pagination cursor from a previous response's `nextCursor`. Omit for the first page. One this implementation did not give is invalid_input.",
           "type": "string"
         }
       }
@@ -1424,9 +1516,32 @@
               "lastRunAt": {
                 "type": "string"
               },
-              "lastRunLabel": {
-                "description": "Known values: Succeeded, Poor result, Needs review, Failed, Skipped, Cancelled, Queued, Running. Any other is unknown (CONTRACT.md §4).",
-                "type": "string"
+              "lastRun": {
+                "type": "object",
+                "required": [
+                  "execution"
+                ],
+                "properties": {
+                  "execution": {
+                    "description": "Known values: queued, running, skipped, completed, incomplete, failed, cancelled. Any other is unknown (CONTRACT.md §4).",
+                    "type": "string"
+                  },
+                  "verdict": {
+                    "description": "Known values: pass, fail, uncertain, not_assessed. Any other is unknown (CONTRACT.md §4).",
+                    "type": "string"
+                  },
+                  "degraded": {
+                    "description": "The run completed and may have left work undone: a tool failure it never recovered from, or it was told to wrap up at a limit. A reader words it as waiting for a person.",
+                    "type": "boolean"
+                  },
+                  "unrecoveredToolFailures": {
+                    "description": "Tools whose failure the run never recovered from.",
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                }
               },
               "nextRunAt": {
                 "type": "string"
@@ -1481,7 +1596,7 @@
       "properties": {
         "taskId": {
           "minLength": 1,
-          "description": "The task's id, as list returns it.",
+          "description": "The task's id, as create or list returns it.",
           "type": "string"
         },
         "limit": {
@@ -1505,7 +1620,9 @@
             "id",
             "name",
             "enabled",
-            "prompt"
+            "body",
+            "revision",
+            "allowedTools"
           ],
           "properties": {
             "id": {
@@ -1517,8 +1634,21 @@
             "enabled": {
               "type": "boolean"
             },
-            "prompt": {
+            "body": {
+              "description": "The prompt every run starts from.",
               "type": "string"
+            },
+            "revision": {
+              "minimum": 0,
+              "description": "The definition's revision: a number the implementation raises on every save that states allowedTools. The run grant issued for that save signs it, and store_grant stores a grant only for the current revision.",
+              "type": "integer"
+            },
+            "allowedTools": {
+              "description": "The tool globs its runs are narrowed to: what its run grant signs.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
             },
             "description": {
               "type": "string"
@@ -1587,12 +1717,6 @@
               }
             },
             "skills": {
-              "type": "array",
-              "items": {
-                "type": "string"
-              }
-            },
-            "allowedTools": {
               "type": "array",
               "items": {
                 "type": "string"
@@ -1671,9 +1795,32 @@
             "lastRunAt": {
               "type": "string"
             },
-            "lastRunLabel": {
-              "description": "Known values: Succeeded, Poor result, Needs review, Failed, Skipped, Cancelled, Queued, Running. Any other is unknown (CONTRACT.md §4).",
-              "type": "string"
+            "lastRun": {
+              "type": "object",
+              "required": [
+                "execution"
+              ],
+              "properties": {
+                "execution": {
+                  "description": "Known values: queued, running, skipped, completed, incomplete, failed, cancelled. Any other is unknown (CONTRACT.md §4).",
+                  "type": "string"
+                },
+                "verdict": {
+                  "description": "Known values: pass, fail, uncertain, not_assessed. Any other is unknown (CONTRACT.md §4).",
+                  "type": "string"
+                },
+                "degraded": {
+                  "description": "The run completed and may have left work undone: a tool failure it never recovered from, or it was told to wrap up at a limit. A reader words it as waiting for a person.",
+                  "type": "boolean"
+                },
+                "unrecoveredToolFailures": {
+                  "description": "Tools whose failure the run never recovered from.",
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              }
             },
             "nextRunAt": {
               "type": "string"
@@ -1731,8 +1878,7 @@
             "required": [
               "id",
               "taskId",
-              "execution",
-              "label"
+              "execution"
             ],
             "properties": {
               "id": {
@@ -1743,10 +1889,6 @@
               },
               "execution": {
                 "description": "Known values: queued, running, skipped, completed, incomplete, failed, cancelled. Any other is unknown (CONTRACT.md §4).",
-                "type": "string"
-              },
-              "label": {
-                "description": "Known values: Succeeded, Poor result, Needs review, Failed, Skipped, Cancelled, Queued, Running. Any other is unknown (CONTRACT.md §4).",
                 "type": "string"
               },
               "startedAt": {
@@ -1815,7 +1957,12 @@
                   }
                 }
               },
+              "degraded": {
+                "description": "The run completed and may have left work undone: a tool failure it never recovered from, or it was told to wrap up at a limit. A reader words it as waiting for a person.",
+                "type": "boolean"
+              },
               "unrecoveredToolFailures": {
+                "description": "Tools whose failure the run never recovered from.",
                 "type": "array",
                 "items": {
                   "type": "string"
@@ -1893,11 +2040,17 @@
           "additionalProperties": false,
           "description": "A one-off to run once: a `oneoff` task with no schedule is created from it, owned by you in this workspace, and kept with its runs. Give this or `taskId`, not both.",
           "type": "object",
+          "required": [
+            "manifest"
+          ],
           "properties": {
             "manifest": {
               "additionalProperties": false,
-              "description": "As create's manifest, minus schedule, enabled, and kind; `name` is optional and only labels it.",
+              "description": "As create's manifest, minus schedule and enabled; `name` is optional and only labels it.",
               "type": "object",
+              "required": [
+                "allowedTools"
+              ],
               "properties": {
                 "skills": {
                   "minItems": 1,
@@ -1927,29 +2080,28 @@
                 },
                 "allowedTools": {
                   "minItems": 1,
-                  "description": "Tool name globs its runs are narrowed to, matched by the host. Omit for every tool.",
+                  "maxItems": 100,
+                  "description": "Tool name globs its runs are narrowed to, matched by the host; `*` matches any run of characters. [\"*\"] is every tool the run may reach. The run grant signs exactly this list.",
                   "type": "array",
                   "items": {
                     "minLength": 1,
+                    "maxLength": 256,
                     "type": "string"
                   }
                 },
                 "maxIterations": {
                   "minimum": 1,
-                  "maximum": 50,
-                  "description": "Max model iterations per run. Default 25.",
+                  "description": "Max model iterations per run. The host lowers it to its ceiling.",
                   "type": "integer"
                 },
                 "maxInputTokens": {
-                  "minimum": 1000,
-                  "maximum": 1000000,
-                  "description": "Input tokens one run may spend. Omit for no cap.",
+                  "minimum": 1,
+                  "description": "Input tokens one run may spend. The host lowers it to its ceiling.",
                   "type": "integer"
                 },
                 "maxRunDurationMs": {
-                  "minimum": 10000,
-                  "maximum": 600000,
-                  "description": "Max wall-clock per run, in ms. Default 120000.",
+                  "minimum": 1,
+                  "description": "Max wall-clock per run, in ms. The host lowers it to its ceiling.",
                   "type": "integer"
                 },
                 "tokenBudget": {
@@ -1991,13 +2143,14 @@
                 },
                 "name": {
                   "minLength": 1,
-                  "maxLength": 120,
-                  "description": "What to call it in the Runs list. Display only: it names no task and is not part of what an idempotencyKey compares.",
+                  "maxLength": 200,
+                  "description": "What to call it in the Runs list. Display only: it need not be unique and is not part of what an idempotencyKey compares.",
                   "type": "string"
                 }
               }
             },
             "body": {
+              "maxLength": 65536,
               "description": "The prompt that opens each run (as create's body). Omit only with `manifest.skills`.",
               "type": "string"
             }
@@ -2026,6 +2179,31 @@
         },
         "taskId": {
           "type": "string"
+        },
+        "task": {
+          "description": "With a `definition`: the one-off it saved.",
+          "type": "object",
+          "required": [
+            "id",
+            "revision",
+            "allowedTools"
+          ],
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "revision": {
+              "minimum": 0,
+              "description": "The definition's revision: a number the implementation raises on every save that states allowedTools. The run grant issued for that save signs it, and store_grant stores a grant only for the current revision.",
+              "type": "integer"
+            },
+            "allowedTools": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          }
         },
         "existing": {
           "description": "An earlier call with the same idempotencyKey asked for this run.",
@@ -2096,8 +2274,7 @@
           "required": [
             "id",
             "taskId",
-            "execution",
-            "label"
+            "execution"
           ],
           "properties": {
             "id": {
@@ -2108,10 +2285,6 @@
             },
             "execution": {
               "description": "Known values: queued, running, skipped, completed, incomplete, failed, cancelled. Any other is unknown (CONTRACT.md §4).",
-              "type": "string"
-            },
-            "label": {
-              "description": "Known values: Succeeded, Poor result, Needs review, Failed, Skipped, Cancelled, Queued, Running. Any other is unknown (CONTRACT.md §4).",
               "type": "string"
             },
             "startedAt": {
@@ -2180,7 +2353,12 @@
                 }
               }
             },
+            "degraded": {
+              "description": "The run completed and may have left work undone: a tool failure it never recovered from, or it was told to wrap up at a limit. A reader words it as waiting for a person.",
+              "type": "boolean"
+            },
             "unrecoveredToolFailures": {
+              "description": "Tools whose failure the run never recovered from.",
               "type": "array",
               "items": {
                 "type": "string"
@@ -2355,17 +2533,16 @@
           "description": "Only this task's runs.",
           "type": "string"
         },
-        "label": {
+        "execution": {
           "type": "string",
           "enum": [
-            "Succeeded",
-            "Poor result",
-            "Needs review",
-            "Failed",
-            "Skipped",
-            "Cancelled"
+            "skipped",
+            "completed",
+            "incomplete",
+            "failed",
+            "cancelled"
           ],
-          "description": "Only runs that ended reading as this label. Runs still queued or running are in upcoming."
+          "description": "Only runs that ended this way. Runs still queued or running are in upcoming."
         },
         "verdict": {
           "type": "string",
@@ -2383,7 +2560,7 @@
           "type": "string"
         },
         "cursor": {
-          "description": "Opaque pagination cursor from a previous response's `nextCursor`, with the same filters. Omit for the first page.",
+          "description": "Opaque pagination cursor from a previous response's `nextCursor`, with the same filters. Omit for the first page. One this implementation did not give is invalid_input.",
           "type": "string"
         },
         "limit": {
@@ -2450,8 +2627,7 @@
             "required": [
               "id",
               "taskId",
-              "execution",
-              "label"
+              "execution"
             ],
             "properties": {
               "id": {
@@ -2462,10 +2638,6 @@
               },
               "execution": {
                 "description": "Known values: queued, running, skipped, completed, incomplete, failed, cancelled. Any other is unknown (CONTRACT.md §4).",
-                "type": "string"
-              },
-              "label": {
-                "description": "Known values: Succeeded, Poor result, Needs review, Failed, Skipped, Cancelled, Queued, Running. Any other is unknown (CONTRACT.md §4).",
                 "type": "string"
               },
               "startedAt": {
@@ -2534,7 +2706,12 @@
                   }
                 }
               },
+              "degraded": {
+                "description": "The run completed and may have left work undone: a tool failure it never recovered from, or it was told to wrap up at a limit. A reader words it as waiting for a person.",
+                "type": "boolean"
+              },
               "unrecoveredToolFailures": {
+                "description": "Tools whose failure the run never recovered from.",
                 "type": "array",
                 "items": {
                   "type": "string"
@@ -2902,15 +3079,30 @@
                 "type": "object",
                 "required": [
                   "id",
-                  "label"
+                  "execution"
                 ],
                 "properties": {
                   "id": {
                     "type": "string"
                   },
-                  "label": {
-                    "description": "Known values: Succeeded, Poor result, Needs review, Failed, Skipped, Cancelled, Queued, Running. Any other is unknown (CONTRACT.md §4).",
+                  "execution": {
+                    "description": "Known values: queued, running, skipped, completed, incomplete, failed, cancelled. Any other is unknown (CONTRACT.md §4).",
                     "type": "string"
+                  },
+                  "verdict": {
+                    "description": "Known values: pass, fail, uncertain, not_assessed. Any other is unknown (CONTRACT.md §4).",
+                    "type": "string"
+                  },
+                  "degraded": {
+                    "description": "The run completed and may have left work undone: a tool failure it never recovered from, or it was told to wrap up at a limit. A reader words it as waiting for a person.",
+                    "type": "boolean"
+                  },
+                  "unrecoveredToolFailures": {
+                    "description": "Tools whose failure the run never recovered from.",
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
                   },
                   "startedAt": {
                     "type": "string"
@@ -2923,15 +3115,30 @@
                   "type": "object",
                   "required": [
                     "id",
-                    "label"
+                    "execution"
                   ],
                   "properties": {
                     "id": {
                       "type": "string"
                     },
-                    "label": {
-                      "description": "Known values: Succeeded, Poor result, Needs review, Failed, Skipped, Cancelled, Queued, Running. Any other is unknown (CONTRACT.md §4).",
+                    "execution": {
+                      "description": "Known values: queued, running, skipped, completed, incomplete, failed, cancelled. Any other is unknown (CONTRACT.md §4).",
                       "type": "string"
+                    },
+                    "verdict": {
+                      "description": "Known values: pass, fail, uncertain, not_assessed. Any other is unknown (CONTRACT.md §4).",
+                      "type": "string"
+                    },
+                    "degraded": {
+                      "description": "The run completed and may have left work undone: a tool failure it never recovered from, or it was told to wrap up at a limit. A reader words it as waiting for a person.",
+                      "type": "boolean"
+                    },
+                    "unrecoveredToolFailures": {
+                      "description": "Tools whose failure the run never recovered from.",
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
                     },
                     "startedAt": {
                       "type": "string"
@@ -2981,11 +3188,17 @@
           "additionalProperties": false,
           "description": "The definition every item runs: a `oneoff` task with no schedule is created from it, owned by you in this workspace, and kept with its runs. Give this or `taskId`, not both.",
           "type": "object",
+          "required": [
+            "manifest"
+          ],
           "properties": {
             "manifest": {
               "additionalProperties": false,
-              "description": "As create's manifest, minus schedule, enabled, and kind; `name` is optional and only labels it.",
+              "description": "As create's manifest, minus schedule and enabled; `name` is optional and only labels it.",
               "type": "object",
+              "required": [
+                "allowedTools"
+              ],
               "properties": {
                 "skills": {
                   "minItems": 1,
@@ -3015,29 +3228,28 @@
                 },
                 "allowedTools": {
                   "minItems": 1,
-                  "description": "Tool name globs its runs are narrowed to, matched by the host. Omit for every tool.",
+                  "maxItems": 100,
+                  "description": "Tool name globs its runs are narrowed to, matched by the host; `*` matches any run of characters. [\"*\"] is every tool the run may reach. The run grant signs exactly this list.",
                   "type": "array",
                   "items": {
                     "minLength": 1,
+                    "maxLength": 256,
                     "type": "string"
                   }
                 },
                 "maxIterations": {
                   "minimum": 1,
-                  "maximum": 50,
-                  "description": "Max model iterations per run. Default 25.",
+                  "description": "Max model iterations per run. The host lowers it to its ceiling.",
                   "type": "integer"
                 },
                 "maxInputTokens": {
-                  "minimum": 1000,
-                  "maximum": 1000000,
-                  "description": "Input tokens one run may spend. Omit for no cap.",
+                  "minimum": 1,
+                  "description": "Input tokens one run may spend. The host lowers it to its ceiling.",
                   "type": "integer"
                 },
                 "maxRunDurationMs": {
-                  "minimum": 10000,
-                  "maximum": 600000,
-                  "description": "Max wall-clock per run, in ms. Default 120000.",
+                  "minimum": 1,
+                  "description": "Max wall-clock per run, in ms. The host lowers it to its ceiling.",
                   "type": "integer"
                 },
                 "tokenBudget": {
@@ -3079,13 +3291,14 @@
                 },
                 "name": {
                   "minLength": 1,
-                  "maxLength": 120,
-                  "description": "What to call it in the Runs list. Display only: it names no task and is not part of what an idempotencyKey compares.",
+                  "maxLength": 200,
+                  "description": "What to call it in the Runs list. Display only: it need not be unique and is not part of what an idempotencyKey compares.",
                   "type": "string"
                 }
               }
             },
             "body": {
+              "maxLength": 65536,
               "description": "The prompt that opens each run (as create's body). Omit only with `manifest.skills`.",
               "type": "string"
             }
@@ -3292,6 +3505,31 @@
             },
             "completedAt": {
               "type": "string"
+            }
+          }
+        },
+        "task": {
+          "description": "With a `definition`: the one-off it saved.",
+          "type": "object",
+          "required": [
+            "id",
+            "revision",
+            "allowedTools"
+          ],
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "revision": {
+              "minimum": 0,
+              "description": "The definition's revision: a number the implementation raises on every save that states allowedTools. The run grant issued for that save signs it, and store_grant stores a grant only for the current revision.",
+              "type": "integer"
+            },
+            "allowedTools": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
             }
           }
         },
@@ -3543,9 +3781,9 @@
                 "description": "Known values: pass, fail, uncertain, not_assessed. Any other is unknown (CONTRACT.md §4).",
                 "type": "string"
               },
-              "label": {
-                "description": "Known values: Succeeded, Poor result, Needs review, Failed, Skipped, Cancelled, Queued, Running. Any other is unknown (CONTRACT.md §4).",
-                "type": "string"
+              "degraded": {
+                "description": "The run completed and may have left work undone: a tool failure it never recovered from, or it was told to wrap up at a limit. A reader words it as waiting for a person.",
+                "type": "boolean"
               },
               "inputSummary": {
                 "type": "string"
@@ -4008,7 +4246,8 @@
       "required": [
         "occurrences",
         "cancel",
-        "nextCursor"
+        "nextCursor",
+        "nextAt"
       ],
       "properties": {
         "occurrences": {
@@ -4036,6 +4275,19 @@
               "type": "null"
             }
           ]
+        },
+        "nextAt": {
+          "description": "The earliest notBefore of an occurrence the implementation owes after until, as its records stand at this listing's instant; null when it owes none. A later write (a definition saved, a run asked for or ended, an event accepted) may make it earlier and sends the change hint. The same on every page of one listing.",
+          "anyOf": [
+            {
+              "format": "date-time",
+              "description": "The earliest occurrence owed after until.",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       }
     },
@@ -4045,7 +4297,6 @@
       "required": [
         "version",
         "ref",
-        "attempt",
         "token"
       ],
       "properties": {
@@ -4059,11 +4310,6 @@
           "maxLength": 512,
           "description": "The occurrence's ref, as due listed it.",
           "type": "string"
-        },
-        "attempt": {
-          "minimum": 1,
-          "description": "The claim's attempt: above 1, an earlier claim may have begun the run.",
-          "type": "integer"
         },
         "token": {
           "minimum": 0,
@@ -4088,7 +4334,7 @@
               "type": "string"
             },
             "reason": {
-              "description": "Diagnostic only.",
+              "description": "Diagnostic, except two values (CONTRACT.md §9): grant_pending, the definition waits for the grant its last save issues and the work is listed again under a new key once it is stored (nothing is disabled); grant_missing, the definition has no grant and was disabled.",
               "type": "string"
             },
             "interrupted": {
@@ -4127,6 +4373,7 @@
           "required": [
             "decision",
             "runId",
+            "taskId",
             "grant",
             "work"
           ],
@@ -4141,10 +4388,15 @@
               "description": "The run's id, minted by the implementation.",
               "type": "string"
             },
+            "taskId": {
+              "minLength": 1,
+              "description": "The id of the definition the run belongs to. The host runs it only when its grant's subject is this id.",
+              "type": "string"
+            },
             "grant": {
               "minLength": 1,
-              "maxLength": 4096,
-              "description": "The run grant stored with the definition, verbatim. The host verifies it and takes the run's owner from it.",
+              "maxLength": 262144,
+              "description": "The run grant stored for the definition, verbatim. The host verifies it and takes the run's owner from it.",
               "type": "string"
             },
             "work": {
@@ -4197,6 +4449,53 @@
           "items": {
             "$ref": "#/$defs/notice"
           }
+        }
+      }
+    },
+    "store_grant_input": {
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "version",
+        "subject",
+        "revision",
+        "grant"
+      ],
+      "properties": {
+        "version": {
+          "pattern": "^1\\.(0|[1-9][0-9]*)$",
+          "description": "The version of this contract the host consumes. The answer holds nothing that version does not define (CONTRACT.md §15).",
+          "type": "string"
+        },
+        "subject": {
+          "minLength": 1,
+          "description": "The id of the task the grant authorizes: the subject the host read from the call it issued the grant after.",
+          "type": "string"
+        },
+        "revision": {
+          "minimum": 0,
+          "description": "The revision the host read from the call it issued the grant after, and signed. Stored only when it is the definition's current revision; otherwise grant_stale.",
+          "type": "integer"
+        },
+        "grant": {
+          "minLength": 1,
+          "maxLength": 262144,
+          "description": "The run grant, to store for the task verbatim, replacing any stored before.",
+          "type": "string"
+        }
+      }
+    },
+    "store_grant_output": {
+      "additionalProperties": false,
+      "description": "Stored durably before this answer. The definition is no longer pending, and the change hint is raised so the host lists its work.",
+      "type": "object",
+      "required": [
+        "stored"
+      ],
+      "properties": {
+        "stored": {
+          "const": true,
+          "type": "boolean"
         }
       }
     },
@@ -4415,7 +4714,8 @@
           "type": "object",
           "required": [
             "kind",
-            "prompt"
+            "prompt",
+            "allowedTools"
           ],
           "properties": {
             "kind": {
@@ -4445,10 +4745,12 @@
             },
             "allowedTools": {
               "minItems": 1,
-              "description": "Tool name globs, opaque to the implementation, matched by the host.",
+              "maxItems": 100,
+              "description": "Tool name globs, opaque to the implementation, matched by the host; [\"*\"] is every tool. The host runs the work only when this list equals, as a set, the tools its run grant signs.",
               "type": "array",
               "items": {
                 "minLength": 1,
+                "maxLength": 256,
                 "type": "string"
               }
             },
@@ -4464,25 +4766,22 @@
             },
             "limits": {
               "additionalProperties": false,
-              "description": "The definition's caps. The host lowers each to its ceiling.",
+              "description": "The definition's caps, bounded only below. The host lowers each to its ceiling.",
               "type": "object",
               "properties": {
                 "maxIterations": {
                   "minimum": 1,
-                  "maximum": 50,
-                  "description": "Max model iterations per run. Default 25.",
+                  "description": "Max model iterations per run. The host lowers it to its ceiling.",
                   "type": "integer"
                 },
                 "maxInputTokens": {
-                  "minimum": 1000,
-                  "maximum": 1000000,
-                  "description": "Input tokens one run may spend. Omit for no cap.",
+                  "minimum": 1,
+                  "description": "Input tokens one run may spend. The host lowers it to its ceiling.",
                   "type": "integer"
                 },
                 "maxRunDurationMs": {
-                  "minimum": 10000,
-                  "maximum": 600000,
-                  "description": "Max wall-clock per run, in ms. Default 120000.",
+                  "minimum": 1,
+                  "description": "Max wall-clock per run, in ms. The host lowers it to its ceiling.",
                   "type": "integer"
                 }
               }
@@ -4606,12 +4905,30 @@
         },
         {
           "if": {
-            "properties": {
-              "stopReason": {
-                "not": {
-                  "const": "spend_limit"
+            "not": {
+              "anyOf": [
+                {
+                  "properties": {
+                    "stopReason": {
+                      "const": "spend_limit"
+                    }
+                  }
+                },
+                {
+                  "properties": {
+                    "stopReason": {
+                      "const": "not_started"
+                    },
+                    "error": {
+                      "properties": {
+                        "code": {
+                          "const": "spend_limit"
+                        }
+                      }
+                    }
+                  }
                 }
-              }
+              ]
             }
           },
           "then": {
@@ -4751,7 +5068,7 @@
         },
         "spendAccountId": {
           "minLength": 1,
-          "description": "With spend_limit: the account that stopped it, one the spec named or one the host holds.",
+          "description": "With spend_limit, or not_started with error.code spend_limit: the account that stopped it, one the spec named or one the host holds.",
           "type": "string"
         },
         "spendStop": {
@@ -4760,7 +5077,7 @@
             "exhausted",
             "reserved"
           ],
-          "description": "With spend_limit: exhausted, the account's balance could not pay for another call; reserved, other runs' reservations held what was left."
+          "description": "With spend_limit, or not_started with error.code spend_limit: exhausted, the account's balance could not pay for another call; reserved, other runs' reservations held what was left."
         },
         "limits": {
           "additionalProperties": false,

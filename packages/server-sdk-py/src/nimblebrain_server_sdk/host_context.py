@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Literal, TypeGuard
 
 from fastmcp import Context
@@ -31,9 +31,6 @@ Principal = Literal["host", "person"]
 # schema's pattern is ECMA-262, where ``\d`` is an ASCII digit and ``$`` ends the string, so the
 # Python form names the digits and is matched whole.
 _NOW = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,9})?Z")
-
-# The longest grant the schema accepts.
-_MAX_GRANT_LENGTH = 4096
 
 # The optional string fields: (wire name, attribute name).
 _STRINGS = (
@@ -56,9 +53,6 @@ class HostContext:
     - ``owner_id``: the verified identity whose records the call reads and writes.
     - ``conversation_id``: the conversation the call is made inside, during a chat turn.
     - ``run_id``: the unattended run the call is made inside, or that a host call is made for.
-    - ``grant``: the run grant, on a person's call to a tool its contract marks
-      ``grant: true``. Opaque: store it and return it verbatim, never parse it or show it.
-      It is left out of the ``repr``, so logging a context does not print it.
     - ``unattended``: ``True`` when the call is made inside an unattended run, with no person
       present. A server refuses a tool its contract marks ``unattended: "refused"`` on such a
       call.
@@ -72,7 +66,6 @@ class HostContext:
     owner_id: str | None = None
     conversation_id: str | None = None
     run_id: str | None = None
-    grant: str | None = field(default=None, repr=False)
     unattended: bool | None = None
     now: str | None = None
 
@@ -82,13 +75,9 @@ class HostContext:
         return self.principal == "host"
 
 
-def _is_text(value: object, max_length: int | None = None) -> TypeGuard[str]:
-    """A non-empty string no longer than ``max_length`` code points."""
-    return (
-        isinstance(value, str)
-        and len(value) > 0
-        and (max_length is None or len(value) <= max_length)
-    )
+def _is_text(value: object) -> TypeGuard[str]:
+    """A non-empty string."""
+    return isinstance(value, str) and len(value) > 0
 
 
 def read_host_context(meta: object) -> HostContext | None:
@@ -97,8 +86,8 @@ def read_host_context(meta: object) -> HostContext | None:
     ``meta`` is the request's whole ``_meta`` mapping (or ``None``). The context is read from
     its ``ai.nimblebrain/context`` key. A value that fails the schema is no context and reads
     as ``None``: one with no ``principal``, a ``principal`` other than ``host`` or ``person``,
-    or any known field of the wrong type or form (an empty id, a grant over 4096 characters, a
-    ``now`` that is not a UTC RFC 3339 instant). Fields the schema does not name are ignored.
+    or any known field of the wrong type or form (an empty id, a ``now`` that is not a UTC RFC
+    3339 instant). Fields the schema does not name are ignored.
 
     In a FastMCP tool, :func:`host_context` reads it from the tool's ``Context``.
     """
@@ -118,9 +107,6 @@ def read_host_context(meta: object) -> HostContext | None:
         if not _is_text(value):
             return None
         strings[attribute] = value
-    grant = raw.get("grant")
-    if "grant" in raw and not _is_text(grant, _MAX_GRANT_LENGTH):
-        return None
     now = raw.get("now")
     if "now" in raw and (not isinstance(now, str) or _NOW.fullmatch(now) is None):
         return None
@@ -133,7 +119,6 @@ def read_host_context(meta: object) -> HostContext | None:
         owner_id=strings.get("owner_id"),
         conversation_id=strings.get("conversation_id"),
         run_id=strings.get("run_id"),
-        grant=grant,
         unattended=unattended,
         now=now,
     )

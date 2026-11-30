@@ -14,6 +14,21 @@ const ADDITIVE: ToolAnnotations = { readOnlyHint: false, destructiveHint: false 
 /** Changes, stops or removes what is stored. */
 const DESTRUCTIVE: ToolAnnotations = { readOnlyHint: false, destructiveHint: true };
 
+/**
+ * What a grant binds, read from a saved definition's result (`task`: its id, its revision and
+ * its tools), where the caller stated its tools, and what the grant admits: runs of the one
+ * definition (CONTRACT.md §9).
+ */
+const SAVED = {
+  scope: "definition",
+  subject: "/task/id",
+  revision: "/task/revision",
+  tools: "/task/allowedTools",
+  statedTools: "/manifest/allowedTools",
+} as const;
+/** The same, for an inline one-off's definition. */
+const INLINE = { ...SAVED, statedTools: "/definition/manifest/allowedTools" } as const;
+
 export const CONTRACT = {
   $id: "https://schemas.nimblebrain.ai/contracts/tasks/v1/contract.json",
   title: "Tasks contract",
@@ -31,29 +46,30 @@ export const CONTRACT = {
   version: "1.0",
   cardinality: "singleton",
   tools: {
-    create: { visibility: "public", unattended: "refused", grant: true, annotations: ADDITIVE },
-    update: { visibility: "public", unattended: "refused", grant: true, annotations: DESTRUCTIVE },
+    create: { visibility: "public", unattended: "refused", grant: SAVED, annotations: ADDITIVE },
+    update: { visibility: "public", unattended: "refused", grant: SAVED, annotations: DESTRUCTIVE },
     delete: { visibility: "public", unattended: "refused", annotations: DESTRUCTIVE },
     list: { visibility: "public", unattended: "allowed", annotations: READ_ONLY },
     status: { visibility: "public", unattended: "allowed", annotations: READ_ONLY },
-    run: { visibility: "public", unattended: "refused", grant: true, annotations: ADDITIVE },
+    run: { visibility: "public", unattended: "refused", grant: INLINE, annotations: ADDITIVE },
     run_result: { visibility: "public", unattended: "allowed", annotations: READ_ONLY },
     runs: { visibility: "public", unattended: "allowed", annotations: READ_ONLY },
     cancel: { visibility: "public", unattended: "refused", annotations: DESTRUCTIVE },
     upcoming: { visibility: "public", unattended: "allowed", annotations: READ_ONLY },
     stats: { visibility: "public", unattended: "allowed", annotations: READ_ONLY },
-    run_batch: { visibility: "public", unattended: "refused", grant: true, annotations: ADDITIVE },
-    batch: { visibility: "public", unattended: "allowed", annotations: READ_ONLY },
-    batches: { visibility: "public", unattended: "allowed", annotations: READ_ONLY },
-    batch_control: {
+    run_batch: {
       visibility: "public",
       unattended: "refused",
-      grant: true,
-      annotations: DESTRUCTIVE,
+      grant: INLINE,
+      annotations: ADDITIVE,
     },
+    batch: { visibility: "public", unattended: "allowed", annotations: READ_ONLY },
+    batches: { visibility: "public", unattended: "allowed", annotations: READ_ONLY },
+    batch_control: { visibility: "public", unattended: "refused", annotations: DESTRUCTIVE },
     due: { visibility: "private", unattended: "refused" },
     begin_run: { visibility: "private", unattended: "refused" },
     end_run: { visibility: "private", unattended: "refused" },
+    store_grant: { visibility: "private", unattended: "refused" },
     offer_event: { visibility: "private", unattended: "refused" },
     delete_workspace: { visibility: "private", unattended: "refused" },
   },
@@ -66,7 +82,8 @@ export const CONTRACT = {
       },
       {
         code: "task_exists",
-        meaning: "create named a task whose id is already stored in scope. Nothing was written.",
+        meaning:
+          "create, or update renaming a task, gave a name another of the owner's saved tasks in this workspace already has. Nothing was written.",
       },
       {
         code: "run_not_found",
@@ -82,11 +99,6 @@ export const CONTRACT = {
           "The call contradicts what is stored: an idempotencyKey repeated with another definition, a run of a task that already has one running or queued, a batch action its state refuses, a budget at or below what is spent. Nothing was written.",
       },
       {
-        code: "grant_missing",
-        meaning:
-          "A tool marked grant was called with no grant in its host context. Nothing was written.",
-      },
-      {
         code: "unattended_refused",
         meaning:
           'A tool marked unattended "refused" was called with unattended: true in its host context. Nothing was read or written.',
@@ -99,7 +111,7 @@ export const CONTRACT = {
       {
         code: "invalid_input",
         meaning:
-          "The arguments do not match the tool's input schema, or a rule the schema cannot state (an unknown timezone, a cron that does not parse, an input that fails the task's inputSchema). Nothing was written.",
+          "The arguments do not match the tool's input schema, or a rule the schema cannot state (an unknown timezone, a cron that does not parse, an input that fails the task's inputSchema, a cursor this implementation did not give). Nothing was written.",
       },
       {
         code: "quota_exceeded",
@@ -124,7 +136,7 @@ export const CONTRACT = {
       {
         code: "scope_missing",
         meaning:
-          "The call reached the server with no workspace or no now in its host context, or offer_event with no owner. Nothing was read or written.",
+          "The call reached the server with no workspace or no now in its host context, or offer_event or store_grant with no owner. Nothing was read or written.",
       },
       {
         code: "token_stale",
@@ -137,12 +149,18 @@ export const CONTRACT = {
       },
       {
         code: "task_not_found",
-        meaning: "offer_event named a task absent from the caller's scope.",
+        meaning:
+          "offer_event or store_grant named a task absent from the caller's scope. Nothing was written.",
       },
       {
         code: "quota_exceeded",
         meaning:
           "The implementation refused for a limit of its own configuration (a count, a size or a rate it allows, not one this contract states). Nothing was written.",
+      },
+      {
+        code: "grant_stale",
+        meaning:
+          "store_grant named a revision other than the definition's current one: a later save superseded the grant. Nothing was written; the host does not retry it.",
       },
       {
         code: "internal_error",

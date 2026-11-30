@@ -241,7 +241,6 @@ def test_annotations() -> None:
                 ("owner_id", KW, None),
                 ("conversation_id", KW, None),
                 ("run_id", KW, None),
-                ("grant", KW, None),
                 ("unattended", KW, None),
                 ("now", KW, None),
             ],

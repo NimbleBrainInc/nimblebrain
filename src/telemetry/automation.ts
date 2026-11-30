@@ -2,8 +2,8 @@ import { createHash } from "node:crypto";
 import type { TelemetryManager } from "./manager.ts";
 
 /**
- * An automation's id for analytics. A task's own id is derived from its name,
- * which is its owner's, so this is a hash of where it lives and that id:
+ * An automation's id for analytics. A task's own id is its plugin's to choose
+ * and may carry meaning, so this is a hash of where it lives and that id:
  * stable for the automation's life, naming nothing.
  */
 export function automationTelemetryId(wsId: string, ownerId: string, taskId: string): string {

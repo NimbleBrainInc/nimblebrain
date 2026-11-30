@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { labelOf } from "../lib/outcome.ts";
 import { readResult } from "../lib/runResult.ts";
 import type { BatchItemResult, TaskBatch, TaskRunResult } from "../types.ts";
 import { useTool } from "../useTool.ts";
@@ -316,8 +317,8 @@ function BatchRow({
           <td key={c}>{row.output?.[c] === undefined ? "" : String(row.output[c])}</td>
         ))}
         <td>
-          {row.label ? (
-            <RunBadge label={row.label} exact />
+          {labelOf(row) ? (
+            <RunBadge label={labelOf(row)} exact />
           ) : (
             <span className="batch-pending">pending</span>
           )}

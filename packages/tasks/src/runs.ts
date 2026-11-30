@@ -1,13 +1,20 @@
 /**
  * A run's record and what is derived from it: how an outcome the host
  * reported becomes the stored record (status, error, unrecovered tool
- * failures, the output-schema assessment), the execution and label every run
- * surface shows (derived, never stored), the run as public outputs carry it,
+ * failures, the output-schema assessment), the execution every run surface
+ * shows (derived, never stored), the run as public outputs carry it,
  * and the notices about runs (CONTRACT.md §4, §8, §11).
  */
 
 import { checkAgainstSchema, parseJsonDeliverable } from "./json-schema.ts";
-import type { Assessment, Notice, RunRecord, RunStatus, ToolFailure } from "./model.ts";
+import type {
+  Assessment,
+  LastRunOutcome,
+  Notice,
+  RunRecord,
+  RunStatus,
+  ToolFailure,
+} from "./model.ts";
 
 /** How much of the deliverable a run list carries. */
 export const RESULT_PREVIEW_CHARS = 500;
@@ -76,23 +83,18 @@ export function executionOf(
   }
 }
 
-const EXECUTION_LABELS: Record<string, string> = {
-  queued: "Queued",
-  running: "Running",
-  skipped: "Skipped",
-  cancelled: "Cancelled",
-  failed: "Failed",
-};
-
-/** The one label a person reads. */
-export function labelOf(run: RunRecord): string {
-  const execution = executionOf(run);
-  const fixed = EXECUTION_LABELS[execution];
-  if (fixed) return fixed;
-  if (run.assessment?.verdict === "fail") return "Poor result";
-  if (execution === "incomplete") return "Needs review";
-  if (run.unrecoveredToolFailures?.length || run.status === "degraded") return "Needs review";
-  return "Succeeded";
+/**
+ * How a run ended, in the fields a reader words it from: its execution, its verdict, and
+ * whether it completed with work it may have left undone. No words: those are a screen's.
+ */
+export function outcomeOf(run: RunRecord): LastRunOutcome {
+  const out: LastRunOutcome = { execution: executionOf(run) };
+  if (run.assessment?.verdict) out.verdict = run.assessment.verdict;
+  if (run.status === "degraded") out.degraded = true;
+  if (run.unrecoveredToolFailures?.length) {
+    out.unrecoveredToolFailures = [...run.unrecoveredToolFailures];
+  }
+  return out;
 }
 
 /** Whether the run left a deliverable: it completed, or stopped at a limit with one. */
@@ -116,7 +118,6 @@ export function runView(run: RunRecord, input?: unknown): Record<string, unknown
     id: run.id,
     taskId: run.taskId,
     execution,
-    label: labelOf(run),
     trigger: run.trigger,
     inputTokens: run.inputTokens,
     outputTokens: run.outputTokens,
@@ -130,6 +131,7 @@ export function runView(run: RunRecord, input?: unknown): Record<string, unknown
     transient: run.transient,
     resultPreview: run.resultPreview,
     assessment: run.assessment,
+    degraded: run.status === "degraded" ? true : undefined,
     unrecoveredToolFailures: run.unrecoveredToolFailures,
     toolFailures: run.toolFailures,
     costUsd: run.costUsd,
@@ -455,13 +457,15 @@ export function poorResultNotice(run: RunRecord): Notice {
 }
 
 /** Why a task was turned off, in words that name nothing of the task. */
-export type DisableCause = "failures" | "budget" | "grant" | "fire_ceiling";
+export type DisableCause = "failures" | "budget" | "grant" | "no_grant" | "fire_ceiling";
 
 const DISABLE_BODIES: Record<DisableCause, string> = {
   failures: "It failed repeatedly, so its schedule is off until its owner turns it back on.",
   budget: "Its token budget is spent, so its schedule is off until its owner turns it back on.",
   grant:
-    "Its run grant no longer admits runs (its owner's sign-in or membership changed). Its owner turns it back on by saving it again.",
+    "Its run grant no longer admits runs (its owner's sign-in or membership changed). Its owner turns it back on by saving it with its tools (update with allowedTools and enabled: true).",
+  no_grant:
+    "It has no run grant, so it cannot run. Its owner turns it back on by saving it with its tools (update with allowedTools and enabled: true).",
   fire_ceiling:
     "It fired from events more often in an hour than its ceiling allows, so it is off until its owner breaks the loop and turns it back on.",
 };

@@ -10,10 +10,13 @@
  *      `unattended_refused`;
  *   4. arguments that fail the tool's input schema are `invalid_input`;
  *   5. a call missing what its tool is walled to, or the context's `now`, is
- *      `scope_missing` (public tools and `offer_event`: a workspace and an owner; the other
- *      private tools: a workspace; every tool: `now`, the instant the call is judged at);
- *   6. a tool marked `grant: true` called with no grant is `grant_missing`;
- *   7. the tool runs, walled to that scope, as one store transaction.
+ *      `scope_missing` (public tools, `offer_event` and `store_grant`: a workspace and an
+ *      owner; the other private tools: a workspace; every tool: `now`, the instant the call
+ *      is judged at);
+ *   6. the tool runs, walled to that scope, as one store transaction.
+ *
+ * Retention is the one decision outside any call (CONTRACT.md §6): {@link startRetention}
+ * runs it on this process's own timer and clock.
  *
  * Every request reaching the server came through an authenticated host transport
  * (`main.ts`), so its host context is the host's word.
@@ -43,7 +46,7 @@ import {
   sharedSchemaError,
   type Tool,
 } from "./contract.ts";
-import { beginRun, due, endRun, offerEvent, workspaceCounts } from "./flow.ts";
+import { beginRun, due, endRun, offerEvent, retain, workspaceCounts } from "./flow.ts";
 import * as pub from "./public.ts";
 import { stats, upcoming } from "./reads.ts";
 import { isPathSegment, type Store, type Tx } from "./store.ts";
@@ -90,18 +93,41 @@ export interface ServerOptions {
   store: Store;
   /** The built screen's HTML file; a placeholder page when absent. */
   screenPath?: string;
-  /** How long an ended run's data is kept, judged on the first `due` page's `now`. */
-  retentionMs?: number;
+}
+
+/** How often retention runs, on this process's own clock. */
+export const RETENTION_INTERVAL_MS = 60 * 60_000;
+
+/**
+ * Run retention (CONTRACT.md §6) over every workspace the store holds, now and every
+ * `intervalMs`, on this process's own clock: a decision outside any call, so no host `now`
+ * decides it. Returns a stop. A workspace that fails is logged and left to the next pass.
+ */
+export function startRetention(
+  store: Store,
+  retentionMs: number,
+  intervalMs = RETENTION_INTERVAL_MS,
+  clock: () => number = Date.now,
+): () => void {
+  const pass = () => {
+    const now = clock();
+    for (const workspaceId of store.workspaceIds()) {
+      try {
+        store.mutate(workspaceId, (tx) => retain(tx, now, retentionMs));
+      } catch (err) {
+        logInternal(`retention of ${workspaceId}`, err);
+      }
+    }
+  };
+  pass();
+  const timer = setInterval(pass, intervalMs);
+  timer.unref?.();
+  return () => clearInterval(timer);
 }
 
 type Args = Record<string, unknown>;
 /** A tool's handler, taking the input its schema checked, typed as the document states it. */
-type Handler<T extends Tool> = (
-  tx: Tx,
-  caller: pub.Caller,
-  input: Input<T>,
-  retentionMs: number,
-) => unknown;
+type Handler<T extends Tool> = (tx: Tx, caller: pub.Caller, input: Input<T>) => unknown;
 type Handlers = { [T in Tool]?: Handler<T> };
 
 const PUBLIC: Handlers = {
@@ -123,9 +149,10 @@ const PUBLIC: Handlers = {
 };
 
 const PRIVATE: Handlers = {
-  due: (tx, caller, args, retentionMs) => due(tx, caller.now, args, retentionMs),
+  due: (tx, caller, args) => due(tx, caller.now, args),
   begin_run: (tx, caller, args) => beginRun(tx, caller.now, args),
   end_run: (tx, _caller, args) => endRun(tx, args),
+  store_grant: (tx, caller, args) => pub.storeGrant(tx, caller, args),
   offer_event: (tx, caller, args) => offerEvent(tx, caller, args),
 };
 
@@ -169,16 +196,12 @@ function instantOf(now: string | undefined): string | undefined {
 /** The scope a tool is walled to and the instant it is judged at, or what is missing. */
 function scopeOf(tool: string, ctx: CallContext): pub.Caller | { missing: Missing } {
   if (!ctx.workspaceId || !isPathSegment(ctx.workspaceId)) return { missing: "workspace" };
-  const needsOwner = toolVisibility(CONTRACT, tool) === "public" || tool === "offer_event";
+  const needsOwner =
+    toolVisibility(CONTRACT, tool) === "public" || tool === "offer_event" || tool === "store_grant";
   if (needsOwner && !ctx.ownerId) return { missing: "owner" };
   const now = instantOf(ctx.now);
   if (now === undefined) return { missing: "now" };
-  return {
-    workspaceId: ctx.workspaceId,
-    ownerId: ctx.ownerId ?? "",
-    now,
-    ...(ctx.grant ? { grant: ctx.grant } : {}),
-  };
+  return { workspaceId: ctx.workspaceId, ownerId: ctx.ownerId ?? "", now };
 }
 
 /** The call's input once steps 2 to 4 pass, typed as its schema states it, or the refusal. */
@@ -240,7 +263,7 @@ function scopeMissing(tool: string, missing: Missing): ToolErrorResult {
 
 /** Run a private tool's handler, holding its answer to its closed output schema. */
 function runPrivate<T extends Tool>(
-  opts: Required<Omit<ServerOptions, "screenPath">>,
+  opts: Pick<ServerOptions, "store">,
   tool: T,
   caller: pub.Caller,
   input: Input<T>,
@@ -252,9 +275,7 @@ function runPrivate<T extends Tool>(
   }
   const handler = PRIVATE[tool];
   if (!handler) throw new Error(`no handler for "${tool}"`);
-  const result = opts.store.mutate(caller.workspaceId, (tx) =>
-    handler(tx, caller, input, opts.retentionMs),
-  ) as Args;
+  const result = opts.store.mutate(caller.workspaceId, (tx) => handler(tx, caller, input)) as Args;
   const problem = sharedSchemaError(`${tool}_output`, result);
   if (problem) throw new Error(`${tool} answer fails its schema: ${problem}`);
   return result;
@@ -263,7 +284,7 @@ function runPrivate<T extends Tool>(
 function runPublic<T extends Tool>(store: Store, tool: T, caller: pub.Caller, input: Input<T>) {
   const handler = PUBLIC[tool];
   if (!handler) throw new Error(`no handler for "${tool}"`);
-  const fn = (tx: Tx) => handler(tx, caller, input, 0);
+  const fn = (tx: Tx) => handler(tx, caller, input);
   return (
     isReadOnly(tool) ? store.view(caller.workspaceId, fn) : store.mutate(caller.workspaceId, fn)
   ) as Args;
@@ -285,17 +306,10 @@ export async function callTool(
   const { input } = checked;
   const scope = scopeOf(tool, ctx);
   if ("missing" in scope) return scopeMissing(tool, scope.missing);
-  if (CONTRACT.tools[tool]?.grant === true && !ctx.grant) {
-    return toolError(
-      "grant_missing",
-      `No run grant: the host stamped no run grant on this call to "${tool}"; nothing was written.`,
-    );
-  }
   const visibility = toolVisibility(CONTRACT, tool);
-  const full = { store: opts.store, retentionMs: opts.retentionMs ?? DEFAULT_RETENTION_MS };
   try {
     return visibility === "private"
-      ? success(runPrivate(full, tool, scope, input), false)
+      ? success(runPrivate(opts, tool, scope, input), false)
       : success(runPublic(opts.store, tool, scope, input), true);
   } catch (err) {
     if (err instanceof ToolCallError) return toolError(err.code, err.message);

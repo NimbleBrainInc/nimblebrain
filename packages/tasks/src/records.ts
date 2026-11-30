@@ -19,14 +19,56 @@ export function newUid(): string {
   return randomBytes(8).toString("hex");
 }
 
+/**
+ * A saved task's id, minted when it is created: in the grammar every contract's ids share
+ * (`^[a-z0-9][a-z0-9_-]{0,63}$`) and never derived from its name.
+ */
+export function newTaskId(): string {
+  return `task_${randomBytes(8).toString("hex")}`;
+}
+
+/** A one-off's id: derived from its idempotency key's hash when it has one, else fresh. */
+export function oneoffId(keyHash?: string): string {
+  return `oneoff_${keyHash ?? randomBytes(8).toString("hex")}`;
+}
+
+/**
+ * The value at `key` of a map keyed by caller input, only when the map holds it itself. A key
+ * such as `__proto__` or `constructor` names a property of every object, never a record.
+ */
+export function own<T>(map: Record<string, T>, key: string): T | undefined {
+  return Object.hasOwn(map, key) ? map[key] : undefined;
+}
+
+/** Set `key` of a map keyed by caller input as an own property, whatever the key. */
+export function setOwn<T>(map: Record<string, T>, key: string, value: T): void {
+  Object.defineProperty(map, key, { value, enumerable: true, writable: true, configurable: true });
+}
+
+/** The owner's tasks by id (empty when the owner has none). */
+export function ownerTasks(state: WorkspaceState, ownerId: string): Record<string, TaskDef> {
+  return own(state.tasks, ownerId) ?? {};
+}
+
 /** The owner's task by id, or undefined. */
 export function findTask(
   state: WorkspaceState,
   ownerId: string,
   taskId: string,
 ): TaskDef | undefined {
-  const tasks = state.tasks[ownerId];
-  return tasks && Object.hasOwn(tasks, taskId) ? tasks[taskId] : undefined;
+  return own(ownerTasks(state, ownerId), taskId);
+}
+
+/** The owner's saved task named `name`, other than `exceptId`. */
+export function savedTaskNamed(
+  state: WorkspaceState,
+  ownerId: string,
+  name: string,
+  exceptId?: string,
+): TaskDef | undefined {
+  return Object.values(ownerTasks(state, ownerId)).find(
+    (t) => t.kind === "saved" && t.name === name && t.id !== exceptId,
+  );
 }
 
 export function allTasks(state: WorkspaceState): TaskDef[] {
@@ -39,14 +81,14 @@ export function taskByUid(state: WorkspaceState, uid: string): TaskDef | undefin
 }
 
 export function putTask(state: WorkspaceState, task: TaskDef): void {
-  const byId = state.tasks[task.ownerId] ?? {};
-  byId[task.id] = task;
-  state.tasks[task.ownerId] = byId;
+  const byId = own(state.tasks, task.ownerId) ?? {};
+  setOwn(byId, task.id, task);
+  setOwn(state.tasks, task.ownerId, byId);
 }
 
 export function removeTask(state: WorkspaceState, task: TaskDef): void {
-  const byId = state.tasks[task.ownerId];
-  if (!byId) return;
+  const byId = own(state.tasks, task.ownerId);
+  if (!byId || !Object.hasOwn(byId, task.id)) return;
   delete byId[task.id];
   if (Object.keys(byId).length === 0) delete state.tasks[task.ownerId];
 }
@@ -130,3 +172,49 @@ export const blobNames = {
   result: (runId: string) => `result-${runId}`,
   batch: (batchId: string) => `batch-${batchId}`,
 };
+
+// ── Grants pending ───────────────────────────────────────────────────────
+
+/**
+ * Whether `task` waits for the grant of its latest save (CONTRACT.md §9): that save was recorded
+ * by this server process, and the grant stored is not for its revision. Keyed to the latest
+ * save, never counted, so a lost issuance is superseded by the next save and a repeated store
+ * changes nothing.
+ */
+export function grantPending(task: TaskDef, instance: string): boolean {
+  return task.pendingInstance === instance && !grantCurrent(task);
+}
+
+/** Whether the stored grant was issued for the definition's current revision. */
+export function grantCurrent(task: TaskDef): boolean {
+  return task.grant !== undefined && (task.grantRevision ?? 0) === (task.revision ?? 0);
+}
+
+/**
+ * A save that stated `allowedTools` succeeded, so the host issues a grant for it: the
+ * definition moves to a new revision and waits for that revision's grant, superseding any
+ * earlier save's. When it has work a `due` may already have listed (a queued run, a placed
+ * occurrence), that work is listed under a new generation once the grant lands, so a claim
+ * of it made before then skips without ending it and its old key, settled by that skip, is
+ * not the one listed again.
+ */
+export function awaitGrant(state: WorkspaceState, task: TaskDef, instance: string): void {
+  task.revision = (task.revision ?? 0) + 1;
+  task.pendingInstance = instance;
+  const listed =
+    task.nextRunAt !== undefined ||
+    Object.values(state.open).some((r) => r.taskUid === task.uid && r.status === "queued");
+  if (listed) task.generation = (task.generation ?? 0) + 1;
+}
+
+/**
+ * `store_grant`: keep a grant issued for the definition's current revision. Whether it changed
+ * anything: the same grant again is a no-op. A grant for another revision is the caller's to
+ * refuse (`grant_stale`) before this.
+ */
+export function grantStored(task: TaskDef, grant: string, revision: number): boolean {
+  if (task.grant === grant && (task.grantRevision ?? 0) === revision) return false;
+  task.grant = grant;
+  task.grantRevision = revision;
+  return true;
+}

@@ -166,7 +166,9 @@ async function authoring(t: ScenarioContext): Promise<void> {
     })}`,
   });
   const created = turn.done?.toolCalls.filter((c) => c.name === "tasks__create").at(-1);
-  const taskId = name.toLowerCase().replace(/[^a-z0-9]+/g, "-");
+  // The id is the plugin's to mint: read it back by the name the turn gave.
+  const saved = structured<{ tasks: Task[] }>(await tasks.call("list", {})).tasks;
+  const taskId = saved.find((x) => x.name === name)?.id ?? "";
 
   await t.check(
     "the model's create, with the timezone from its prompt, schedules the next 08:00 there",
@@ -185,7 +187,10 @@ async function authoring(t: ScenarioContext): Promise<void> {
     },
   );
 
-  const again = await tasks.call("create", { manifest: { name }, body: "x" });
+  const again = await tasks.call("create", {
+    manifest: { name, allowedTools: ["files__*"] },
+    body: "x",
+  });
   await t.check("a second create of the same name is refused, naming the task", () => {
     expect(again.isError, "refused", textOf(again));
     expect(textOf(again).includes(taskId), "names the existing id", textOf(again));
@@ -215,7 +220,7 @@ async function authoring(t: ScenarioContext): Promise<void> {
   // A cron schedule needs a timezone.
   await t.check("a cron without a timezone is refused invalid_input", async () => {
     const r = await tasks.call("create", {
-      manifest: { name: `${name} no tz`, schedule: { cron: "0 8 * * *" } },
+      manifest: { name: `${name} no tz`, schedule: { cron: "0 8 * * *" }, allowedTools: ["*"] },
       body: "x",
     });
     expect(r.isError, "refused", textOf(r));
@@ -228,6 +233,7 @@ async function authoring(t: ScenarioContext): Promise<void> {
       manifest: {
         name: `${name} past`,
         schedule: { at: new Date(Date.now() - 3600_000).toISOString() },
+        allowedTools: ["*"],
       },
       body: "x",
     });
@@ -254,7 +260,7 @@ export const tasksRun: Scenario = {
   async run(t) {
     const tasks = tasksOf(t.client, t.alice, t.ws);
     const made = await tasks.call("create", {
-      manifest: { name: `E2E smoke ${Date.now().toString(36)}` },
+      manifest: { name: `E2E smoke ${Date.now().toString(36)}`, allowedTools: ["*"] },
       body: "Reply with one short sentence.",
     });
     const taskId = structured<{ task?: Task }>(made).task?.id;
@@ -285,7 +291,10 @@ export const tasksRuns: Scenario = {
     const tasks = tasksOf(t.client, t.alice, t.ws);
     const stamp = Date.now().toString(36);
     const create = async (name: string, body: string, manifest: Record<string, unknown> = {}) => {
-      const r = await tasks.call("create", { manifest: { name, ...manifest }, body });
+      const r = await tasks.call("create", {
+        manifest: { name, allowedTools: ["*"], ...manifest },
+        body,
+      });
       const task = structured<{ task?: Task }>(r).task;
       if (r.isError || !task) throw new Mismatch(`create ${name} failed`, textOf(r));
       return task.id;
@@ -306,7 +315,12 @@ export const tasksRuns: Scenario = {
             },
           ],
           [{ tool: "conversations__list", args: {} }],
-          [{ tool: "tasks__create", args: { manifest: { name: "nested" }, body: "x" } }],
+          [
+            {
+              tool: "tasks__create",
+              args: { manifest: { name: "nested", allowedTools: ["*"] }, body: "x" },
+            },
+          ],
           [{ tool: "tasks__cancel", args: { runId: "run_none" } }],
         ],
         reply: "E2E-RUN-DONE",
@@ -431,6 +445,7 @@ export const tasksBatch: Scenario = {
     const made = await tasks.call("create", {
       manifest: {
         name,
+        allowedTools: ["*"],
         inputSchema: { type: "object", properties: { i: { type: "number" } }, required: ["i"] },
       },
       body: directive({ reply: "item done", usage: { input: 200_000, output: 10 } }),
@@ -522,7 +537,7 @@ export const tasksNewWorkspace: Scenario = {
     const tasks = tasksOf(t.client, t.alice, ws);
     const made = structured<{ task?: Task }>(
       await tasks.call("create", {
-        manifest: { name: "E2E fresh run" },
+        manifest: { name: "E2E fresh run", allowedTools: ["*"] },
         body: directive({ reply: "fresh" }),
       }),
     );

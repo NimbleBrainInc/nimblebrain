@@ -2,6 +2,7 @@
 
 import { isOpenExecution, type RunResultData, type TaskRun, type TaskRunResult } from "../types.ts";
 import { asDict, toolErrorText } from "../utils.ts";
+import { runLabel } from "./outcome.ts";
 
 type ToolCall = (args: Record<string, unknown>) => Promise<{ data?: unknown }>;
 
@@ -28,7 +29,7 @@ export async function readResult(
           runId: run.id,
           taskId: run.taskId,
           execution: run.execution,
-          label: run.label,
+          label: runLabel(run),
         }
       : null;
     return { run, result, open: false };

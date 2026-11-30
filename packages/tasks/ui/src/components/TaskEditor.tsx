@@ -368,27 +368,51 @@ function When({ d, set }: { d: EditorDraft; set: Patch }) {
   );
 }
 
+/**
+ * The tools its runs may call, always in view: every save states them, so
+ * every tool is a box the person ticks, and an empty list is never read as it.
+ */
+function Tools({ d, set }: { d: EditorDraft; set: Patch }) {
+  const id = useId();
+  return (
+    <Section title="Tools">
+      <label className="check">
+        <input
+          type="checkbox"
+          checked={d.allTools}
+          onChange={(e) => set({ allTools: e.target.checked })}
+        />
+        All tools
+      </label>
+      {d.allTools ? (
+        <div className="hint">Its runs may call any tool you can use.</div>
+      ) : (
+        <div className="field">
+          <label className="field-label" htmlFor={`${id}-tools`}>
+            Allowed tools
+          </label>
+          <input
+            id={`${id}-tools`}
+            className="inline-edit-input"
+            value={d.allowedTools}
+            placeholder="gmail__*, files__read"
+            onChange={(e) => set({ allowedTools: e.target.value })}
+          />
+          <div className="hint">
+            Comma-separated names or globs, e.g. <code>gmail__*</code>, <code>files__read</code> (a
+            personal connection is <code>my_gmail__*</code>). Runs can use nothing else apart from{" "}
+            <code>nb__search</code> and <code>nb__manage_tools</code>.
+          </div>
+        </div>
+      )}
+    </Section>
+  );
+}
+
 function Limits({ d, set }: { d: EditorDraft; set: Patch }) {
   const id = useId();
   return (
     <Section title="Limits">
-      <div className="field">
-        <label className="field-label" htmlFor={`${id}-tools`}>
-          Allowed tools
-        </label>
-        <input
-          id={`${id}-tools`}
-          className="inline-edit-input"
-          value={d.allowedTools}
-          placeholder="All tools"
-          onChange={(e) => set({ allowedTools: e.target.value })}
-        />
-        <div className="hint">
-          Comma-separated names or globs, e.g. <code>gmail__*</code>, <code>files__read</code> (a
-          personal connection is <code>my_gmail__*</code>). Runs can use nothing else apart from{" "}
-          <code>nb__search</code> and <code>nb__manage_tools</code>.
-        </div>
-      </div>
       <div className="field-row">
         <div className="field">
           <label className="field-label" htmlFor={`${id}-model`}>
@@ -715,7 +739,6 @@ export function hasAdvanced(d: EditorDraft): boolean {
     d.inputFields.length > 0 ||
     !!d.inputJson.trim() ||
     !!d.outputJson.trim() ||
-    !!d.allowedTools.trim() ||
     !!d.model.trim() ||
     !!d.maxIterations.trim() ||
     !!d.maxRunDurationSec.trim() ||
@@ -810,12 +833,13 @@ function EditorForm({
         <Sections>
           <WhatToDo d={draft} set={set} editing={editing} onNameTyped={() => setNameTyped(true)} />
           <When d={draft} set={set} />
+          <Tools d={draft} set={set} />
           <TestRunSection draft={draft} set={set} onProblems={setProblems} />
           <details className="disclosure more-options" open={advancedOpen}>
             <summary>
               <span className="disclosure-title">More options</span>
               <span className="disclosure-hint">
-                Skills, input, checks on the result, tools, model and limits
+                Skills, input, checks on the result, model and limits
               </span>
             </summary>
             <div className="disclosure-body">

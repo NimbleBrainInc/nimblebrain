@@ -64,7 +64,10 @@ async function seedData(): Promise<{ conversationId: string; taskId: string }> {
     .workspaceConversationStore(WS, OWNER.id)
     .create({ model: MODEL, ownerId: OWNER.id, workspaceId: WS });
   const task = answer<{ task: { id: string } }>(
-    await callTasks(runtime, OWNER, WS, "create", { manifest: { name: "Daily" }, body: "x" }),
+    await callTasks(runtime, OWNER, WS, "create", {
+      manifest: { name: "Daily", allowedTools: ["*"] },
+      body: "x",
+    }),
   ).task.id;
   await runtime.getCredentialStore().put(SECRET, "api_key", "s3cret");
   return { conversationId: conversation.id, taskId: task };

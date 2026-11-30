@@ -10,7 +10,7 @@
  */
 import type { LiveRun, TaskRun, TaskStats, TaskSummary } from "../types.ts";
 import { attentionOf } from "./needs-you.ts";
-import { outcomeOf } from "./outcome.ts";
+import { isFailure, outcomeOf, runLabel } from "./outcome.ts";
 
 export type HealthTone = "danger" | "warning" | "active" | "success" | "muted";
 
@@ -57,14 +57,12 @@ export function hasTrigger(task: Pick<TaskSummary, "scheduleType" | "onceDone">)
   return (task.scheduleType ?? "none") !== "none" && !task.onceDone;
 }
 
-const failedLabel = (r: TaskRun) => r.label === "Failed" || r.label === "Poor result";
-
 /** How many of a task's latest runs didn't work, and how many were looked at. */
 export function recentFailures(recent: TaskRun[]): { failed: number; of: number } {
   const window = [...recent]
     .sort((a, b) => (b.startedAt ?? "").localeCompare(a.startedAt ?? ""))
     .slice(0, FLAKY_WINDOW);
-  return { failed: window.filter(failedLabel).length, of: window.length };
+  return { failed: window.filter(isFailure).length, of: window.length };
 }
 
 /**
@@ -75,7 +73,7 @@ export function trailingFailures(recent: TaskRun[]): number {
   const newestFirst = [...recent].sort((a, b) =>
     (b.startedAt ?? "").localeCompare(a.startedAt ?? ""),
   );
-  const i = newestFirst.findIndex((r) => !failedLabel(r));
+  const i = newestFirst.findIndex((r) => !isFailure(r));
   return i === -1 ? newestFirst.length : i;
 }
 
@@ -102,6 +100,7 @@ export function healthOf(
   allowedTools?: string[],
 ): TaskHealth {
   const last = stats?.lastRun;
+  const lastLabel = last && runLabel(last);
   const quiet = { needsYou: false, paused: false };
   if (live?.state === "running")
     return { word: "Running", tone: "active", runId: live.runId, ...quiet };
@@ -121,7 +120,7 @@ export function healthOf(
   // Off is a decision, so a failure stays quiet; a result waiting for review
   // is still the person's to read, trigger or not.
   if (hasTrigger(task) && !task.enabled) {
-    if (last?.label === "Needs review") return needsYou(last, recent, allowedTools);
+    if (last && lastLabel === "Needs review") return needsYou(last, recent, allowedTools);
     return { word: "Paused", tone: "muted", needsYou: false, paused: true };
   }
   const trouble = troubleOf(last, recent, allowedTools);
@@ -147,8 +146,8 @@ function needsYou(
   recent: TaskRun[],
   allowedTools?: string[],
 ): TaskHealth {
-  const outcome = outcomeOf(last.label);
-  const run = recent.find((r) => r.id === last.id) ?? { ...last, taskId: "", execution: "" };
+  const outcome = outcomeOf(runLabel(last));
+  const run = recent.find((r) => r.id === last.id) ?? { ...last, taskId: "" };
   const reason = attentionOf(run, { allowedTools });
   const base = { word: outcome.word, runId: last.id, needsYou: true, paused: false };
   const tone = outcome.tone === "danger" ? "danger" : "warning";
@@ -165,6 +164,7 @@ function troubleOf(
   allowedTools?: string[],
 ): TaskHealth | null {
   const streak = trailingFailures(recent);
+  const lastLabel = last && runLabel(last);
   if (streak > 1) {
     return {
       word: "Failing",
@@ -176,9 +176,9 @@ function troubleOf(
       paused: false,
     };
   }
-  if (last?.label === "Failed") {
+  if (last && lastLabel === "Failed") {
     return {
-      word: outcomeOf(last.label).word,
+      word: outcomeOf(lastLabel).word,
       tone: "danger",
       reason: `Last run failed${errorClause(recent)}`,
       action: "retry",
@@ -187,7 +187,7 @@ function troubleOf(
       paused: false,
     };
   }
-  if (last?.label === "Poor result" || last?.label === "Needs review") {
+  if (last && (lastLabel === "Poor result" || lastLabel === "Needs review")) {
     return needsYou(last, recent, allowedTools);
   }
   const { failed, of } = recentFailures(recent);

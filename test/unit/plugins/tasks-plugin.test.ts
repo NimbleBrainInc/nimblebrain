@@ -28,8 +28,13 @@ import {
   windowEnd,
   windowOf,
 } from "../../../packages/tasks/src/schedule.ts";
-import { callTool, DEFAULT_RETENTION_MS } from "../../../packages/tasks/src/server.ts";
+import {
+  callTool,
+  DEFAULT_RETENTION_MS,
+  startRetention,
+} from "../../../packages/tasks/src/server.ts";
 import { Store } from "../../../packages/tasks/src/store.ts";
+import { createRunGrants, newRunGrantKey } from "../../../src/runtime/run-grant.ts";
 
 const WS = "ws_t1t1t1t1t1t1t1t1";
 const OWNER = "usr_tasks";
@@ -52,8 +57,10 @@ type Answer = Record<string, any>;
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), "tasks-plugin-"));
   store = new Store(dir);
+  holdGrants = false;
   token = 1;
   clock = T0;
+  ids.clear();
 });
 
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
@@ -64,17 +71,101 @@ type Result = {
   content: Array<{ text: string }>;
 };
 
+/** Each task this test saved, by its name in kebab case: ids are the plugin's to mint. */
+const ids = new Map<string, string>();
+const aliasOf = (name: string) =>
+  name
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+/** The id of the task this test saved as `name`. */
+const idOf = (name: string) => ids.get(aliasOf(name)) ?? name;
+
+/**
+ * The tools a grant marks, with the tools their arguments state (CONTRACT.md §9): the host
+ * issues a grant only when a call states them.
+ */
+const STATED: Record<string, (args: Answer) => unknown> = {
+  create: (a) => a.manifest?.allowedTools,
+  update: (a) => a.manifest?.allowedTools,
+  run: (a) => a.definition?.manifest?.allowedTools,
+  run_batch: (a) => a.definition?.manifest?.allowedTools,
+};
+
+/** When set, the host's `store_grant` after a grant-marked call is held, as if it had not landed yet. */
+let holdGrants = false;
+
+/** Store a grant for the task as the host does after a grant-marked call. */
+async function storeGrant(taskId: string, grant = GRANT, revision?: number, on: Store = store) {
+  const stored = await storeGrantCall(taskId, grant, revision, on);
+  if (stored.isError) throw new Error(`store_grant: ${stored.content[0]?.text}`);
+}
+
+/** The task's current revision, as `status` answers it. */
+async function revisionOf(taskId: string, on: Store = store): Promise<number> {
+  const ctx = { principal: "person" as const, workspaceId: WS, ownerId: OWNER, now: iso(clock) };
+  const r = (await callTool({ store: on }, "status", { taskId }, ctx)) as Result;
+  return Number((r.structuredContent as Answer).task.revision);
+}
+
+/** `store_grant` as the host sends it, for the task's current revision unless one is named. */
+async function storeGrantCall(
+  taskId: string,
+  grant = GRANT,
+  revision?: number,
+  on: Store = store,
+): Promise<Result> {
+  const ownerCtx = { principal: "host" as const, workspaceId: WS, ownerId: OWNER, now: iso(clock) };
+  const at = revision ?? (await revisionOf(taskId, on));
+  return (await callTool(
+    { store: on },
+    "store_grant",
+    { version: "1.0", subject: taskId, revision: at, grant },
+    ownerCtx,
+  )) as Result;
+}
+
+/**
+ * A call as the host makes it: a person's names a saved task by the name this test gave it,
+ * and a definition with no tools runs with every tool; after a person's successful call that
+ * stated its tools, the host stores its grant (`store_grant`), as it does.
+ */
 async function call(
   tool: string,
   args: Record<string, unknown>,
   principal: "host" | "person" = "person",
 ) {
-  const now = iso(clock);
-  const ctx =
-    principal === "host"
-      ? { principal, workspaceId: WS, now }
-      : { principal, workspaceId: WS, ownerId: OWNER, grant: GRANT, now };
-  return (await callTool({ store }, tool, args, ctx)) as Result;
+  const ctx = (who: "host" | "person") =>
+    who === "host"
+      ? { principal: who, workspaceId: WS, now: iso(clock) }
+      : { principal: who, workspaceId: WS, ownerId: OWNER, now: iso(clock) };
+  const given = principal === "person" ? asHostWould(tool, args) : args;
+  const r = (await callTool({ store }, tool, given, ctx(principal))) as Result;
+  const task = (r.structuredContent as { task?: { id?: string } } | undefined)?.task;
+  const stated = STATED[tool]?.(given as Answer);
+  if (principal === "person" && !r.isError && task?.id) {
+    if (tool === "create") ids.set(aliasOf(String((given.manifest as Answer).name)), task.id);
+    const revision = (task as { revision?: number }).revision;
+    if (stated !== undefined && !holdGrants) await storeGrant(task.id, GRANT, revision);
+  }
+  return r;
+}
+
+function asHostWould(tool: string, args: Record<string, unknown>): Record<string, unknown> {
+  const out: Answer = { ...args };
+  if (typeof out.taskId === "string") out.taskId = idOf(out.taskId);
+  if (tool === "create" && out.manifest && !("allowedTools" in out.manifest)) {
+    out.manifest = { ...out.manifest, allowedTools: ["*"] };
+  }
+  if ((tool === "run" || tool === "run_batch") && out.definition) {
+    const manifest = out.definition.manifest ?? {};
+    out.definition = {
+      ...out.definition,
+      manifest: "allowedTools" in manifest ? manifest : { ...manifest, allowedTools: ["*"] },
+    };
+  }
+  return out;
 }
 
 async function ok(
@@ -87,6 +178,11 @@ async function ok(
   return r.structuredContent as Answer;
 }
 
+/** Run retention once, as its timer does, with the implementation's clock at `now`. */
+function retainAt(now: number): void {
+  startRetention(store, DEFAULT_RETENTION_MS, HOUR, () => now)();
+}
+
 function due(now: number, until = now) {
   clock = now;
   return ok("due", { version: "1.0", until: iso(until) }, "host");
@@ -94,7 +190,7 @@ function due(now: number, until = now) {
 
 async function begin(ref: string, now: number) {
   clock = now;
-  return ok("begin_run", { version: "1.0", ref, attempt: 1, token: token++ }, "host");
+  return ok("begin_run", { version: "1.0", ref, token: token++ }, "host");
 }
 
 function outcome(start: number, extra: Record<string, unknown> = {}) {
@@ -133,7 +229,7 @@ describe("the store", () => {
     const again = await call("create", { manifest: { name: "Keep" }, body: "p" });
     expect(JSON.parse(again.content[0]!.text).code).toBe("task_exists");
     const listed = await ok("list", {});
-    expect(listed.tasks.map((t: { id: string }) => t.id)).toEqual(["keep"]);
+    expect(listed.tasks.map((t: { id: string }) => t.id)).toEqual([idOf("keep")]);
   });
 
   const wsDir = () => join(dir, "workspaces", WS);
@@ -173,7 +269,7 @@ describe("the store", () => {
     await ok("create", { manifest: { name: "Old" }, body: "p" });
     await runOnce("old", T0, outcome(T0));
     const before = logOf();
-    await due(T0 + 100 * 365 * 24 * HOUR);
+    retainAt(T0 + 100 * 365 * 24 * HOUR);
     expect(logOf()).not.toBe(before);
     store = new Store(dir);
     expect((await ok("runs", { taskId: "old" })).runs).toEqual([]);
@@ -288,13 +384,17 @@ describe("a run's tool failures", () => {
       }),
     );
     const [run] = (await ok("runs", { taskId: "author" })).runs;
-    expect(run.label).toBe("Needs review");
+    expect(run.label).toBeUndefined();
+    expect(run.execution).toBe("completed");
+    expect(run.degraded).toBe(true);
     expect(run.toolFailures).toEqual([
       { name: "tasks__create", errorReason: "denied" },
       { name: "gmail__send", errorReason: "tool_error" },
     ]);
     const stats = (await ok("stats", {})).tasks[0];
     expect(stats.recent[0].toolFailures).toEqual(run.toolFailures);
+    expect(stats.recent[0]).toMatchObject({ execution: "completed", degraded: true });
+    expect(stats.recent[0].label).toBeUndefined();
   });
 });
 
@@ -343,7 +443,8 @@ describe("the failure policy", () => {
     expect(JSON.stringify(answer.notices)).not.toContain("Signed");
     expect((await ok("status", { taskId: "signed" })).task.enabled).toBe(false);
     expect(
-      (await ok("update", { taskId: "signed", manifest: { enabled: true } })).task.enabled,
+      (await ok("update", { taskId: "signed", manifest: { allowedTools: ["*"], enabled: true } }))
+        .task.enabled,
     ).toBe(true);
   });
 
@@ -602,6 +703,16 @@ describe("a batch's budget stops", () => {
 });
 
 describe("retention", () => {
+  test("is no call's decision: due removes nothing however old; its own timer does", async () => {
+    await ok("create", { manifest: { name: "Aged" }, body: "p" });
+    await runOnce("aged", T0, outcome(T0));
+    const far = T0 + 100 * 365 * 24 * HOUR;
+    await due(far);
+    expect((await ok("runs", { taskId: "aged" })).runs).toHaveLength(1);
+    retainAt(far);
+    expect((await ok("runs", { taskId: "aged" })).runs).toEqual([]);
+  });
+
   test("never removes a run of a batch that is not settled", async () => {
     await ok("create", { manifest: { name: "Held" }, body: "p" });
     const { batch } = await ok("run_batch", { taskId: "held", items: [1, 2], concurrency: 1 });
@@ -609,9 +720,38 @@ describe("retention", () => {
     const begun = await begin(occ.ref, T0);
     await end(begun, outcome(T0));
     await ok("batch_control", { batchId: batch.id, action: "pause" });
-    await due(T0 + 100 * 365 * 24 * HOUR);
+    retainAt(T0 + 100 * 365 * 24 * HOUR);
     expect((await ok("run_result", { runId: begun.runId })).run.id).toBe(begun.runId);
     expect(DEFAULT_RETENTION_MS).toBe(180 * 24 * HOUR);
+  });
+});
+
+describe("limits of the plugin's own", () => {
+  test("a run_batch past 20 open batches is quota_exceeded and writes nothing", async () => {
+    await ok("create", { manifest: { name: "Many" }, body: "p" });
+    for (let i = 0; i < 20; i++) await ok("run_batch", { taskId: "many", items: [i] });
+    const refused = await call("run_batch", { taskId: "many", items: [20] });
+    expect(JSON.parse(refused.content[0]?.text ?? "{}").code).toBe("quota_exceeded");
+    expect((await ok("batches", { limit: 100 })).batches).toHaveLength(20);
+  });
+
+  test("an owner named like an object key keeps its own tasks, walled from another", async () => {
+    const as = (ownerId: string) => ({
+      principal: "person" as const,
+      workspaceId: WS,
+      ownerId,
+      now: iso(clock),
+    });
+    const create = { manifest: { name: "Mine", allowedTools: ["*"] }, body: "p" };
+    for (const owner of ["__proto__", "constructor"]) {
+      const made = (await callTool({ store }, "create", create, as(owner))) as Result;
+      expect(made.isError).toBeFalsy();
+      const listed = (await callTool({ store }, "list", {}, as(owner))) as Result;
+      expect((listed.structuredContent as Answer).tasks).toHaveLength(1);
+    }
+    const other = (await callTool({ store }, "list", {}, as(OWNER))) as Result;
+    expect((other.structuredContent as Answer).tasks).toEqual([]);
+    expect(({} as Record<string, unknown>).Mine).toBeUndefined();
   });
 });
 
@@ -621,15 +761,17 @@ describe("an internal failure", () => {
   afterEach(() => spy?.mockRestore());
 
   test("answers without the medium's detail; the log has it", async () => {
-    // The workspace directory is a file, so nothing can be stored under it.
-    mkdirSync(join(dir, "workspaces"), { recursive: true });
+    await ok("create", { manifest: { name: "Held" }, body: "p" });
+    const { runId } = await ok("run", { taskId: "held" });
+    // The workspace directory becomes a file, so nothing more can be stored under it.
+    rmSync(join(dir, "workspaces", WS), { recursive: true, force: true });
     writeFileSync(join(dir, "workspaces", WS), "not a directory");
     logged = [];
     spy = spyOn(process.stderr, "write").mockImplementation((chunk: unknown) => {
       logged.push(String(chunk));
       return true;
     });
-    const priv = await call("due", { version: "1.0", until: iso(T0) }, "host");
+    const priv = await call("begin_run", { version: "1.0", ref: `r:${runId}`, token: 1 }, "host");
     expect(JSON.parse(priv.content[0]!.text).code).toBe("internal_error");
     expect(priv.content[0]!.text).not.toContain(dir);
     let thrown: unknown;
@@ -648,9 +790,9 @@ describe("the clock", () => {
   const codeOf = (r: Result) => JSON.parse(r.content[0]?.text ?? "{}").code;
 
   test("a call with no now, or a now that names no date, reads and writes nothing", async () => {
-    const person = { principal: "person" as const, workspaceId: WS, ownerId: OWNER, grant: GRANT };
+    const person = { principal: "person" as const, workspaceId: WS, ownerId: OWNER };
     const host = { principal: "host" as const, workspaceId: WS };
-    const create = { manifest: { name: "Never" }, body: "p" };
+    const create = { manifest: { name: "Never", allowedTools: ["*"] }, body: "p" };
     expect(codeOf((await callTool({ store }, "create", create, person)) as Result)).toBe(
       "scope_missing",
     );
@@ -698,5 +840,163 @@ describe("the clock", () => {
       "host",
     );
     expect(codeOf(forged)).toBe("invalid_input");
+  });
+});
+
+describe("grants pending (CONTRACT.md §9)", () => {
+  /** The first occurrence `due` lists whose ref names the run. */
+  async function listed(runId: string, now: number) {
+    return (await due(now)).occurrences.find((o: { ref: string }) =>
+      o.ref.startsWith(`r:${runId}`),
+    );
+  }
+
+  test("a rename states no tools: no grant is issued, nothing waits, the old grant still runs", async () => {
+    await ok("create", { manifest: { name: "Digest", allowedTools: ["files__*"] }, body: "p" });
+    holdGrants = true;
+    await ok("update", { taskId: "digest", manifest: { name: "Morning digest" } });
+    const { runId } = await ok("run", { taskId: "digest" });
+    const occurrence = await listed(runId, T0);
+    expect(occurrence.ref).toBe(`r:${runId}`);
+    const begun = await begin(occurrence.ref, T0);
+    expect(begun).toMatchObject({ decision: "run", grant: GRANT });
+    expect(begun.work.allowedTools).toEqual(["files__*"]);
+  });
+
+  test("an inline run polled before its store_grant is not listed, skips grant_pending, and is not disabled", async () => {
+    holdGrants = true;
+    const { runId, taskId } = await ok("run", {
+      definition: { body: "once", manifest: { name: "One-off", allowedTools: ["files__*"] } },
+    });
+    expect((await due(T0)).occurrences).toEqual([]);
+    // A claim of its work made anyway (a listing that raced the save) ends nothing.
+    const skipped = await begin(`r:${runId}`, T0);
+    expect(skipped).toEqual({ decision: "skip", reason: "grant_pending" });
+    expect((await ok("status", { taskId })).task.enabled).toBe(true);
+    expect((await ok("run_result", { runId })).run.execution).toBe("queued");
+    await storeGrant(taskId);
+    const occurrence = await listed(runId, T0);
+    expect(occurrence).toBeDefined();
+    expect(await begin(occurrence.ref, T0)).toMatchObject({ decision: "run", runId, grant: GRANT });
+  });
+
+  test("an update with new tools while a run is queued: the queued claim waits, then runs with the new tools", async () => {
+    await ok("create", { manifest: { name: "Report", allowedTools: ["files__*"] }, body: "p" });
+    const { runId } = await ok("run", { taskId: "report" });
+    const old = await listed(runId, T0);
+    expect(old.ref).toBe(`r:${runId}`);
+    holdGrants = true;
+    await ok("update", { taskId: "report", manifest: { allowedTools: ["gmail__*"] } });
+    expect(await begin(old.ref, T0)).toEqual({ decision: "skip", reason: "grant_pending" });
+    expect((await due(T0)).occurrences).toEqual([]);
+    expect((await ok("status", { taskId: "report" })).task.enabled).toBe(true);
+    await storeGrant(idOf("report"), "grant-opaque-2", await revisionOf(idOf("report")));
+    const relisted = await listed(runId, T0);
+    expect(relisted.ref).not.toBe(old.ref);
+    expect(relisted.key).not.toBe(old.key);
+    const begun = await begin(relisted.ref, T0);
+    expect(begun).toMatchObject({ decision: "run", runId, grant: "grant-opaque-2" });
+    expect(begun.work.allowedTools).toEqual(["gmail__*"]);
+  });
+
+  test("overlapping saves: the first save's grant stored late is stale and releases nothing", async () => {
+    await ok("create", { manifest: { name: "Twice", allowedTools: ["files__*"] }, body: "p" });
+    holdGrants = true;
+    const first = (
+      await ok("update", { taskId: "twice", manifest: { allowedTools: ["files__read"] } })
+    ).task.revision;
+    const second = (
+      await ok("update", { taskId: "twice", manifest: { allowedTools: ["files__list"] } })
+    ).task.revision;
+    expect(second).toBeGreaterThan(first);
+    const { runId } = await ok("run", { taskId: "twice" });
+    for (let i = 0; i < 2; i++) {
+      const stale = await storeGrantCall(idOf("twice"), "grant-read", first);
+      expect(JSON.parse(stale.content[0]?.text ?? "{}").code).toBe("grant_stale");
+    }
+    expect(await listed(runId, T0)).toBeUndefined();
+    await storeGrant(idOf("twice"), "grant-list", second);
+    const begun = await begin((await listed(runId, T0)).ref, T0);
+    expect(begun).toMatchObject({ decision: "run", grant: "grant-list" });
+    expect(begun.work.allowedTools).toEqual(["files__list"]);
+  });
+
+  test("a lost issuance is superseded by the next save, whose grant releases the work", async () => {
+    await ok("create", { manifest: { name: "Lost", allowedTools: ["files__*"] }, body: "p" });
+    holdGrants = true;
+    await ok("update", { taskId: "lost", manifest: { allowedTools: ["gmail__*"] } });
+    const { runId } = await ok("run", { taskId: "lost" });
+    expect(await listed(runId, T0)).toBeUndefined();
+    // The owner saves it again with its tools; this save's grant lands.
+    holdGrants = false;
+    await ok("update", { taskId: "lost", manifest: { allowedTools: ["gmail__*"] } });
+    const begun = await begin((await listed(runId, T0)).ref, T0);
+    expect(begun).toMatchObject({ decision: "run", grant: GRANT });
+  });
+
+  test("storing the same grant again is a no-op: the work still runs with it", async () => {
+    holdGrants = true;
+    await ok("create", { manifest: { name: "Again", allowedTools: ["files__*"] }, body: "p" });
+    const revision = await revisionOf(idOf("again"));
+    await storeGrant(idOf("again"), "grant-once", revision);
+    await storeGrant(idOf("again"), "grant-once", revision);
+    const { runId } = await ok("run", { taskId: "again" });
+    expect(await begin((await listed(runId, T0)).ref, T0)).toMatchObject({
+      decision: "run",
+      grant: "grant-once",
+    });
+  });
+
+  test("a restart with a grant for an earlier save: skipped grant_invalid and disabled, never run", async () => {
+    await ok("create", { manifest: { name: "Earlier", allowedTools: ["files__*"] }, body: "p" });
+    holdGrants = true;
+    await ok("update", { taskId: "earlier", manifest: { allowedTools: ["gmail__*"] } });
+    const { runId } = await ok("run", { taskId: "earlier" });
+    store = new Store(dir);
+    const occurrence = await listed(runId, T0);
+    const skipped = await begin(occurrence.ref, T0);
+    expect(skipped).toMatchObject({ decision: "skip", reason: "grant_invalid" });
+    expect((await ok("status", { taskId: "earlier" })).task.enabled).toBe(false);
+  });
+
+  test("a restart before store_grant: the definition is no longer pending, and with no grant is grant_missing", async () => {
+    holdGrants = true;
+    await ok("create", {
+      manifest: { name: "Crashed", allowedTools: ["files__*"], schedule: { intervalMs: HOUR } },
+      body: "p",
+    });
+    expect((await due(T0, T0 + 2 * HOUR)).occurrences).toEqual([]);
+    store = new Store(dir);
+    const [occurrence] = (await due(T0, T0 + 2 * HOUR)).occurrences;
+    expect(occurrence).toBeDefined();
+    const skipped = await begin(occurrence.ref, T0 + 2 * HOUR);
+    expect(skipped).toMatchObject({ decision: "skip", reason: "grant_missing" });
+    expect(skipped.notices[0].id).toMatch(/^task-disabled:/);
+    expect((await ok("status", { taskId: "crashed" })).task.enabled).toBe(false);
+  });
+
+  test("a grant over the most tools allowedTools accepts round-trips through store_grant and begin_run", async () => {
+    const tools = Array.from(
+      { length: 100 },
+      (_, i) => `${String(i).padStart(3, "0")}${"x".repeat(253)}`,
+    );
+    const grants = createRunGrants(newRunGrantKey());
+    holdGrants = true;
+    await ok("create", { manifest: { name: "Wide", allowedTools: tools }, body: "p" });
+    const grant = grants.sign({
+      contract: "ai.nimblebrain.tasks",
+      workspaceId: WS,
+      ownerId: OWNER,
+      grantScope: "definition",
+      subject: idOf("wide"),
+      revision: await revisionOf(idOf("wide")),
+      tools,
+    });
+    expect(grant.length).toBeGreaterThan(4096);
+    await storeGrant(idOf("wide"), grant);
+    const { runId } = await ok("run", { taskId: "wide" });
+    const begun = await begin((await listed(runId, T0)).ref, T0);
+    expect(begun.grant).toBe(grant);
+    expect(grants.verify(begun.grant)?.tools).toHaveLength(100);
   });
 });

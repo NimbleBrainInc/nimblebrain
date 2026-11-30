@@ -32,6 +32,7 @@
  * - **The workspace id is a path segment**; the owner is never part of a path.
  */
 
+import { randomBytes } from "node:crypto";
 import {
   appendFileSync,
   closeSync,
@@ -81,6 +82,11 @@ export interface Tx {
   readBlob<T>(name: string): T | undefined;
   /** Something `due` answers changed: the hint is sent once the call commits. */
   changed(): void;
+  /**
+   * This server process's id, minted when the store is opened. A definition is pending its
+   * grant only under the process that recorded its latest save (`TaskDef.pendingInstance`).
+   */
+  instance: string;
 }
 
 export class Store {
@@ -89,6 +95,7 @@ export class Store {
   /** Each cached workspace's state as `state.json` holds it (or would, when it has none). */
   readonly #committed = new Map<string, string>();
   readonly #listeners = new Set<(workspaceId: string) => void>();
+  readonly #instance = randomBytes(8).toString("hex");
 
   constructor(dataDir: string) {
     this.#root = join(dataDir, "workspaces");
@@ -103,11 +110,13 @@ export class Store {
   /** Run `fn` against the workspace and commit what it did; nothing is kept when it throws. */
   mutate<T>(workspaceId: string, fn: (tx: Tx) => T): T {
     const ws = this.#load(workspaceId);
-    const effects = new Effects(this.#dir(workspaceId), ws);
+    const effects = new Effects(this.#dir(workspaceId), ws, this.#instance);
     try {
       const result = fn(effects.tx);
       this.#committed.set(workspaceId, effects.commit(this.#committed.get(workspaceId)));
-      if (effects.hint) for (const listener of this.#listeners) listener(workspaceId);
+      if (effects.hint) {
+        for (const listener of this.#listeners) listener(workspaceId);
+      }
       return result;
     } catch (err) {
       this.#evict(workspaceId);
@@ -118,7 +127,7 @@ export class Store {
   /** Run a read-only `fn` against the workspace; nothing is committed. */
   view<T>(workspaceId: string, fn: (tx: Tx) => T): T {
     const ws = this.#load(workspaceId);
-    return fn(new Effects(this.#dir(workspaceId), ws).tx);
+    return fn(new Effects(this.#dir(workspaceId), ws, this.#instance).tx);
   }
 
   /** Read the workspace. A workspace with no storage reads as an empty one. */
@@ -128,6 +137,14 @@ export class Store {
   ): T {
     const dir = this.#dir(workspaceId);
     return fn(this.#load(workspaceId), (name) => readBlobFile(dir, name));
+  }
+
+  /** Every workspace the store holds storage for. */
+  workspaceIds(): string[] {
+    if (!existsSync(this.#root)) return [];
+    return readdirSync(this.#root, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory() && isPathSegment(entry.name))
+      .map((entry) => entry.name);
   }
 
   /** Remove every record and file held for the workspace. */
@@ -175,7 +192,7 @@ class Effects {
   hint = false;
   readonly tx: Tx;
 
-  constructor(dir: string, ws: Workspace) {
+  constructor(dir: string, ws: Workspace, instance: string) {
     this.#dir = dir;
     this.#ws = ws;
     this.tx = {
@@ -202,6 +219,7 @@ class Effects {
       changed: () => {
         this.hint = true;
       },
+      instance,
     };
   }
 

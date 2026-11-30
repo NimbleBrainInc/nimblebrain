@@ -5,7 +5,8 @@
  *   nb-tasks --data-dir <dir> --http <port>    MCP over Streamable HTTP at /mcp
  *       [--host <host>]          the address to listen on (default 127.0.0.1)
  *   [--screen <file>]            the built screen HTML (default: ui/dist/index.html here)
- *   [--retention-days <n>]       how long an ended run's data is kept (default 180)
+ *   [--retention-days <n>]       how long an ended run's data is kept (default 180), judged
+ *                                hourly on this process's own clock (CONTRACT.md §6)
  *
  * Every call's context is the host context at `params._meta["ai.nimblebrain/context"]`
  * (`contracts/host-context/CONTEXT.md`), believed only from an authenticated host transport:
@@ -29,7 +30,13 @@ import { timingSafeEqual } from "node:crypto";
 import { resolve } from "node:path";
 import { createMcpHandler, type Server } from "@modelcontextprotocol/server";
 import { StdioServerTransport, serveStdio } from "@modelcontextprotocol/server/stdio";
-import { buildServer, DEFAULT_RETENTION_MS, hintRefusal, hintUri } from "./server.ts";
+import {
+  buildServer,
+  DEFAULT_RETENTION_MS,
+  hintRefusal,
+  hintUri,
+  startRetention,
+} from "./server.ts";
 import { Store } from "./store.ts";
 
 export const TOKEN_ENV = "NB_TASKS_TOKEN";
@@ -117,7 +124,8 @@ export function serveHttp(opts: HttpServerOptions) {
   const refused = tokenError(opts.token);
   if (refused) throw new Error(refused);
   const store = new Store(opts.dataDir);
-  const serverOpts = { store, screenPath: opts.screenPath, retentionMs: opts.retentionMs };
+  startRetention(store, opts.retentionMs ?? DEFAULT_RETENTION_MS);
+  const serverOpts = { store, screenPath: opts.screenPath };
   const handler = createMcpHandler(() => buildServer(serverOpts), {
     onerror: (err) => process.stderr.write(`nb-tasks: ${err.message}\n`),
   });
@@ -149,6 +157,7 @@ export async function serveStdioConnection(opts: {
   retentionMs?: number;
 }) {
   const store = new Store(opts.dataDir);
+  startRetention(store, opts.retentionMs ?? DEFAULT_RETENTION_MS);
   const wire = new StdioServerTransport();
   const live: { server?: Server; era?: "legacy" | "modern"; subscribed: Set<string> } = {
     subscribed: new Set(),
@@ -162,10 +171,7 @@ export async function serveStdioConnection(opts: {
   process.stdin.on("end", () => process.exit(0));
   serveStdio(
     ({ era }) => {
-      const server = buildServer(
-        { store, screenPath: opts.screenPath, retentionMs: opts.retentionMs },
-        live.subscribed,
-      );
+      const server = buildServer({ store, screenPath: opts.screenPath }, live.subscribed);
       live.server = server;
       live.era = era;
       return server;

@@ -11,6 +11,7 @@
  * apart from the views.
  */
 import type { RunToolCall, TaskRun } from "../types.ts";
+import { runLabel } from "./outcome.ts";
 
 /** A tool whose failed calls no later call made good, and why its last one failed. */
 export interface ToolFailure {
@@ -184,12 +185,13 @@ export interface AttentionContext {
  */
 export function attentionOf(run: TaskRun | undefined, ctx: AttentionContext = {}): string | null {
   if (!run) return null;
-  if (run.label === "Poor result") return "The output didn't match the expected shape.";
+  const label = runLabel(run);
+  if (label === "Poor result") return "The output didn't match the expected shape.";
   const failures = failuresOf(run, ctx.log);
-  if (run.label === "Needs review") {
+  if (label === "Needs review") {
     return failureSentence(failures, ctx.allowedTools) ?? limitSentence(run, ctx.stopReason);
   }
-  if (run.label === "Failed") return failureSentence(failures, ctx.allowedTools);
+  if (label === "Failed") return failureSentence(failures, ctx.allowedTools);
   return null;
 }
 

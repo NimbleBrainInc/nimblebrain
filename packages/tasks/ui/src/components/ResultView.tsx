@@ -3,7 +3,7 @@ import { useApp } from "@nimblebrain/synapse/react";
 import { useCallback, useEffect, useEffectEvent, useState } from "react";
 import { STARTED_BY_TEXT, startedByOf } from "../lib/activity.ts";
 import { attentionOf, askMessage } from "../lib/needs-you.ts";
-import { outcomeOf } from "../lib/outcome.ts";
+import { outcomeOf, runLabel } from "../lib/outcome.ts";
 import { inputSummary, runName, runTime } from "../lib/plain.ts";
 import { readResult } from "../lib/runResult.ts";
 import { renderMarkdown } from "../markdown.ts";
@@ -424,7 +424,7 @@ export function ResultBody({
       {sentence && (
         <NeedsYouCallout
           sentence={sentence}
-          tone={run?.label === "Needs review" ? "warning" : "danger"}
+          tone={run && runLabel(run) === "Needs review" ? "warning" : "danger"}
           onEdit={onEdit}
           onAsk={onAsk ? () => onAsk(sentence) : undefined}
         />
@@ -461,7 +461,7 @@ function ResultSub({
   taskName,
   taskGone,
 }: {
-  label?: TaskRun["label"];
+  label?: string;
   taskName?: string;
   taskGone: boolean;
 }) {
@@ -523,7 +523,7 @@ export function ResultScreen({
   const openFile = useOpenFile();
   const [copied, setCopied] = useState(false);
   const run = state.run;
-  const label = run?.label ?? state.result?.label;
+  const label = run ? runLabel(run) : state.result?.label;
   const shownName = taskName ?? state.taskName;
   const rerunId = taskId ?? run?.taskId;
   const output = state.result?.output ?? "";

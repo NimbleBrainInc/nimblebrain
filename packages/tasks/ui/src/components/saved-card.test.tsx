@@ -25,7 +25,8 @@ describe("savedTaskId", () => {
 const TASK: TaskDetail = {
   id: "morning-digest",
   name: "Morning digest",
-  prompt: "Summarize my unread email.",
+  allowedTools: ["*"],
+  body: "Summarize my unread email.",
   schedule: { cron: "0 7 * * 1-5", timezone: "UTC" },
   scheduleHuman: "Weekdays at 7:00 AM",
   enabled: true,

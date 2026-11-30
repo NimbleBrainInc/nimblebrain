@@ -1,7 +1,9 @@
 import { type ReactNode, useEffect, useState } from "react";
 import { StatusIcon } from "../icons.tsx";
 import { healthOf, type TaskHealth } from "../lib/attention.ts";
+import { isEveryTool } from "../lib/editorDraft.ts";
 import { askMessage } from "../lib/needs-you.ts";
+import { runLabel } from "../lib/outcome.ts";
 import { inputSummary, runTime } from "../lib/plain.ts";
 import { readResult } from "../lib/runResult.ts";
 import type { TaskDetail, TaskRun, TaskRunResult, TaskStats, TaskSummary } from "../types.ts";
@@ -183,8 +185,8 @@ function DoesSection({ d }: { d: TaskDetail }) {
           .
         </p>
       ) : null}
-      {d.prompt && <p className="prose">{d.prompt}</p>}
-      {!d.prompt && !d.skills?.length && <p className="muted">No prompt.</p>}
+      {d.body && <p className="prose">{d.body}</p>}
+      {!d.body && !d.skills?.length && <p className="muted">No prompt.</p>}
       {d.inputSchema && (
         <>
           <h3 className="sub-heading">Input</h3>
@@ -221,7 +223,13 @@ function LimitsSection({ d }: { d: TaskDetail }) {
         <Row label="Token budget">{budgetText(d.tokenBudget)}</Row>
         <Row label="Model">{d.model || "Workspace default"}</Row>
         <Row label="Tools">
-          {d.allowedTools?.length ? <code>{d.allowedTools.join(", ")}</code> : "All tools"}
+          {isEveryTool(d.allowedTools) ? (
+            "All tools"
+          ) : d.allowedTools.length > 0 ? (
+            <code>{d.allowedTools.join(", ")}</code>
+          ) : (
+            "None"
+          )}
         </Row>
       </dl>
     </Disclosure>
@@ -360,7 +368,7 @@ function LatestRun({
       title="Latest result"
       aside={
         <>
-          <RunBadge label={run.label} />
+          <RunBadge label={runLabel(run)} />
           <span className="muted">{runTime(run.startedAt)}</span>
           {structured && (
             <button
@@ -421,7 +429,7 @@ function RecentRuns({
               <li key={r.id}>
                 <button type="button" className="task-run" onClick={() => onOpenRun(r)}>
                   <span className="task-run-what">
-                    <RunBadge label={r.label} />
+                    <RunBadge label={runLabel(r)} />
                     {input && <span className="task-run-input">{input}</span>}
                     {said && <span className="task-run-said">{said}</span>}
                   </span>
@@ -500,7 +508,7 @@ export function TaskSummaryStrip({
       id: "last",
       label: "Last run",
       value: last ? runTime(last.startedAt) : "Never",
-      sub: last?.label,
+      sub: last ? runLabel(last) : undefined,
     },
   ];
   return <SummaryStrip tiles={tiles} label="Task summary" />;
@@ -639,7 +647,7 @@ export function taskHealth(
     scheduleType: hasLiveTrigger(detail) ? "cron" : "none",
     enabled: detail.enabled,
     runCount: detail.runCount,
-    lastRunLabel: detail.lastRunLabel,
+    lastRun: detail.lastRun,
     lastRunAt: detail.lastRunAt,
     nextRunAt: detail.nextRunAt,
     disabledReason: detail.disabledReason,

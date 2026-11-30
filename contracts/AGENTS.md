@@ -17,9 +17,12 @@ version is one JSON document, emitted to the published tree at
   schemas tools share, as one `ContractSource` (`scripts/contract-source.ts`). Never edit the emitted document by hand.
 - **Every tool states `visibility` and `unattended`.** `unattended` (`allowed` or `refused`)
   says whether a call made inside an unattended run may reach it; the host reads it from the
-  document, never from a list of its own. A private tool is always `refused`. `grant: true`
-  marks a tool the host stamps a run grant on, only ever a public tool refused to unattended
-  runs. Every public tool states its MCP `annotations` (`readOnlyHint`, and `destructiveHint`
+  document, never from a list of its own. A private tool is always `refused`. A `grant`
+  marking (`{ scope, subject, tools, statedTools, revision }`: a scope name and JSON Pointers) marks a tool whose successful
+  person call the host issues a run grant after, reading what it binds from the result; only
+  ever a public tool refused to unattended runs, in a contract that serves a private
+  `store_grant` (host-context §6). The emitter checks the marking names a scope, and that its pointers
+  name a string (`subject`), arrays (`tools`, `statedTools`) and an integer (`revision`) in the tool's schemas. Every public tool states its MCP `annotations` (`readOnlyHint`, and `destructiveHint`
   beside `readOnlyHint: false`): they are what an implementation lists for the tool and what
   the host reads to tell a write, never derived from another marking. A private tool carries
   none. The emitter refuses anything else.

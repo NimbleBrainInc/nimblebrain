@@ -21,11 +21,6 @@ export interface HostContext {
   conversationId?: string;
   /** The unattended run the call is made inside, or that a host call is made for. */
   runId?: string;
-  /**
-   * The run grant, on a person's call to a tool its contract marks `grant: true`. Opaque: a
-   * server stores it and returns it verbatim, and never parses it.
-   */
-  grant?: string;
   /** True when the call is made inside an unattended run, with no person present. */
   unattended?: boolean;
   /**
@@ -46,9 +41,6 @@ export const HOST_CONTEXT_META_KEY = "ai.nimblebrain/context";
 
 const OPTIONAL_STRINGS = ["workspaceId", "ownerId", "conversationId", "runId"] as const;
 
-/** The longest grant the schema accepts. */
-const MAX_GRANT_LENGTH = 4096;
-
 /** The schema's `now`: an RFC 3339 instant in UTC, `Z` only, fractional seconds allowed. */
 const NOW_PATTERN = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?Z$/;
 
@@ -65,10 +57,6 @@ function optionalFields(r: Record<string, unknown>): Omit<HostContext, "principa
     if (value === undefined) continue;
     if (!isText(value)) return undefined;
     out[field] = value;
-  }
-  if (r.grant !== undefined) {
-    if (!isText(r.grant, MAX_GRANT_LENGTH)) return undefined;
-    out.grant = r.grant;
   }
   if (r.now !== undefined) {
     if (typeof r.now !== "string" || !NOW_PATTERN.test(r.now)) return undefined;

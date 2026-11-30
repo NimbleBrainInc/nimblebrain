@@ -8,8 +8,8 @@ import { type Input, taskNotFound } from "./contract.ts";
 import { firesSince } from "./flow.ts";
 import type { RunRecord, TaskDef } from "./model.ts";
 import type { Caller } from "./public.ts";
-import { findTask } from "./records.ts";
-import { labelOf } from "./runs.ts";
+import { findTask, ownerTasks as tasksOf } from "./records.ts";
+import { outcomeOf } from "./runs.ts";
 import {
   DEFAULT_EVENT_MAX_FIRES_PER_HOUR,
   FIRE_WINDOW_MS,
@@ -25,7 +25,7 @@ const DEFAULT_UPCOMING_DAYS = 7;
 const FREQUENT_THRESHOLD = 24;
 
 function ownerTasks(tx: Tx, caller: Caller): TaskDef[] {
-  return Object.values(tx.ws.state.tasks[caller.ownerId] ?? {});
+  return Object.values(tasksOf(tx.ws.state, caller.ownerId));
 }
 
 function ownerOpen(tx: Tx, caller: Caller): RunRecord[] {
@@ -211,14 +211,14 @@ function statsOf(task: TaskDef, ended: RunRecord[], since: number) {
   if (last)
     out.lastRun = {
       id: last.id,
-      label: labelOf(last),
+      ...outcomeOf(last),
       ...(last.startedAt ? { startedAt: last.startedAt } : {}),
     };
   const recent = mine.filter((r) => r.batchId === undefined).slice(0, STATS_RECENT_RUNS);
   if (recent.length > 0) {
     out.recent = recent.map((r) => ({
       id: r.id,
-      label: labelOf(r),
+      ...outcomeOf(r),
       ...(r.startedAt ? { startedAt: r.startedAt } : {}),
       ...(r.error ? { error: r.error.slice(0, STATS_ERROR_CHARS) } : {}),
       ...(r.toolFailures ? { toolFailures: r.toolFailures } : {}),

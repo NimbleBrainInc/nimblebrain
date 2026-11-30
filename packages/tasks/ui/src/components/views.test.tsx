@@ -9,6 +9,7 @@ import { beforeAll, describe, expect, test } from "bun:test";
 import { JSDOM } from "jsdom";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import { lastAs } from "../lib/run-fixtures.ts";
 import type { TaskBatch, TaskRun, TaskSummary } from "../types.ts";
 
 type Mod<T> = T extends Promise<infer U> ? U : never;
@@ -97,7 +98,7 @@ const STATS = (label: "Succeeded" | "Poor result" | "Needs review") =>
         fail: 1,
         passRate: 0.75,
         costUsd: 1.2,
-        lastRun: { id: "run_1", startedAt: new Date().toISOString(), label },
+        lastRun: { id: "run_1", startedAt: new Date().toISOString(), ...lastAs(label) },
       },
     ],
   ]);
@@ -153,7 +154,7 @@ describe("Home", () => {
             id: "run_1",
             taskId: "digest",
             execution: "completed",
-            label: "Needs review" as const,
+            unrecoveredToolFailures: ["tasks__create", "tasks__cancel"],
             startedAt: new Date().toISOString(),
             toolFailures: [
               { name: "tasks__create", errorReason: "denied" },
@@ -186,14 +187,12 @@ describe("Home", () => {
             id: "r1",
             taskId: "digest",
             execution: "completed",
-            label: "Succeeded" as const,
             startedAt: "2026-01-01T00:00:00.000Z",
           },
           {
             id: "r2",
             taskId: "digest",
             execution: "completed",
-            label: "Succeeded" as const,
             startedAt: "2026-01-02T00:00:00.000Z",
           },
         ],
@@ -315,7 +314,6 @@ describe("recentByTask", () => {
       id: `r${i}`,
       taskId: i % 2 ? "a" : "b",
       execution: "completed",
-      label: "Succeeded",
       startedAt: new Date(Date.UTC(2026, 0, 1 + i)).toISOString(),
     }));
     const byTask = home.recentByTask(runs);
@@ -325,7 +323,6 @@ describe("recentByTask", () => {
         id: `x${i}`,
         taskId: "a",
         execution: "completed",
-        label: "Succeeded",
         startedAt: new Date(Date.UTC(2026, 0, 1 + i)).toISOString(),
       })),
     );
@@ -340,7 +337,6 @@ describe("Activity", () => {
     id: "run_1",
     taskId: "digest",
     execution: "failed",
-    label: "Failed",
     trigger: "scheduled",
     startedAt: STARTED,
     error: "web_fetch errors\nmore",
@@ -400,7 +396,7 @@ describe("Result", () => {
     id: "run_9",
     taskId: "research",
     execution: "completed",
-    label: "Poor result",
+    assessment: { verdict: "fail" },
     trigger: "manual",
     startedAt: "2026-10-02T20:51:00Z",
     completedAt: "2026-10-02T20:52:11Z",
@@ -458,7 +454,7 @@ describe("Result", () => {
   test("a run that needs you leads with why, read from its steps, and the two fixes", () => {
     const review = {
       ...RUN,
-      label: "Needs review",
+      assessment: { verdict: "pass" },
       unrecoveredToolFailures: ["tasks__create", "tasks__cancel"],
     };
     const html = render(
@@ -519,7 +515,7 @@ describe("Result", () => {
   test("a failed run shows its error and no deliverable", () => {
     const html = body({
       status: "ready",
-      run: { ...ENDED_EARLY, execution: "failed", label: "Failed", error: "Connector gone" },
+      run: { ...ENDED_EARLY, execution: "failed", error: "Connector gone" },
       result: emptyResult("Connector gone", "failed"),
     });
     expect(html).toMatch(/Outcome<\/span><span class="tile-value">Failed/);
@@ -534,7 +530,6 @@ describe("Result", () => {
         ...ENDED_EARLY,
         trigger: undefined,
         execution: "skipped",
-        label: "Skipped",
         error: "Previous run still active",
       },
       result: emptyResult("Previous run still active", "skipped"),

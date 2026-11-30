@@ -347,7 +347,7 @@ The versioned, language-neutral interface between the kernel and whatever implem
 capability it consumes: a permanent reverse-DNS name (`ai.nimblebrain.conversations`), a
 `major.minor` version, a cardinality (`singleton` or `additive`), its tools with their
 visibility (public or private), whether an unattended run may call each (`allowed` or
-`refused`) and whether the host stamps a run grant on it, JSON Schemas per tool, error codes (one JSON document per
+`refused`) and whether its success issues a run grant (and where the host reads what it binds), JSON Schemas per tool, error codes (one JSON document per
 version, at the URL its `$id` states), the rule that every
 call carries a scope and a principal (`host` or `person`), and a conformance runner over
 MCP. The scope and principal are the **host context**, one spec shared by every contract
@@ -368,11 +368,13 @@ the URL `begin_upload` answers, and serves a file from the URL `resolve` answers
 the file.
 
 ### Run grant *(ADR-0076, tasks contract)*
-The host's signed record that an owner, in a workspace, set up work under a contract that will
-run as them unattended. The host stamps it in the host context of a person's call to a tool
-its contract marks `grant: true`; the implementation stores it with the definition and returns
-it with each run, and the host verifies it (signature, key, workspace) and the owner's current
-membership before admitting the run, which acts as the grant's owner. Distinct from a personal connector's grant and from the model gateway's
+The host's signed record that an owner, in a workspace, set up one piece of work under a
+contract, with the tools it may call, that will run as them unattended. The host issues it
+after a person's successful call to a tool its contract marks with a `grant`, over the subject
+and tools the result names, and stores it through the contract's private `store_grant`; the
+implementation returns it with each run, and the host checks it covers the run (signature,
+contract, workspace, scope, subject, tools as a set) and the owner's current membership before
+admitting the run, which acts as the grant's owner. It does not bind the run's prompt. Distinct from a personal connector's grant and from the model gateway's
 per-run grant (ADR-0063).
 
 ### Provider *(ADR-0076)*

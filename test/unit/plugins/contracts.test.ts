@@ -18,7 +18,7 @@ const SINGLETON: ContractDefinition = {
   cardinality: "singleton",
   privateTools: ["append"],
   unattendedRefused: ["append"],
-  grantTools: [],
+  grants: {},
   writeTools: [],
 };
 const ADDITIVE: ContractDefinition = {
@@ -27,7 +27,7 @@ const ADDITIVE: ContractDefinition = {
   cardinality: "additive",
   privateTools: [],
   unattendedRefused: [],
-  grantTools: [],
+  grants: {},
   writeTools: [],
 };
 const REGISTRY: ContractRegistry = new Map([
@@ -77,9 +77,17 @@ describe("loadContracts", () => {
 
   test("reads the tasks contract's markings: refused unattended and grant-marked tools", () => {
     const tasks = loadContracts().get("ai.nimblebrain.tasks");
-    expect(tasks?.grantTools.sort()).toEqual(
-      ["batch_control", "create", "run", "run_batch", "update"].sort(),
+    expect(Object.keys(tasks?.grants ?? {}).sort()).toEqual(
+      ["create", "run", "run_batch", "update"].sort(),
     );
+    expect(tasks?.grants.create).toEqual({
+      scope: "definition",
+      subject: "/task/id",
+      revision: "/task/revision",
+      tools: "/task/allowedTools",
+      statedTools: "/manifest/allowedTools",
+    });
+    expect(tasks?.grants.run?.statedTools).toBe("/definition/manifest/allowedTools");
     expect(tasks?.unattendedRefused.sort()).toEqual(
       [
         "batch_control",
@@ -93,6 +101,7 @@ describe("loadContracts", () => {
         "offer_event",
         "run",
         "run_batch",
+        "store_grant",
         "update",
       ].sort(),
     );
@@ -112,12 +121,52 @@ describe("loadContracts", () => {
   });
 
   test("refuses a grant on a tool that is not public and refused unattended", () => {
+    const grant = {
+      scope: "definition",
+      subject: "/task/id",
+      revision: "/task/revision",
+      tools: "/task/allowedTools",
+      statedTools: "/tools",
+    };
     expect(() =>
       parseContractDefinition(
-        doc({ tools: { list: { visibility: "public", unattended: "allowed", grant: true } } }),
+        doc({ tools: { list: { visibility: "public", unattended: "allowed", grant } } }),
         "f.json",
       ),
     ).toThrow(/grant is allowed only on a public tool refused unattended/);
+  });
+
+  test("refuses a grant marking with no scope", () => {
+    for (const scope of [undefined, "", 7]) {
+      const grant = {
+        scope,
+        subject: "/task/id",
+        revision: "/r",
+        tools: "/t",
+        statedTools: "/s",
+      };
+      expect(() =>
+        parseContractDefinition(
+          doc({ tools: { save: { visibility: "public", unattended: "refused", grant } } }),
+          "f.json",
+        ),
+      ).toThrow(/grant must name its scope/);
+    }
+  });
+
+  test("refuses a grant marking that is not four JSON Pointers", () => {
+    for (const grant of [
+      { scope: "definition", subject: "/task/id", revision: "/r", tools: "/task/allowedTools" },
+      { scope: "definition", subject: "task.id", revision: "/r", tools: "/t", statedTools: "/s" },
+      { scope: "definition", subject: "/task/id", tools: "/t", statedTools: "/s" },
+    ]) {
+      expect(() =>
+        parseContractDefinition(
+          doc({ tools: { save: { visibility: "public", unattended: "refused", grant } } }),
+          "f.json",
+        ),
+      ).toThrow(/grant must name subject, revision, tools and statedTools as JSON Pointers/);
+    }
   });
 
   test("reads <name>/v<major>/contract.json, and refuses a major the version does not state", () => {
@@ -210,7 +259,7 @@ describe("checkContracts", () => {
         hostVersion: "1.2",
         privateTools: ["append"],
         unattendedRefused: ["append"],
-        grantTools: [],
+        grants: {},
         writeTools: [],
       },
       ...["a", "b"].map((plugin) => ({
@@ -221,7 +270,7 @@ describe("checkContracts", () => {
         hostVersion: "1.0",
         privateTools: [],
         unattendedRefused: [],
-        grantTools: [],
+        grants: {},
         writeTools: [],
       })),
     ]);

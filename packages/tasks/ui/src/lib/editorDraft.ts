@@ -36,6 +36,9 @@ export interface EditorDraft {
   schedule: ScheduleSpec | null;
   event: EventDraft;
   enabled: boolean;
+  /** "All tools" ticked: its runs may call every tool, `["*"]`. */
+  allTools: boolean;
+  /** The comma-separated tool names or globs, read only while `allTools` is off. */
   allowedTools: string;
   model: string;
   /** Carried from the stored task unedited; the form has no control for it. */
@@ -64,6 +67,7 @@ export function emptyDraft(): EditorDraft {
     schedule: null,
     event: { source: "", name: "", level: "", debounceSec: "", maxFiresPerHour: "" },
     enabled: true,
+    allTools: false,
     allowedTools: "",
     model: "",
     maxIterations: "",
@@ -162,12 +166,14 @@ export function draftFromDetail(d: TaskDetail): EditorDraft {
     ...inputOf(d.inputSchema),
     name: d.name,
     description: d.description ?? "",
-    doMode: d.skills?.length && !d.prompt ? "skill" : "prompt",
-    prompt: d.prompt ?? "",
+    doMode: d.skills?.length && !d.body ? "skill" : "prompt",
+    prompt: d.body ?? "",
     skill: (d.skills ?? []).join(", "),
     outputJson: json(d.outputSchema),
     enabled: d.enabled,
-    allowedTools: (d.allowedTools ?? []).join(", "),
+    // A list naming `*` is every tool: the box ticked, the field left empty.
+    allTools: isEveryTool(d.allowedTools),
+    allowedTools: isEveryTool(d.allowedTools) ? "" : d.allowedTools.join(", "),
     model: d.model ?? "",
     ...(d.thinkingEffort && THINKING_EFFORTS.includes(d.thinkingEffort)
       ? { thinkingEffort: d.thinkingEffort as ThinkingEffort }
@@ -176,6 +182,11 @@ export function draftFromDetail(d: TaskDetail): EditorDraft {
     maxRunDurationSec: d.maxRunDurationMs ? String(d.maxRunDurationMs / 1000) : "",
     maxInputTokens: str(d.maxInputTokens),
   };
+}
+
+/** Whether a tool list is every tool: `["*"]`, or a list naming `*`. An empty list is none. */
+export function isEveryTool(tools: readonly string[] | undefined): boolean {
+  return !!tools?.includes("*");
 }
 
 /** Split the comma-separated tools field into patterns, dropping blanks. */
@@ -222,7 +233,7 @@ export interface BuiltDefinition {
   skills?: string[];
   inputSchema?: Record<string, unknown>;
   outputSchema?: Record<string, unknown>;
-  allowedTools?: string[];
+  allowedTools: string[];
   model?: string;
   thinkingEffort?: ThinkingEffort;
   maxIterations?: number;
@@ -272,9 +283,23 @@ function readBudget(d: EditorDraft, out: BuiltDefinition): void {
   };
 }
 
+/**
+ * The tools its runs may call, as the run grant signs them: every tool only
+ * when All tools is ticked, else the names in the field. An empty field is a
+ * problem to show, never widened to every tool.
+ */
+function readTools(d: EditorDraft, out: BuiltDefinition): void {
+  if (d.allTools) {
+    out.allowedTools = ["*"];
+    return;
+  }
+  out.allowedTools = parseToolList(d.allowedTools);
+  if (out.allowedTools.length === 0) {
+    out.problems.push("Name the tools its runs may use, or tick All tools.");
+  }
+}
+
 function readLimits(d: EditorDraft, out: BuiltDefinition): void {
-  const tools = parseToolList(d.allowedTools);
-  if (tools.length > 0) out.allowedTools = tools;
   if (d.model.trim()) out.model = d.model.trim();
   if (d.thinkingEffort) out.thinkingEffort = d.thinkingEffort;
   out.maxIterations = positive(d.maxIterations, "Max steps", out.problems);
@@ -332,8 +357,9 @@ export function scheduleArg(spec: ScheduleSpec): Record<string, unknown> {
 
 /** Read every field of the draft, collecting what is wrong rather than stopping at the first. */
 export function buildDefinition(d: EditorDraft): BuiltDefinition {
-  const out: BuiltDefinition = { problems: [], body: "" };
+  const out: BuiltDefinition = { problems: [], body: "", allowedTools: [] };
   readDoing(d, out);
+  readTools(d, out);
   readSchemas(d, out);
   readLimits(d, out);
   readTrigger(d, out);
@@ -366,8 +392,11 @@ export function createArgs(d: EditorDraft): { args?: Record<string, unknown>; pr
 }
 
 /**
- * `update`'s arguments: only what changed from the stored task, `null`
- * for a field cleared. An unchanged form sends no manifest.
+ * `update`'s arguments: what changed from the stored task, `null` for a field
+ * cleared, and always `allowedTools`. The host issues a run grant only for a
+ * call that states the tools, so every save states them: an edit of the body
+ * alone, or a save of an unchanged form, re-stamps the grant of a task that
+ * was turned off for a missing or invalid one.
  */
 export function updateArgs(
   taskId: string,
@@ -382,12 +411,13 @@ export function updateArgs(
     if (JSON.stringify(before[k]) === JSON.stringify(next[k])) continue;
     manifest[k] = next[k] ?? null;
   }
+  manifest.allowedTools = next.allowedTools;
   if (d.description.trim() !== original.description.trim()) {
     manifest.description = d.description.trim() || null;
   }
   if (d.enabled !== original.enabled) manifest.enabled = d.enabled;
   const args: Record<string, unknown> = { taskId };
-  if (Object.keys(manifest).length > 0) args.manifest = manifest;
+  args.manifest = manifest;
   if (next.body !== before.body) args.body = next.body;
   return { args, problems: [] };
 }

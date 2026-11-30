@@ -71,10 +71,10 @@ const LEADS: Record<string, string> = {
   run_not_found: "No run ",
   batch_not_found: "Batch not found: ",
   conflict: "Conflict: ",
-  grant_missing: "No run grant: ",
   unattended_refused: "Not available in an unattended run: ",
   scope_missing: "[tasks] no ",
   invalid_input: "Invalid arguments for ",
+  quota_exceeded: "Over this server's limit: ",
   unknown_tool: "Unknown tool ",
 };
 
@@ -99,17 +99,18 @@ export const invalidInput = (tool: string, message: string) =>
 /** Each tool's description in `tools/list`. */
 export const DESCRIPTIONS: Record<string, string> = {
   create:
-    "Save a task: a prompt (`body`) and a manifest with its name (the id is derived from it), an optional schedule (exactly one of {cron, timezone}, {at}, {intervalMs}, or {match} for routed notifications), and run-time policy. Refuses a name already taken. Runs act as you, unattended.",
+    'Save a task: a prompt (`body`) and a manifest with its name, the tools its runs may call (`allowedTools`, required: one `<connector>__*` glob per connector, or ["*"] for every tool), an optional schedule (exactly one of {cron, timezone}, {at}, {intervalMs}, or {match} for routed notifications), and run-time policy. Answers the task with the id this server minted. Refuses a name one of your tasks already has. Runs act as you, unattended, with those tools.',
   update:
-    "Patch a task by `taskId`: give only the fields to change; `null` clears one. A new schedule is placed in time on the next check. `enabled: true` turns a disabled task back on.",
-  delete: "Delete a task and its run grant. Its run history stays readable with runs.",
+    "Patch a task by `taskId`: give only the fields to change; `null` clears one. `name` renames it (the id stays). A new schedule is placed in time on the next check. `enabled: true` turns a disabled task back on. Giving `allowedTools` re-stamps the task's run grant over them (the task waits to run until it is stored); without it the grant it has stays.",
+  delete:
+    "Delete a task and its run grant, and cancel its queued and running runs. Its run history stays readable with runs.",
   list: "One page of your tasks in this workspace (saved ones by default), with their schedule in words, last run label and next run. Follow `nextCursor`.",
   status:
     "One task: its whole definition, state (enabled, next run, failure streak, budget window) and its most recent runs.",
   run: "Ask for a run of a task (`taskId`) or of an inline one-off (`definition`), with an optional JSON `input`. Answers at once with the `runId`; read it with run_result, stop it with cancel. An `idempotencyKey` makes a repeat answer the first run.",
   run_result:
     "One run by id, whatever its state: `run.execution` says whether it has ended (queued and running are answers, not errors; call again). An ended run carries its whole result: the deliverable, structured output, activity log, files and usage.",
-  runs: "Ended runs, newest first, filtered by task, label, verdict or start time. Follow `nextCursor` with the same filters.",
+  runs: "Ended runs, newest first, filtered by task, execution, verdict or start time. Follow `nextCursor` with the same filters.",
   cancel:
     "Cancel one run by id: a queued run is cancelled at once; a running one is stopped by the host and ends cancelled.",
   upcoming:
@@ -123,8 +124,11 @@ export const DESCRIPTIONS: Record<string, string> = {
   batches: "Your batches, newest first, filtered by task or state.",
   batch_control:
     "Pause, resume, cancel, or re-run a batch's failed items (`rerun_failed`). `budgetUsd` with resume or rerun_failed sets a new budget for a batch that is not running.",
-  due: "The occurrences due in the workspace at or before `until`, judged at `now`, for the host to enqueue; and `cancel`, the begun runs to stop.",
-  begin_run: "A claimed occurrence: skip it, or the run to execute, its grant and its work spec.",
+  due: "The occurrences due in the workspace at or before `until`, judged at `now`, for the host to enqueue; `cancel`, the begun runs to stop; and `nextAt`, the earliest occurrence after `until`.",
+  begin_run:
+    "A claimed occurrence: skip it, or the run to execute, its task, its grant and its work spec.",
+  store_grant:
+    "Store the run grant the host issued for a task, replacing the one stored before. The task stops waiting for it, and its work is listed.",
   end_run: "Record how a run ended; answers the notices to deliver.",
   offer_event: "Offer a routed notification to an event-scheduled task.",
   delete_workspace:

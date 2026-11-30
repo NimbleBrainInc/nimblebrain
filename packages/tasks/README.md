@@ -27,13 +27,17 @@ packages/tasks/bin/nb-tasks --data-dir ./data
 
 Each request carries the host context
 ([`contracts/host-context/CONTEXT.md`](../../contracts/host-context/CONTEXT.md)) in
-`params._meta["ai.nimblebrain/context"]`; a person's call to `create`, `update`, `run`,
-`run_batch` or `batch_control` also carries the host's run grant:
+`params._meta["ai.nimblebrain/context"]`:
 
 ```json
 { "principal": "person", "workspaceId": "ws_0123456789abcdef", "ownerId": "user_1",
-  "grant": "<opaque, from the host>" }
+  "now": "2026-01-01T12:00:00.000Z" }
 ```
+
+After a person's successful `create` or `update` (or `run` and `run_batch` with an inline
+`definition`), the host stores its run grant for the task the answer names with the private
+`store_grant({ version, subject, grant })`; a task with no stored grant is skipped
+`grant_missing` when it comes due.
 
 Over Streamable HTTP, at `/mcp`, every request presents the host's credential:
 
@@ -47,8 +51,8 @@ NB_TASKS_TOKEN=$(openssl rand -hex 32) \
 so the server listens on `127.0.0.1` unless `--host` names another address, and warns when it
 does.
 
-`--retention-days <n>` sets how long an ended run's data is kept (default 180), judged on the
-`now` the host stamps on `due`'s context. The screen is `ui/`: `cd ui && bun install && bun run build`
+`--retention-days <n>` sets how long an ended run's data is kept (default 180), judged hourly
+on the server's own clock: retention is the one decision taken outside any call. The screen is `ui/`: `cd ui && bun install && bun run build`
 writes `ui/dist/index.html`; `--screen <file>` serves another file.
 
 ## Data

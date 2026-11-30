@@ -10,10 +10,13 @@
  *   bun --no-env-file contracts/tasks/runner/conformance.ts \
  *     --server <url> [--public-only] [transport options] [scope options]
  *
- * The runner plays the host. It states the host context on every call, stamps an opaque run
- * grant on a person's call to every tool the document marks `grant: true` (a different
- * string per definition and per call where a case needs to tell them apart), and it is the
- * host's clock: the `now` it stamps on every call's host context (a person's calls too),
+ * The runner plays the host. It states the host context on every call, and it issues run
+ * grants as a host does (CONTRACT.md §9): after a person's successful call to a tool whose
+ * document entry carries a `grant` marking, it reads the subject and the tools at the
+ * marking's pointers in the result, checks the tools equal the list the arguments state, and
+ * stores an opaque grant with the private `store_grant` (a different string per call where a
+ * case needs to tell them apart; a case that wants a definition with no grant issues none).
+ * It is the host's clock: the `now` it stamps on every call's host context (a person's calls too),
  * every `until` it sends, and every instant in an outcome come from a fake clock that starts
  * on 2031-03-01T00:00:00Z, never from the wall clock, so a decision or a record an
  * implementation takes on its own clock shows. The clock stands where the last host call
@@ -27,7 +30,8 @@
  *                           conformant when this passes.
  *   --public-only           check only the public tools, as a person, and that no private
  *                           tool is listed or answers a call: how a host's agent-facing door
- *                           (its /mcp/<wsId>) is checked.
+ *                           (its /mcp/<wsId>) is checked. The runner issues no grant here:
+ *                           the host behind the door does.
  *
  * Transport options. These say how this runner reaches an implementation; they are not part
  * of the contract.
@@ -106,10 +110,21 @@ type Obj = Record<string, unknown>;
 interface SchemaRef {
   $ref: string;
 }
+/**
+ * What a run grant admits (`scope`) and where a host reads what it binds: JSON Pointers into a
+ * call's result and arguments.
+ */
+interface GrantMarking {
+  scope: string;
+  subject: string;
+  revision: string;
+  tools: string;
+  statedTools: string;
+}
 interface ContractTool {
   visibility: "public" | "private";
   unattended: "allowed" | "refused";
-  grant?: true;
+  grant?: GrantMarking;
   annotations?: Record<string, boolean>;
   input: SchemaRef;
   output: SchemaRef;
@@ -133,7 +148,6 @@ const toolsWhere = (keep: (t: ContractTool) => boolean) =>
 
 export const PUBLIC_TOOLS: readonly string[] = toolsWhere((t) => t.visibility === "public");
 export const PRIVATE_TOOLS: readonly string[] = toolsWhere((t) => t.visibility === "private");
-const GRANT_TOOLS = new Set(toolsWhere((t) => t.grant === true));
 const REFUSED_PUBLIC = toolsWhere((t) => t.visibility === "public" && t.unattended === "refused");
 
 const PRIVATE_CODES = new Set(CONTRACT.errors.private.map((e) => e.code));
@@ -295,7 +309,10 @@ interface Context {
   workspace?: string;
   owner?: string;
   principal?: Principal;
-  /** The grant the host stamps on this person's calls to grant-marked tools. */
+  /**
+   * The grant the host issues and stores after this person's successful call to a
+   * grant-marked tool. Absent, it issues none.
+   */
   grant?: string;
   unattended?: boolean;
   /** The instant stamped as `now`, instead of where the fake clock stands. */
@@ -303,8 +320,8 @@ interface Context {
 }
 
 /**
- * A per-call change to the context: `null` removes a field, `noGrant` stamps no grant,
- * `noNow` no `now`.
+ * A per-call change to the context: `null` removes a field, `noGrant` issues no grant after
+ * the call, `noNow` stamps no `now`.
  */
 type Over = { [K in keyof Context]?: Context[K] | null } & { noGrant?: boolean; noNow?: boolean };
 
@@ -350,22 +367,51 @@ function merged(ctx: Context, over: Over = {}): Context {
   return out as Context;
 }
 
-/** The host context object as the host stamps it on a call to `tool`, `now` included. */
-function contextObject(ctx: Context, tool?: string, noGrant = false, noNow = false): Obj {
-  const stampGrant =
-    !noGrant &&
-    ctx.principal === "person" &&
-    ctx.grant &&
-    tool !== undefined &&
-    GRANT_TOOLS.has(tool);
+/** The host context object as the host stamps it on a call, `now` included. */
+function contextObject(ctx: Context, noNow = false): Obj {
   return {
     ...(ctx.workspace ? { workspaceId: ctx.workspace } : {}),
     ...(ctx.owner ? { ownerId: ctx.owner } : {}),
     ...(ctx.principal ? { principal: ctx.principal } : {}),
-    ...(stampGrant ? { grant: ctx.grant } : {}),
     ...(ctx.unattended !== undefined ? { unattended: ctx.unattended } : {}),
     ...(noNow ? {} : { now: at(ctx.now ?? hostClock.now) }),
   };
+}
+
+/** The value a JSON Pointer (RFC 6901) names in `value`, or undefined when it names none. */
+function pointerValue(value: unknown, pointer: string): unknown {
+  if (!pointer.startsWith("/")) return pointer === "" ? value : undefined;
+  let node: unknown = value;
+  for (const raw of pointer.slice(1).split("/")) {
+    const key = raw.replaceAll("~1", "/").replaceAll("~0", "~");
+    if (node === null || typeof node !== "object" || !Object.hasOwn(node, key)) return undefined;
+    node = (node as Obj)[key];
+  }
+  return node;
+}
+
+const isTextList = (v: unknown): v is string[] =>
+  Array.isArray(v) && v.length > 0 && v.every((x) => typeof x === "string" && x.length > 0);
+
+/**
+ * What a successful call to a grant-marked tool binds (CONTRACT.md §9): the subject and the
+ * tools at the marking's pointers in the result, or null when it gets no grant: the arguments
+ * state no tools, the result names no task, or its tools are not the stated ones as a set.
+ */
+export function grantSubject(
+  marking: GrantMarking,
+  args: Obj,
+  result: unknown,
+): { subject: string; revision: number; tools: string[] } | null {
+  const stated = pointerValue(args, marking.statedTools);
+  if (!isTextList(stated)) return null;
+  const subject = pointerValue(result, marking.subject);
+  const revision = pointerValue(result, marking.revision);
+  const tools = pointerValue(result, marking.tools);
+  if (typeof subject !== "string" || subject.length === 0 || !isTextList(tools)) return null;
+  if (typeof revision !== "number" || !Number.isInteger(revision) || revision < 0) return null;
+  const set = (l: string[]) => [...new Set(l)].sort().join("\n");
+  return set(stated) === set(tools) ? { subject, revision, tools } : null;
 }
 
 /**
@@ -422,21 +468,39 @@ async function newClient(opts: RunnerOptions, resourceCtx: () => Context | undef
 function makeConn(opts: RunnerOptions, client: Client, ctx: Context, audit: Audit): Conn {
   const carriage = opts.carriage ?? "none";
   const prefix = opts.toolPrefix ?? "";
+  const raw = async (tool: string, args: Obj, c: Context, noNow = false) => {
+    const meta =
+      carriage === "meta" ? { [HOST_CONTEXT_META_KEY]: contextObject(c, noNow) } : undefined;
+    const r = (await client.callTool({
+      name: `${prefix}${tool}`,
+      arguments: args,
+      ...(meta ? { _meta: meta } : {}),
+    })) as CallResult;
+    auditAnswer(audit, tool, r, c.workspace ?? "");
+    return r;
+  };
+  /** Issue and store the grant a person's successful grant-marked call earns, as a host does. */
+  const issue = async (tool: string, args: Obj, c: Context, r: CallResult) => {
+    const marking = CONTRACT.tools[tool]?.grant;
+    if (!marking || !c.grant || r.isError || c.unattended || !c.workspace || !c.owner) return;
+    const bound = grantSubject(marking, args, r.structuredContent);
+    if (!bound) return;
+    const host: Context = { workspace: c.workspace, owner: c.owner, principal: "host" };
+    const stored = await raw(
+      "store_grant",
+      { version: VERSION, subject: bound.subject, revision: bound.revision, grant: c.grant },
+      host,
+    );
+    if (stored.isError) throw new Error(`store_grant: ${firstText(stored).slice(0, 300)}`);
+  };
+  const issues = carriage === "meta" && !opts.publicOnly;
   const conn: Conn = {
     ctx,
     client,
     call: async (tool, args, over) => {
       const c = merged(ctx, over);
-      const meta =
-        carriage === "meta"
-          ? { [HOST_CONTEXT_META_KEY]: contextObject(c, tool, over?.noGrant, over?.noNow) }
-          : undefined;
-      const r = (await client.callTool({
-        name: `${prefix}${tool}`,
-        arguments: args,
-        ...(meta ? { _meta: meta } : {}),
-      })) as CallResult;
-      auditAnswer(audit, tool, r, c.workspace ?? "");
+      const r = await raw(tool, args, c, over?.noNow);
+      if (issues && c.principal === "person" && !over?.noGrant) await issue(tool, args, c, r);
       return r;
     },
     listTools: async () =>
@@ -695,10 +759,21 @@ function taskName(audit: Audit, what: string): string {
   return `Conformance ${what} ${marker(audit, "name")}`;
 }
 
-/** Create a task as `person` and answer its id. */
-async function createTask(person: Conn, manifest: Obj, body: string): Promise<string> {
-  const out = await okCall(person, "create", { manifest, body });
-  return str(obj(out.task, "task").id, "task.id");
+/** A task's id: minted by the implementation, in the grammar every contract's ids share. */
+const TASK_ID = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+
+/** Create a task as `person` (every tool, unless the manifest names its own) and answer its id. */
+async function createTask(person: Conn, manifest: Obj, body: string, over?: Over): Promise<string> {
+  const withTools = "allowedTools" in manifest ? manifest : { ...manifest, allowedTools: ["*"] };
+  const out = await okCall(person, "create", { manifest: withTools, body }, over);
+  const id = str(obj(out.task, "task").id, "task.id");
+  assert(TASK_ID.test(id), `task id ${id} is outside ^[a-z0-9][a-z0-9_-]{0,63}$`);
+  return id;
+}
+
+/** An inline one-off's definition, running with every tool unless it names its own. */
+function inline(body: string, manifest: Obj = {}): Obj {
+  return { body, manifest: { allowedTools: ["*"], ...manifest } };
 }
 
 interface Outcome {
@@ -740,8 +815,11 @@ interface Host {
   conn: Conn;
   due(now: number, until: number, extra?: Obj): Promise<Obj>;
   /** Every page of one listing. */
-  dueAll(now: number, until: number): Promise<{ occurrences: Occurrence[]; cancel: string[] }>;
-  begin(ref: string, token: number, now: number, attempt?: number): Promise<Obj>;
+  dueAll(
+    now: number,
+    until: number,
+  ): Promise<{ occurrences: Occurrence[]; cancel: string[]; nextAt: unknown }>;
+  begin(ref: string, token: number, now: number): Promise<Obj>;
   end(runId: string, token: number, o: Obj): Promise<Obj>;
 }
 
@@ -756,19 +834,21 @@ function hostOf(conn: Conn, audit: Audit): Host {
     dueAll: async (now, until) => {
       const occurrences: Occurrence[] = [];
       let cancel: string[] = [];
+      let nextAt: unknown;
       let cursor: unknown;
       for (let i = 0; i < 1000; i++) {
         const page = await host.due(now, until, typeof cursor === "string" ? { cursor } : {});
         occurrences.push(...list(page.occurrences, "occurrences").map(toOccurrence));
         cancel = Array.isArray(page.cancel) ? page.cancel.map(String) : [];
+        nextAt = page.nextAt;
         cursor = page.nextCursor;
         if (typeof cursor !== "string") break;
       }
-      return { occurrences, cancel };
+      return { occurrences, cancel, nextAt };
     },
-    begin: (ref, token, now, attempt = 1) => {
+    begin: (ref, token, now) => {
       hostClock.now = now;
-      return okCall(conn, "begin_run", { version: VERSION, ref, attempt, token });
+      return okCall(conn, "begin_run", { version: VERSION, ref, token });
     },
     end: async (runId, token, o) => {
       const out = await okCall(conn, "end_run", { version: VERSION, runId, token, outcome: o });
@@ -826,9 +906,9 @@ async function beginRun(host: Host, occ: Occurrence, token: number, now: number)
 async function runResult(conn: Conn, runId: string): Promise<Obj> {
   return okCall(conn, "run_result", { runId });
 }
-async function execution(conn: Conn, runId: string): Promise<{ execution: string; label: string }> {
-  const run = obj((await runResult(conn, runId)).run, "run");
-  return { execution: String(run.execution), label: String(run.label) };
+/** A run's `execution`: how it ended, or that it has not. A screen words a run from it and its verdict. */
+async function execution(conn: Conn, runId: string): Promise<string> {
+  return String(obj((await runResult(conn, runId)).run, "run").execution);
 }
 
 // ── The full run's context ───────────────────────────────────────────────
@@ -843,7 +923,7 @@ interface FullCtx {
   made: string[];
 }
 
-/** A host and a person (with a grant) in a fresh workspace named for `label`. */
+/** A host and a person (whose grant-marked calls are granted) in a fresh workspace for `label`. */
 function scenario(c: FullCtx, label: string, owner = c.opts.owner as string) {
   hostClock.now = CLOCK_START;
   const workspace = `${c.opts.scratchWorkspace}-${label}`;
@@ -905,7 +985,8 @@ async function screenCases(h: Harness, conn: Conn): Promise<void> {
 function privateArgs(now: number): Record<string, Obj> {
   return {
     due: { version: VERSION, until: at(now + DAY) },
-    begin_run: { version: VERSION, ref: "ref", attempt: 1, token: 1 },
+    begin_run: { version: VERSION, ref: "ref", token: 1 },
+    store_grant: { version: VERSION, subject: "absent", revision: 1, grant: "grant.absent" },
     end_run: {
       version: VERSION,
       runId: "run_absent",
@@ -968,7 +1049,7 @@ async function forbiddenCases(c: FullCtx): Promise<void> {
 /** Arguments for each refused public tool that would otherwise succeed or name a real thing. */
 function refusedArgs(taskId: string, runId: string, batchId: string): Record<string, Obj> {
   return {
-    create: { manifest: { name: `Unattended ${serial++}` }, body: "nope" },
+    create: { manifest: { name: `Unattended ${serial++}`, allowedTools: ["*"] }, body: "nope" },
     update: { taskId, body: "rewritten" },
     delete: { taskId },
     run: { taskId },
@@ -997,8 +1078,8 @@ async function unattendedCases(c: FullCtx): Promise<void> {
         );
       }
       const status = obj((await okCall(person, "status", { taskId })).task, "task");
-      eq(status.prompt, "body", "the task's prompt");
-      eq(await execution(person, runId), { execution: "queued", label: "Queued" }, "the run");
+      eq(status.body, "body", "the task's body");
+      eq(await execution(person, runId), "queued", "the run");
       const listed = list((await okCall(person, "list", { kind: "all" })).tasks, "tasks");
       assert(
         listed.some((t) => t.id === taskId),
@@ -1064,7 +1145,7 @@ async function scopeCases(c: FullCtx): Promise<void> {
   await h.run("a public call with no workspace or no owner is scope_missing", async () => {
     expectPublicError(await person.call("list", {}, { workspace: null }), "scope_missing", "list");
     expectPublicError(await person.call("list", {}, { owner: null }), "scope_missing", "list");
-    const create = { manifest: { name: "Unscoped" }, body: "x" };
+    const create = { manifest: { name: "Unscoped", allowedTools: ["*"] }, body: "x" };
     expectPublicError(
       await person.call("create", create, { owner: null }),
       "scope_missing",
@@ -1083,7 +1164,7 @@ async function scopeCases(c: FullCtx): Promise<void> {
   });
   await h.run("a call with no now in its context is scope_missing and writes nothing", async () => {
     const name = taskName(c.audit, "nowless");
-    const create = { manifest: { name }, body: "x" };
+    const create = { manifest: { name, allowedTools: ["*"] }, body: "x" };
     expectPublicError(
       await person.call("create", create, { noNow: true }),
       "scope_missing",
@@ -1092,19 +1173,18 @@ async function scopeCases(c: FullCtx): Promise<void> {
     expectPublicError(await person.call("list", {}, { noNow: true }), "scope_missing", "list");
     const args = privateArgs(CLOCK_START);
     for (const tool of PRIVATE_TOOLS) {
-      const conn = tool === "offer_event" ? host.conn.as({ owner: c.opts.owner }) : host.conn;
+      const owned = tool === "offer_event" || tool === "store_grant";
+      const conn = owned ? host.conn.as({ owner: c.opts.owner }) : host.conn;
       expectCode(await conn.call(tool, args[tool] ?? {}, { noNow: true }), "scope_missing", tool);
     }
     const tasks = list((await okCall(person, "list", {})).tasks, "tasks");
     assert(!tasks.some((t) => t.name === name), "a create with no now saved its task");
   });
-  await h.run("offer_event with no owner is scope_missing", async () => {
-    const args = privateArgs(CLOCK_START).offer_event ?? {};
-    expectCode(
-      await host.conn.call("offer_event", args, { owner: null }),
-      "scope_missing",
-      "offer_event",
-    );
+  await h.run("offer_event and store_grant with no owner are scope_missing", async () => {
+    for (const tool of ["offer_event", "store_grant"]) {
+      const args = privateArgs(CLOCK_START)[tool] ?? {};
+      expectCode(await host.conn.call(tool, args, { owner: null }), "scope_missing", tool);
+    }
   });
   await h.run("invalid arguments are invalid_input", async () => {
     expectPublicError(await person.call("create", {}), "invalid_input", "create");
@@ -1152,57 +1232,146 @@ async function wallCases(c: FullCtx): Promise<void> {
 
 // ── Grants ───────────────────────────────────────────────────────────────
 
-async function grantMissingCase(c: FullCtx): Promise<void> {
-  const { person } = scenario(c, "grant-missing");
+/** The task's current revision, as `status` answers it. */
+async function revisionOf(person: Conn, taskId: string): Promise<number> {
+  const revision = obj((await okCall(person, "status", { taskId })).task, "task").revision;
+  assert(typeof revision === "number", "status answered no task.revision");
+  return revision as number;
+}
+
+/** Store a grant for the task's current revision, as the host does, in the person's scope. */
+async function storeGrantAt(
+  host: Host,
+  person: Conn,
+  taskId: string,
+  grant: string,
+  revision?: number,
+) {
+  return okCall(host.conn.as({ owner: person.ctx.owner }), "store_grant", {
+    version: VERSION,
+    subject: taskId,
+    revision: revision ?? (await revisionOf(person, taskId)),
+    grant,
+  });
+}
+
+/**
+ * A definition saved by a call that states its tools waits for the grant the host issues
+ * (CONTRACT.md §9): none of its work is listed until `store_grant` lands, and a claim of work
+ * listed before the save is skipped `grant_pending`, disabling nothing. (`grant_missing`,
+ * the crash backstop, needs the implementation restarted, which this runner cannot do.)
+ */
+async function grantPendingCases(c: FullCtx): Promise<void> {
+  const { host, person } = scenario(c, "grant-pending");
+  const t = CLOCK_START;
   await c.h.run(
-    "every grant-marked tool without a grant is grant_missing and writes nothing",
+    "a saved definition is not listed until its store_grant lands, and is not disabled",
     async () => {
-      const taskId = await createTask(person, { name: taskName(c.audit, "gm") }, "original");
-      const batchId = String(
-        obj((await okCall(person, "run_batch", { taskId, items: [1] })).batch, "b").id,
+      const taskId = await createTask(
+        person,
+        { name: taskName(c.audit, "pending"), schedule: { intervalMs: HOUR } },
+        "waits",
+        { noGrant: true },
       );
-      const none = { noGrant: true };
-      const name = `Never ${serial++}`;
-      expectPublicError(
-        await person.call("create", { manifest: { name }, body: "x" }, none),
-        "grant_missing",
-        "create",
+      eq((await host.dueAll(t, t + DAY)).occurrences, [], "occurrences before store_grant");
+      eq(obj((await okCall(person, "status", { taskId })).task, "task").enabled, true, "enabled");
+      const g = newGrant(c.audit, "pending");
+      const [occ] = await occurrencesOf(host, t, () => storeGrantAt(host, person, taskId, g));
+      assert(occ, "store_grant listed no occurrence");
+      const answer = await beginRun(host, occ, 1, t);
+      eq([answer.taskId, answer.grant], [taskId, g], "the run after store_grant");
+      await host.end(String(answer.runId), 1, outcome({ start: t }));
+      await okCall(person, "update", { taskId, manifest: { schedule: null } });
+    },
+  );
+  await c.h.run(
+    "an update with new tools while a run is queued: the claim skips grant_pending, then it runs under a new key",
+    async () => {
+      const now = t + DAY;
+      const taskId = await createTask(
+        person,
+        { name: taskName(c.audit, "requeued"), allowedTools: ["files__*"] },
+        "x",
       );
-      expectPublicError(
-        await person.call("update", { taskId, body: "changed" }, none),
-        "grant_missing",
+      const { runId, occ } = await requestRun(host, person, taskId, now);
+      await okCall(
+        person,
         "update",
+        { taskId, manifest: { allowedTools: ["gmail__*"] } },
+        { noGrant: true },
       );
-      expectPublicError(await person.call("run", { taskId }, none), "grant_missing", "run");
-      expectPublicError(
-        await person.call("run_batch", { taskId, items: [2] }, none),
-        "grant_missing",
-        "run_batch",
+      const skipped = await host.begin(occ.ref, 1, now);
+      eq([skipped.decision, skipped.reason], ["skip", "grant_pending"], "the claim");
+      assert(!("grant" in skipped), "a skip carries a grant");
+      eq(obj((await okCall(person, "status", { taskId })).task, "task").enabled, true, "enabled");
+      eq(await execution(person, runId), "queued", "the run");
+      const g = newGrant(c.audit, "requeued");
+      const [again] = await occurrencesOf(host, now, () => storeGrantAt(host, person, taskId, g));
+      assert(again, "store_grant listed no occurrence");
+      assert(again.key !== occ.key, "the run was listed again under the key its skip settled");
+      const answer = await beginRun(host, again, 1, now);
+      eq([answer.runId, answer.grant], [runId, g], "the run after store_grant");
+      eq(obj(answer.work, "work").allowedTools, ["gmail__*"], "work.allowedTools");
+      await host.end(runId, 1, outcome({ start: now }));
+    },
+  );
+  await c.h.run(
+    "overlapping saves: a grant for an earlier revision is grant_stale and releases nothing; the same grant again is a no-op",
+    async () => {
+      const now = t + 2 * DAY;
+      const taskId = await createTask(
+        person,
+        { name: taskName(c.audit, "overlap"), allowedTools: ["files__*"] },
+        "x",
       );
-      const pause = { batchId, action: "pause" };
-      expectPublicError(
-        await person.call("batch_control", pause, none),
-        "grant_missing",
-        "batch_control",
+      const first = await revisionOf(person, taskId);
+      await okCall(
+        person,
+        "update",
+        { taskId, manifest: { allowedTools: ["files__read"] } },
+        { noGrant: true },
       );
-      const tasks = list((await okCall(person, "list", { kind: "all" })).tasks, "tasks");
-      assert(!tasks.some((t) => t.name === name), "create without a grant saved a task");
-      eq(
-        obj((await okCall(person, "status", { taskId })).task, "task").prompt,
-        "original",
-        "prompt",
+      const read = await revisionOf(person, taskId);
+      await okCall(
+        person,
+        "update",
+        { taskId, manifest: { allowedTools: ["files__list"] } },
+        { noGrant: true },
       );
-      eq(list((await okCall(person, "runs", { taskId })).runs, "runs").length, 0, "runs made");
-      eq(
-        list((await okCall(person, "batches", { taskId })).batches, "b").length,
-        1,
-        "batches made",
+      const list = await revisionOf(person, taskId);
+      assert(first < read && read < list, `revisions ${first}, ${read}, ${list} do not rise`);
+      const { runId } = await okCall(person, "run", { taskId }).then((o) => ({
+        runId: str(o.runId, "runId"),
+      }));
+      const scope = host.conn.as({ owner: person.ctx.owner });
+      const staleListed = await occurrencesOf(host, now, async () => {
+        for (let i = 0; i < 2; i++) {
+          expectCode(
+            await scope.call("store_grant", {
+              version: VERSION,
+              subject: taskId,
+              revision: read,
+              grant: newGrant(c.audit, "stale"),
+            }),
+            "grant_stale",
+            "a grant for a superseded save",
+          );
+        }
+      });
+      eq(staleListed, [], "occurrences after a stale grant");
+      const g = newGrant(c.audit, "current");
+      const [listed] = await occurrencesOf(host, now, () =>
+        storeGrantAt(host, person, taskId, g, list),
       );
-      eq(
-        obj((await okCall(person, "batch", { batchId })).batch, "b").state,
-        "running",
-        "batch state",
+      assert(listed, "the run was not listed after its grant");
+      const again = await occurrencesOf(host, now, () =>
+        storeGrantAt(host, person, taskId, g, list),
       );
+      eq(again, [], "occurrences after the same grant again");
+      const answer = await beginRun(host, listed, 1, now);
+      eq(answer.grant, g, "the grant");
+      eq(obj(answer.work, "work").allowedTools, ["files__list"], "work.allowedTools");
+      await host.end(runId, 1, outcome({ start: now }));
     },
   );
 }
@@ -1213,24 +1382,47 @@ async function grantCases(c: FullCtx): Promise<void> {
   const t = CLOCK_START;
   const g = (what: string) => newGrant(audit, what);
   let scheduled = "";
-  await h.run("begin_run answers the grant create stored, verbatim", async () => {
-    const g1 = g("create");
-    scheduled = await createTask(
-      person.as({ grant: g1 }),
-      { name: taskName(audit, "grant"), schedule: { intervalMs: HOUR } },
-      "scheduled",
-    );
-    const [occ] = (await host.dueAll(t, t + DAY)).occurrences;
-    assert(occ, "no occurrence for the scheduled task");
-    const answer = await beginRun(host, occ, 1, t);
-    eq(answer.grant, g1, "grant");
-    await host.end(String(answer.runId), 1, outcome({ start: t, output: "ok" }));
-  });
-  await h.run("update re-stamps the definition's grant", async () => {
+  const g1 = g("create");
+  await h.run(
+    "begin_run answers the grant stored after create, verbatim, beside its taskId",
+    async () => {
+      scheduled = await createTask(
+        person.as({ grant: g1 }),
+        {
+          name: taskName(audit, "grant"),
+          schedule: { intervalMs: HOUR },
+          allowedTools: ["files__*"],
+        },
+        "scheduled",
+      );
+      const [occ] = (await host.dueAll(t, t + DAY)).occurrences;
+      assert(occ, "no occurrence for the scheduled task");
+      const answer = await beginRun(host, occ, 1, t);
+      eq([answer.taskId, answer.grant], [scheduled, g1], "taskId and grant");
+      eq(obj(answer.work, "work").allowedTools, ["files__*"], "work.allowedTools");
+      await host.end(String(answer.runId), 1, outcome({ start: t, output: "ok" }));
+    },
+  );
+  await h.run(
+    "an update that states no tools stores no grant; the grant it has still runs",
+    async () => {
+      await okCall(person.as({ grant: g("renamed") }), "update", {
+        taskId: scheduled,
+        manifest: { name: taskName(audit, "renamed"), description: "renamed" },
+      });
+      const later = t + DAY;
+      const [occ] = (await host.dueAll(later, later + DAY)).occurrences;
+      assert(occ, "no next occurrence after a rename");
+      const answer = await beginRun(host, occ, 1, later);
+      eq(answer.grant, g1, "the grant create stored");
+      await host.end(String(answer.runId), 1, outcome({ start: later }));
+    },
+  );
+  await h.run("an update that states its tools stores a new grant for the definition", async () => {
     const g2 = g("update");
     await okCall(person.as({ grant: g2 }), "update", {
       taskId: scheduled,
-      manifest: { description: "re-stamped" },
+      manifest: { description: "re-stamped", allowedTools: ["files__*"] },
     });
     const later = t + 2 * DAY;
     const [occ] = (await host.dueAll(later, later + DAY)).occurrences;
@@ -1239,6 +1431,26 @@ async function grantCases(c: FullCtx): Promise<void> {
     eq(answer.grant, g2, "grant");
     await host.end(String(answer.runId), 1, outcome({ start: later }));
     await okCall(person, "update", { taskId: scheduled, manifest: { schedule: null } });
+  });
+  await h.run("store_grant answers stored; another owner's task is task_not_found", async () => {
+    const stored = await storeGrantAt(host, person, scheduled, g("direct"));
+    eq(stored, { stored: true }, "the answer");
+    const other = host.conn.as({ owner: `${c.opts.owner}-other` });
+    const foreign = g("foreign");
+    expectCode(
+      await other.call("store_grant", {
+        version: VERSION,
+        subject: scheduled,
+        revision: await revisionOf(person, scheduled),
+        grant: foreign,
+      }),
+      "task_not_found",
+      "another owner's task",
+    );
+    const { occ, runId } = await requestRun(host, person, scheduled, t + 3 * DAY);
+    const answer = await beginRun(host, occ, 1, t + 3 * DAY);
+    assert(answer.grant !== foreign, "another owner's store_grant replaced the grant");
+    await host.end(runId, 1, outcome({ start: t + 3 * DAY }));
   });
   await grantRunCases(c, host, person);
   await h.run("delete drops the definition: its occurrence is skipped, with no grant", async () => {
@@ -1263,46 +1475,134 @@ async function grantCases(c: FullCtx): Promise<void> {
 async function grantRunCases(c: FullCtx, host: Host, person: Conn): Promise<void> {
   const { h, audit } = c;
   const t = CLOCK_START + 5 * DAY;
-  let taskId = "";
-  await h.run("run re-stamps the definition's grant", async () => {
-    taskId = await createTask(
-      person.as({ grant: newGrant(audit, "m0") }),
-      { name: taskName(audit, "m") },
-      "m",
-    );
-    const g3 = newGrant(audit, "run");
-    const { occ } = await requestRun(host, person.as({ grant: g3 }), taskId, t);
-    const answer = await beginRun(host, occ, 1, t);
-    eq(answer.grant, g3, "grant");
-    await host.end(String(answer.runId), 1, outcome({ start: t }));
-  });
-  let batchId = "";
-  await h.run("run_batch re-stamps the definition's grant", async () => {
-    const g4 = newGrant(audit, "batch");
-    let made: Occurrence[] = [];
-    made = await occurrencesOf(host, t, async () => {
-      const out = await okCall(person.as({ grant: g4 }), "run_batch", {
-        taskId,
-        items: [1, 2],
-        concurrency: 1,
+  const tools = ["gmail__*", "files__*"];
+  await h.run("an inline run answers the one-off it saved, which its grant names", async () => {
+    const g3 = newGrant(audit, "inline-run");
+    let out: Obj = {};
+    const [occ] = await occurrencesOf(host, t, async () => {
+      out = await okCall(person.as({ grant: g3 }), "run", {
+        definition: inline("one off", { allowedTools: tools }),
       });
-      batchId = String(obj(out.batch, "batch").id);
     });
-    assert(made.length === 1, `concurrency 1 listed ${made.length}`);
-    const answer = await beginRun(host, made[0] as Occurrence, 1, t);
-    eq(answer.grant, g4, "grant");
+    assert(occ, "no occurrence");
+    const task = obj(out.task, "task");
+    eq(task.id, out.taskId, "task.id");
+    eq([...(task.allowedTools as string[])].sort(), [...tools].sort(), "tools");
+    const answer = await beginRun(host, occ, 1, t);
+    eq([answer.taskId, answer.grant], [out.taskId, g3], "taskId and grant");
     await host.end(String(answer.runId), 1, outcome({ start: t }));
-    await okCall(person, "batch_control", { batchId, action: "pause" });
   });
-  await h.run("batch_control re-stamps the definition's grant", async () => {
-    const g5 = newGrant(audit, "control");
-    const made = await occurrencesOf(host, t + HOUR, () =>
-      okCall(person.as({ grant: g5 }), "batch_control", { batchId, action: "resume" }),
+  let taskId = "";
+  await h.run("a run by taskId answers no task and issues no grant", async () => {
+    const g0 = newGrant(audit, "saved");
+    taskId = await createTask(person.as({ grant: g0 }), { name: taskName(audit, "m") }, "m");
+    const later = newGrant(audit, "by-id");
+    const out = await okCall(person.as({ grant: later }), "run", { taskId });
+    assert(!("task" in out), "a run by taskId answered a task");
+    await okCall(person, "cancel", { runId: out.runId });
+    const { occ, runId } = await requestRun(host, person, taskId, t + HOUR);
+    eq((await beginRun(host, occ, 1, t + HOUR)).grant, g0, "the grant create stored");
+    await host.end(runId, 1, outcome({ start: t + HOUR }));
+  });
+  await h.run(
+    "an inline run_batch answers its one-off; batch_control stores no grant",
+    async () => {
+      const g4 = newGrant(audit, "batch");
+      let out: Obj = {};
+      const made = await occurrencesOf(host, t + 2 * HOUR, async () => {
+        out = await okCall(person.as({ grant: g4 }), "run_batch", {
+          definition: inline("each"),
+          items: [1, 2],
+          concurrency: 1,
+        });
+      });
+      assert(made.length === 1, `concurrency 1 listed ${made.length}`);
+      const task = obj(out.task, "task");
+      eq(task.allowedTools, ["*"], "the one-off's tools");
+      const batchId = String(obj(out.batch, "batch").id);
+      const answer = await beginRun(host, made[0] as Occurrence, 1, t + 2 * HOUR);
+      eq([answer.taskId, answer.grant], [task.id, g4], "taskId and grant");
+      await host.end(String(answer.runId), 1, outcome({ start: t + 2 * HOUR }));
+      await okCall(person, "batch_control", { batchId, action: "pause" });
+      const resumed = await occurrencesOf(host, t + 3 * HOUR, () =>
+        okCall(person.as({ grant: newGrant(audit, "control") }), "batch_control", {
+          batchId,
+          action: "resume",
+        }),
+      );
+      assert(resumed.length === 1, `resume listed ${resumed.length}`);
+      const next = await beginRun(host, resumed[0] as Occurrence, 1, t + 3 * HOUR);
+      eq(next.grant, g4, "the grant after batch_control");
+      await host.end(String(next.runId), 1, outcome({ start: t + 3 * HOUR }));
+    },
+  );
+}
+
+// ── Definitions ──────────────────────────────────────────────────────────
+
+async function definitionCases(c: FullCtx): Promise<void> {
+  const { h, audit } = c;
+  const { host, person } = scenario(c, "definitions");
+  const names = async () =>
+    list((await okCall(person, "list", { kind: "all" })).tasks, "tasks").map((t) => t.name);
+  await h.run('allowedTools is required; ["*"] is kept as every tool', async () => {
+    const name = taskName(audit, "untooled");
+    expectPublicError(
+      await person.call("create", { manifest: { name }, body: "x" }),
+      "invalid_input",
+      "create without allowedTools",
     );
-    assert(made.length === 1, `resume listed ${made.length} occurrences`);
-    const answer = await beginRun(host, made[0] as Occurrence, 1, t + HOUR);
-    eq(answer.grant, g5, "grant");
-    await host.end(String(answer.runId), 1, outcome({ start: t + HOUR }));
+    expectPublicError(
+      await person.call("run", { definition: { body: "x" } }),
+      "invalid_input",
+      "an inline run without allowedTools",
+    );
+    assert(!(await names()).includes(name), "a create without allowedTools saved a task");
+    const taskId = await createTask(person, { name: taskName(audit, "every") }, "x");
+    eq(obj((await okCall(person, "status", { taskId })).task, "task").allowedTools, ["*"], "kept");
+    const { occ, runId } = await requestRun(host, person, taskId, CLOCK_START);
+    eq(obj((await beginRun(host, occ, 1, CLOCK_START)).work, "work").allowedTools, ["*"], "work");
+    await host.end(runId, 1, outcome({ start: CLOCK_START }));
+  });
+  await h.run("an id is minted, never the name; a name in use is task_exists", async () => {
+    const name = taskName(audit, "unique");
+    const taskId = await createTask(person, { name }, "x");
+    assert(!taskId.includes("conformance"), `id ${taskId} is derived from the name`);
+    const before = await names();
+    expectPublicError(
+      await person.call("create", { manifest: { name, allowedTools: ["*"] }, body: "y" }),
+      "task_exists",
+      "create with a name in use",
+    );
+    eq(await names(), before, "the tasks after a refused create");
+  });
+  await h.run("update renames a task and keeps its id; a taken name is task_exists", async () => {
+    const taken = taskName(audit, "taken");
+    await createTask(person, { name: taken }, "x");
+    const taskId = await createTask(person, { name: taskName(audit, "renamed") }, "x");
+    const renamed = taskName(audit, "new name");
+    const out = await okCall(person, "update", { taskId, manifest: { name: renamed } });
+    eq([obj(out.task, "task").id, obj(out.task, "task").name], [taskId, renamed], "renamed");
+    expectPublicError(
+      await person.call("update", { taskId, manifest: { name: taken } }),
+      "task_exists",
+      "a rename to a taken name",
+    );
+    eq(obj((await okCall(person, "status", { taskId })).task, "task").name, renamed, "the name");
+  });
+  await h.run("name, description and body are bounded; create takes no kind", async () => {
+    const make = (manifest: Obj, body = "x") => ({
+      manifest: { name: taskName(audit, "bounded"), allowedTools: ["*"], ...manifest },
+      body,
+    });
+    for (const [what, args] of [
+      ["a 201-character name", make({ name: "n".repeat(201) })],
+      ["a 2001-character description", make({ description: "d".repeat(2001) })],
+      ["a 65537-character body", make({}, "b".repeat(65537))],
+      ["a kind", make({ kind: "oneoff" })],
+    ] as const) {
+      expectPublicError(await person.call("create", args), "invalid_input", what);
+    }
   });
 }
 
@@ -1318,7 +1618,7 @@ async function recordsCase(h: Harness, audit: Audit, person: Conn): Promise<void
     const created = CLOCK_START + 7 * MINUTE;
     const asked = CLOCK_START + 9 * MINUTE;
     const out = await okCall(person.as({ now: created }), "create", {
-      manifest: { name: taskName(audit, "stamped") },
+      manifest: { name: taskName(audit, "stamped"), allowedTools: ["*"] },
       body: "s",
     });
     const task = obj(out.task, "task");
@@ -1439,7 +1739,7 @@ async function onceCases(c: FullCtx): Promise<void> {
     );
     const answer = await beginRun(host, occ, 1, t + HOUR + LATE);
     await host.end(str(answer.runId, "runId"), 1, outcome({ start: t + HOUR + LATE }));
-    eq((await execution(person, str(answer.runId, "runId"))).execution, "completed", "execution");
+    eq(await execution(person, str(answer.runId, "runId")), "completed", "execution");
     const task = obj((await okCall(person, "status", { taskId })).task, "task");
     eq(obj(task.onceDone, "onceDone").outcome, "ran", "onceDone.outcome");
   });
@@ -1473,7 +1773,7 @@ async function onceCases(c: FullCtx): Promise<void> {
       const now = t + DAY;
       const fresh = scenario(c, "once-ahead").person.as({ now });
       const once = (label: string, when: number) => ({
-        manifest: { name: taskName(audit, label), schedule: { at: at(when) } },
+        manifest: { name: taskName(audit, label), schedule: { at: at(when) }, allowedTools: ["*"] },
         body: "p",
       });
       expectPublicError(
@@ -1608,23 +1908,23 @@ async function fencingCases(c: FullCtx): Promise<void> {
     ref = occ.ref;
     first = await beginRun(host, occ, 3, t);
     runId = String(first.runId);
-    eq(await host.begin(ref, 3, t + 5000, 2), first, "the repeated answer");
+    eq(await host.begin(ref, 3, t + 5000), first, "the repeated answer");
   });
   await h.run("a lower token is token_stale and writes nothing", async () => {
-    const r = await host.conn.call("begin_run", { version: VERSION, ref, attempt: 2, token: 2 });
+    const r = await host.conn.call("begin_run", { version: VERSION, ref, token: 2 });
     expectCode(r, "token_stale", "begin_run");
     eq(await host.begin(ref, 3, t), first, "the token 3 answer after the stale call");
   });
   await h.run(
     "at most once: a higher token is answered skip with the earlier run interrupted",
     async () => {
-      const skip = await host.begin(ref, 4, t + MINUTE, 3);
+      const skip = await host.begin(ref, 4, t + MINUTE);
       eq(skip.decision, "skip", "decision");
       eq(skip.interrupted, { runId, token: 3 }, "interrupted");
-      eq(await host.begin(ref, 4, t + MINUTE, 3), skip, "the repeated token 4 answer");
+      eq(await host.begin(ref, 4, t + MINUTE), skip, "the repeated token 4 answer");
       // Every higher claim names the run until its end_run lands, so a second takeover
       // never strands it.
-      const third = await host.begin(ref, 5, t + 2 * MINUTE, 4);
+      const third = await host.begin(ref, 5, t + 2 * MINUTE);
       eq(third.decision, "skip", "a third claim's decision");
       eq(third.interrupted, { runId, token: 3 }, "a third claim's interrupted");
     },
@@ -1665,10 +1965,10 @@ async function fencingCases(c: FullCtx): Promise<void> {
         error: { code: "interrupted", transient: true },
       });
       notices = (await host.end(runId, 3, o)).notices;
-      eq(await execution(person, runId), { execution: "failed", label: "Failed" }, "the run");
+      eq(await execution(person, runId), "failed", "the run");
       // The host's report closed it: a later claim names no interrupted run, and the run is
       // in no listing's cancel.
-      const after = await host.begin(ref, 6, t + 3 * MINUTE, 5);
+      const after = await host.begin(ref, 6, t + 3 * MINUTE);
       eq([after.decision, after.interrupted], ["skip", undefined], "a claim after its end_run");
       assert(!(await host.dueAll(t, t + DAY)).cancel.includes(runId), "the ended run in cancel");
       const ran = obj((await runResult(person, runId)).run, "run");
@@ -1681,7 +1981,7 @@ async function fencingCases(c: FullCtx): Promise<void> {
     async () => {
       const again = await host.end(runId, 3, outcome({ start: t, output: "late success" }));
       eq(again.notices, notices, "notices");
-      eq(await execution(person, runId), { execution: "failed", label: "Failed" }, "the run");
+      eq(await execution(person, runId), "failed", "the run");
     },
   );
   await outcomeValidationCase(c, host, person);
@@ -1705,7 +2005,7 @@ async function outcomeValidationCase(c: FullCtx, host: Host, person: Conn): Prom
       const r = await host.conn.call("end_run", { version: VERSION, runId, token: 1, outcome: o });
       expectCode(r, "invalid_input", `outcome ${JSON.stringify(o).slice(0, 120)}`);
     }
-    eq(await execution(person, runId), { execution: "running", label: "Running" }, "the run");
+    eq(await execution(person, runId), "running", "the run");
     await host.end(runId, 1, outcome({ start: t, output: "fine" }));
   });
 }
@@ -1729,7 +2029,7 @@ async function runFlowCases(c: FullCtx): Promise<void> {
     });
     runId = str(out.runId, "runId");
     eq(out.taskId, taskId, "taskId");
-    eq(await execution(person, runId), { execution: "queued", label: "Queued" }, "the run");
+    eq(await execution(person, runId), "queued", "the run");
     const up = await okCall(person, "upcoming", {});
     assert(
       list(up.queued, "queued").some((q) => q.taskId === taskId),
@@ -1748,22 +2048,18 @@ async function runFlowCases(c: FullCtx): Promise<void> {
     const work = obj(answer.work, "work");
     eq([work.kind, work.prompt, work.input], ["agent", prompt, input], "work");
     if (work.trigger !== undefined) eq(work.trigger, "manual", "trigger");
-    eq(await execution(person, runId), { execution: "running", label: "Running" }, "the run");
+    eq(await execution(person, runId), "running", "the run");
     const up = await okCall(person, "upcoming", {});
     assert(
       list(up.running, "running").some((r) => r.runId === runId),
       "upcoming does not list it running",
     );
   });
-  await h.run("a complete run reads completed and Succeeded, with its result", async () => {
+  await h.run("a complete run reads completed, with its result", async () => {
     const output = `Here it is ${marker(audit, "output")}`;
     await host.end(runId, 1, outcome({ start: t, end: t + 2000, output }));
     const read = await runResult(person, runId);
-    eq(
-      [obj(read.run, "run").execution, obj(read.run, "run").label],
-      ["completed", "Succeeded"],
-      "run",
-    );
+    eq(obj(read.run, "run").execution, "completed", "execution");
     const result = obj(read.result, "result");
     eq(result.output, output, "output");
     assert(typeof result.completedAt === "string", "no completedAt");
@@ -1774,7 +2070,7 @@ async function runFlowCases(c: FullCtx): Promise<void> {
   await activeRunCase(c, host, person, taskId);
   await h.run("status and list show the task", async () => {
     const status = await okCall(person, "status", { taskId });
-    eq(obj(status.task, "task").prompt, prompt, "prompt");
+    eq(obj(status.task, "task").body, prompt, "body");
     assert(list(status.recentRuns, "recentRuns").length > 0, "no recent runs");
     const tasks = list((await okCall(person, "list", {})).tasks, "tasks");
     assert(
@@ -1792,20 +2088,17 @@ async function runOutcomeCases(
 ): Promise<void> {
   const { h, audit } = c;
   const t = CLOCK_START + HOUR;
-  await h.run(
-    "an error outcome reads failed and Failed, and its notices carry no task content",
-    async () => {
-      const { runId, occ } = await requestRun(host, person, taskId, t);
-      await beginRun(host, occ, 1, t);
-      const error = {
-        code: "model_error",
-        transient: false,
-        message: `boom ${marker(audit, "error")}`,
-      };
-      await host.end(runId, 1, outcome({ start: t, stop: "error", error }));
-      eq(await execution(person, runId), { execution: "failed", label: "Failed" }, "the run");
-    },
-  );
+  await h.run("an error outcome reads failed, and its notices carry no task content", async () => {
+    const { runId, occ } = await requestRun(host, person, taskId, t);
+    await beginRun(host, occ, 1, t);
+    const error = {
+      code: "model_error",
+      transient: false,
+      message: `boom ${marker(audit, "error")}`,
+    };
+    await host.end(runId, 1, outcome({ start: t, stop: "error", error }));
+    eq(await execution(person, runId), "failed", "the run");
+  });
   await h.run("a not_started exclusive_busy outcome reads skipped", async () => {
     const { runId, occ } = await requestRun(host, person, taskId, t + MINUTE);
     await beginRun(host, occ, 1, t + MINUTE);
@@ -1815,7 +2108,26 @@ async function runOutcomeCases(
       1,
       outcome({ start: t + MINUTE, stop: "not_started", error, inputTokens: 0, outputTokens: 0 }),
     );
-    eq((await execution(person, runId)).execution, "skipped", "execution");
+    eq(await execution(person, runId), "skipped", "execution");
+  });
+  await h.run("a not_started refusal for spend may name the account that refused it", async () => {
+    const { runId, occ } = await requestRun(host, person, taskId, t + 2 * MINUTE);
+    await beginRun(host, occ, 1, t + 2 * MINUTE);
+    const error = { code: "spend_limit", transient: false };
+    const spend = { spendAccountId: "conformance-account", spendStop: "exhausted" };
+    await host.end(
+      runId,
+      1,
+      outcome({
+        start: t + 2 * MINUTE,
+        stop: "not_started",
+        error,
+        inputTokens: 0,
+        outputTokens: 0,
+        extra: spend,
+      }),
+    );
+    assert((await execution(person, runId)) !== "running", "the run did not end");
   });
 }
 
@@ -1872,16 +2184,16 @@ async function idempotencyCases(
   await h.run("an idempotencyKey repeated with another inline definition is conflict", async () => {
     const key = `inline-${serial++}`;
     const first = await okCall(person, "run", {
-      definition: { body: "first body" },
+      definition: inline("first body"),
       idempotencyKey: key,
     });
     const same = await okCall(person, "run", {
-      definition: { body: "first body" },
+      definition: inline("first body"),
       idempotencyKey: key,
     });
     eq(same.runId, first.runId, "the same definition's runId");
     const other = await person.call("run", {
-      definition: { body: "other body" },
+      definition: inline("other body"),
       idempotencyKey: key,
     });
     expectPublicError(other, "conflict", "run");
@@ -1922,7 +2234,7 @@ async function cancelCases(c: FullCtx): Promise<void> {
       const { runId, occ } = await requestRun(host, person, taskId, t);
       const out = await okCall(person, "cancel", { runId });
       eq([out.cancelled, out.runId], [true, runId], "cancel");
-      eq((await execution(person, runId)).execution, "cancelled", "execution");
+      eq(await execution(person, runId), "cancelled", "execution");
       eq((await host.begin(occ.ref, 1, t)).decision, "skip", "the claim");
       eq((await host.due(t, t + DAY)).cancel, [], "cancel of a run never begun");
     },
@@ -1937,7 +2249,7 @@ async function cancelCases(c: FullCtx): Promise<void> {
         eq((await host.due(t + MINUTE * (2 + i), t + DAY)).cancel, [runId], `due ${i + 1}`);
       await host.end(runId, 1, outcome({ start: t + MINUTE, stop: "cancelled" }));
       eq((await host.due(t + 10 * MINUTE, t + DAY)).cancel, [], "after end_run");
-      eq((await execution(person, runId)).execution, "cancelled", "execution");
+      eq(await execution(person, runId), "cancelled", "execution");
       eq((await okCall(person, "cancel", { runId })).cancelled, false, "cancelling an ended run");
     },
   );
@@ -2316,7 +2628,7 @@ async function eventRefusalCases(
   );
 }
 
-// ── Workspace deletion and retention ─────────────────────────────────────
+// ── Workspace deletion ────────────────────────────────────────────────────
 
 async function deleteWorkspaceCases(c: FullCtx): Promise<void> {
   const { h, audit } = c;
@@ -2370,31 +2682,196 @@ async function deleteWorkspaceCases(c: FullCtx): Promise<void> {
   );
 }
 
-async function retentionCases(c: FullCtx): Promise<void> {
+// ── nextAt ───────────────────────────────────────────────────────────────
+
+async function nextAtCases(c: FullCtx): Promise<void> {
   const { h, audit } = c;
-  const { host, person } = scenario(c, "retention");
+  const { host, person } = scenario(c, "next-at");
   const t = CLOCK_START;
-  await h.run("due's now past retention removes ended runs but never an open run", async () => {
-    const taskId = await createTask(person, { name: taskName(audit, "ret") }, "r");
-    const ended = await requestRun(host, person, taskId, t);
-    await beginRun(host, ended.occ, 1, t);
-    await host.end(ended.runId, 1, outcome({ start: t, output: "old" }));
-    const open = await requestRun(host, person, taskId, t + MINUTE);
-    await beginRun(host, open.occ, 1, t + MINUTE);
-    // Another task: one with a run running refuses a second (§4).
-    const other = await createTask(person, { name: taskName(audit, "ret queued") }, "q");
-    const queued = str((await okCall(person, "run", { taskId: other })).runId, "runId");
-    const future = t + 50 * 365 * DAY;
-    await host.due(future, future + DAY);
-    expectPublicError(
-      await person.call("run_result", { runId: ended.runId }),
-      "run_not_found",
-      "the ended run",
+  const nine = Date.UTC(2031, 2, 1, 9, 0, 0);
+  const once = t + 2 * HOUR;
+  await h.run("due answers nextAt, the earliest occurrence owed after until", async () => {
+    eq((await host.due(t, t + HOUR)).nextAt, null, "with nothing owed");
+    await createTask(
+      person,
+      { name: taskName(audit, "nine"), schedule: { cron: "0 9 * * *", timezone: "UTC" } },
+      "n",
     );
-    eq((await execution(person, open.runId)).execution, "running", "the open run");
-    eq((await execution(person, queued)).execution, "queued", "the queued run");
-    await host.end(open.runId, 1, outcome({ start: future, output: "late" }));
+    await createTask(person, { name: taskName(audit, "two"), schedule: { at: at(once) } }, "o");
+    eq((await host.dueAll(t, t + HOUR)).nextAt, at(once), "until before both");
+    const between = await host.dueAll(t, once + HOUR);
+    eq(
+      between.occurrences.map((o) => o.notBefore),
+      [at(once)],
+      "listed between them",
+    );
+    eq(between.nextAt, at(nine), "until between them");
+    eq((await host.dueAll(t, nine + HOUR)).nextAt, null, "until past both");
   });
+  await h.run(
+    "nextAt counts a requested run due later, and is the same on every page",
+    async () => {
+      const debounceMs = 5 * MINUTE;
+      const taskId = await createTask(
+        person,
+        {
+          name: taskName(audit, "event next"),
+          schedule: { match: { source: "conformance" }, debounceMs },
+        },
+        "e",
+      );
+      hostClock.now = t;
+      await okCall(host.conn, "offer_event", { version: VERSION, taskId, event: event("n1", t) });
+      eq((await host.dueAll(t, t + MINUTE)).nextAt, at(t + debounceMs), "the event's occurrence");
+      for (let i = 0; i < 2; i++)
+        await okCall(person, "run", {
+          taskId: await createTask(person, { name: taskName(audit, `p${i}`) }, "p"),
+        });
+      let cursor: unknown;
+      const seen: unknown[] = [];
+      do {
+        const page = await host.due(t, t + MINUTE, {
+          limit: 1,
+          ...(typeof cursor === "string" ? { cursor } : {}),
+        });
+        seen.push(page.nextAt);
+        cursor = page.nextCursor;
+      } while (typeof cursor === "string" && seen.length < 50);
+      assert(seen.length >= 2, `${seen.length} pages`);
+      eq(new Set(seen).size, 1, `nextAt across pages ${JSON.stringify(seen)}`);
+    },
+  );
+  await h.run("due at the same instant answers the same: a listing changes nothing", async () => {
+    const first = await host.due(t, t + DAY);
+    const again = await host.due(t, t + DAY);
+    eq(again, first, "the repeated listing");
+  });
+}
+
+// ── Reads ────────────────────────────────────────────────────────────────
+
+async function readCases(c: FullCtx): Promise<void> {
+  const { h, audit } = c;
+  const { host, person } = scenario(c, "reads");
+  const t = CLOCK_START;
+  await h.run("runs filters on execution and verdict, never on a label", async () => {
+    const taskId = await createTask(person, { name: taskName(audit, "filters") }, "f");
+    const done = await requestRun(host, person, taskId, t);
+    await beginRun(host, done.occ, 1, t);
+    await host.end(done.runId, 1, outcome({ start: t, output: "ok" }));
+    const failed = await requestRun(host, person, taskId, t + MINUTE);
+    await beginRun(host, failed.occ, 1, t + MINUTE);
+    const error = { code: "model_error", transient: false };
+    await host.end(failed.runId, 1, outcome({ start: t + MINUTE, stop: "error", error }));
+    const ids = async (args: Obj) =>
+      list((await okCall(person, "runs", { taskId, ...args })).runs, "runs").map((r) => r.id);
+    eq(await ids({ execution: "completed" }), [done.runId], "completed");
+    eq(await ids({ execution: "failed" }), [failed.runId], "failed");
+    eq(await ids({ execution: "cancelled" }), [], "cancelled");
+    eq(await ids({ verdict: "pass" }), [], "verdict pass with no output schema");
+    expectPublicError(
+      await person.call("runs", { label: "Succeeded" }),
+      "invalid_input",
+      "a label filter",
+    );
+  });
+  await h.run("a cursor list or runs did not give is invalid_input", async () => {
+    const garbage = Buffer.from("{not json", "utf-8").toString("base64url");
+    for (const tool of ["list", "runs"]) {
+      for (const cursor of ["not-a-cursor!", garbage]) {
+        expectPublicError(
+          await person.call(tool, { cursor }),
+          "invalid_input",
+          `${tool} ${cursor}`,
+        );
+      }
+    }
+  });
+}
+
+// ── Delete ───────────────────────────────────────────────────────────────
+
+async function deleteCases(c: FullCtx): Promise<void> {
+  const { h, audit } = c;
+  const { host, person } = scenario(c, "delete");
+  const t = CLOCK_START;
+  await h.run(
+    "delete cancels the task's open runs: queued ends, begun is in due's cancel",
+    async () => {
+      const queuedTask = await createTask(person, { name: taskName(audit, "dq") }, "q");
+      const queued = await requestRun(host, person, queuedTask, t);
+      const begunTask = await createTask(person, { name: taskName(audit, "db") }, "b");
+      const begun = await requestRun(host, person, begunTask, t);
+      await beginRun(host, begun.occ, 1, t);
+      await okCall(person, "delete", { taskId: queuedTask });
+      await okCall(person, "delete", { taskId: begunTask });
+      eq(await execution(person, queued.runId), "cancelled", "the queued run");
+      eq((await host.begin(queued.occ.ref, 1, t)).decision, "skip", "the queued run's claim");
+      for (let i = 0; i < 2; i++) {
+        eq((await host.dueAll(t + i * MINUTE, t + DAY)).cancel, [begun.runId], `due ${i + 1}`);
+      }
+      await host.end(begun.runId, 1, outcome({ start: t, stop: "cancelled" }));
+      eq((await host.dueAll(t + HOUR, t + DAY)).cancel, [], "after its end_run");
+      eq(await execution(person, begun.runId), "cancelled", "the begun run");
+    },
+  );
+}
+
+// ── Limits of the implementation ─────────────────────────────────────────
+
+/** The most batches the quota case opens before it accepts that the implementation has no cap. */
+const QUOTA_PROBE = 100;
+
+async function quotaCases(c: FullCtx): Promise<void> {
+  const { h, audit } = c;
+  const { person } = scenario(c, "quota");
+  await h.run(
+    `a run_batch past a cap on open batches is quota_exceeded and writes nothing (no cap within ${QUOTA_PROBE} passes)`,
+    async () => {
+      const taskId = await createTask(person, { name: taskName(audit, "quota") }, "q");
+      const open = async () =>
+        list((await okCall(person, "batches", { taskId, limit: 100 })).batches, "b").length;
+      for (let i = 0; i < QUOTA_PROBE; i++) {
+        const r = await person.call("run_batch", { taskId, items: [i], concurrency: 1 });
+        if (!r.isError) continue;
+        const before = await open();
+        expectPublicError(r, "quota_exceeded", `batch ${i + 1}`);
+        const again = await person.call("run_batch", { taskId, items: [i], concurrency: 1 });
+        expectPublicError(again, "quota_exceeded", `batch ${i + 1} again`);
+        eq(await open(), before, "batches after a refused run_batch");
+        return;
+      }
+    },
+  );
+}
+
+// ── Owner ids that name an object's own keys ─────────────────────────────
+
+async function ownerKeyCases(c: FullCtx): Promise<void> {
+  const { h, audit } = c;
+  for (const owner of ["__proto__", "constructor"]) {
+    const { host, person } = scenario(c, `owner-${owner.replaceAll("_", "")}`, owner);
+    const other = scenario(c, `owner-${owner.replaceAll("_", "")}`).person;
+    await h.run(`an owner named ${owner} keeps its own tasks, walled like any other`, async () => {
+      const mine = await createTask(person, { name: taskName(audit, owner) }, "mine");
+      const theirs = await createTask(other, { name: taskName(audit, `not ${owner}`) }, "theirs");
+      const listed = (conn: Conn) =>
+        okCall(conn, "list", { kind: "all" }).then((o) => list(o.tasks, "tasks").map((t) => t.id));
+      eq(await listed(person), [mine], `${owner}'s list`);
+      eq(await listed(other), [theirs], "the other owner's list");
+      expectPublicError(await other.call("status", { taskId: mine }), "task_not_found", "status");
+      expectPublicError(
+        await person.call("status", { taskId: theirs }),
+        "task_not_found",
+        "theirs",
+      );
+      const { occ, runId } = await requestRun(host, person, mine, CLOCK_START);
+      const answer = await beginRun(host, occ, 1, CLOCK_START);
+      eq(answer.taskId, mine, "taskId");
+      await host.end(runId, 1, outcome({ start: CLOCK_START, output: "ok" }));
+      eq(await execution(person, runId), "completed", "the run");
+    });
+  }
 }
 
 // ── The change hint ──────────────────────────────────────────────────────
@@ -2531,8 +3008,14 @@ const FLOW_GROUPS: Array<[string, (c: FullCtx) => Promise<void>]> = [
   ["unattended", unattendedCases],
   ["scope", scopeCases],
   ["walls", wallCases],
-  ["grant_missing", grantMissingCase],
+  ["grant_pending", grantPendingCases],
   ["grants", grantCases],
+  ["definitions", definitionCases],
+  ["nextAt", nextAtCases],
+  ["reads", readCases],
+  ["delete", deleteCases],
+  ["quota", quotaCases],
+  ["owner keys", ownerKeyCases],
   ["clock", clockCases],
   ["once", onceCases],
   ["paging", pagingCases],
@@ -2543,7 +3026,6 @@ const FLOW_GROUPS: Array<[string, (c: FullCtx) => Promise<void>]> = [
   ["batches", batchCases],
   ["events", eventCases],
   ["delete_workspace", deleteWorkspaceCases],
-  ["retention", retentionCases],
   ["hint", hintCases],
 ];
 
@@ -2622,7 +3104,7 @@ async function publicSuite(h: Harness, opts: RunnerOptions, audit: Audit): Promi
         "not listed",
       );
       await okCall(conn, "update", { taskId, body: "second" });
-      eq(obj((await okCall(conn, "status", { taskId })).task, "task").prompt, "second", "prompt");
+      eq(obj((await okCall(conn, "status", { taskId })).task, "task").body, "second", "body");
       eq((await okCall(conn, "delete", { taskId })).deleted, true, "deleted");
       expectPublicError(
         await conn.call("status", { taskId }),

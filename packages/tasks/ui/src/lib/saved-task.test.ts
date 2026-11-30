@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { TaskSummary } from "../types.ts";
-import { savedTaskOf, withSavedTask } from "./saved-task.ts";
+import { savedTaskOf, switchManifest, withSavedTask } from "./saved-task.ts";
 
 const row = (id: string, enabled: boolean): TaskSummary => ({
   id,
@@ -43,5 +43,16 @@ describe("a saved task's row", () => {
     expect(savedTaskOf(undefined)).toBeNull();
     expect(savedTaskOf({ updated: true })).toBeNull();
     expect(savedTaskOf({ task: { id: "a", enabled: true } })).toEqual({ id: "a", enabled: true });
+  });
+});
+
+describe("switchManifest", () => {
+  test("turning on states the task's tools; turning off states only enabled", () => {
+    expect(switchManifest(true, ["files__*"])).toEqual({
+      enabled: true,
+      allowedTools: ["files__*"],
+    });
+    expect(switchManifest(false, ["files__*"])).toEqual({ enabled: false });
+    expect(switchManifest(true, undefined)).toEqual({ enabled: true });
   });
 });
