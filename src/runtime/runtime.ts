@@ -10,6 +10,7 @@ import type {
 import { MetricsEventSink } from "../adapters/metrics-events.ts";
 import { NoopEventSink } from "../adapters/noop-events.ts";
 import { WorkspaceLogSink } from "../adapters/workspace-log-sink.ts";
+import { registerJobNextRunGauge } from "../api/metrics.ts";
 import type { ConversationStreamEvents, TurnFrame } from "../api/schemas/events.ts";
 import { loadBrand } from "../brand/index.ts";
 import { listedServerRecords } from "../catalogs/listed-records.ts";
@@ -1185,6 +1186,7 @@ export class Runtime {
     // once; a job registered later in the boot starts from its registration.
     const scheduler = createScheduler();
     scheduler.start();
+    registerJobNextRunGauge(() => scheduler.status());
     const gatewayProviders = gateway ? watchGatewayProviders(gateway, scheduler) : null;
 
     // Install the durable half of the spend chokepoint. Module-level in

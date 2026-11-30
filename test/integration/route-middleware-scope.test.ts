@@ -56,7 +56,6 @@ const PUBLIC = new Set([
   "GET /v1/health",
   "GET /v1/brand.js",
   "GET /metrics",
-  "GET /jobs",
   "GET /v1/auth/authorize",
   "GET /v1/auth/callback",
   "POST /v1/auth/refresh",

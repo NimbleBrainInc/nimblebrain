@@ -25,7 +25,7 @@ Every job the runtime registers. A new job adds its row here in the PR that regi
 | `work.claim` | `createRunWorker` (`src/runtime/run-worker.ts`), at `RunWorker.start`, with a tasks plugin bound only | at start, on an enqueue, on a run slot freed, at each known `notBefore` or retry time; backstop 5 s, no jitter | neither | the work queue; run admission; each claimed run's `begin_run` |
 | `plugins.required` | `scheduleRequiredReconcile` (`src/tools/plugin-required.ts`), from `Runtime.start`, with a required catalog only | at boot and on a workspace's creation, then every 5 min per workspace, 4 at a time | exclusive, keyed by workspace | the catalog listings; the plugin install path |
 
-An operator reads the live list two ways, both from `status()` through `report.ts`. `GET /jobs` (in-cluster, unauthenticated, like `/metrics`) answers one row per job from `summarizeJobs`: slot and running counts, worst outcome, failing slots, oldest last run, earliest next. It never names a key, since a key is a workspace id; keep anything a key carries out of it. `nb__status` scope `jobs` (org admins only) answers one row per slot, key included, from `reportJobs`.
+An operator reads the jobs two ways. Without sign-in, only as metrics on `/metrics`, labelled by job name and never by key, since a key is a workspace id: runs by outcome, duration, last success, and the next planned run (`nb_job_next_run_timestamp`, read from `status()` at each scrape). Per slot, key included, through `nb__status` scope `jobs` (org admins only), from `reportJobs` in `report.ts`. There is no unauthenticated job endpoint: anything it could show without a key, the metrics show.
 
 ## What is not a job
 

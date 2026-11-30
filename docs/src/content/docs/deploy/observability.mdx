@@ -133,17 +133,16 @@ In Kubernetes, point a `ServiceMonitor` (or your scrape config) at the platform 
 
 ### Jobs
 
-`GET /jobs` lists the runtime's periodic jobs (the purge of deleted workspaces, connector health checks, the run worker's due and claim loops and the rest), one entry per job.
+The runtime's periodic jobs (the purge of deleted workspaces, connector health checks, the run worker's due and claim loops and the rest) report through four metrics, labelled by job name only:
 
-```bash
-curl http://platform:27247/jobs
-```
+| Metric | What it says |
+|---|---|
+| `nb_job_runs_total{job,outcome}` | Runs, by how each ended: `ok`, `error`, `deadline` (overran its deadline) or `not_owner`. |
+| `nb_job_duration_seconds{job}` | How long each run took. |
+| `nb_job_last_success_timestamp{job}` | When the job last finished a run without error, in epoch seconds. `time() - nb_job_last_success_timestamp` past a job's interval means it has stopped succeeding. |
+| `nb_job_next_run_timestamp{job}` | When the job next runs, in epoch seconds: the earliest planned run among its slots. A job running now, or one that runs per workspace and serves none, has no series. |
 
-Each entry carries `name`, `exclusive` (whether the job must run in only one process), `keyed` (whether it runs once per workspace), `slots` (how many it runs: one, or one per workspace), `running`, `worstOutcome` (the worst last outcome among its slots: `deadline`, `error`, `not_owner` or `ok`), `failing` (slots whose last runs threw or overran), `oldestLastEnd` (the slot longest without a run) and `earliestNextAt`. Times are ISO 8601. A job that runs per workspace and serves none has no entry.
-
-Like `/metrics`, it is served at a bare path the web proxy does not forward and answers without sign-in, so keep it inside the cluster. It names no workspace. An org admin can read the per-workspace detail from the agent through `nb__status` with scope `jobs`.
-
-The `nb_job_runs_total{job,outcome}`, `nb_job_duration_seconds{job}` and `nb_job_last_success_timestamp{job}` metrics record the same runs over time, labelled by job name only.
+An org admin can read the per-workspace detail (each workspace's last run, outcome, failures and next run) from the agent through `nb__status` with scope `jobs`.
 
 ### Connector metrics
 

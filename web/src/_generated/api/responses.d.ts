@@ -163,27 +163,6 @@ export interface ChatToolCall {
 export interface HealthResponse {
     status: "ok";
 }
-/** How a job's last run ended. Mirrors `JobOutcome` (`src/scheduling/types.ts`). */
-export type JobOutcome = "ok" | "error" | "deadline" | "not_owner";
-/**
- * One scheduler job, its slots folded together; it names no key, since a key
- * is a workspace id. Mirrors `JobSummary` (`src/scheduling/report.ts`).
- */
-export interface JobSummary {
-    name: string;
-    exclusive: boolean;
-    keyed: boolean;
-    slots: number;
-    running: number;
-    worstOutcome: JobOutcome | null;
-    failing: number;
-    oldestLastEnd: string | null;
-    earliestNextAt: string | null;
-}
-/** Every job the process's scheduler holds a slot of, one entry each, in registration order. */
-export interface JobsResponse {
-    jobs: JobSummary[];
-}
 /** One typeface role as served. Mirrors `BrandFont` (`web/src/theme/brand.ts`). */
 export interface BrandFontResponse {
     stack: string;

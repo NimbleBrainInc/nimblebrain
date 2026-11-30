@@ -93,7 +93,8 @@
  * unbounded): `nb_job_runs_total{job,outcome}` with outcome `ok`, `error`,
  * `deadline` or `not_owner`; `nb_job_duration_seconds{job}`; and
  * `nb_job_last_success_timestamp{job}`, the epoch seconds of the last run that
- * returned.
+ * returned; and `nb_job_next_run_timestamp{job}`, the epoch seconds of the
+ * job's earliest planned run, read from `status()` at scrape time.
  */
 
 /** The shortest gap between the end of one run of a slot and the start of the next. */

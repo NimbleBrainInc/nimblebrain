@@ -16,7 +16,6 @@ import { conversationEventRoutes } from "./routes/conversation-events.ts";
 import { eventRoutes } from "./routes/events.ts";
 import { healthRoutes } from "./routes/health.ts";
 import { hooksRoutes } from "./routes/hooks.ts";
-import { jobsRoutes } from "./routes/jobs.ts";
 import { mcpRoutes } from "./routes/mcp.ts";
 import { mcpAuthRoutes } from "./routes/mcp-auth.ts";
 import { metricsRoutes } from "./routes/metrics.ts";
@@ -71,8 +70,6 @@ export function createApp(ctx: AppContext, allowedOrigins: Set<string> | null) {
   // Prometheus scrape endpoint. Bare /metrics (never /v1/metrics) so the web
   // Caddy proxy doesn't expose it publicly; scraped in-cluster only.
   app.route("/", metricsRoutes());
-  // The scheduler's job list, for an operator in-cluster. Bare /jobs, like /metrics.
-  app.route("/", jobsRoutes(ctx.runtime));
   app.route("/", authRoutes(ctx));
   // Outbound-OAuth callback for remote MCP servers. Unauthenticated by
   // design — state param guards against unsolicited codes.
