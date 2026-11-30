@@ -172,6 +172,9 @@ function withGetFacts(
   return { ...out, metadata, ...(Array.isArray(out.messages) ? { messages } : {}) };
 }
 
+/** One stored event as an `events` page carries it. */
+type EventRow = { seq: number; event: ConversationEvent };
+
 /** The largest page `events` serves. */
 const EVENTS_PAGE = 5000;
 /** The page a tail read steps back by. */
@@ -447,27 +450,41 @@ export function createContractConversations(
     }
   }
 
-  async function readEvents(scope: ContractScope, id: string): Promise<ConversationEvent[]> {
-    await settled(scope, id);
-    const out: ConversationEvent[] = [];
-    let afterSeq = 0;
-    let throughSeq: number | undefined;
+  /**
+   * Every event after `afterSeq` through `throughSeq` (by default the first
+   * page's `lastSeq`, a snapshot). A page may answer fewer than its limit to
+   * bound its size, so a short page is not the end: only an empty page or one
+   * that reaches the bound is.
+   */
+  async function eventsIn(
+    scope: ContractScope,
+    id: string,
+    afterSeq: number,
+    throughSeq?: number,
+    limit = EVENTS_PAGE,
+  ): Promise<EventRow[]> {
+    const out: EventRow[] = [];
+    let through = throughSeq;
     for (;;) {
       const page = await call(
         "events",
-        { id, afterSeq, limit: EVENTS_PAGE, ...(throughSeq !== undefined ? { throughSeq } : {}) },
+        { id, afterSeq, limit, ...(through !== undefined ? { throughSeq: through } : {}) },
         scope,
       );
-      const rows = page.events as Array<{ seq: number; event: ConversationEvent }>;
-      throughSeq ??= page.lastSeq as number;
-      for (const row of rows) out.push(row.event);
+      const rows = page.events as EventRow[];
+      through ??= page.lastSeq as number;
+      out.push(...rows);
       const last = rows[rows.length - 1];
-      if (!last || last.seq >= throughSeq) {
-        reconciled(scope, id);
-        return out;
-      }
+      if (!last || last.seq >= through) return out;
       afterSeq = last.seq;
     }
+  }
+
+  async function readEvents(scope: ContractScope, id: string): Promise<ConversationEvent[]> {
+    await settled(scope, id);
+    const rows = await eventsIn(scope, id, 0);
+    reconciled(scope, id);
+    return rows.map((row) => row.event);
   }
 
   /**
@@ -482,8 +499,8 @@ export function createContractConversations(
     const ended = new Set<string>();
     while (throughSeq > 0) {
       const afterSeq = Math.max(0, throughSeq - TAIL_PAGE);
-      const page = await call("events", { id, afterSeq, throughSeq, limit: TAIL_PAGE }, scope);
-      const found = lastRunIn(page.events as Array<{ event: ConversationEvent }>, ended);
+      const rows = await eventsIn(scope, id, afterSeq, throughSeq, TAIL_PAGE);
+      const found = lastRunIn(rows, ended);
       if (found !== undefined) return found;
       throughSeq = afterSeq;
     }
