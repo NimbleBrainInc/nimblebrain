@@ -21,7 +21,15 @@
  */
 
 import { Type } from "@sinclair/typebox";
-import { FileRecord, ID_PATTERN, StringEnum } from "./public.ts";
+import {
+  DescriptionField,
+  FileRecord,
+  FilenameField,
+  FolderPathField,
+  ID_PATTERN,
+  StringEnum,
+  TagsField,
+} from "./public.ts";
 
 const CLOSED = { additionalProperties: false } as const;
 
@@ -79,7 +87,7 @@ const TransferUrl = (description: string) =>
 const ExpiresAt = (bound: number) =>
   Type.String({
     format: "date-time",
-    description: `When the URL stops accepting a request (RFC 3339): at most ${bound} seconds after it was issued. A request begun before it runs to its end.`,
+    description: `When the URL stops accepting a request (RFC 3339), on the implementation's own clock: at most ${bound} seconds after it was issued. A request begun before it runs to its end (CONTRACT.md §7).`,
   });
 
 /** Every private tool: name → input and output schema. */
@@ -88,12 +96,12 @@ export const PRIVATE_SCHEMAS = {
     input: Type.Object(
       {
         version: Version,
-        filename: Type.String({ minLength: 1, maxLength: 1024 }),
+        filename: FilenameField(),
         mimeType: Type.String({
           minLength: 1,
           maxLength: 255,
           description:
-            "The body's type. application/octet-stream for a known text extension is recorded as that extension's type (CONTRACT.md §5, Types); the type recorded is on the allowlist (§7).",
+            "The body's type. A generic one (application/octet-stream) may be recorded as one the implementation infers from the filename (CONTRACT.md §5, Types). A type the implementation does not accept is type_not_allowed.",
         }),
         size: Type.Integer({
           minimum: 0,
@@ -101,13 +109,12 @@ export const PRIVATE_SCHEMAS = {
         }),
         source: StringEnum(HOST_SOURCES, { description: "The door the body comes through." }),
         folder: Type.Optional(
-          Type.String({
-            description:
-              "Folder path, '/'-separated; missing levels are created at completion, as create's manifest.folder. A leading or trailing '/' or an empty segment is invalid_input.",
-          }),
+          FolderPathField(
+            "The folder to put the file in; missing levels are created at completion, as create's manifest.folder.",
+          ),
         ),
-        tags: Type.Optional(Type.Array(Type.String(), { maxItems: 100 })),
-        description: Type.Optional(Type.String({ maxLength: 4096 })),
+        tags: Type.Optional(TagsField("The file's tags.")),
+        description: Type.Optional(DescriptionField()),
       },
       CLOSED,
     ),
@@ -115,7 +122,7 @@ export const PRIVATE_SCHEMAS = {
       {
         uploadId: Opaque("Names this upload to complete_upload."),
         url: TransferUrl(
-          "Where the host PUTs the body. A repeated PUT replaces the earlier body until the upload completes or expires.",
+          "Where the host PUTs the body. A repeated PUT before completion replaces the earlier body; a completed file's body is the one measured at completion, and no later PUT changes it.",
         ),
         method: Type.Literal("PUT"),
         headers: Type.Record(
@@ -139,7 +146,14 @@ export const PRIVATE_SCHEMAS = {
       { version: Version, uploadId: Opaque("The uploadId begin_upload answered.") },
       CLOSED,
     ),
-    output: Type.Object({ uri: FileUri, file: FileRecord }, CLOSED),
+    output: Type.Object(
+      { file: FileRecord },
+      {
+        ...CLOSED,
+        description:
+          "The new file's record, the same shape as create's answer: its URI is files://<file.id>.",
+      },
+    ),
   },
   resolve: {
     input: Type.Object(
@@ -160,7 +174,9 @@ export const PRIVATE_SCHEMAS = {
                 file: FileRecord,
                 download: Type.Object(
                   {
-                    url: TransferUrl("Where the host GETs this file's body."),
+                    url: TransferUrl(
+                      "Where the host GETs this file's body, whole or by one range bytes=a-b.",
+                    ),
                     expiresAt: ExpiresAt(MAX_DOWNLOAD_TTL_SECONDS),
                   },
                   CLOSED,

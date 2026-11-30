@@ -227,19 +227,19 @@
       },
       {
         "code": "type_not_allowed",
-        "meaning": "create named a MIME type outside the allowlist (CONTRACT.md §7). Nothing was written."
+        "meaning": "create named a type the implementation does not accept, judged on the type it would record; which types it accepts is its configuration (CONTRACT.md §5). Nothing was written."
       },
       {
         "code": "scope_missing",
-        "meaning": "tools/call reached a public tool with no workspace or no authenticated identity in its scope."
+        "meaning": "tools/call reached a public tool with no workspace, no authenticated identity or no now in its host context. Nothing was read or written."
       },
       {
         "code": "invalid_input",
-        "meaning": "The arguments do not match the tool's input schema, or a rule the schema cannot state (a body that is not the base64 its encoding names, a folder path with an empty segment). Nothing was written."
+        "meaning": "The arguments do not match the tool's input schema, or a rule the schema cannot state (a body that is not the base64 its encoding names, a folder path with an empty segment or more than 32 names, a folder placed deeper than 32 levels, a file that would carry more than 50 tags). Nothing was written."
       },
       {
         "code": "quota_exceeded",
-        "meaning": "The implementation refused for a limit of its own configuration (a count, a size or a rate it allows, not one this contract states). Nothing was written."
+        "meaning": "The implementation refused for a limit of its own configuration (a count, a size or a rate it allows, such as the bytes one owner's files may hold; not one this contract states). Nothing was written."
       },
       {
         "code": "unknown_tool",
@@ -253,11 +253,11 @@
       },
       {
         "code": "invalid_input",
-        "meaning": "The arguments do not match the tool's input schema. Nothing was written."
+        "meaning": "The arguments do not match the tool's input schema, or begin_upload's folder breaks a rule the schema cannot state (an empty segment, more than 32 names). Nothing was written."
       },
       {
         "code": "scope_missing",
-        "meaning": "The call reached the server with no workspace in its scope, or begin_upload, complete_upload or resolve with no owner. Nothing was read or written."
+        "meaning": "The call reached the server with no workspace or no now in its host context, or begin_upload, complete_upload or resolve with no owner. Nothing was read or written."
       },
       {
         "code": "too_large",
@@ -265,11 +265,11 @@
       },
       {
         "code": "type_not_allowed",
-        "meaning": "begin_upload named a MIME type outside the allowlist. Nothing was written."
+        "meaning": "begin_upload named a type the implementation does not accept, judged on the type it would record (CONTRACT.md §5). Nothing was written."
       },
       {
         "code": "upload_not_found",
-        "meaning": "complete_upload named no open upload in the caller's scope: unknown, expired, or another owner's or workspace's. Nothing was written."
+        "meaning": "complete_upload named no open upload in the caller's scope: unknown, past its completion window, ended by the implementation (a restart), or another owner's or workspace's. Nothing was written; the host begins the upload once more."
       },
       {
         "code": "upload_incomplete",
@@ -277,7 +277,7 @@
       },
       {
         "code": "quota_exceeded",
-        "meaning": "The implementation refused for a limit of its own configuration (a count, a size or a rate it allows, not one this contract states). Nothing was written."
+        "meaning": "The implementation refused for a limit of its own configuration (a count, a size or a rate it allows, such as the bytes one owner's files may hold; not one this contract states). Nothing was written; from complete_upload, the upload stays open until it expires."
       },
       {
         "code": "internal_error",
@@ -290,9 +290,16 @@
       "type": "object",
       "properties": {
         "folderId": {
-          "pattern": "^(root|[a-z0-9][a-z0-9_-]{0,63})$",
-          "description": "Folder to list, by id; \"root\" for the top level. Omit to list files across every folder. When set, the result also holds the folders inside it.",
-          "type": "string"
+          "description": "Folder to list, by id; null for the top level. Omit to list files across every folder. When set, the result also holds the folders inside it.",
+          "anyOf": [
+            {
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "recursive": {
           "description": "With `folderId`, include files in its subfolders too. Default: false.",
@@ -303,7 +310,7 @@
           "type": "string"
         },
         "kinds": {
-          "description": "Keep only files of these kinds, judged from the MIME type (CONTRACT.md §5, Types).",
+          "description": "Keep only files whose record's `kind` is one of these (CONTRACT.md §5).",
           "type": "array",
           "items": {
             "type": "string",
@@ -392,10 +399,8 @@
       "type": "object",
       "required": [
         "files",
-        "total",
         "folders",
         "breadcrumb",
-        "facets",
         "nextCursor"
       ],
       "properties": {
@@ -407,12 +412,15 @@
               "id",
               "filename",
               "mimeType",
+              "kind",
               "size",
               "tags",
               "source",
               "conversationId",
+              "runId",
               "createdAt",
               "description",
+              "folderId",
               "folderPath"
             ],
             "properties": {
@@ -424,6 +432,11 @@
                 "type": "string"
               },
               "mimeType": {
+                "description": "The type recorded for the file (CONTRACT.md §5).",
+                "type": "string"
+              },
+              "kind": {
+                "description": "The coarse class of the file's type, the implementation's (CONTRACT.md §5). Known values: image, document, data, font, other. Any other is unknown (CONTRACT.md §5).",
                 "type": "string"
               },
               "size": {
@@ -464,7 +477,7 @@
                 ]
               },
               "createdAt": {
-                "description": "When the record was made (RFC 3339).",
+                "description": "When the record was made (RFC 3339): the now of the call that made it.",
                 "type": "string"
               },
               "description": {
@@ -488,14 +501,6 @@
                   }
                 ]
               },
-              "ownerId": {
-                "description": "Advisory: the owner the file belongs to.",
-                "type": "string"
-              },
-              "workspaceId": {
-                "description": "Advisory: the workspace the file belongs to.",
-                "type": "string"
-              },
               "folderPath": {
                 "type": "string"
               }
@@ -503,7 +508,7 @@
           }
         },
         "total": {
-          "description": "Every match, across pages.",
+          "description": "Every match, across pages. An implementation that cannot count omits it.",
           "type": "integer"
         },
         "folders": {
@@ -562,6 +567,7 @@
           }
         },
         "facets": {
+          "description": "The matches counted by each value, with every filter but its own. An implementation that cannot count omits it.",
           "type": "object",
           "required": [
             "kinds",
@@ -677,12 +683,15 @@
               "id",
               "filename",
               "mimeType",
+              "kind",
               "size",
               "tags",
               "source",
               "conversationId",
+              "runId",
               "createdAt",
-              "description"
+              "description",
+              "folderId"
             ],
             "properties": {
               "id": {
@@ -693,6 +702,11 @@
                 "type": "string"
               },
               "mimeType": {
+                "description": "The type recorded for the file (CONTRACT.md §5).",
+                "type": "string"
+              },
+              "kind": {
+                "description": "The coarse class of the file's type, the implementation's (CONTRACT.md §5). Known values: image, document, data, font, other. Any other is unknown (CONTRACT.md §5).",
                 "type": "string"
               },
               "size": {
@@ -733,7 +747,7 @@
                 ]
               },
               "createdAt": {
-                "description": "When the record was made (RFC 3339).",
+                "description": "When the record was made (RFC 3339): the now of the call that made it.",
                 "type": "string"
               },
               "description": {
@@ -756,14 +770,6 @@
                     "type": "null"
                   }
                 ]
-              },
-              "ownerId": {
-                "description": "Advisory: the owner the file belongs to.",
-                "type": "string"
-              },
-              "workspaceId": {
-                "description": "Advisory: the workspace the file belongs to.",
-                "type": "string"
               }
             }
           }
@@ -791,12 +797,15 @@
         "id",
         "filename",
         "mimeType",
+        "kind",
         "size",
         "tags",
         "source",
         "conversationId",
+        "runId",
         "createdAt",
-        "description"
+        "description",
+        "folderId"
       ],
       "properties": {
         "id": {
@@ -807,6 +816,11 @@
           "type": "string"
         },
         "mimeType": {
+          "description": "The type recorded for the file (CONTRACT.md §5).",
+          "type": "string"
+        },
+        "kind": {
+          "description": "The coarse class of the file's type, the implementation's (CONTRACT.md §5). Known values: image, document, data, font, other. Any other is unknown (CONTRACT.md §5).",
           "type": "string"
         },
         "size": {
@@ -847,7 +861,7 @@
           ]
         },
         "createdAt": {
-          "description": "When the record was made (RFC 3339).",
+          "description": "When the record was made (RFC 3339): the now of the call that made it.",
           "type": "string"
         },
         "description": {
@@ -870,14 +884,6 @@
               "type": "null"
             }
           ]
-        },
-        "ownerId": {
-          "description": "Advisory: the owner the file belongs to.",
-          "type": "string"
-        },
-        "workspaceId": {
-          "description": "Advisory: the workspace the file belongs to.",
-          "type": "string"
         }
       }
     },
@@ -1011,26 +1017,32 @@
           "type": "object",
           "properties": {
             "filename": {
-              "description": "Filename (e.g. 'logo.png').",
+              "minLength": 1,
+              "maxLength": 255,
+              "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
+              "description": "Filename (e.g. 'logo.png'). 1 to 255 characters, no control characters.",
               "type": "string"
             },
             "folder": {
-              "description": "Folder path to put the file in, '/'-separated (e.g. 'Reports/Q3'). Folders that do not exist are created. Omit, or \"\", for the top level. A leading or trailing '/' or an empty segment is invalid_input.",
+              "description": "Folder path to put the file in (e.g. 'Reports/Q3'). Folders that do not exist are created. Omit for the top level. Folder names joined by '/', top first; \"\" is the top level. At most 32 names. A leading or trailing '/', an empty segment or more than 32 names is invalid_input.",
               "type": "string"
             },
             "mimeType": {
-              "description": "MIME type (e.g. 'image/png'), one of: text/plain, text/csv, text/markdown, text/html, text/xml, text/yaml, application/json, application/xml, application/yaml, application/vnd.openxmlformats-officedocument.wordprocessingml.document, application/vnd.openxmlformats-officedocument.spreadsheetml.sheet, application/pdf, image/png, image/jpeg, image/gif, image/webp, image/svg+xml, application/zip, application/gzip, font/ttf, font/otf, font/woff, font/woff2, application/octet-stream. A generic or empty type for a known text extension is read as that extension's text type (CONTRACT.md §5, Types).",
+              "description": "MIME type (e.g. 'image/png'). A generic or empty type may be recorded as one the implementation infers from the filename (CONTRACT.md §5, Types). A type the implementation does not accept is type_not_allowed.",
               "type": "string"
             },
             "tags": {
-              "description": "Optional tags for categorization.",
+              "maxItems": 50,
+              "description": "Optional tags for categorization. At most 50 tags, each at most 64 characters.",
               "type": "array",
               "items": {
+                "maxLength": 64,
                 "type": "string"
               }
             },
             "description": {
-              "description": "Optional description of the file.",
+              "maxLength": 2000,
+              "description": "Optional description of the file. At most 2000 characters.",
               "type": "string"
             }
           }
@@ -1052,33 +1064,104 @@
     "create_output": {
       "type": "object",
       "required": [
-        "id",
-        "filename",
-        "size",
-        "folderId"
+        "file"
       ],
       "properties": {
-        "id": {
-          "description": "The new file's id: its URI is files://<id>.",
-          "type": "string"
-        },
-        "filename": {
-          "type": "string"
-        },
-        "size": {
-          "minimum": 0,
-          "type": "integer"
-        },
-        "folderId": {
-          "description": "The stored file's folder, or `null` at the top level.",
-          "anyOf": [
-            {
+        "file": {
+          "type": "object",
+          "required": [
+            "id",
+            "filename",
+            "mimeType",
+            "kind",
+            "size",
+            "tags",
+            "source",
+            "conversationId",
+            "runId",
+            "createdAt",
+            "description",
+            "folderId"
+          ],
+          "properties": {
+            "id": {
+              "description": "The file's id: its URI is files://<id>.",
               "type": "string"
             },
-            {
-              "type": "null"
+            "filename": {
+              "type": "string"
+            },
+            "mimeType": {
+              "description": "The type recorded for the file (CONTRACT.md §5).",
+              "type": "string"
+            },
+            "kind": {
+              "description": "The coarse class of the file's type, the implementation's (CONTRACT.md §5). Known values: image, document, data, font, other. Any other is unknown (CONTRACT.md §5).",
+              "type": "string"
+            },
+            "size": {
+              "minimum": 0,
+              "description": "The body's size in bytes.",
+              "type": "integer"
+            },
+            "tags": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "source": {
+              "description": "Where the file came from. Known values: chat, agent, app, manual. Any other is unknown (CONTRACT.md §5).",
+              "type": "string"
+            },
+            "conversationId": {
+              "description": "The conversation the file was attached in or written by, or null.",
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "runId": {
+              "description": "The unattended run that wrote the file, or null.",
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "createdAt": {
+              "description": "When the record was made (RFC 3339): the now of the call that made it.",
+              "type": "string"
+            },
+            "description": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "folderId": {
+              "description": "The file's folder, or null at the top level.",
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
             }
-          ]
+          }
         }
       }
     },
@@ -1093,16 +1176,20 @@
           "type": "string"
         },
         "add": {
-          "description": "Tags to add.",
+          "maxItems": 50,
+          "description": "Tags to add. A file that would carry more than 50 tags is invalid_input. At most 50 tags, each at most 64 characters.",
           "type": "array",
           "items": {
+            "maxLength": 64,
             "type": "string"
           }
         },
         "remove": {
-          "description": "Tags to remove.",
+          "maxItems": 50,
+          "description": "Tags to remove. At most 50 tags, each at most 64 characters.",
           "type": "array",
           "items": {
+            "maxLength": 64,
             "type": "string"
           }
         }
@@ -1144,9 +1231,16 @@
           }
         },
         "folderId": {
-          "pattern": "^(root|[a-z0-9][a-z0-9_-]{0,63})$",
-          "description": "A folder id, or \"root\" for the top level.",
-          "type": "string"
+          "description": "A folder id, or null for the top level.",
+          "anyOf": [
+            {
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       }
     },
@@ -1214,14 +1308,21 @@
             "name": {
               "minLength": 1,
               "maxLength": 255,
-              "pattern": "^[^/\\\\]+$",
-              "description": "Folder name. No '/' or '\\'; unique among the folders beside it.",
+              "pattern": "^[^/\\\\\\u0000-\\u001f\\u007f]+$",
+              "description": "Folder name. No '/', '\\' or control character; unique among the folders beside it.",
               "type": "string"
             },
             "parentId": {
-              "pattern": "^(root|[a-z0-9][a-z0-9_-]{0,63})$",
-              "description": "A folder id, or \"root\" for the top level.",
-              "type": "string"
+              "description": "The folder to create it in, or null (or omitted) for the top level.",
+              "anyOf": [
+                {
+                  "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
             }
           }
         }
@@ -1274,20 +1375,27 @@
           "type": "string"
         },
         "manifest": {
-          "description": "The fields to change: `name` renames, `parentId` moves.",
+          "description": "The fields to change: `name` renames, `parentId` moves. An omitted field is unchanged.",
           "type": "object",
           "properties": {
             "name": {
               "minLength": 1,
               "maxLength": 255,
-              "pattern": "^[^/\\\\]+$",
-              "description": "Folder name. No '/' or '\\'; unique among the folders beside it.",
+              "pattern": "^[^/\\\\\\u0000-\\u001f\\u007f]+$",
+              "description": "Folder name. No '/', '\\' or control character; unique among the folders beside it.",
               "type": "string"
             },
             "parentId": {
-              "pattern": "^(root|[a-z0-9][a-z0-9_-]{0,63})$",
-              "description": "A folder id, or \"root\" for the top level.",
-              "type": "string"
+              "description": "The folder to move it into, or null for the top level.",
+              "anyOf": [
+                {
+                  "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
             }
           }
         }
@@ -1370,13 +1478,15 @@
         },
         "filename": {
           "minLength": 1,
-          "maxLength": 1024,
+          "maxLength": 255,
+          "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
+          "description": "The file's name. 1 to 255 characters, no control characters.",
           "type": "string"
         },
         "mimeType": {
           "minLength": 1,
           "maxLength": 255,
-          "description": "The body's type. application/octet-stream for a known text extension is recorded as that extension's type (CONTRACT.md §5, Types); the type recorded is on the allowlist (§7).",
+          "description": "The body's type. A generic one (application/octet-stream) may be recorded as one the implementation infers from the filename (CONTRACT.md §5, Types). A type the implementation does not accept is type_not_allowed.",
           "type": "string"
         },
         "size": {
@@ -1394,18 +1504,21 @@
           "description": "The door the body comes through."
         },
         "folder": {
-          "description": "Folder path, '/'-separated; missing levels are created at completion, as create's manifest.folder. A leading or trailing '/' or an empty segment is invalid_input.",
+          "description": "The folder to put the file in; missing levels are created at completion, as create's manifest.folder. Folder names joined by '/', top first; \"\" is the top level. At most 32 names. A leading or trailing '/', an empty segment or more than 32 names is invalid_input.",
           "type": "string"
         },
         "tags": {
-          "maxItems": 100,
+          "maxItems": 50,
+          "description": "The file's tags. At most 50 tags, each at most 64 characters.",
           "type": "array",
           "items": {
+            "maxLength": 64,
             "type": "string"
           }
         },
         "description": {
-          "maxLength": 4096,
+          "maxLength": 2000,
+          "description": "A description of the file. At most 2000 characters.",
           "type": "string"
         }
       }
@@ -1431,7 +1544,7 @@
           "minLength": 1,
           "maxLength": 4096,
           "pattern": "^https?://",
-          "description": "Where the host PUTs the body. A repeated PUT replaces the earlier body until the upload completes or expires. An absolute http(s) URL and a bearer capability: it MUST NOT appear in a public output, an error, a log or the screen (CONTRACT.md §7).",
+          "description": "Where the host PUTs the body. A repeated PUT before completion replaces the earlier body; a completed file's body is the one measured at completion, and no later PUT changes it. An absolute http(s) URL and a bearer capability: it MUST NOT appear in a public output, an error, a log or the screen (CONTRACT.md §7).",
           "type": "string"
         },
         "method": {
@@ -1457,7 +1570,7 @@
         },
         "expiresAt": {
           "format": "date-time",
-          "description": "When the URL stops accepting a request (RFC 3339): at most 900 seconds after it was issued. A request begun before it runs to its end.",
+          "description": "When the URL stops accepting a request (RFC 3339), on the implementation's own clock: at most 900 seconds after it was issued. A request begun before it runs to its end (CONTRACT.md §7).",
           "type": "string"
         }
       }
@@ -1485,29 +1598,27 @@
     },
     "complete_upload_output": {
       "additionalProperties": false,
+      "description": "The new file's record, the same shape as create's answer: its URI is files://<file.id>.",
       "type": "object",
       "required": [
-        "uri",
         "file"
       ],
       "properties": {
-        "uri": {
-          "pattern": "^files://[a-z0-9][a-z0-9_-]{0,63}$",
-          "description": "A file's URI: files://<id>, bare (CONTRACT.md §4).",
-          "type": "string"
-        },
         "file": {
           "type": "object",
           "required": [
             "id",
             "filename",
             "mimeType",
+            "kind",
             "size",
             "tags",
             "source",
             "conversationId",
+            "runId",
             "createdAt",
-            "description"
+            "description",
+            "folderId"
           ],
           "properties": {
             "id": {
@@ -1518,6 +1629,11 @@
               "type": "string"
             },
             "mimeType": {
+              "description": "The type recorded for the file (CONTRACT.md §5).",
+              "type": "string"
+            },
+            "kind": {
+              "description": "The coarse class of the file's type, the implementation's (CONTRACT.md §5). Known values: image, document, data, font, other. Any other is unknown (CONTRACT.md §5).",
               "type": "string"
             },
             "size": {
@@ -1558,7 +1674,7 @@
               ]
             },
             "createdAt": {
-              "description": "When the record was made (RFC 3339).",
+              "description": "When the record was made (RFC 3339): the now of the call that made it.",
               "type": "string"
             },
             "description": {
@@ -1581,14 +1697,6 @@
                   "type": "null"
                 }
               ]
-            },
-            "ownerId": {
-              "description": "Advisory: the owner the file belongs to.",
-              "type": "string"
-            },
-            "workspaceId": {
-              "description": "Advisory: the workspace the file belongs to.",
-              "type": "string"
             }
           }
         }
@@ -1657,12 +1765,15 @@
                       "id",
                       "filename",
                       "mimeType",
+                      "kind",
                       "size",
                       "tags",
                       "source",
                       "conversationId",
+                      "runId",
                       "createdAt",
-                      "description"
+                      "description",
+                      "folderId"
                     ],
                     "properties": {
                       "id": {
@@ -1673,6 +1784,11 @@
                         "type": "string"
                       },
                       "mimeType": {
+                        "description": "The type recorded for the file (CONTRACT.md §5).",
+                        "type": "string"
+                      },
+                      "kind": {
+                        "description": "The coarse class of the file's type, the implementation's (CONTRACT.md §5). Known values: image, document, data, font, other. Any other is unknown (CONTRACT.md §5).",
                         "type": "string"
                       },
                       "size": {
@@ -1713,7 +1829,7 @@
                         ]
                       },
                       "createdAt": {
-                        "description": "When the record was made (RFC 3339).",
+                        "description": "When the record was made (RFC 3339): the now of the call that made it.",
                         "type": "string"
                       },
                       "description": {
@@ -1736,14 +1852,6 @@
                             "type": "null"
                           }
                         ]
-                      },
-                      "ownerId": {
-                        "description": "Advisory: the owner the file belongs to.",
-                        "type": "string"
-                      },
-                      "workspaceId": {
-                        "description": "Advisory: the workspace the file belongs to.",
-                        "type": "string"
                       }
                     }
                   },
@@ -1759,12 +1867,12 @@
                         "minLength": 1,
                         "maxLength": 4096,
                         "pattern": "^https?://",
-                        "description": "Where the host GETs this file's body. An absolute http(s) URL and a bearer capability: it MUST NOT appear in a public output, an error, a log or the screen (CONTRACT.md §7).",
+                        "description": "Where the host GETs this file's body, whole or by one range bytes=a-b. An absolute http(s) URL and a bearer capability: it MUST NOT appear in a public output, an error, a log or the screen (CONTRACT.md §7).",
                         "type": "string"
                       },
                       "expiresAt": {
                         "format": "date-time",
-                        "description": "When the URL stops accepting a request (RFC 3339): at most 300 seconds after it was issued. A request begun before it runs to its end.",
+                        "description": "When the URL stops accepting a request (RFC 3339), on the implementation's own clock: at most 300 seconds after it was issued. A request begun before it runs to its end (CONTRACT.md §7).",
                         "type": "string"
                       }
                     }
