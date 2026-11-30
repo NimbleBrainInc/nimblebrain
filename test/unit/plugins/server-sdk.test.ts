@@ -123,9 +123,9 @@ describe("the principal rule", () => {
     ]);
     expect(toolVisibility(CONTRACT, "list")).toBe("public");
     expect(toolVisibility(CONTRACT, "toString")).toBeUndefined();
-    const listed = contractSchema(CONTRACT, "create", "input");
-    expect(listed).toEqual(CONTRACT.$defs.create_input!);
-    expect(listed).not.toBe(CONTRACT.$defs.create_input!);
+    const listed = contractSchema(CONTRACT, "delete", "input");
+    expect(listed).toEqual(CONTRACT.$defs.delete_input!);
+    expect(listed).not.toBe(CONTRACT.$defs.delete_input!);
   });
 
   test("lists a schema that refers to shared $defs with them bundled, so it compiles alone", () => {

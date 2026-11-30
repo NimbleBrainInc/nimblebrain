@@ -122,7 +122,7 @@ describe("an interrupted chat turn", () => {
       ["user", undefined],
       ["assistant", "interrupted"],
       ["user", undefined],
-      ["assistant", undefined],
+      ["assistant", "complete"],
     ]);
   }, 30_000);
 });

@@ -7,7 +7,9 @@ through it and serves its tools and screen to the web shell, to MCP clients and 
 The contract is two things: this file, and one JSON document,
 [`schemas/contracts/conversations/v1/contract.json`](../../schemas/contracts/conversations/v1/contract.json),
 published at its `$id`. The document holds the identity, version, cardinality, every tool with
-its visibility and its input and output schema, and the closed list of errors. It is
+its visibility and its input and output schema, the closed list of errors, the conversation id
+grammar (`$defs/conversation_id`) and the event vocabulary (`$defs/event` and each
+`$defs/event_<type>`, §4). It is
 language-neutral: an implementation or a client in any language is written from it. The
 TypeBox sources it is emitted from (`source/`) are where it is authored, not part of it.
 
@@ -41,8 +43,9 @@ The key words MUST, MUST NOT, SHOULD and MAY are as in RFC 2119.
   `inputSchema` and `outputSchema`, not the `$ref`. It MAY serve more than the contract names; a client ignores what it does not
   know.
 - **Each tool is `public` or `private`** (§3), **and `allowed` or `refused` unattended**: whether
-  a call made inside an unattended run may reach it (host-context spec, §7). Every public tool
-  is `allowed`; every private tool is `refused`.
+  a call made inside an unattended run may reach it (host-context spec, §7). The reads are
+  `allowed`. `update` is `refused`, so a run that reads untrusted content cannot rewrite the
+  titles a person sees. Every private tool is `refused`.
 - **Every public tool states its MCP `annotations`** in its entry, and a server lists the tool
   with exactly those. They are stated, never derived from another marking: a client decides
   from them whether a call reads or writes. A private tool carries none; no agent sees it.
@@ -51,8 +54,8 @@ The key words MUST, MUST NOT, SHOULD and MAY are as in RFC 2119.
 |---|---|---|---|---|
 | `list` | public | allowed | `readOnlyHint: true` | One page of the caller's conversations, newest first |
 | `get` | public | allowed | `readOnlyHint: true` | One conversation: its metadata and, by `expand`, its messages |
-| `search` | public | allowed | `readOnlyHint: true` | The caller's conversations whose title or message text contains a text |
-| `update` | public | allowed | `readOnlyHint: false`, `destructiveHint: true` | Retitle a conversation, replacing its title |
+| `search` | public | allowed | `readOnlyHint: true` | The caller's conversations whose title or message text match a query |
+| `update` | public | refused | `readOnlyHint: false`, `destructiveHint: true` | Retitle a conversation, replacing its title |
 | `stats` | public | allowed | `readOnlyHint: true` | Token usage over a period |
 | `export` | public | allowed | `readOnlyHint: true` | A conversation as Markdown or JSON |
 | `create` | private | refused | — | Create a conversation |
@@ -67,8 +70,8 @@ The key words MUST, MUST NOT, SHOULD and MAY are as in RFC 2119.
 context ([`contracts/host-context/CONTEXT.md`](../host-context/CONTEXT.md)), which says how the
 host stamps it, where it travels and when a server may believe it. A value a caller types into
 a tool's arguments cannot set or change it, and no schema in this contract has a workspace,
-owner or principal input. This contract reads `workspaceId`, `ownerId`, `conversationId` and
-`principal` from it.
+owner, principal or clock input. This contract reads `workspaceId`, `ownerId`,
+`conversationId`, `principal`, `now` and `unattended` from it.
 
 **Scope** walls every call to one workspace and one owner. The owner is the verified identity
 whose conversations are read and written.
@@ -79,8 +82,9 @@ whose conversations are read and written.
    out, `delete` answers `false`, `append_events` fails `conversation_not_found`. No answer
    reveals that another scope's conversation exists.
 2. **A call with no scope reads and writes nothing.** A call that reaches the server with no
-   workspace, or with no owner on any tool but `delete_workspace`, fails `scope_missing`. A transport MAY refuse such a request before
-   any tool runs; that refusal is the transport's and outside the contract's errors.
+   workspace, with no owner on any tool but `delete_workspace`, or with no `now` (§2a), fails
+   `scope_missing`. A transport MAY refuse such a request before any tool runs; that refusal is
+   the transport's and outside the contract's errors.
 3. **`delete_workspace` is the one call that crosses owners**: it is walled to the workspace
    alone, removes every owner's conversations there, and needs no owner (one present is
    ignored). The host makes it as `host` with a workspace and no owner.
@@ -95,6 +99,24 @@ whose conversations are read and written.
 - **`person`**: a user, directly or through an agent acting for them.
 
 A call that names no principal is not `host`.
+
+**Unattended calls.** A call whose context carries `unattended: true` is made inside an
+unattended run. It fails `unattended_refused` on `update`, the one public tool marked
+`refused`, and changes nothing; the host never offers `update` to a run (host-context spec,
+§7). Every other public tool answers it as any `person` call.
+
+### 2a. The clock
+
+**This contract follows the host context's clock rule** (`contracts/host-context/CONTEXT.md`
+§2): every instant the implementation records or computes is the call's `now`, and a call
+without `now` fails `scope_missing`. It takes no decision outside a call, so the rule's
+exception names nothing here.
+
+- `create` records the conversation's `createdAt` (and `updatedAt`) as `now`.
+- `update` records its `metadata.title` event with `ts` = `now`.
+- `stats` computes its period on `now`: `until` is `now`, `since` is `now` less 1, 7 or 30 days.
+- An event `append_events` stores keeps the `ts` its writer gave it: that is the writer's
+  record, not an instant the implementation decides.
 
 ## 3. Public and private tools
 
@@ -117,33 +139,109 @@ it presents `person` to the server behind it.
 
 ## 4. Records and ordering
 
-**Events.** An event is an object with a string `ts` and a string `type`, plus the fields its
-type defines. An implementation stores events opaquely and `events` returns each one as
-written, except that it MAY reorder object keys. `append_events` refuses a batch that is not a
-list of such objects (`invalid_input`) and writes nothing.
+**Events.** An event is an object with a string `ts` and a string `type` (`$defs/event`), plus
+the fields its type defines. `events` returns each one as written, except that it MAY reorder
+object keys. `append_events` refuses a batch that is not a list of such objects
+(`invalid_input`) and writes nothing; it checks no type's fields.
+
+**The event vocabulary** is the set of types the projections (§4, Projections) read, each a
+`$defs` entry named `event_<type>` with the type's dots as underscores: `user.message`,
+`run.start`, `llm.response`, `aux.usage`, `tool.start`, `tool.done`, `skills.loaded`,
+`run.done`, `run.error`, `metadata.title`. It is the agreement between the host, which writes
+events, and the implementation, which projects them.
+
+- **An entry is open and lists only the fields a projection reads.** A writer MAY store more;
+  a reader ignores a field it does not know.
+- **An event whose `type` is in the vocabulary matches its entry.** The host writes it so.
+  `update`'s `metadata.title` event is the one event the implementation writes, and it
+  matches `event_metadata_title`.
+- **The vocabulary's names are unprefixed `<noun>.<verb>`** (exactly one dot, lowercase
+  letters and underscores), and a minor only ever adds names of that form: every unprefixed
+  name is reserved to the vocabulary.
+- **A writer's own types MUST carry a reverse-DNS prefix** under a domain the writer controls:
+  `<reverse-dns>.<name>`, such as `com.example.note.pinned`. A writer MUST NOT store an
+  unprefixed type the vocabulary does not name, since a later minor MAY define it and a
+  reader of that minor would project it. The vocabulary never takes a prefixed name, so a
+  prefixed type keeps the writer's meaning in every later minor. The implementation does not
+  check this rule: an unprefixed type it does not know may be a later minor's, so
+  `append_events` stores it.
+- **A reader ignores an event whose `type` is not in the vocabulary**: it counts for `seq` and
+  `updatedAt` and changes no projection otherwise. A writer stores its own types freely.
+- **A projection never makes a raw operation fail.** An event of a vocabulary type that does
+  not match its entry is read as far as it matches; what cannot be read is left out of the
+  projection, and `events`, `append_events`, `delete` and `delete_workspace` never depend on a
+  projection.
+- **A new type in the vocabulary, or a new field in an entry, is a minor** (§9).
 
 1. The implementation assigns `seq`: per conversation, starting at 1, increasing by 1, with no
    gaps. Order never comes from a caller's clock or lock.
 2. `append_events` is all or none and returns the last event's `seq`. An empty batch writes
    nothing and returns the current last `seq` (0 when there is none).
 3. Concurrent appends to one conversation are serialized; two batches never interleave.
-4. `events` returns events in `seq` order after `afterSeq` (default 0), at most `limit`
-   (default 1000, maximum 5000), and none after `throughSeq` when it is given. Every page
-   reports the conversation's last `seq` as `lastSeq`; a reader that wants a snapshot passes
-   the first page's `lastSeq` as `throughSeq` on later pages.
+4. `events` returns events in `seq` order, consecutive from `afterSeq + 1` (default 0), at
+   most `limit` (default 1000, maximum 5000), and none after `throughSeq` when it is given.
+   It MAY answer fewer than `limit` to bound a page's size, and never answers none while an
+   event exists after `afterSeq` (and through `throughSeq`): a reader pages by the last `seq`
+   it received until a page is empty or reaches its bound. Every page reports the
+   conversation's last `seq` as `lastSeq`; a reader that wants a snapshot passes the first
+   page's `lastSeq` as `throughSeq` on later pages.
 5. `list` orders newest first, by last activity (`sortBy: "updated"`, the default) or by
    creation (`"created"`), ties broken by id.
+
+**Ids.** A conversation id matches `$defs/conversation_id` (`^conv_[0-9a-f]{16}$`); a host or
+client that checks one reads the pattern from the document. **An id is unique within its
+workspace, across owners.** `create` mints one when it names none, and refuses a named id
+already stored in the workspace for any owner (`conversation_exists`); `create` is private, so
+that answer reveals nothing to a person. Every other tool still finds a conversation only in
+its caller's owner scope (§2).
 
 **Cursors.** `list` pages by `nextCursor`, `null` on the last page. A cursor is opaque: a
 client passes it back unchanged and never builds or parses one. A cursor is stable under
 inserts: following it from a page never repeats a conversation already returned and never
-skips one that existed when the first page was read. A conversation created after the first
-page MAY appear on later pages or be absent.
+skips one that existed when the first page was read and whose sort key has not changed since.
+A conversation created after the first page MAY appear on later pages or be absent. Under
+`sortBy: "updated"` a conversation whose activity changes between pages MAY move: it can be
+repeated or skipped. `"created"` keys never change.
 
 **Projections.** `get`, `update` and `list` answer a conversation with its title (the last
-`metadata.title` event), last model and last activity, projected from its events. A row's
-`messageCount` counts user messages plus completed runs. Cost is never stored or returned; the
-host prices it.
+`metadata.title` event), last model (the last `llm.response`'s `model`) and last activity (the
+last event's `ts`), projected from its events. A row's `messageCount` counts user messages plus
+runs with at least one `llm.response`. Token totals sum every `llm.response` and `aux.usage`.
+Cost is never stored or returned; the host prices it.
+
+**Messages.** `get` and `export` project one message per `user.message`, and one assistant
+message per run (`run.start` and the events carrying its `runId`) that has an `llm.response`
+or ended without completing:
+
+- **A run ends** at its `run.done` or `run.error`, or is **interrupted** when a later
+  `user.message` or `run.start` comes first.
+- **Every assistant message of an ended run carries `stopReason`**, how its run ended: the
+  `run.done`'s `stopReason` verbatim, with `complete` for a finished reply and for a
+  `run.done` whose `stopReason` is absent or not a non-empty string; `error` for `run.error`;
+  `interrupted` for an interrupted run.
+- **A run with no end that is the conversation's last is open.** Its message is the only
+  assistant message with no `stopReason`, so a reader tells it from an ended one by that
+  absence alone. Its `timestamp` is its `run.start`'s `ts`. Whether an open run is still
+  generating is the host's to know (§8); the implementation never calls an open run
+  interrupted.
+- **`pluginRequestAnswer` is opaque.** A user message carries its `user.message`'s
+  `pluginRequestAnswer` verbatim whenever the event has one, and no projection reads it: it
+  is the writer's record of which prompt of its own the message answers, and its shape is
+  the writer's.
+- **Results carry no host fact.** No output names the caller's workspace or owner, the model a
+  host binds a conversation to, whether a reply is generating now, or how a host names a
+  server. A host that shows those adds them in its own answers.
+
+**Totals are optional.** `list`'s `totalCount` and `search`'s `totalMatches` MAY be omitted;
+when present, each counts every conversation that matches, which MAY exceed the page.
+
+**Search** matches by the implementation's own text matching, against the title and the text
+of messages a person sees. It SHOULD include a case-insensitive substring match.
+
+**Size bounds.** `get` with `expand: "messages"` answers at most `limit` trailing messages and
+`expand: "full"` all of them, each under a size bound of the implementation's own (a larger
+one for `full`). A bound keeps the newest messages and drops older ones first; when it drops
+any, the answer carries `truncated: true` and `droppedOlderMessages`.
 
 **Workspaces are the host's.** The implementation never decides whether a workspace exists;
 the host does. Every dimension of the host context is a fact the host verified, so a workspace
@@ -153,8 +251,9 @@ first use. A workspace it holds nothing for reads as one with no conversations: 
 `conversation_not_found`, `delete` `false`. Keeping conversations out of a deleted workspace is
 the host's invariant: it stamps only a workspace it verified exists.
 
-**Writes.** `create` refuses an `id` already stored in scope (`conversation_exists`).
-`update` records the new title as a `metadata.title` event. `delete` answers whether it
+**Writes.** `create` takes no model, title or metadata: what a host binds a conversation to is
+the host's to keep (it MAY record it as an event of its own, prefixed type). Such an event is
+activity like any other: it takes a `seq`, and the conversation's `updatedAt` becomes its `ts`. `update` records the new title as a `metadata.title` event. `delete` answers whether it
 removed something. `delete_workspace` purges every owner's conversations in the workspace and
 any storage held for it, is idempotent, and answers what it removed. A later `create` in that
 workspace makes its storage again.
@@ -165,8 +264,6 @@ A success carries its payload in `structuredContent`, valid against the tool's o
 A public tool also carries a human- and model-readable rendering in `content`. Outputs are
 open: a client ignores fields it does not know.
 
-- `list` rows carry `active`, whether a reply is generating now. An implementation that cannot
-  know reports `false`, and the host overlays the true value.
 - A host MAY expose the public tools under its own names (a host that serves many servers on
   one connection lists them as `conversations__<tool>`); the tools, schemas and behaviour are
   unchanged.
@@ -188,7 +285,12 @@ The document's `errors` is the closed list. A failed call writes nothing.
   nothing was written. A limit the contract states keeps its own code.
 - **Public tools, and a tool name the server does not have**: `isError: true`, text JSON
   `{ code, error }`. `code` is one of `conversation_not_found`, `no_current_conversation`,
-  `scope_missing`, `invalid_input`, `quota_exceeded`, `unknown_tool`.
+  `scope_missing`, `unattended_refused`, `invalid_input`, `quota_exceeded`, `unknown_tool`,
+  `internal_error`.
+- **`internal_error`**, public and private, is a failure the contract has no code for, such
+  as storage that cannot be read. It is never answered as absence: a conversation whose
+  storage fails to read is not `conversation_not_found`, an `events` page that fails is not
+  empty, and a `list` that fails is not an empty list.
 - **`code` is the API; `error` is free text** for people and models. An implementation words
   it as it likes and MAY change it in any release (`contracts/VERSIONING.md` §4); a caller
   decides on `code`, never on the text.
@@ -211,7 +313,8 @@ answers (`false`, an empty list).
   conversations is its own property.
 - **Tenancy above the workspace.** An implementation serves one deployment.
 - **Run liveness, model choice, cost, compaction**, and how the host builds what it sends a
-  model.
+  model. The host keeps each conversation's model itself, and says whether a reply is
+  generating in its own answers.
 - **The screen's internals.** The contract names the resource and its MIME type, not its HTML.
 - **Credentials and the carriage of scope and principal**, which the host-context spec owns
   for every contract (§2).
@@ -219,8 +322,9 @@ answers (`false`, an empty list).
 ## 9. Versioning
 
 The version is `major.minor`, and the rule for what a minor may add and what needs a new major
-is [`contracts/VERSIONING.md`](../VERSIONING.md), shared by every contract. This contract adds
-nothing to its list of what a minor may add.
+is [`contracts/VERSIONING.md`](../VERSIONING.md), shared by every contract. A minor of this
+contract may also add a type to the event vocabulary (always an unprefixed `<noun>.<verb>`,
+§4), or a field to a vocabulary entry: a reader written against the earlier minor ignores both.
 
 ## 10. Conformance
 
@@ -235,8 +339,11 @@ bun --no-env-file contracts/conversations/runner/conformance.ts \
 ```
 
 - **The whole contract**: `--server <url>` with `--carriage meta`, so the runner states each
-  call's host context (several scopes and both principals) as the host does. It checks every tool and its annotations, the screen, the walls,
-  and that each private tool answers a `person` with `forbidden` and changes nothing. An
+  call's host context (several scopes, both principals, `now` and `unattended`) as the host
+  does. It checks every tool and its annotations, the screen, the walls, the event vocabulary,
+  the clock, ids unique per workspace, that vocabulary names are unprefixed, each ended run's
+  `stopReason` and the open run's absent one, the `events` page bound, and
+  that each private tool answers a `person` with `forbidden` and changes nothing. An
   implementation is conformant when this run reports no failure.
 - **A host's agent-facing surface**: `--public-only` checks only the public tools, as a
   `person`, and that no private tool is listed there or answers a call. This is how a host's

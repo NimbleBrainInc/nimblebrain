@@ -1,10 +1,9 @@
 /**
- * Metadata passthrough tests for a chat turn (`POST /v1/workspaces/:wsId/chat/start`).
+ * Request extensions of a chat turn (`POST /v1/workspaces/:wsId/chat/start`).
  *
  * Verifies that:
- * - metadata is stored in the conversation and accessible after chat
  * - allowedTools filters available tools correctly
- * - requests without metadata/allowedTools work identically (regression)
+ * - requests without allowedTools work identically (regression)
  *
  * Uses the real Runtime + HTTP server with the echo model (no LLM calls).
  */
@@ -66,71 +65,6 @@ function authHeaders(): Record<string, string> {
 
 // ---------------------------------------------------------------------------
 // Metadata passthrough
-// ---------------------------------------------------------------------------
-
-describe("POST /v1/workspaces/:wsId/chat/start — metadata passthrough", () => {
-  test("metadata stored in conversation and returned", async () => {
-    const res = await postChatTurn(baseUrl, TEST_WORKSPACE_ID, {
-      headers: authHeaders(),
-      body: JSON.stringify({
-        message: "Hello with metadata",
-        metadata: { source: "test", taskId: "auto-123" },
-      }),
-    });
-
-    expect(res.status).toBe(200);
-    const body = await readJson<ChatResponse>(res);
-    expect(body.conversationId).toBeDefined();
-
-    // The conversation should exist and we can continue it
-    const followUp = await postChatTurn(baseUrl, TEST_WORKSPACE_ID, {
-      headers: authHeaders(),
-      body: JSON.stringify({
-        message: "Follow up",
-        conversationId: body.conversationId,
-      }),
-    });
-
-    expect(followUp.status).toBe(200);
-    const followUpBody = await readJson<ChatResponse>(followUp);
-    // Same conversation
-    expect(followUpBody.conversationId).toBe(body.conversationId);
-  });
-
-  test("invalid metadata (array) returns 400", async () => {
-    const res = await fetch(`${baseUrl}/v1/workspaces/${TEST_WORKSPACE_ID}/chat/start`, {
-      method: "POST",
-      headers: authHeaders(),
-      body: JSON.stringify({
-        message: "Bad metadata",
-        metadata: ["not", "an", "object"],
-      }),
-    });
-
-    expect(res.status).toBe(400);
-    const body = await readJson<ApiErrorBody>(res);
-    expect(body.error).toBe("bad_request");
-    // Schema validator surfaces the offending field in the message;
-    // exact wording is owned by the validator and may change.
-    expect(body.message).toContain("metadata");
-  });
-
-  test("invalid metadata (string) returns 400", async () => {
-    const res = await fetch(`${baseUrl}/v1/workspaces/${TEST_WORKSPACE_ID}/chat/start`, {
-      method: "POST",
-      headers: authHeaders(),
-      body: JSON.stringify({
-        message: "Bad metadata",
-        metadata: "just a string",
-      }),
-    });
-
-    expect(res.status).toBe(400);
-  });
-});
-
-// ---------------------------------------------------------------------------
-// AllowedTools filtering
 // ---------------------------------------------------------------------------
 
 describe("POST /v1/workspaces/:wsId/chat/start — allowedTools filtering", () => {

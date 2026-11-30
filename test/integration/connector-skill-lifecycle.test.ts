@@ -192,7 +192,7 @@ describe("connector-skill binding lifecycle (runtime wiring)", () => {
       DEV_IDENTITY.id,
     );
     const events = await store!.readEvents(t1.conversationId);
-    const injected = events.filter((e) => e.type === "connector.skill.injected");
+    const injected = events.filter((e) => e.type === "ai.nimblebrain.connector.skill.injected");
     // Exactly once across both turns — re-injection (length 2) is the bug.
     expect(injected).toHaveLength(1);
 

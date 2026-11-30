@@ -1,13 +1,14 @@
 /**
  * The conversations contract's whole authoring source, as
  * `contracts/scripts/emit-contracts.ts` reads it: the metadata in
- * `contract.ts` and every tool's schemas by visibility. Nothing at runtime
+ * `contract.ts`, every tool's schemas by visibility, and the schemas they share
+ * (the id grammar and the event vocabulary). Nothing at runtime
  * imports this file.
  */
 
 import type { ContractSource } from "../../scripts/contract-source.ts";
 import { CONTRACT } from "./contract.ts";
-import { PRIVATE_SCHEMAS } from "./private.ts";
+import { PRIVATE_SCHEMAS, SHARED } from "./private.ts";
 import * as Public from "./public.ts";
 
 export const SOURCE: ContractSource = {
@@ -23,4 +24,5 @@ export const SOURCE: ContractSource = {
     },
     private: PRIVATE_SCHEMAS,
   },
+  shared: SHARED,
 };

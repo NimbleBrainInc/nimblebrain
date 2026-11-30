@@ -6,9 +6,11 @@
  *
  *   1. a tool the contract does not name is `unknown_tool`;
  *   2. a private tool called by anyone but the host is `forbidden` (before input and scope);
- *   3. arguments that fail the tool's input schema are `invalid_input`;
- *   4. a call with no workspace or no owner is `scope_missing`;
- *   5. the tool runs, walled to that scope.
+ *   3. a tool marked unattended `refused` (`update`) on a call with `unattended: true` is
+ *      `unattended_refused`;
+ *   4. arguments that fail the tool's input schema are `invalid_input`;
+ *   5. a call with no workspace, no owner or no `now` is `scope_missing`;
+ *   6. the tool runs, walled to that scope, on the context's clock.
  *
  * Every request reaching the server came through an authenticated host transport
  * (`main.ts`), so its host context is the host's word.
@@ -82,11 +84,15 @@ export interface ServerOptions {
   screenPath?: string;
 }
 
+type Missing = { missing: "workspace" | "owner" | "now" };
+
 /**
  * The scope a context names, when each half the tool needs is present and one path
- * segment. `delete_workspace` crosses owners, so it needs the workspace alone.
+ * segment, and the context states `now` (the clock rule: no call runs without it).
+ * `delete_workspace` crosses owners, so it needs the workspace alone.
  */
-function scopeOf(name: string, ctx: CallContext): Scope | { missing: "workspace" | "owner" } {
+function scopeOf(name: string, ctx: CallContext): Scope | Missing {
+  if (!ctx.now) return { missing: "now" };
   if (!ctx.workspaceId || !isPathSegment(ctx.workspaceId)) return { missing: "workspace" };
   if (name === "delete_workspace") return { workspaceId: ctx.workspaceId, ownerId: "" };
   if (!ctx.ownerId || !isPathSegment(ctx.ownerId)) return { missing: "owner" };
@@ -119,43 +125,71 @@ function resolveId(id: unknown, ctx: CallContext): string {
 }
 
 type Args = Record<string, unknown>;
+/** A call's context once its scope and clock are checked. */
+type Checked = CallContext & { now: string };
 /** A tool's handler, taking the input its schema checked, typed as the document states it. */
 type Handler<T extends Tool> = (
   store: ConversationStore,
   scope: Scope,
   input: Input<T>,
-  ctx: CallContext,
+  ctx: Checked,
 ) => Promise<unknown>;
 type Handlers = { [T in Tool]?: Handler<T> };
 
 const PUBLIC: Handlers = {
-  list: (store, scope, input, ctx) => listTool(store, scope, input, ctx.conversationId),
+  list: (store, scope, input) => listTool(store, scope, input),
   get: (store, scope, input, ctx) =>
-    getTool(store, scope, { ...input, id: resolveId(input.id, ctx) }, ctx.conversationId),
+    getTool(store, scope, { ...input, id: resolveId(input.id, ctx) }),
   search: (store, scope, input) => searchTool(store, scope, input),
   update: (store, scope, input, ctx) =>
-    updateTool(store, scope, { ...input, id: resolveId(input.id, ctx) }),
-  stats: (store, scope, input) => statsTool(store, scope, input),
+    updateTool(store, scope, { ...input, id: resolveId(input.id, ctx) }, ctx.now),
+  stats: (store, scope, input, ctx) => statsTool(store, scope, input, ctx.now),
   export: (store, scope, input, ctx) =>
     exportTool(store, scope, { ...input, id: resolveId(input.id, ctx) }),
 };
 
 const EVENTS_PAGE = 1000;
+/**
+ * The most bytes of serialized events one `events` page carries. A page stops before the
+ * event that would pass it, but always carries at least one when one remains, so a reader
+ * paging by the last `seq` always progresses.
+ */
+export const EVENTS_PAGE_BYTES = 4 * 1024 * 1024;
+
+/** The events after `after` (and through `through`), at most `limit`, under the byte bound. */
+export function eventsPage<E extends { seq: number }>(
+  all: readonly E[],
+  after: number,
+  through: number | undefined,
+  limit: number,
+  maxBytes = EVENTS_PAGE_BYTES,
+): E[] {
+  const page: E[] = [];
+  let bytes = 0;
+  for (const e of all) {
+    if (e.seq <= after) continue;
+    if ((through !== undefined && e.seq > through) || page.length >= limit) break;
+    const size = Buffer.byteLength(JSON.stringify(e));
+    if (page.length > 0 && bytes + size > maxBytes) break;
+    page.push(e);
+    bytes += size;
+  }
+  return page;
+}
 
 const PRIVATE: Handlers = {
-  create: async (store, scope, input) => ({
-    conversation: await store.create(scope, input),
+  create: async (store, scope, input, ctx) => ({
+    conversation: await store.create(scope, input, ctx.now),
   }),
   events: async (store, scope, input) => {
     const all = (await store.events(scope, input.id)) ?? [];
-    const lastSeq = all.length;
-    const after = input.afterSeq ?? 0;
-    const through = input.throughSeq;
-    const limit = input.limit ?? EVENTS_PAGE;
-    const events = all
-      .filter((e) => e.seq > after && (through === undefined || e.seq <= through))
-      .slice(0, limit);
-    return { events, lastSeq };
+    const events = eventsPage(
+      all,
+      input.afterSeq ?? 0,
+      input.throughSeq,
+      input.limit ?? EVENTS_PAGE,
+    );
+    return { events, lastSeq: all.length };
   },
   append_events: async (store, scope, input) => ({
     lastSeq: await store.append(scope, input.id, input.events),
@@ -197,8 +231,9 @@ function privateFailure(tool: string, err: unknown): ToolErrorResult {
 }
 
 /**
- * A public tool's failure as its contract code. A failure the contract has no public code
- * for answers as a JSON-RPC internal error with a fixed message; its detail is logged.
+ * A public tool's failure as its contract code. A failure the contract has no other code
+ * for (storage that does not read) answers `internal_error` with a fixed message, never as
+ * absence; its detail is logged.
  */
 function publicFailure(tool: string, err: unknown, args: Args): ToolErrorResult {
   if (err instanceof ToolCallError) return toolError(err.code, err.message);
@@ -207,12 +242,18 @@ function publicFailure(tool: string, err: unknown, args: Args): ToolErrorResult 
     return toolError("conversation_not_found", notFound(id).message);
   }
   logInternal(tool, err);
-  throw new ProtocolError(ProtocolErrorCode.InternalError, INTERNAL_ERROR);
+  return toolError("internal_error", INTERNAL_ERROR);
 }
 
-function scopeMissing(visibility: "public" | "private", missing: "workspace" | "owner") {
+function scopeMissing(visibility: "public" | "private", missing: Missing["missing"]) {
   if (visibility === "private") {
-    return toolError("scope_missing", `the call carries no ${missing} in its scope`);
+    return toolError("scope_missing", `the call carries no ${missing} in its host context`);
+  }
+  if (missing === "now") {
+    return toolError(
+      "scope_missing",
+      "[conversations] no now in the host context: every call is judged on the host's clock.",
+    );
   }
   const what = missing === "workspace" ? "workspace" : "authenticated identity";
   return toolError(
@@ -244,6 +285,12 @@ async function callContractTool<T extends Tool>(
   const visibility = toolVisibility(CONTRACT, name) ?? "public";
   const refused = refuseUnlessAllowed(CONTRACT, name, ctx);
   if (refused) return refused;
+  if (ctx.unattended === true && CONTRACT.tools[name]?.unattended === "refused") {
+    return toolError(
+      "unattended_refused",
+      `"${name}" is not available in an unattended run: no person is present to make the change.`,
+    );
+  }
   const checked = checkInput(name, args);
   if ("error" in checked) {
     return toolError(
@@ -256,7 +303,10 @@ async function callContractTool<T extends Tool>(
   const handler = (visibility === "public" ? PUBLIC : PRIVATE)[name];
   if (!handler) throw new Error(`no handler for contract tool "${name}"`);
   try {
-    const result = (await handler(store, scope, checked.input, ctx)) as Record<string, unknown>;
+    const result = (await handler(store, scope, checked.input, {
+      ...ctx,
+      now: ctx.now as string,
+    })) as Record<string, unknown>;
     return success(result, visibility === "public");
   } catch (err) {
     return visibility === "private" ? privateFailure(name, err) : publicFailure(name, err, args);

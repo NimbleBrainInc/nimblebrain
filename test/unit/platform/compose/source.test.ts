@@ -85,7 +85,7 @@ function recordedEvents(): ConversationEvent[] {
     },
     {
       ts: "2026-09-01T00:00:00.001Z",
-      type: "context.assembled",
+      type: "ai.nimblebrain.context.assembled",
       runId: RUN_ID,
       sources: [
         { kind: "system_prompt", tokens: 400 },

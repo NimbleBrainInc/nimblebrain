@@ -13,8 +13,9 @@ import { callTool } from "../../../packages/conversations/src/server.ts";
 import { type ConversationStore, createStore } from "../../../packages/conversations/src/store.ts";
 
 const SCOPE = { workspaceId: "ws_a77a77a77a77a77a", ownerId: "usr_attach" };
-const host = { principal: "host" as const, ...SCOPE };
-const person = { principal: "person" as const, ...SCOPE };
+const NOW = "2030-06-01T00:00:00.000Z";
+const host = { principal: "host" as const, ...SCOPE, now: NOW };
+const person = { principal: "person" as const, ...SCOPE, now: NOW };
 const FILE = {
   id: "fl_0123456789abcdef",
   filename: "notes.txt",
@@ -30,7 +31,7 @@ let id: string;
 beforeAll(async () => {
   dir = mkdtempSync(join(tmpdir(), "conversations-attach-"));
   store = createStore(dir);
-  const created = await callTool(store, "create", { model: "anthropic:m" }, host);
+  const created = await callTool(store, "create", {}, host);
   id = (created.structuredContent as { conversation: { id: string } }).conversation.id;
   await callTool(
     store,

@@ -97,11 +97,6 @@ export const ChatRequestBody = Type.Object(
     contentParts: Type.Optional(Type.Array(ContentPart)),
     fileRefs: Type.Optional(Type.Array(FileReference)),
     pluginRequestAnswer: Type.Optional(PluginRequestAnswer),
-    metadata: Type.Optional(
-      Type.Record(Type.String(), Type.Unknown(), {
-        description: "Arbitrary metadata stored in the conversation's first JSONL line.",
-      }),
-    ),
     allowedTools: Type.Optional(
       Type.Array(Type.String(), {
         description:

@@ -321,7 +321,7 @@ describe("the conversation store — persistence", () => {
     });
 
     const events = await readEvents(conv.id);
-    const persisted = events.find((e) => e.type === "context.assembled") as
+    const persisted = events.find((e) => e.type === "ai.nimblebrain.context.assembled") as
       | ContextAssembledEvent
       | undefined;
     expect(persisted).toBeDefined();
@@ -356,7 +356,7 @@ describe("the conversation store — persistence", () => {
     const skillsLoaded = events.find((e) => e.type === "skills.loaded") as
       | SkillsLoadedEvent
       | undefined;
-    const contextAssembled = events.find((e) => e.type === "context.assembled") as
+    const contextAssembled = events.find((e) => e.type === "ai.nimblebrain.context.assembled") as
       | ContextAssembledEvent
       | undefined;
     expect(skillsLoaded).toBeDefined();

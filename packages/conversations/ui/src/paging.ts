@@ -8,7 +8,8 @@ export const PAGE_SIZE = 50;
 export interface Loaded {
   conversations: ConversationSummary[];
   nextCursor: string | null;
-  totalCount: number;
+  /** Every conversation in the list, when the implementation states it. */
+  totalCount: number | undefined;
   /** Pages read, so a refresh reads as many again. */
   pages: number;
 }

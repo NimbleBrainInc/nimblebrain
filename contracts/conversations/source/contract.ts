@@ -23,7 +23,8 @@ export const CONTRACT = {
   title: "Conversations contract",
   description:
     "The ai.nimblebrain.conversations contract: its identity, version, cardinality, its tools with " +
-    "their visibility, unattended marking, annotations and schemas, " +
+    "their visibility, unattended marking, annotations and schemas, the conversation id grammar " +
+    "(conversation_id) and the event vocabulary (event and each event_<type>), " +
     "and the closed list of errors. Every tool error is a tools/call result with isError: " +
     "true whose first text content is JSON {code, error}. A private tool's code is from " +
     "errors.private; a public tool's code, and the answer to a tool name the server does not " +
@@ -38,7 +39,7 @@ export const CONTRACT = {
     list: { visibility: "public", unattended: "allowed", annotations: READ_ONLY },
     get: { visibility: "public", unattended: "allowed", annotations: READ_ONLY },
     search: { visibility: "public", unattended: "allowed", annotations: READ_ONLY },
-    update: { visibility: "public", unattended: "allowed", annotations: REPLACES },
+    update: { visibility: "public", unattended: "refused", annotations: REPLACES },
     stats: { visibility: "public", unattended: "allowed", annotations: READ_ONLY },
     export: { visibility: "public", unattended: "allowed", annotations: READ_ONLY },
     create: { visibility: "private", unattended: "refused" },
@@ -60,7 +61,12 @@ export const CONTRACT = {
       {
         code: "scope_missing",
         meaning:
-          "tools/call reached a public tool with no workspace or no authenticated identity in its scope.",
+          "tools/call reached a public tool with no workspace, no authenticated identity or no now in its host context. Nothing was read or written.",
+      },
+      {
+        code: "unattended_refused",
+        meaning:
+          'A tool marked unattended "refused" (update) was called with unattended: true in its host context. Nothing was read or written.',
       },
       {
         code: "invalid_input",
@@ -74,6 +80,11 @@ export const CONTRACT = {
       {
         code: "unknown_tool",
         meaning: "No tool by that name, public or private.",
+      },
+      {
+        code: "internal_error",
+        meaning:
+          "Anything else, such as storage the implementation could not read. Nothing was written. The error text is diagnostic only.",
       },
     ],
     private: [
@@ -89,7 +100,7 @@ export const CONTRACT = {
       {
         code: "scope_missing",
         meaning:
-          "The call reached the server with no workspace or no owner in its scope. Nothing was read or written.",
+          "The call reached the server with no workspace, no owner (on any tool but delete_workspace) or no now in its host context. Nothing was read or written.",
       },
       {
         code: "conversation_not_found",
@@ -98,7 +109,8 @@ export const CONTRACT = {
       },
       {
         code: "conversation_exists",
-        meaning: "create named an id already stored in the caller's scope. Nothing was written.",
+        meaning:
+          "create named an id already stored in the caller's workspace, for any owner. Nothing was written.",
       },
       {
         code: "conversation_corrupted",
@@ -111,7 +123,8 @@ export const CONTRACT = {
       },
       {
         code: "internal_error",
-        meaning: "Anything else. The error text is diagnostic only.",
+        meaning:
+          "Anything else, such as storage the implementation could not read. Nothing was written. The error text is diagnostic only.",
       },
     ],
   } satisfies Record<Visibility, ContractError[]>,
