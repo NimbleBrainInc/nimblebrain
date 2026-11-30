@@ -45,7 +45,7 @@ export type CreateInput = {
     model?: string;
     /** Reasoning depth for its runs. Omit for the workspace setting. */
     thinkingEffort?: "low" | "medium" | "high" | "xhigh" | "max";
-    /** Tool name globs its runs are narrowed to, matched by the host; `*` matches any run of characters. ["*"] is every tool the run may reach. The run grant signs exactly this list. */
+    /** Tool name globs its runs are narrowed to, matched by the host; `*` matches any run of characters. ["*"] is every tool the run may reach. A save that states this list records it as the run consent of the person who saves it. */
     allowedTools: string[];
     /** Max model iterations per run. The host lowers it to its ceiling. */
     maxIterations?: number;
@@ -82,9 +82,7 @@ export type CreateOutput = {
     enabled: boolean;
     /** The prompt every run starts from. */
     body: string;
-    /** The definition's revision: a number the implementation raises on every save that states allowedTools. The run grant issued for that save signs it, and store_grant stores a grant only for the current revision. */
-    revision: number;
-    /** The tool globs its runs are narrowed to: what its run grant signs. */
+    /** The tool globs its runs are narrowed to. */
     allowedTools: string[];
     description?: string;
     /** What fires the task, in the form it was written. */
@@ -168,7 +166,7 @@ export type CreateOutput = {
 export type UpdateInput = {
   /** The task's id, as create or list returns it. */
   taskId: string;
-  /** Patch of the manifest (field names as create). Omitted fields keep their values; null clears one so its default applies. allowedTools is replaced, never cleared: an update that states it re-stamps the task's run grant over the list (the task waits to run until the grant is stored); one that omits it keeps the grant it has. */
+  /** Patch of the manifest (field names as create). Omitted fields keep their values; null clears one so its default applies. allowedTools is replaced, never cleared: an update that states it records the list as its owner's run consent; one that omits it keeps the consent recorded before. */
   manifest?: {
     /** A new name, unique among your saved tasks. The id stays. */
     name?: string;
@@ -208,7 +206,7 @@ export type UpdateInput = {
     model?: string | null;
     /** null: the workspace setting. */
     thinkingEffort?: "low" | "medium" | "high" | "xhigh" | "max" | null;
-    /** Tool name globs its runs are narrowed to, matched by the host; `*` matches any run of characters. ["*"] is every tool the run may reach. The run grant signs exactly this list. */
+    /** Tool name globs its runs are narrowed to, matched by the host; `*` matches any run of characters. ["*"] is every tool the run may reach. A save that states this list records it as the run consent of the person who saves it. */
     allowedTools?: string[];
     /** null: the host's default. */
     maxIterations?: number | null;
@@ -245,9 +243,7 @@ export type UpdateOutput = {
     enabled: boolean;
     /** The prompt every run starts from. */
     body: string;
-    /** The definition's revision: a number the implementation raises on every save that states allowedTools. The run grant issued for that save signs it, and store_grant stores a grant only for the current revision. */
-    revision: number;
-    /** The tool globs its runs are narrowed to: what its run grant signs. */
+    /** The tool globs its runs are narrowed to. */
     allowedTools: string[];
     description?: string;
     /** What fires the task, in the form it was written. */
@@ -415,9 +411,7 @@ export type StatusOutput = {
     enabled: boolean;
     /** The prompt every run starts from. */
     body: string;
-    /** The definition's revision: a number the implementation raises on every save that states allowedTools. The run grant issued for that save signs it, and store_grant stores a grant only for the current revision. */
-    revision: number;
-    /** The tool globs its runs are narrowed to: what its run grant signs. */
+    /** The tool globs its runs are narrowed to. */
     allowedTools: string[];
     description?: string;
     /** What fires the task, in the form it was written. */
@@ -562,7 +556,7 @@ export type RunInput = {
       model?: string;
       /** Reasoning depth for its runs. Omit for the workspace setting. */
       thinkingEffort?: "low" | "medium" | "high" | "xhigh" | "max";
-      /** Tool name globs its runs are narrowed to, matched by the host; `*` matches any run of characters. ["*"] is every tool the run may reach. The run grant signs exactly this list. */
+      /** Tool name globs its runs are narrowed to, matched by the host; `*` matches any run of characters. ["*"] is every tool the run may reach. A save that states this list records it as the run consent of the person who saves it. */
       allowedTools: string[];
       /** Max model iterations per run. The host lowers it to its ceiling. */
       maxIterations?: number;
@@ -605,8 +599,6 @@ export type RunOutput = {
   /** With a `definition`: the one-off it saved. */
   task?: {
     id: string;
-    /** The definition's revision: a number the implementation raises on every save that states allowedTools. The run grant issued for that save signs it, and store_grant stores a grant only for the current revision. */
-    revision: number;
     allowedTools: string[];
     [key: string]: unknown;
   };
@@ -935,7 +927,7 @@ export type RunBatchInput = {
       model?: string;
       /** Reasoning depth for its runs. Omit for the workspace setting. */
       thinkingEffort?: "low" | "medium" | "high" | "xhigh" | "max";
-      /** Tool name globs its runs are narrowed to, matched by the host; `*` matches any run of characters. ["*"] is every tool the run may reach. The run grant signs exactly this list. */
+      /** Tool name globs its runs are narrowed to, matched by the host; `*` matches any run of characters. ["*"] is every tool the run may reach. A save that states this list records it as the run consent of the person who saves it. */
       allowedTools: string[];
       /** Max model iterations per run. The host lowers it to its ceiling. */
       maxIterations?: number;
@@ -1036,8 +1028,6 @@ export type RunBatchOutput = {
   /** With a `definition`: the one-off it saved. */
   task?: {
     id: string;
-    /** The definition's revision: a number the implementation raises on every save that states allowedTools. The run grant issued for that save signs it, and store_grant stores a grant only for the current revision. */
-    revision: number;
     allowedTools: string[];
     [key: string]: unknown;
   };
@@ -1298,7 +1288,7 @@ export type BeginRunInput = {
 
 export type BeginRunOutput = {
   decision: "skip";
-  /** Diagnostic, except two values (CONTRACT.md §9): grant_pending, the definition waits for the grant its last save issues and the work is listed again under a new key once it is stored (nothing is disabled); grant_missing, the definition has no grant and was disabled. */
+  /** Diagnostic: why the occurrence is no longer owed. */
   reason: string;
   /** An earlier claim's run that began and never ended. The host stops it if it still runs, and ends it with end_run (interrupted), usage from its metering. */
   interrupted?: {
@@ -1312,10 +1302,8 @@ export type BeginRunOutput = {
   decision: "run";
   /** The run's id, minted by the implementation. */
   runId: string;
-  /** The id of the definition the run belongs to. The host runs it only when its grant's subject is this id. */
+  /** The id of the definition the run belongs to: the subject whose run consent the host looks up. */
   taskId: string;
-  /** The run grant stored for the definition, verbatim. The host verifies it and takes the run's owner from it. */
-  grant: string;
   work: WorkSpec;
 };
 
@@ -1331,22 +1319,6 @@ export type EndRunInput = {
 
 export type EndRunOutput = {
   notices: Notice[];
-};
-
-export type StoreGrantInput = {
-  /** The version of this contract the host consumes. The answer holds nothing that version does not define (CONTRACT.md §15). */
-  version: string;
-  /** The id of the task the grant authorizes: the subject the host read from the call it issued the grant after. */
-  subject: string;
-  /** The revision the host read from the call it issued the grant after, and signed. Stored only when it is the definition's current revision; otherwise grant_stale. */
-  revision: number;
-  /** The run grant, to store for the task verbatim, replacing any stored before. */
-  grant: string;
-};
-
-/** Stored durably before this answer. The definition is no longer pending, and the change hint is raised so the host lists its work. */
-export type StoreGrantOutput = {
-  stored: true;
 };
 
 export type OfferEventInput = {
@@ -1417,7 +1389,7 @@ export type WorkSpec = {
   outputSchema?: {
     [key: string]: unknown;
   };
-  /** Tool name globs, opaque to the implementation, matched by the host; ["*"] is every tool. The host runs the work only when this list equals, as a set, the tools its run grant signs. */
+  /** Tool name globs, opaque to the implementation, matched by the host; ["*"] is every tool. The run reaches only a tool that matches one of these and one of the globs its owner consented to. */
   allowedTools: string[];
   /** Skill names, opaque to the implementation, resolved by the host. */
   skills?: string[];
@@ -1460,7 +1432,7 @@ export type RunOutcome = {
   /** With complete: the limit the host told the run to finish at. Its answer may leave work undone. */
   wrapUpLimit?: "max_iterations" | "max_input_tokens";
   error?: {
-    code: "grant_invalid" | "membership_revoked" | "exclusive_busy" | "tools_unavailable" | "skills_unavailable" | "work_invalid" | "spend_limit" | "model_error" | "interrupted" | "internal";
+    code: "consent_missing" | "membership_revoked" | "exclusive_busy" | "tools_unavailable" | "skills_unavailable" | "work_invalid" | "spend_limit" | "model_error" | "interrupted" | "internal";
     /** Whether the same run may succeed later unchanged. */
     transient: boolean;
     /** Diagnostic, fit to show the owner. */
@@ -1537,7 +1509,6 @@ export interface Tools {
   due: { input: DueInput; output: DueOutput };
   begin_run: { input: BeginRunInput; output: BeginRunOutput };
   end_run: { input: EndRunInput; output: EndRunOutput };
-  store_grant: { input: StoreGrantInput; output: StoreGrantOutput };
   offer_event: { input: OfferEventInput; output: OfferEventOutput };
   delete_workspace: { input: DeleteWorkspaceInput; output: DeleteWorkspaceOutput };
 }

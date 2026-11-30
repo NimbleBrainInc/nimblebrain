@@ -12,17 +12,18 @@ version is one JSON document, emitted to the published tree at
   document. Biome refuses a `src/` import from any file here.
 - **JSON is the published form; TypeBox is authoring source.** The document under `schemas/`
   is the contract and is committed. Its sources live in `source/`: `contract.ts` for the
-  identity, version, cardinality, each tool's visibility, unattended and grant marking and
+  identity, version, cardinality, each tool's visibility, unattended and consent marking and
   MCP annotations, and the errors; `public.ts` and `private.ts` for the schemas; `index.ts` joining them, with any
   schemas tools share, as one `ContractSource` (`scripts/contract-source.ts`). Never edit the emitted document by hand.
 - **Every tool states `visibility` and `unattended`.** `unattended` (`allowed` or `refused`)
   says whether a call made inside an unattended run may reach it; the host reads it from the
-  document, never from a list of its own. A private tool is always `refused`. A `grant`
-  marking (`{ scope, subject, tools, statedTools, revision }`: a scope name and JSON Pointers) marks a tool whose successful
-  person call the host issues a run grant after, reading what it binds from the result; only
-  ever a public tool refused to unattended runs, in a contract that serves a private
-  `store_grant` (host-context §6). The emitter checks the marking names a scope, and that its pointers
-  name a string (`subject`), arrays (`tools`, `statedTools`) and an integer (`revision`) in the tool's schemas. Every public tool states its MCP `annotations` (`readOnlyHint`, and `destructiveHint`
+  document, never from a list of its own. A private tool is always `refused`. A `consent`
+  marking (`{ scope, subject, statedTools }`: a scope name and JSON Pointers) marks a tool
+  after whose successful person call the host records run consent in its own store, reading
+  the subject from the result and the tools from the arguments (host-context §6); only ever a
+  public tool refused to unattended runs. The emitter checks the marking names a scope, and
+  that its pointers name a string (`subject`) in the tool's output and an array
+  (`statedTools`) in its input. Every public tool states its MCP `annotations` (`readOnlyHint`, and `destructiveHint`
   beside `readOnlyHint: false`): they are what an implementation lists for the tool and what
   the host reads to tell a write, never derived from another marking. A private tool carries
   none. The emitter refuses anything else.
@@ -50,7 +51,7 @@ version is one JSON document, emitted to the published tree at
   schema checked as that type.
 - **Versioning is one rule for every contract: `VERSIONING.md`.** `major.minor`; same major
   compatible; a minor only adds and is served in place; anything else (a change to a tool's
-  `visibility`, `unattended`, `grant` or `annotations` among it) is a new major directory. Each
+  `visibility`, `unattended`, `consent` or `annotations` among it) is a new major directory. Each
   `CONTRACT.md` points at it and lists only what a minor of that contract may add beyond it. A
   change to the emitted document is a contract change: decide which it is before landing it.
 - **The call context is one shared spec, not each contract's.** `host-context/CONTEXT.md` is

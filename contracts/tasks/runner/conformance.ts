@@ -4,19 +4,16 @@
  *
  * It speaks only MCP (Streamable HTTP) to the URL it is given and reads only the contract's
  * published document (`schemas/contracts/tasks/v1/contract.json`: tools, visibility,
- * unattended and grant marking, schemas, errors). It imports no implementation code, so it
+ * unattended and consent marking, schemas, errors). It imports no implementation code, so it
  * checks an implementation in any language.
  *
  *   bun --no-env-file contracts/tasks/runner/conformance.ts \
  *     --server <url> [--public-only] [transport options] [scope options]
  *
- * The runner plays the host. It states the host context on every call, and it issues run
- * grants as a host does (CONTRACT.md §9): after a person's successful call to a tool whose
- * document entry carries a `grant` marking, it reads the subject and the tools at the
- * marking's pointers in the result, checks the tools equal the list the arguments state, and
- * stores an opaque grant with the private `store_grant` (a different string per call where a
- * case needs to tell them apart; a case that wants a definition with no grant issues none).
- * It is the host's clock: the `now` it stamps on every call's host context (a person's calls too),
+ * The runner plays the host. It states the host context on every call. Run consent is the
+ * host's own record (CONTRACT.md §9), so the runner keeps none: it checks only that a
+ * consent-marked call's result names the subject at the marking's pointer, and that
+ * `begin_run` answers that subject as the run's `taskId`. It is the host's clock: the `now` it stamps on every call's host context (a person's calls too),
  * every `until` it sends, and every instant in an outcome come from a fake clock that starts
  * on 2031-03-01T00:00:00Z, never from the wall clock, so a decision or a record an
  * implementation takes on its own clock shows. The clock stands where the last host call
@@ -30,8 +27,7 @@
  *                           conformant when this passes.
  *   --public-only           check only the public tools, as a person, and that no private
  *                           tool is listed or answers a call: how a host's agent-facing door
- *                           (its /mcp/<wsId>) is checked. The runner issues no grant here:
- *                           the host behind the door does.
+ *                           (its /mcp/<wsId>) is checked.
  *
  * Transport options. These say how this runner reaches an implementation; they are not part
  * of the contract.
@@ -111,20 +107,18 @@ interface SchemaRef {
   $ref: string;
 }
 /**
- * What a run grant admits (`scope`) and where a host reads what it binds: JSON Pointers into a
- * call's result and arguments.
+ * What a run consent admits (`scope`) and where a host reads what it records: JSON Pointers
+ * into a call's result (`subject`) and arguments (`statedTools`).
  */
-interface GrantMarking {
+interface ConsentMarking {
   scope: string;
   subject: string;
-  revision: string;
-  tools: string;
   statedTools: string;
 }
 interface ContractTool {
   visibility: "public" | "private";
   unattended: "allowed" | "refused";
-  grant?: GrantMarking;
+  consent?: ConsentMarking;
   annotations?: Record<string, boolean>;
   input: SchemaRef;
   output: SchemaRef;
@@ -262,13 +256,11 @@ const hostClock = { now: CLOCK_START };
 // ── What the whole run watches ───────────────────────────────────────────
 
 /**
- * Facts gathered from every answer, judged by the closing cases: grants and task content
- * must never leak, every error must be from the closed lists, and `due`'s `cancel` must
+ * Facts gathered from every answer, judged by the closing cases: task content must never
+ * leak, every error must be from the closed lists, and `due`'s `cancel` must
  * only ever name runs the host began and has not ended.
  */
 interface Audit {
-  grants: Set<string>;
-  grantLeaks: string[];
   markers: Set<string>;
   noticeLeaks: string[];
   errorViolations: string[];
@@ -281,8 +273,6 @@ interface Audit {
 
 function newAudit(): Audit {
   return {
-    grants: new Set(),
-    grantLeaks: [],
     markers: new Set(),
     noticeLeaks: [],
     errorViolations: [],
@@ -309,21 +299,13 @@ interface Context {
   workspace?: string;
   owner?: string;
   principal?: Principal;
-  /**
-   * The grant the host issues and stores after this person's successful call to a
-   * grant-marked tool. Absent, it issues none.
-   */
-  grant?: string;
   unattended?: boolean;
   /** The instant stamped as `now`, instead of where the fake clock stands. */
   now?: number;
 }
 
-/**
- * A per-call change to the context: `null` removes a field, `noGrant` issues no grant after
- * the call, `noNow` stamps no `now`.
- */
-type Over = { [K in keyof Context]?: Context[K] | null } & { noGrant?: boolean; noNow?: boolean };
+/** A per-call change to the context: `null` removes a field, `noNow` stamps no `now`. */
+type Over = { [K in keyof Context]?: Context[K] | null } & { noNow?: boolean };
 
 interface CallResult {
   isError?: boolean;
@@ -360,7 +342,7 @@ const RESOURCE_METHODS = new Set([
 function merged(ctx: Context, over: Over = {}): Context {
   const out: Record<string, unknown> = { ...ctx };
   for (const [k, v] of Object.entries(over)) {
-    if (k === "noGrant" || k === "noNow") continue;
+    if (k === "noNow") continue;
     if (v === null) delete out[k];
     else if (v !== undefined) out[k] = v;
   }
@@ -390,28 +372,15 @@ function pointerValue(value: unknown, pointer: string): unknown {
   return node;
 }
 
-const isTextList = (v: unknown): v is string[] =>
-  Array.isArray(v) && v.length > 0 && v.every((x) => typeof x === "string" && x.length > 0);
-
 /**
- * What a successful call to a grant-marked tool binds (CONTRACT.md §9): the subject and the
- * tools at the marking's pointers in the result, or null when it gets no grant: the arguments
- * state no tools, the result names no task, or its tools are not the stated ones as a set.
+ * The subject a successful call to a consent-marked tool names (CONTRACT.md §9), or null when
+ * a host records no consent for it: the arguments state no tools, or the result names no task.
  */
-export function grantSubject(
-  marking: GrantMarking,
-  args: Obj,
-  result: unknown,
-): { subject: string; revision: number; tools: string[] } | null {
+export function consentSubject(marking: ConsentMarking, args: Obj, result: unknown): string | null {
   const stated = pointerValue(args, marking.statedTools);
-  if (!isTextList(stated)) return null;
+  if (!Array.isArray(stated) || stated.length === 0) return null;
   const subject = pointerValue(result, marking.subject);
-  const revision = pointerValue(result, marking.revision);
-  const tools = pointerValue(result, marking.tools);
-  if (typeof subject !== "string" || subject.length === 0 || !isTextList(tools)) return null;
-  if (typeof revision !== "number" || !Number.isInteger(revision) || revision < 0) return null;
-  const set = (l: string[]) => [...new Set(l)].sort().join("\n");
-  return set(stated) === set(tools) ? { subject, revision, tools } : null;
+  return typeof subject === "string" && subject.length > 0 ? subject : null;
 }
 
 /**
@@ -479,29 +448,12 @@ function makeConn(opts: RunnerOptions, client: Client, ctx: Context, audit: Audi
     auditAnswer(audit, tool, r, c.workspace ?? "");
     return r;
   };
-  /** Issue and store the grant a person's successful grant-marked call earns, as a host does. */
-  const issue = async (tool: string, args: Obj, c: Context, r: CallResult) => {
-    const marking = CONTRACT.tools[tool]?.grant;
-    if (!marking || !c.grant || r.isError || c.unattended || !c.workspace || !c.owner) return;
-    const bound = grantSubject(marking, args, r.structuredContent);
-    if (!bound) return;
-    const host: Context = { workspace: c.workspace, owner: c.owner, principal: "host" };
-    const stored = await raw(
-      "store_grant",
-      { version: VERSION, subject: bound.subject, revision: bound.revision, grant: c.grant },
-      host,
-    );
-    if (stored.isError) throw new Error(`store_grant: ${firstText(stored).slice(0, 300)}`);
-  };
-  const issues = carriage === "meta" && !opts.publicOnly;
   const conn: Conn = {
     ctx,
     client,
     call: async (tool, args, over) => {
       const c = merged(ctx, over);
-      const r = await raw(tool, args, c, over?.noNow);
-      if (issues && c.principal === "person" && !over?.noGrant) await issue(tool, args, c, r);
-      return r;
+      return raw(tool, args, c, over?.noNow);
     },
     listTools: async () =>
       ((await client.listTools()).tools as ListedTool[])
@@ -529,7 +481,6 @@ function auditAnswer(audit: Audit, tool: string, r: CallResult, workspace: strin
   audit.calls++;
   if (r.isError) auditError(audit, tool, r);
   else auditSuccess(audit, tool, r, workspace);
-  auditGrantLeak(audit, tool, r);
 }
 
 function auditError(audit: Audit, tool: string, r: CallResult): void {
@@ -581,27 +532,6 @@ function auditCancel(audit: Audit, out: Obj, workspace: string): void {
     if (typeof id !== "string" || !begun.has(id) || ended.has(id)) {
       audit.cancelViolations.push(`due cancel named ${String(id)}, not a begun, unended run`);
     }
-  }
-}
-
-/** The answer's text with a run answer's own `grant` field taken out. */
-function scannable(tool: string, r: CallResult): string {
-  const strip = (v: unknown): unknown =>
-    tool === "begin_run" && isObj(v) && v.decision === "run" ? { ...v, grant: undefined } : v;
-  const texts = (r.content ?? []).map((c) => {
-    try {
-      return JSON.stringify(strip(JSON.parse(c.text ?? "")));
-    } catch {
-      return c.text ?? "";
-    }
-  });
-  return `${JSON.stringify(strip(r.structuredContent) ?? null)}\n${texts.join("\n")}`;
-}
-
-function auditGrantLeak(audit: Audit, tool: string, r: CallResult): void {
-  const text = scannable(tool, r);
-  for (const grant of audit.grants) {
-    if (text.includes(grant)) audit.grantLeaks.push(`${tool} answered a grant`);
   }
 }
 
@@ -748,12 +678,6 @@ function marker(audit: Audit, what: string): string {
   const m = `zq${what}${(++serial).toString(36)}x${Math.random().toString(36).slice(2, 8)}`;
   audit.markers.add(m);
   return m;
-}
-/** A fresh opaque grant, registered so any answer that repeats it is caught. */
-function newGrant(audit: Audit, what: string): string {
-  const g = `grant.${what}.${(++serial).toString(36)}.${Math.random().toString(36).slice(2, 10)}`;
-  audit.grants.add(g);
-  return g;
 }
 function taskName(audit: Audit, what: string): string {
   return `Conformance ${what} ${marker(audit, "name")}`;
@@ -923,18 +847,13 @@ interface FullCtx {
   made: string[];
 }
 
-/** A host and a person (whose grant-marked calls are granted) in a fresh workspace for `label`. */
+/** A host and a person in a fresh workspace for `label`. */
 function scenario(c: FullCtx, label: string, owner = c.opts.owner as string) {
   hostClock.now = CLOCK_START;
   const workspace = `${c.opts.scratchWorkspace}-${label}`;
   if (!c.made.includes(workspace)) c.made.push(workspace);
-  const host = hostOf(c.base.as({ workspace, owner, principal: "host", grant: null }), c.audit);
-  const person = c.base.as({
-    workspace,
-    owner,
-    principal: "person",
-    grant: newGrant(c.audit, label),
-  });
+  const host = hostOf(c.base.as({ workspace, owner, principal: "host" }), c.audit);
+  const person = c.base.as({ workspace, owner, principal: "person" });
   return { workspace, host, person };
 }
 
@@ -986,7 +905,6 @@ function privateArgs(now: number): Record<string, Obj> {
   return {
     due: { version: VERSION, until: at(now + DAY) },
     begin_run: { version: VERSION, ref: "ref", token: 1 },
-    store_grant: { version: VERSION, subject: "absent", revision: 1, grant: "grant.absent" },
     end_run: {
       version: VERSION,
       runId: "run_absent",
@@ -1071,11 +989,7 @@ async function unattendedCases(c: FullCtx): Promise<void> {
       const run = person.as({ unattended: true });
       const args = refusedArgs(taskId, runId, String(batch.id));
       for (const tool of REFUSED_PUBLIC) {
-        expectPublicError(
-          await run.call(tool, args[tool] ?? {}, { noGrant: true }),
-          "unattended_refused",
-          tool,
-        );
+        expectPublicError(await run.call(tool, args[tool] ?? {}), "unattended_refused", tool);
       }
       const status = obj((await okCall(person, "status", { taskId })).task, "task");
       eq(status.body, "body", "the task's body");
@@ -1173,18 +1087,20 @@ async function scopeCases(c: FullCtx): Promise<void> {
     expectPublicError(await person.call("list", {}, { noNow: true }), "scope_missing", "list");
     const args = privateArgs(CLOCK_START);
     for (const tool of PRIVATE_TOOLS) {
-      const owned = tool === "offer_event" || tool === "store_grant";
+      const owned = tool === "offer_event";
       const conn = owned ? host.conn.as({ owner: c.opts.owner }) : host.conn;
       expectCode(await conn.call(tool, args[tool] ?? {}, { noNow: true }), "scope_missing", tool);
     }
     const tasks = list((await okCall(person, "list", {})).tasks, "tasks");
     assert(!tasks.some((t) => t.name === name), "a create with no now saved its task");
   });
-  await h.run("offer_event and store_grant with no owner are scope_missing", async () => {
-    for (const tool of ["offer_event", "store_grant"]) {
-      const args = privateArgs(CLOCK_START)[tool] ?? {};
-      expectCode(await host.conn.call(tool, args, { owner: null }), "scope_missing", tool);
-    }
+  await h.run("offer_event with no owner is scope_missing", async () => {
+    const args = privateArgs(CLOCK_START).offer_event ?? {};
+    expectCode(
+      await host.conn.call("offer_event", args, { owner: null }),
+      "scope_missing",
+      "offer_event",
+    );
   });
   await h.run("invalid arguments are invalid_input", async () => {
     expectPublicError(await person.call("create", {}), "invalid_input", "create");
@@ -1209,7 +1125,7 @@ async function wallCases(c: FullCtx): Promise<void> {
     const taskId = await createTask(person, { name: taskName(c.audit, "walls") }, "walled");
     const { runId } = await requestRun(host, person, taskId, CLOCK_START);
     const batchId = obj((await okCall(person, "run_batch", { taskId, items: [1] })).batch, "b").id;
-    const otherOwner = person.as({ owner: `${c.opts.owner}-other`, grant: newGrant(c.audit, "o") });
+    const otherOwner = person.as({ owner: `${c.opts.owner}-other` });
     const otherWs = person.as({ workspace: `${workspace}-elsewhere` });
     for (const conn of [otherOwner, otherWs]) {
       const who = `${conn.ctx.workspace}/${conn.ctx.owner}`;
@@ -1230,230 +1146,81 @@ async function wallCases(c: FullCtx): Promise<void> {
   });
 }
 
-// ── Grants ───────────────────────────────────────────────────────────────
+// ── Consent ──────────────────────────────────────────────────────────────
 
-/** The task's current revision, as `status` answers it. */
-async function revisionOf(person: Conn, taskId: string): Promise<number> {
-  const revision = obj((await okCall(person, "status", { taskId })).task, "task").revision;
-  assert(typeof revision === "number", "status answered no task.revision");
-  return revision as number;
-}
-
-/** Store a grant for the task's current revision, as the host does, in the person's scope. */
-async function storeGrantAt(
-  host: Host,
-  person: Conn,
-  taskId: string,
-  grant: string,
-  revision?: number,
-) {
-  return okCall(host.conn.as({ owner: person.ctx.owner }), "store_grant", {
-    version: VERSION,
-    subject: taskId,
-    revision: revision ?? (await revisionOf(person, taskId)),
-    grant,
-  });
+/** The subject a host would record consent for after `tool`'s successful call, per the document. */
+function subjectOf(tool: string, args: Obj, out: Obj): string | null {
+  const marking = CONTRACT.tools[tool]?.consent;
+  assert(marking, `${tool} carries no consent marking`);
+  return consentSubject(marking, args, out);
 }
 
 /**
- * A definition saved by a call that states its tools waits for the grant the host issues
- * (CONTRACT.md §9): none of its work is listed until `store_grant` lands, and a claim of work
- * listed before the save is skipped `grant_pending`, disabling nothing. (`grant_missing`,
- * the crash backstop, needs the implementation restarted, which this runner cannot do.)
+ * Run consent is the host's own record (CONTRACT.md §9): the implementation answers the
+ * subject at the marking's pointer, lists a saved definition's work at once, and answers its
+ * runs with that subject as `taskId` and the tools as last saved.
  */
-async function grantPendingCases(c: FullCtx): Promise<void> {
-  const { host, person } = scenario(c, "grant-pending");
-  const t = CLOCK_START;
-  await c.h.run(
-    "a saved definition is not listed until its store_grant lands, and is not disabled",
-    async () => {
-      const taskId = await createTask(
-        person,
-        { name: taskName(c.audit, "pending"), schedule: { intervalMs: HOUR } },
-        "waits",
-        { noGrant: true },
-      );
-      eq((await host.dueAll(t, t + DAY)).occurrences, [], "occurrences before store_grant");
-      eq(obj((await okCall(person, "status", { taskId })).task, "task").enabled, true, "enabled");
-      const g = newGrant(c.audit, "pending");
-      const [occ] = await occurrencesOf(host, t, () => storeGrantAt(host, person, taskId, g));
-      assert(occ, "store_grant listed no occurrence");
-      const answer = await beginRun(host, occ, 1, t);
-      eq([answer.taskId, answer.grant], [taskId, g], "the run after store_grant");
-      await host.end(String(answer.runId), 1, outcome({ start: t }));
-      await okCall(person, "update", { taskId, manifest: { schedule: null } });
-    },
-  );
-  await c.h.run(
-    "an update with new tools while a run is queued: the claim skips grant_pending, then it runs under a new key",
-    async () => {
-      const now = t + DAY;
-      const taskId = await createTask(
-        person,
-        { name: taskName(c.audit, "requeued"), allowedTools: ["files__*"] },
-        "x",
-      );
-      const { runId, occ } = await requestRun(host, person, taskId, now);
-      await okCall(
-        person,
-        "update",
-        { taskId, manifest: { allowedTools: ["gmail__*"] } },
-        { noGrant: true },
-      );
-      const skipped = await host.begin(occ.ref, 1, now);
-      eq([skipped.decision, skipped.reason], ["skip", "grant_pending"], "the claim");
-      assert(!("grant" in skipped), "a skip carries a grant");
-      eq(obj((await okCall(person, "status", { taskId })).task, "task").enabled, true, "enabled");
-      eq(await execution(person, runId), "queued", "the run");
-      const g = newGrant(c.audit, "requeued");
-      const [again] = await occurrencesOf(host, now, () => storeGrantAt(host, person, taskId, g));
-      assert(again, "store_grant listed no occurrence");
-      assert(again.key !== occ.key, "the run was listed again under the key its skip settled");
-      const answer = await beginRun(host, again, 1, now);
-      eq([answer.runId, answer.grant], [runId, g], "the run after store_grant");
-      eq(obj(answer.work, "work").allowedTools, ["gmail__*"], "work.allowedTools");
-      await host.end(runId, 1, outcome({ start: now }));
-    },
-  );
-  await c.h.run(
-    "overlapping saves: a grant for an earlier revision is grant_stale and releases nothing; the same grant again is a no-op",
-    async () => {
-      const now = t + 2 * DAY;
-      const taskId = await createTask(
-        person,
-        { name: taskName(c.audit, "overlap"), allowedTools: ["files__*"] },
-        "x",
-      );
-      const first = await revisionOf(person, taskId);
-      await okCall(
-        person,
-        "update",
-        { taskId, manifest: { allowedTools: ["files__read"] } },
-        { noGrant: true },
-      );
-      const read = await revisionOf(person, taskId);
-      await okCall(
-        person,
-        "update",
-        { taskId, manifest: { allowedTools: ["files__list"] } },
-        { noGrant: true },
-      );
-      const list = await revisionOf(person, taskId);
-      assert(first < read && read < list, `revisions ${first}, ${read}, ${list} do not rise`);
-      const { runId } = await okCall(person, "run", { taskId }).then((o) => ({
-        runId: str(o.runId, "runId"),
-      }));
-      const scope = host.conn.as({ owner: person.ctx.owner });
-      const staleListed = await occurrencesOf(host, now, async () => {
-        for (let i = 0; i < 2; i++) {
-          expectCode(
-            await scope.call("store_grant", {
-              version: VERSION,
-              subject: taskId,
-              revision: read,
-              grant: newGrant(c.audit, "stale"),
-            }),
-            "grant_stale",
-            "a grant for a superseded save",
-          );
-        }
-      });
-      eq(staleListed, [], "occurrences after a stale grant");
-      const g = newGrant(c.audit, "current");
-      const [listed] = await occurrencesOf(host, now, () =>
-        storeGrantAt(host, person, taskId, g, list),
-      );
-      assert(listed, "the run was not listed after its grant");
-      const again = await occurrencesOf(host, now, () =>
-        storeGrantAt(host, person, taskId, g, list),
-      );
-      eq(again, [], "occurrences after the same grant again");
-      const answer = await beginRun(host, listed, 1, now);
-      eq(answer.grant, g, "the grant");
-      eq(obj(answer.work, "work").allowedTools, ["files__list"], "work.allowedTools");
-      await host.end(runId, 1, outcome({ start: now }));
-    },
-  );
-}
-
-async function grantCases(c: FullCtx): Promise<void> {
+async function consentCases(c: FullCtx): Promise<void> {
   const { h, audit } = c;
-  const { host, person } = scenario(c, "grants");
+  const { host, person } = scenario(c, "consent");
   const t = CLOCK_START;
-  const g = (what: string) => newGrant(audit, what);
   let scheduled = "";
-  const g1 = g("create");
   await h.run(
-    "begin_run answers the grant stored after create, verbatim, beside its taskId",
+    "create answers the subject at the consent marking; begin_run answers it as taskId with the saved tools",
     async () => {
-      scheduled = await createTask(
-        person.as({ grant: g1 }),
-        {
-          name: taskName(audit, "grant"),
+      const args = {
+        manifest: {
+          name: taskName(audit, "consent"),
           schedule: { intervalMs: HOUR },
           allowedTools: ["files__*"],
         },
-        "scheduled",
-      );
+        body: "scheduled",
+      };
+      const out = await okCall(person, "create", args);
+      scheduled = str(obj(out.task, "task").id, "task.id");
+      eq(subjectOf("create", args, out), scheduled, "the subject");
       const [occ] = (await host.dueAll(t, t + DAY)).occurrences;
-      assert(occ, "no occurrence for the scheduled task");
+      assert(occ, "a definition saved with its tools was not listed");
       const answer = await beginRun(host, occ, 1, t);
-      eq([answer.taskId, answer.grant], [scheduled, g1], "taskId and grant");
+      eq(answer.taskId, scheduled, "taskId");
       eq(obj(answer.work, "work").allowedTools, ["files__*"], "work.allowedTools");
       await host.end(String(answer.runId), 1, outcome({ start: t, output: "ok" }));
     },
   );
+  await h.run("an update that states no tools keeps the tools, and names no consent", async () => {
+    const args = {
+      taskId: scheduled,
+      manifest: { name: taskName(audit, "renamed"), description: "renamed" },
+    };
+    const out = await okCall(person, "update", args);
+    eq(subjectOf("update", args, out), null, "the subject");
+    const later = t + DAY;
+    const [occ] = (await host.dueAll(later, later + DAY)).occurrences;
+    assert(occ, "no next occurrence after a rename");
+    const answer = await beginRun(host, occ, 1, later);
+    eq(obj(answer.work, "work").allowedTools, ["files__*"], "work.allowedTools");
+    await host.end(String(answer.runId), 1, outcome({ start: later }));
+  });
   await h.run(
-    "an update that states no tools stores no grant; the grant it has still runs",
+    "an update that states its tools names the subject; its next run has them",
     async () => {
-      await okCall(person.as({ grant: g("renamed") }), "update", {
+      const args = {
         taskId: scheduled,
-        manifest: { name: taskName(audit, "renamed"), description: "renamed" },
-      });
-      const later = t + DAY;
+        manifest: { description: "widened", allowedTools: ["files__*", "gmail__*"] },
+      };
+      const out = await okCall(person, "update", args);
+      eq(subjectOf("update", args, out), scheduled, "the subject");
+      const later = t + 2 * DAY;
       const [occ] = (await host.dueAll(later, later + DAY)).occurrences;
-      assert(occ, "no next occurrence after a rename");
+      assert(occ, "no next occurrence");
       const answer = await beginRun(host, occ, 1, later);
-      eq(answer.grant, g1, "the grant create stored");
+      eq(obj(answer.work, "work").allowedTools, ["files__*", "gmail__*"], "work.allowedTools");
       await host.end(String(answer.runId), 1, outcome({ start: later }));
+      await okCall(person, "update", { taskId: scheduled, manifest: { schedule: null } });
     },
   );
-  await h.run("an update that states its tools stores a new grant for the definition", async () => {
-    const g2 = g("update");
-    await okCall(person.as({ grant: g2 }), "update", {
-      taskId: scheduled,
-      manifest: { description: "re-stamped", allowedTools: ["files__*"] },
-    });
-    const later = t + 2 * DAY;
-    const [occ] = (await host.dueAll(later, later + DAY)).occurrences;
-    assert(occ, "no next occurrence");
-    const answer = await beginRun(host, occ, 1, later);
-    eq(answer.grant, g2, "grant");
-    await host.end(String(answer.runId), 1, outcome({ start: later }));
-    await okCall(person, "update", { taskId: scheduled, manifest: { schedule: null } });
-  });
-  await h.run("store_grant answers stored; another owner's task is task_not_found", async () => {
-    const stored = await storeGrantAt(host, person, scheduled, g("direct"));
-    eq(stored, { stored: true }, "the answer");
-    const other = host.conn.as({ owner: `${c.opts.owner}-other` });
-    const foreign = g("foreign");
-    expectCode(
-      await other.call("store_grant", {
-        version: VERSION,
-        subject: scheduled,
-        revision: await revisionOf(person, scheduled),
-        grant: foreign,
-      }),
-      "task_not_found",
-      "another owner's task",
-    );
-    const { occ, runId } = await requestRun(host, person, scheduled, t + 3 * DAY);
-    const answer = await beginRun(host, occ, 1, t + 3 * DAY);
-    assert(answer.grant !== foreign, "another owner's store_grant replaced the grant");
-    await host.end(runId, 1, outcome({ start: t + 3 * DAY }));
-  });
-  await grantRunCases(c, host, person);
-  await h.run("delete drops the definition: its occurrence is skipped, with no grant", async () => {
+  await consentRunCases(c, host, person);
+  await h.run("delete drops the definition: its occurrence is skipped", async () => {
     const now = t + 10 * DAY;
     let doomed = "";
     const [occ] = await occurrencesOf(host, now, async () => {
@@ -1467,75 +1234,51 @@ async function grantCases(c: FullCtx): Promise<void> {
     eq((await okCall(person, "delete", { taskId: doomed })).deleted, true, "deleted");
     const answer = await host.begin(occ.ref, 1, now);
     eq(answer.decision, "skip", "decision");
-    assert(!("grant" in answer), "a skip carries a grant");
     expectPublicError(await person.call("status", { taskId: doomed }), "task_not_found", "status");
   });
 }
 
-async function grantRunCases(c: FullCtx, host: Host, person: Conn): Promise<void> {
+async function consentRunCases(c: FullCtx, host: Host, person: Conn): Promise<void> {
   const { h, audit } = c;
   const t = CLOCK_START + 5 * DAY;
   const tools = ["gmail__*", "files__*"];
-  await h.run("an inline run answers the one-off it saved, which its grant names", async () => {
-    const g3 = newGrant(audit, "inline-run");
+  await h.run("an inline run answers the one-off it saved as the subject", async () => {
+    const args = { definition: inline("one off", { allowedTools: tools }) };
     let out: Obj = {};
     const [occ] = await occurrencesOf(host, t, async () => {
-      out = await okCall(person.as({ grant: g3 }), "run", {
-        definition: inline("one off", { allowedTools: tools }),
-      });
+      out = await okCall(person, "run", args);
     });
     assert(occ, "no occurrence");
     const task = obj(out.task, "task");
     eq(task.id, out.taskId, "task.id");
+    eq(subjectOf("run", args, out), out.taskId, "the subject");
     eq([...(task.allowedTools as string[])].sort(), [...tools].sort(), "tools");
     const answer = await beginRun(host, occ, 1, t);
-    eq([answer.taskId, answer.grant], [out.taskId, g3], "taskId and grant");
+    eq(answer.taskId, out.taskId, "taskId");
     await host.end(String(answer.runId), 1, outcome({ start: t }));
   });
-  let taskId = "";
-  await h.run("a run by taskId answers no task and issues no grant", async () => {
-    const g0 = newGrant(audit, "saved");
-    taskId = await createTask(person.as({ grant: g0 }), { name: taskName(audit, "m") }, "m");
-    const later = newGrant(audit, "by-id");
-    const out = await okCall(person.as({ grant: later }), "run", { taskId });
+  await h.run("a run by taskId answers no task, so it names no consent", async () => {
+    const taskId = await createTask(person, { name: taskName(audit, "m") }, "m");
+    const args = { taskId };
+    const out = await okCall(person, "run", args);
     assert(!("task" in out), "a run by taskId answered a task");
+    eq(subjectOf("run", args, out), null, "the subject");
     await okCall(person, "cancel", { runId: out.runId });
-    const { occ, runId } = await requestRun(host, person, taskId, t + HOUR);
-    eq((await beginRun(host, occ, 1, t + HOUR)).grant, g0, "the grant create stored");
-    await host.end(runId, 1, outcome({ start: t + HOUR }));
   });
-  await h.run(
-    "an inline run_batch answers its one-off; batch_control stores no grant",
-    async () => {
-      const g4 = newGrant(audit, "batch");
-      let out: Obj = {};
-      const made = await occurrencesOf(host, t + 2 * HOUR, async () => {
-        out = await okCall(person.as({ grant: g4 }), "run_batch", {
-          definition: inline("each"),
-          items: [1, 2],
-          concurrency: 1,
-        });
-      });
-      assert(made.length === 1, `concurrency 1 listed ${made.length}`);
-      const task = obj(out.task, "task");
-      eq(task.allowedTools, ["*"], "the one-off's tools");
-      const batchId = String(obj(out.batch, "batch").id);
-      const answer = await beginRun(host, made[0] as Occurrence, 1, t + 2 * HOUR);
-      eq([answer.taskId, answer.grant], [task.id, g4], "taskId and grant");
-      await host.end(String(answer.runId), 1, outcome({ start: t + 2 * HOUR }));
-      await okCall(person, "batch_control", { batchId, action: "pause" });
-      const resumed = await occurrencesOf(host, t + 3 * HOUR, () =>
-        okCall(person.as({ grant: newGrant(audit, "control") }), "batch_control", {
-          batchId,
-          action: "resume",
-        }),
-      );
-      assert(resumed.length === 1, `resume listed ${resumed.length}`);
-      const next = await beginRun(host, resumed[0] as Occurrence, 1, t + 3 * HOUR);
-      eq(next.grant, g4, "the grant after batch_control");
-      await host.end(String(next.runId), 1, outcome({ start: t + 3 * HOUR }));
-    },
-  );
+  await h.run("an inline run_batch answers its one-off as the subject", async () => {
+    const args = { definition: inline("each"), items: [1, 2], concurrency: 1 };
+    let out: Obj = {};
+    const made = await occurrencesOf(host, t + 2 * HOUR, async () => {
+      out = await okCall(person, "run_batch", args);
+    });
+    assert(made.length === 1, `concurrency 1 listed ${made.length}`);
+    const task = obj(out.task, "task");
+    eq(task.allowedTools, ["*"], "the one-off's tools");
+    eq(subjectOf("run_batch", args, out), task.id, "the subject");
+    const answer = await beginRun(host, made[0] as Occurrence, 1, t + 2 * HOUR);
+    eq(answer.taskId, task.id, "taskId");
+    await host.end(String(answer.runId), 1, outcome({ start: t + 2 * HOUR }));
+  });
 }
 
 // ── Definitions ──────────────────────────────────────────────────────────
@@ -2983,11 +2726,8 @@ async function hintUpdateCase(c: FullCtx, workspace: string, person: Conn): Prom
 
 async function closingCases(c: FullCtx): Promise<void> {
   const { h, audit } = c;
-  await h.run("a grant never appears outside begin_run's run answer", async () => {
-    assert(audit.calls > 0 && audit.grants.size > 0, "nothing was audited");
-    eq(audit.grantLeaks, [], "leaks");
-  });
   await h.run("notices carry no task name, prompt, input, output or error text", async () => {
+    assert(audit.calls > 0, "nothing was audited");
     eq(audit.noticeLeaks, [], "leaks");
   });
   await h.run("every error is from the contract's closed lists", async () => {
@@ -3008,8 +2748,7 @@ const FLOW_GROUPS: Array<[string, (c: FullCtx) => Promise<void>]> = [
   ["unattended", unattendedCases],
   ["scope", scopeCases],
   ["walls", wallCases],
-  ["grant_pending", grantPendingCases],
-  ["grants", grantCases],
+  ["consent", consentCases],
   ["definitions", definitionCases],
   ["nextAt", nextAtCases],
   ["reads", readCases],
@@ -3059,10 +2798,9 @@ async function fullSuite(h: Harness, opts: RunnerOptions, audit: Audit): Promise
 // ── Public tools, as a person ────────────────────────────────────────────
 
 async function publicSuite(h: Harness, opts: RunnerOptions, audit: Audit): Promise<void> {
-  const grant = newGrant(audit, "public");
   const conn = await connect(
     opts,
-    { workspace: opts.workspace, owner: opts.owner, principal: "person", grant },
+    { workspace: opts.workspace, owner: opts.owner, principal: "person" },
     audit,
   );
   try {

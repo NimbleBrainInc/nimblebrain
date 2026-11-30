@@ -16,10 +16,11 @@ export interface ContractTool {
   /** Whether a call made inside an unattended run may reach the tool. */
   unattended?: "allowed" | "refused";
   /**
-   * Where the host reads what a run grant binds after a successful person call, as JSON
-   * Pointers: `subject` and `tools` into the result, `statedTools` into the arguments.
+   * What a run consent admits, and where the host reads what it records after a successful
+   * person call, as JSON Pointers: `subject` into the result, `statedTools` into the arguments.
+   * The host keeps the record; a server does nothing for it.
    */
-  grant?: { subject: string; tools: string; statedTools: string };
+  consent?: { scope: string; subject: string; statedTools: string };
   /** The MCP annotations a server lists for the tool; stated on every public tool. */
   annotations?: ToolAnnotations;
   input: { $ref: string };

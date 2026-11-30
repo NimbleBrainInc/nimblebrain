@@ -30,12 +30,12 @@ export interface ContractToolEntry {
   visibility: Visibility;
   unattended: Unattended;
   /**
-   * After a successful `person` call to this tool, the host issues a run grant
-   * for what the call saved and stores it through the contract's private
-   * `store_grant` (`contracts/host-context/CONTEXT.md` §6). Only on a public
-   * tool marked `unattended: "refused"`, so no run ever causes one.
+   * After a successful `person` call to this tool that states its tools, made outside
+   * any run, the host records the caller's run consent for what the call saved
+   * (`contracts/host-context/CONTEXT.md` §6). Only on a public tool marked
+   * `unattended: "refused"`, so no run ever causes one.
    */
-  grant?: GrantMarking;
+  consent?: ConsentMarking;
   /**
    * The MCP tool annotations an implementation lists for this tool, stated
    * where the document can be checked against what a server lists. Required on
@@ -47,20 +47,16 @@ export interface ContractToolEntry {
 }
 
 /**
- * What a grant admits, and where the host reads what it binds, as JSON Pointers
- * (RFC 6901). `scope` names what the grant admits (`definition`: runs of the one
- * definition `subject` names; host-context §6). `subject` and `tools` point into
- * the call's `structuredContent`: the id of what the grant authorizes (a string)
- * and the tool globs its runs are narrowed to (an array of strings). `statedTools`
- * points into the call's arguments: where the caller states those globs. A grant is
- * issued only when the arguments hold a value there, equal as a set to the result's.
+ * What a run consent admits, and where the host reads what it records, as JSON Pointers
+ * (RFC 6901). `scope` names what the consent admits (`definition`: runs of the one
+ * definition `subject` names; host-context §6). `subject` points into the call's
+ * `structuredContent`: the id of what the consent admits runs of (a string).
+ * `statedTools` points into the call's arguments: where the caller states the tool globs
+ * those runs may call (an array of strings). Consent is recorded only when both hold a value.
  */
-export interface GrantMarking {
+export interface ConsentMarking {
   scope: string;
   subject: string;
-  /** Into the result: the subject's revision (an integer), which the grant signs and `store_grant` names. */
-  revision: string;
-  tools: string;
   statedTools: string;
 }
 

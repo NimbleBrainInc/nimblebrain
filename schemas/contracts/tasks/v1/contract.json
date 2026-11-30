@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://schemas.nimblebrain.ai/contracts/tasks/v1/contract.json",
   "title": "Tasks contract",
-  "description": "The ai.nimblebrain.tasks contract: its identity, version, cardinality, its tools with their visibility, unattended marking, grant marking, annotations and schemas, the schemas tools share, and the closed list of errors. Every tool error is a tools/call result with isError: true whose first text content is JSON {code, error}. A private tool's code is from errors.private; a public tool's code, and the answer to a tool name the server does not have, is from errors.public. code is the API; error is free text for people and models, never matched on. A request refused before any tool runs is the transport's answer and outside this list. Normative rules: contracts/tasks/CONTRACT.md in the NimbleBrain repository.",
+  "description": "The ai.nimblebrain.tasks contract: its identity, version, cardinality, its tools with their visibility, unattended marking, consent marking, annotations and schemas, the schemas tools share, and the closed list of errors. Every tool error is a tools/call result with isError: true whose first text content is JSON {code, error}. A private tool's code is from errors.private; a public tool's code, and the answer to a tool name the server does not have, is from errors.public. code is the API; error is free text for people and models, never matched on. A request refused before any tool runs is the transport's answer and outside this list. Normative rules: contracts/tasks/CONTRACT.md in the NimbleBrain repository.",
   "contract": "ai.nimblebrain.tasks",
   "version": "1.0",
   "cardinality": "singleton",
@@ -10,11 +10,9 @@
     "create": {
       "visibility": "public",
       "unattended": "refused",
-      "grant": {
+      "consent": {
         "scope": "definition",
         "subject": "/task/id",
-        "revision": "/task/revision",
-        "tools": "/task/allowedTools",
         "statedTools": "/manifest/allowedTools"
       },
       "annotations": {
@@ -31,11 +29,9 @@
     "update": {
       "visibility": "public",
       "unattended": "refused",
-      "grant": {
+      "consent": {
         "scope": "definition",
         "subject": "/task/id",
-        "revision": "/task/revision",
-        "tools": "/task/allowedTools",
         "statedTools": "/manifest/allowedTools"
       },
       "annotations": {
@@ -92,11 +88,9 @@
     "run": {
       "visibility": "public",
       "unattended": "refused",
-      "grant": {
+      "consent": {
         "scope": "definition",
         "subject": "/task/id",
-        "revision": "/task/revision",
-        "tools": "/task/allowedTools",
         "statedTools": "/definition/manifest/allowedTools"
       },
       "annotations": {
@@ -179,11 +173,9 @@
     "run_batch": {
       "visibility": "public",
       "unattended": "refused",
-      "grant": {
+      "consent": {
         "scope": "definition",
         "subject": "/task/id",
-        "revision": "/task/revision",
-        "tools": "/task/allowedTools",
         "statedTools": "/definition/manifest/allowedTools"
       },
       "annotations": {
@@ -267,16 +259,6 @@
         "$ref": "#/$defs/end_run_output"
       }
     },
-    "store_grant": {
-      "visibility": "private",
-      "unattended": "refused",
-      "input": {
-        "$ref": "#/$defs/store_grant_input"
-      },
-      "output": {
-        "$ref": "#/$defs/store_grant_output"
-      }
-    },
     "offer_event": {
       "visibility": "private",
       "unattended": "refused",
@@ -352,7 +334,7 @@
       },
       {
         "code": "scope_missing",
-        "meaning": "The call reached the server with no workspace or no now in its host context, or offer_event or store_grant with no owner. Nothing was read or written."
+        "meaning": "The call reached the server with no workspace or no now in its host context, or offer_event with no owner. Nothing was read or written."
       },
       {
         "code": "token_stale",
@@ -364,15 +346,11 @@
       },
       {
         "code": "task_not_found",
-        "meaning": "offer_event or store_grant named a task absent from the caller's scope. Nothing was written."
+        "meaning": "offer_event named a task absent from the caller's scope. Nothing was written."
       },
       {
         "code": "quota_exceeded",
         "meaning": "The implementation refused for a limit of its own configuration (a count, a size or a rate it allows, not one this contract states). Nothing was written."
-      },
-      {
-        "code": "grant_stale",
-        "meaning": "store_grant named a revision other than the definition's current one: a later save superseded the grant. Nothing was written; the host does not retry it."
       },
       {
         "code": "internal_error",
@@ -541,7 +519,7 @@
             "allowedTools": {
               "minItems": 1,
               "maxItems": 100,
-              "description": "Tool name globs its runs are narrowed to, matched by the host; `*` matches any run of characters. [\"*\"] is every tool the run may reach. The run grant signs exactly this list.",
+              "description": "Tool name globs its runs are narrowed to, matched by the host; `*` matches any run of characters. [\"*\"] is every tool the run may reach. A save that states this list records it as the run consent of the person who saves it.",
               "type": "array",
               "items": {
                 "minLength": 1,
@@ -623,7 +601,6 @@
             "name",
             "enabled",
             "body",
-            "revision",
             "allowedTools"
           ],
           "properties": {
@@ -640,13 +617,8 @@
               "description": "The prompt every run starts from.",
               "type": "string"
             },
-            "revision": {
-              "minimum": 0,
-              "description": "The definition's revision: a number the implementation raises on every save that states allowedTools. The run grant issued for that save signs it, and store_grant stores a grant only for the current revision.",
-              "type": "integer"
-            },
             "allowedTools": {
-              "description": "The tool globs its runs are narrowed to: what its run grant signs.",
+              "description": "The tool globs its runs are narrowed to.",
               "type": "array",
               "items": {
                 "type": "string"
@@ -855,7 +827,7 @@
         },
         "manifest": {
           "additionalProperties": false,
-          "description": "Patch of the manifest (field names as create). Omitted fields keep their values; null clears one so its default applies. allowedTools is replaced, never cleared: an update that states it re-stamps the task's run grant over the list (the task waits to run until the grant is stored); one that omits it keeps the grant it has.",
+          "description": "Patch of the manifest (field names as create). Omitted fields keep their values; null clears one so its default applies. allowedTools is replaced, never cleared: an update that states it records the list as its owner's run consent; one that omits it keeps the consent recorded before.",
           "type": "object",
           "properties": {
             "name": {
@@ -1041,7 +1013,7 @@
             "allowedTools": {
               "minItems": 1,
               "maxItems": 100,
-              "description": "Tool name globs its runs are narrowed to, matched by the host; `*` matches any run of characters. [\"*\"] is every tool the run may reach. The run grant signs exactly this list.",
+              "description": "Tool name globs its runs are narrowed to, matched by the host; `*` matches any run of characters. [\"*\"] is every tool the run may reach. A save that states this list records it as the run consent of the person who saves it.",
               "type": "array",
               "items": {
                 "minLength": 1,
@@ -1171,7 +1143,6 @@
             "name",
             "enabled",
             "body",
-            "revision",
             "allowedTools"
           ],
           "properties": {
@@ -1188,13 +1159,8 @@
               "description": "The prompt every run starts from.",
               "type": "string"
             },
-            "revision": {
-              "minimum": 0,
-              "description": "The definition's revision: a number the implementation raises on every save that states allowedTools. The run grant issued for that save signs it, and store_grant stores a grant only for the current revision.",
-              "type": "integer"
-            },
             "allowedTools": {
-              "description": "The tool globs its runs are narrowed to: what its run grant signs.",
+              "description": "The tool globs its runs are narrowed to.",
               "type": "array",
               "items": {
                 "type": "string"
@@ -1621,7 +1587,6 @@
             "name",
             "enabled",
             "body",
-            "revision",
             "allowedTools"
           ],
           "properties": {
@@ -1638,13 +1603,8 @@
               "description": "The prompt every run starts from.",
               "type": "string"
             },
-            "revision": {
-              "minimum": 0,
-              "description": "The definition's revision: a number the implementation raises on every save that states allowedTools. The run grant issued for that save signs it, and store_grant stores a grant only for the current revision.",
-              "type": "integer"
-            },
             "allowedTools": {
-              "description": "The tool globs its runs are narrowed to: what its run grant signs.",
+              "description": "The tool globs its runs are narrowed to.",
               "type": "array",
               "items": {
                 "type": "string"
@@ -2081,7 +2041,7 @@
                 "allowedTools": {
                   "minItems": 1,
                   "maxItems": 100,
-                  "description": "Tool name globs its runs are narrowed to, matched by the host; `*` matches any run of characters. [\"*\"] is every tool the run may reach. The run grant signs exactly this list.",
+                  "description": "Tool name globs its runs are narrowed to, matched by the host; `*` matches any run of characters. [\"*\"] is every tool the run may reach. A save that states this list records it as the run consent of the person who saves it.",
                   "type": "array",
                   "items": {
                     "minLength": 1,
@@ -2185,17 +2145,11 @@
           "type": "object",
           "required": [
             "id",
-            "revision",
             "allowedTools"
           ],
           "properties": {
             "id": {
               "type": "string"
-            },
-            "revision": {
-              "minimum": 0,
-              "description": "The definition's revision: a number the implementation raises on every save that states allowedTools. The run grant issued for that save signs it, and store_grant stores a grant only for the current revision.",
-              "type": "integer"
             },
             "allowedTools": {
               "type": "array",
@@ -3229,7 +3183,7 @@
                 "allowedTools": {
                   "minItems": 1,
                   "maxItems": 100,
-                  "description": "Tool name globs its runs are narrowed to, matched by the host; `*` matches any run of characters. [\"*\"] is every tool the run may reach. The run grant signs exactly this list.",
+                  "description": "Tool name globs its runs are narrowed to, matched by the host; `*` matches any run of characters. [\"*\"] is every tool the run may reach. A save that states this list records it as the run consent of the person who saves it.",
                   "type": "array",
                   "items": {
                     "minLength": 1,
@@ -3513,17 +3467,11 @@
           "type": "object",
           "required": [
             "id",
-            "revision",
             "allowedTools"
           ],
           "properties": {
             "id": {
               "type": "string"
-            },
-            "revision": {
-              "minimum": 0,
-              "description": "The definition's revision: a number the implementation raises on every save that states allowedTools. The run grant issued for that save signs it, and store_grant stores a grant only for the current revision.",
-              "type": "integer"
             },
             "allowedTools": {
               "type": "array",
@@ -4334,7 +4282,7 @@
               "type": "string"
             },
             "reason": {
-              "description": "Diagnostic, except two values (CONTRACT.md §9): grant_pending, the definition waits for the grant its last save issues and the work is listed again under a new key once it is stored (nothing is disabled); grant_missing, the definition has no grant and was disabled.",
+              "description": "Diagnostic: why the occurrence is no longer owed.",
               "type": "string"
             },
             "interrupted": {
@@ -4374,7 +4322,6 @@
             "decision",
             "runId",
             "taskId",
-            "grant",
             "work"
           ],
           "properties": {
@@ -4390,13 +4337,7 @@
             },
             "taskId": {
               "minLength": 1,
-              "description": "The id of the definition the run belongs to. The host runs it only when its grant's subject is this id.",
-              "type": "string"
-            },
-            "grant": {
-              "minLength": 1,
-              "maxLength": 262144,
-              "description": "The run grant stored for the definition, verbatim. The host verifies it and takes the run's owner from it.",
+              "description": "The id of the definition the run belongs to: the subject whose run consent the host looks up.",
               "type": "string"
             },
             "work": {
@@ -4449,53 +4390,6 @@
           "items": {
             "$ref": "#/$defs/notice"
           }
-        }
-      }
-    },
-    "store_grant_input": {
-      "additionalProperties": false,
-      "type": "object",
-      "required": [
-        "version",
-        "subject",
-        "revision",
-        "grant"
-      ],
-      "properties": {
-        "version": {
-          "pattern": "^1\\.(0|[1-9][0-9]*)$",
-          "description": "The version of this contract the host consumes. The answer holds nothing that version does not define (CONTRACT.md §15).",
-          "type": "string"
-        },
-        "subject": {
-          "minLength": 1,
-          "description": "The id of the task the grant authorizes: the subject the host read from the call it issued the grant after.",
-          "type": "string"
-        },
-        "revision": {
-          "minimum": 0,
-          "description": "The revision the host read from the call it issued the grant after, and signed. Stored only when it is the definition's current revision; otherwise grant_stale.",
-          "type": "integer"
-        },
-        "grant": {
-          "minLength": 1,
-          "maxLength": 262144,
-          "description": "The run grant, to store for the task verbatim, replacing any stored before.",
-          "type": "string"
-        }
-      }
-    },
-    "store_grant_output": {
-      "additionalProperties": false,
-      "description": "Stored durably before this answer. The definition is no longer pending, and the change hint is raised so the host lists its work.",
-      "type": "object",
-      "required": [
-        "stored"
-      ],
-      "properties": {
-        "stored": {
-          "const": true,
-          "type": "boolean"
         }
       }
     },
@@ -4746,7 +4640,7 @@
             "allowedTools": {
               "minItems": 1,
               "maxItems": 100,
-              "description": "Tool name globs, opaque to the implementation, matched by the host; [\"*\"] is every tool. The host runs the work only when this list equals, as a set, the tools its run grant signs.",
+              "description": "Tool name globs, opaque to the implementation, matched by the host; [\"*\"] is every tool. The run reaches only a tool that matches one of these and one of the globs its owner consented to.",
               "type": "array",
               "items": {
                 "minLength": 1,
@@ -5011,7 +4905,7 @@
             "code": {
               "type": "string",
               "enum": [
-                "grant_invalid",
+                "consent_missing",
                 "membership_revoked",
                 "exclusive_busy",
                 "tools_unavailable",

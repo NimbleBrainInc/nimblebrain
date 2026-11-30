@@ -15,15 +15,13 @@ const ADDITIVE: ToolAnnotations = { readOnlyHint: false, destructiveHint: false 
 const DESTRUCTIVE: ToolAnnotations = { readOnlyHint: false, destructiveHint: true };
 
 /**
- * What a grant binds, read from a saved definition's result (`task`: its id, its revision and
- * its tools), where the caller stated its tools, and what the grant admits: runs of the one
- * definition (CONTRACT.md §9).
+ * What a run consent records, read from a saved definition's call: the id its result
+ * answers for the definition, and where the caller stated its tools; and what the consent
+ * admits: runs of the one definition (CONTRACT.md §9).
  */
 const SAVED = {
   scope: "definition",
   subject: "/task/id",
-  revision: "/task/revision",
-  tools: "/task/allowedTools",
   statedTools: "/manifest/allowedTools",
 } as const;
 /** The same, for an inline one-off's definition. */
@@ -34,7 +32,7 @@ export const CONTRACT = {
   title: "Tasks contract",
   description:
     "The ai.nimblebrain.tasks contract: its identity, version, cardinality, its tools with " +
-    "their visibility, unattended marking, grant marking, annotations and schemas, the schemas tools share, " +
+    "their visibility, unattended marking, consent marking, annotations and schemas, the schemas tools share, " +
     "and the closed list of errors. Every tool error is a tools/call result with isError: " +
     "true whose first text content is JSON {code, error}. A private tool's code is from " +
     "errors.private; a public tool's code, and the answer to a tool name the server does not " +
@@ -46,12 +44,17 @@ export const CONTRACT = {
   version: "1.0",
   cardinality: "singleton",
   tools: {
-    create: { visibility: "public", unattended: "refused", grant: SAVED, annotations: ADDITIVE },
-    update: { visibility: "public", unattended: "refused", grant: SAVED, annotations: DESTRUCTIVE },
+    create: { visibility: "public", unattended: "refused", consent: SAVED, annotations: ADDITIVE },
+    update: {
+      visibility: "public",
+      unattended: "refused",
+      consent: SAVED,
+      annotations: DESTRUCTIVE,
+    },
     delete: { visibility: "public", unattended: "refused", annotations: DESTRUCTIVE },
     list: { visibility: "public", unattended: "allowed", annotations: READ_ONLY },
     status: { visibility: "public", unattended: "allowed", annotations: READ_ONLY },
-    run: { visibility: "public", unattended: "refused", grant: INLINE, annotations: ADDITIVE },
+    run: { visibility: "public", unattended: "refused", consent: INLINE, annotations: ADDITIVE },
     run_result: { visibility: "public", unattended: "allowed", annotations: READ_ONLY },
     runs: { visibility: "public", unattended: "allowed", annotations: READ_ONLY },
     cancel: { visibility: "public", unattended: "refused", annotations: DESTRUCTIVE },
@@ -60,7 +63,7 @@ export const CONTRACT = {
     run_batch: {
       visibility: "public",
       unattended: "refused",
-      grant: INLINE,
+      consent: INLINE,
       annotations: ADDITIVE,
     },
     batch: { visibility: "public", unattended: "allowed", annotations: READ_ONLY },
@@ -69,7 +72,6 @@ export const CONTRACT = {
     due: { visibility: "private", unattended: "refused" },
     begin_run: { visibility: "private", unattended: "refused" },
     end_run: { visibility: "private", unattended: "refused" },
-    store_grant: { visibility: "private", unattended: "refused" },
     offer_event: { visibility: "private", unattended: "refused" },
     delete_workspace: { visibility: "private", unattended: "refused" },
   },
@@ -136,7 +138,7 @@ export const CONTRACT = {
       {
         code: "scope_missing",
         meaning:
-          "The call reached the server with no workspace or no now in its host context, or offer_event or store_grant with no owner. Nothing was read or written.",
+          "The call reached the server with no workspace or no now in its host context, or offer_event with no owner. Nothing was read or written.",
       },
       {
         code: "token_stale",
@@ -149,18 +151,12 @@ export const CONTRACT = {
       },
       {
         code: "task_not_found",
-        meaning:
-          "offer_event or store_grant named a task absent from the caller's scope. Nothing was written.",
+        meaning: "offer_event named a task absent from the caller's scope. Nothing was written.",
       },
       {
         code: "quota_exceeded",
         meaning:
           "The implementation refused for a limit of its own configuration (a count, a size or a rate it allows, not one this contract states). Nothing was written.",
-      },
-      {
-        code: "grant_stale",
-        meaning:
-          "store_grant named a revision other than the definition's current one: a later save superseded the grant. Nothing was written; the host does not retry it.",
       },
       {
         code: "internal_error",

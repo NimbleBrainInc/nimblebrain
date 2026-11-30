@@ -110,67 +110,49 @@ attribute a file to the run that wrote it; any other contract MAY read it and ot
 it. It grants nothing, and is independent of `unattended` (§7): the flag walls, the id
 attributes.
 
-## 6. Run grants
+## 6. Run consent
 
 A run that no person starts (a scheduled task, a requested run picked up later) still acts
-for a person. The **run grant** is the host's signed record that a person, in a workspace, set
-up one piece of work under a contract, with the tools it may call, to run as them unattended.
+for a person. **Run consent** is the host's own record that a person, in a workspace, set up
+one piece of work under a contract, with the tools it may call, to run as them unattended.
+The host keeps it in its own store; it never crosses the contract.
 
-- **A contract marks the tools whose success issues a grant** with a `grant` entry in the
-  tool's entry of its document: `{ "scope": <string>, "subject": <pointer>, "revision":
-  <pointer>, "tools": <pointer>, "statedTools": <pointer> }`. `scope` names what the grant admits; version 1 defines
-  `definition`, runs of the one definition `subject` names, and reserves every other value. The
-  others are JSON Pointers (RFC 6901). `subject` and `tools` point into the call's result
-  (`structuredContent`): the id of what the grant admits runs of, a string, and the tool globs
-  those runs are narrowed to, an array of strings. `revision` points into the result too: a
-  non-negative integer the server raises on every save of the subject that states its tools,
-  naming the save the grant is issued for. `statedTools` points into the call's
-  arguments, where the caller states those globs. Only a public tool marked `unattended:
-  "refused"` may carry it, and a contract that marks one serves a private `store_grant`. A host
-  reads the scope from the marking and refuses to bind a server to a document whose marking
-  names a scope it does not know.
-- **The host issues a grant after the call succeeds, never before**: what the grant names (an
-  id the implementation mints) exists only once the call has answered. It issues one only for a
-  `person` call to a grant-marked tool, with a workspace and an owner, made outside any
-  unattended run, that answered without `isError`. It never issues one for a `host` call, for
+- **A contract marks the tools whose success records consent** with a `consent` entry in the
+  tool's entry of its document: `{ "scope": <string>, "subject": <pointer>, "statedTools":
+  <pointer> }`. `scope` names what the consent admits; version 1 defines `definition`, runs of
+  the one definition `subject` names, and reserves every other value. The others are JSON
+  Pointers (RFC 6901): `subject` into the call's result (`structuredContent`), the id of what
+  the consent admits runs of, a string; `statedTools` into the call's arguments, where the
+  caller states the tool globs those runs may call, an array of strings. Only a public tool
+  marked `unattended: "refused"` may carry it. A host reads the scope from the marking and
+  refuses to bind a server to a document whose marking names a scope it does not know.
+- **The host records consent after the call succeeds, never before**: what it names (an id the
+  implementation mints) exists only once the call has answered. It records only for a
+  `person` call to a consent-marked tool, with a workspace and an owner, made outside any
+  unattended run, that answered without `isError`. It never records for a `host` call, for
   another tool, or for a call a run makes (those tools are refused there), so no run can
   obtain authority for another run.
-- **It issues one only when the arguments state the tools, and reads what the grant binds from
-  the result.** The arguments MUST hold a non-empty array of strings at `statedTools`, the
-  result a non-empty string at `subject`, a non-negative integer at `revision`, and the
-  result at `tools` an array equal to the stated
-  one as a set; otherwise the host issues nothing. A call that states no tools changed nothing
-  a grant binds, so the grant stored before still covers its subject; a result naming tools
-  other than the stated ones would widen or narrow what the caller said. So a server cannot
-  widen the tools the caller stated, and cannot obtain a grant over tools nobody stated.
-- **The grant is signed by the host over its claims**: the contract's name, `workspaceId`,
-  `ownerId`, `grantScope` (the marking's `scope`), `subject`, `revision`, and `tools` as a set. The format
-  is the host's to choose and to change, and opaque to the server.
-- **The host stores it with the contract's private `store_grant({ version, subject, revision,
-  grant })`**, as `host`, walled to the call's workspace and owner. The server stores the grant
-  verbatim for `subject` only when `revision` is the subject's current revision, replacing the
-  one stored before, and answers once it is durable; for any other revision it refuses (a later
-  save superseded the grant) and stores nothing, and the host does not retry that. The same
-  grant for the same revision again changes nothing. It never parses
-  it, never shows it in a public output, and never hands it to another server; it gives it back
-  when the host runs the work (the contract says where), beside the id of the work's subject.
-  The host serializes issuance per (contract, workspace, owner, subject), so grants for one
-  subject are stored in the order their calls answered. A `store_grant` that reached no answer
-  is sent once more; a second failure is logged, and the call's answer is delivered anyway. A
-  contract says what its server does with a subject whose grant has not landed.
-- **The host decides whether it still holds, and MUST refuse any run whose work the grant does
-  not cover.** Before admitting a run, the host verifies the grant's signature with its signing
-  key; that it names the contract and the workspace of the call; that it knows its
-  `grantScope`, refusing one it does not; that its `subject` is the id the server answered the
-  run's work for; that its `tools` equal the work's tool list as a set; and that its owner is a
-  member of the workspace now. The run acts as that owner. A grant that fails any check admits
-  nothing. Membership is checked at every run, so a grant needs no expiry. When the host's
-  signing key changes, every grant signed with the old one fails, until the next grant-marked
-  call that states its tools issues a new one.
-- **What a grant binds, and what it does not.** It binds a person, a workspace, one subject and
-  its tools: a server cannot reuse it for other work or widen what a run may call. It does not
-  bind the rest of the work (a prompt, an input): a server holding a grant is trusted with what
-  the subject's runs are asked to do, within its tools, as its owner.
+- **It records only when the arguments state the tools and the result names the subject.**
+  The arguments MUST hold a non-empty array of strings at `statedTools` and the result a
+  non-empty string at `subject`; otherwise the host records nothing. A call that states no
+  tools changed nothing consent covers, so the record kept before still covers its subject.
+- **The record is `(contract, workspaceId, subject) → { ownerId, tools }`**: the contract's
+  name, the call's workspace, the subject the result named, the call's owner, and the tools
+  the arguments stated. A later record for the same key replaces it. The host writes it
+  before it releases the call's answer to its caller, so a caller that saw the work saved
+  finds its consent recorded.
+- **At run time the host looks the record up by the contract, the run's workspace and the
+  subject the implementation names for the run.** No record admits nothing: the run ends
+  without starting, and the contract says how. The run acts as the record's owner, if that
+  owner is a member of the workspace now. A tool is callable in the run only when it matches
+  a glob in the record and a glob in the tool list the implementation gives for the run, so
+  the implementation can narrow what a run may call and never widen it. Membership is checked
+  at every run, so a record needs no expiry.
+- **What consent binds, and what it does not.** It binds a person, a workspace, one subject and
+  its tools: an implementation cannot choose who a run acts as, run it in another workspace or
+  under another contract, or widen what it may call. It does not bind the rest of the work (a
+  prompt, an input): an implementation is trusted with what the subject's runs are asked to
+  do, within those tools, as its owner.
 
 ## 7. Unattended calls
 

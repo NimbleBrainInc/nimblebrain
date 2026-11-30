@@ -15,7 +15,7 @@ const ROOT = resolve(import.meta.dir, "../../..");
 interface ToolEntry {
   visibility: string;
   unattended: string;
-  grant?: { scope: string; subject: string; revision: string; tools: string; statedTools: string };
+  consent?: { scope: string; subject: string; statedTools: string };
   annotations?: Record<string, boolean>;
   input: { $ref: string };
   output: { $ref: string };
@@ -111,17 +111,11 @@ describe.each(Object.entries(DOCUMENTS))("the %s contract document", (_name, doc
     }
   });
 
-  test("a grant sits only on a public tool refused to unattended runs", () => {
+  test("a consent marking sits only on a public tool refused to unattended runs", () => {
     for (const entry of Object.values(doc.tools)) {
-      if (entry.grant === undefined) continue;
-      expect(Object.keys(entry.grant).sort()).toEqual([
-        "revision",
-        "scope",
-        "statedTools",
-        "subject",
-        "tools",
-      ]);
-      expect(entry.grant.scope).toBe("definition");
+      if (entry.consent === undefined) continue;
+      expect(Object.keys(entry.consent).sort()).toEqual(["scope", "statedTools", "subject"]);
+      expect(entry.consent.scope).toBe("definition");
       expect(entry.visibility).toBe("public");
       expect(entry.unattended).toBe("refused");
     }
@@ -206,8 +200,8 @@ describe("the tasks contract document", () => {
     expect(hint("destructiveHint", true)).toEqual(["batch_control", "cancel", "delete", "update"]);
   });
 
-  test("marks a grant on the tools that save a definition, read at pointers their schemas hold", () => {
-    expect(names((t) => t.grant !== undefined)).toEqual(["create", "run", "run_batch", "update"]);
+  test("marks consent on the tools that save a definition, read at pointers their schemas hold", () => {
+    expect(names((t) => t.consent !== undefined)).toEqual(["create", "run", "run_batch", "update"]);
     /** The property schema a pointer names, walking `properties`. */
     const at = (schema: unknown, pointer: string) =>
       pointer
@@ -218,22 +212,18 @@ describe("the tasks contract document", () => {
             (node?.properties as Record<string, Record<string, unknown>> | undefined)?.[key],
           schema as Record<string, unknown>,
         );
-    for (const tool of names((t) => t.grant !== undefined)) {
-      const grant = doc.tools[tool]?.grant as NonNullable<ToolEntry["grant"]>;
+    for (const tool of names((t) => t.consent !== undefined)) {
+      const consent = doc.tools[tool]?.consent as NonNullable<ToolEntry["consent"]>;
       const output = doc.$defs[`${tool}_output`];
-      expect(at(output, grant.subject)?.type, tool).toBe("string");
-      expect(at(output, grant.revision)?.type, tool).toBe("integer");
-      expect(at(output, grant.tools)?.type, tool).toBe("array");
-      expect(at(doc.$defs[`${tool}_input`], grant.statedTools)?.type, tool).toBe("array");
+      expect(at(output, consent.subject)?.type, tool).toBe("string");
+      expect(at(doc.$defs[`${tool}_input`], consent.statedTools)?.type, tool).toBe("array");
     }
-    expect(doc.tools.create?.grant).toEqual({
+    expect(doc.tools.create?.consent).toEqual({
       scope: "definition",
       subject: "/task/id",
-      revision: "/task/revision",
-      tools: "/task/allowedTools",
       statedTools: "/manifest/allowedTools",
     });
-    expect(doc.tools.run?.grant?.statedTools).toBe("/definition/manifest/allowedTools");
+    expect(doc.tools.run?.consent?.statedTools).toBe("/definition/manifest/allowedTools");
   });
 
   test("a saved definition's result names its id and tools; a run by id names none", () => {
@@ -242,17 +232,14 @@ describe("the tasks contract document", () => {
       name: "T",
       enabled: true,
       body: "Go.",
-      revision: 1,
       allowedTools: ["*"],
     };
     expect(schema("create_output")({ task })).toBe(true);
     const { allowedTools: _tools, ...untooled } = task;
     expect(schema("create_output")({ task: untooled })).toBe(false);
     expect(schema("run_output")({ runId: "run_1", taskId: "task_1" })).toBe(true);
-    const inline = { id: "oneoff_1", revision: 1, allowedTools: ["files__*"] };
+    const inline = { id: "oneoff_1", allowedTools: ["files__*"] };
     expect(schema("run_output")({ runId: "run_1", taskId: "oneoff_1", task: inline })).toBe(true);
-    const { revision: _revision, ...unrevised } = task;
-    expect(schema("create_output")({ task: unrevised })).toBe(false);
   });
 
   test('allowedTools is required on every definition, and ["*"] is one', () => {
@@ -306,18 +293,7 @@ describe("the tasks contract document", () => {
       "due",
       "end_run",
       "offer_event",
-      "store_grant",
     ]);
-  });
-
-  test("store_grant takes the subject, its revision and the grant, and answers that it stored", () => {
-    const input = schema("store_grant_input");
-    expect(input({ version: "1.0", subject: "task_1", revision: 2, grant: "g" })).toBe(true);
-    expect(input({ version: "1.0", subject: "task_1", grant: "g" })).toBe(false);
-    expect(input({ version: "1.0", taskId: "task_1", revision: 2, grant: "g" })).toBe(false);
-    expect(input({ version: "1.0", subject: "task_1", revision: 2 })).toBe(false);
-    expect(doc.errors.private.map((e: { code: string }) => e.code)).toContain("grant_stale");
-    expect(schema("store_grant_output")({ stored: true })).toBe(true);
   });
 
   test("every private input carries the host's version", () => {
@@ -367,7 +343,7 @@ describe("the tasks contract document", () => {
     expect(schema("delete_workspace_output")({ removed: { ...removed, keys: 0 } })).toBe(false);
   });
 
-  test("begin_run answers a skip, or a run with its id and grant beside the work", () => {
+  test("begin_run answers a skip, or a run with its id and its task's id beside the work", () => {
     const output = schema("begin_run_output");
     expect(output({ decision: "skip", reason: "disabled" })).toBe(true);
     const interrupted = { runId: "run_1", token: 2 };
@@ -375,7 +351,7 @@ describe("the tasks contract document", () => {
     expect(output({ decision: "skip", reason: "lost", interrupted, notices: [notice] })).toBe(true);
     expect(output({ decision: "skip", reason: "x", grant: "g" })).toBe(false);
     const work = { kind: "agent", prompt: "Summarize.", allowedTools: ["*"] };
-    const run = { decision: "run", runId: "run_1", taskId: "task_1", grant: "g", work };
+    const run = { decision: "run", runId: "run_1", taskId: "task_1", work };
     expect(output(run)).toBe(true);
     const { taskId: _taskId, ...withoutTask } = run;
     expect(output(withoutTask)).toBe(false);
@@ -387,8 +363,7 @@ describe("the tasks contract document", () => {
     expect(output({ ...run, work: { ...work, kind: "call" } })).toBe(false);
     expect(output({ ...run, work: { ...work, extra: 1 } })).toBe(false);
     expect(output({ ...run, work: { ...work, runId: "run_1" } })).toBe(false);
-    const { grant: _grant, ...withoutGrant } = run;
-    expect(output(withoutGrant)).toBe(false);
+    expect(output({ ...run, grant: "g" })).toBe(false);
     const account = { id: "a", unit: "usd", remaining: -1 };
     expect(output({ ...run, work: { ...work, spendAccounts: [account] } })).toBe(false);
   });
@@ -445,7 +420,7 @@ describe("the tasks contract document", () => {
       const notStarted = { ...base, stopReason: "not_started", error: refused };
       expect(outcome(notStarted)).toBe(true);
       expect(outcome({ ...notStarted, ...spend })).toBe(true);
-      const other = { code: "grant_invalid", transient: false };
+      const other = { code: "consent_missing", transient: false };
       expect(outcome({ ...notStarted, error: other, ...spend })).toBe(false);
     });
   });
@@ -492,7 +467,6 @@ describe("the tasks contract document", () => {
       name: "T",
       enabled: true,
       body: "Go.",
-      revision: 0,
       allowedTools: ["*"],
     };
     const read = (schedule: object) => status({ task: { ...task, schedule }, recentRuns: [] });
@@ -534,7 +508,6 @@ describe("the tasks contract document", () => {
       name: "T",
       enabled: true,
       body: "Go.",
-      revision: 0,
       allowedTools: ["*"],
     };
     expect(schema("create_output")({ task })).toBe(true);
@@ -547,11 +520,12 @@ describe("the tasks contract document", () => {
     expect(schema("batch_output")({ batch })).toBe(true);
   });
 
-  test("no public output carries a grant", () => {
-    for (const [tool, entry] of Object.entries(doc.tools)) {
-      if (entry.visibility !== "public") continue;
-      expect(JSON.stringify(doc.$defs[`${tool}_output`])).not.toContain('"grant"');
+  test("no tool carries run consent, a grant or a revision", () => {
+    const text = JSON.stringify(doc.$defs);
+    for (const word of ['"grant"', '"revision"', "store_grant", "grant_stale"]) {
+      expect(text).not.toContain(word);
     }
+    expect(Object.keys(doc.tools)).not.toContain("store_grant");
   });
 });
 
@@ -617,7 +591,7 @@ describe("the files contract document", () => {
       "delete_workspace",
       "resolve",
     ]);
-    expect(names((t) => t.grant !== undefined)).toEqual([]);
+    expect(names((t) => t.consent !== undefined)).toEqual([]);
   });
 
   test("annotates every public tool, and no private one", () => {
@@ -1011,78 +985,59 @@ describe("the emitter", () => {
     shared,
   });
 
-  const GRANT = {
-    scope: "definition",
-    subject: "/saved/id",
-    revision: "/saved/revision",
-    tools: "/saved/tools",
-    statedTools: "/tools",
-  };
+  const CONSENT = { scope: "definition", subject: "/saved/id", statedTools: "/tools" };
   const Tools = Type.Array(Type.String());
   const saveTool = tool(
     Type.Object({ tools: Tools }),
-    Type.Object({
-      saved: Type.Object({ id: Type.String(), revision: Type.Integer(), tools: Tools }),
-    }),
+    Type.Object({ saved: Type.Object({ id: Type.String(), tools: Tools }) }),
   );
   const SAVE = {
     visibility: "public",
     unattended: "refused",
-    grant: GRANT,
+    consent: CONSENT,
     annotations: { readOnlyHint: false, destructiveHint: false },
   } as const;
 
   test("emits a well-formed source", () => {
     const ok = source(
-      {
-        save: SAVE,
-        poll: { visibility: "private", unattended: "refused" },
-        store_grant: { visibility: "private", unattended: "refused" },
-      },
+      { save: SAVE, poll: { visibility: "private", unattended: "refused" } },
       {
         public: { save: saveTool },
-        private: {
-          poll: tool(Type.Object({ item: Type.Unsafe({ $ref: "#/$defs/item" }) })),
-          store_grant: tool(),
-        },
+        private: { poll: tool(Type.Object({ item: Type.Unsafe({ $ref: "#/$defs/item" }) })) },
       },
       { item: Type.Object({ id: Type.String() }) },
     );
     const emitted = JSON.parse(emit(ok));
     expect(emitted.$defs.item).toBeDefined();
-    expect(emitted.tools.save.grant).toEqual(GRANT);
+    expect(emitted.tools.save.consent).toEqual(CONSENT);
   });
 
-  test("refuses a grant on a private tool or on one an unattended run may call", () => {
+  test("refuses a consent marking on a private tool or on one an unattended run may call", () => {
     const onPrivate = source(
-      { poll: { visibility: "private", unattended: "refused", grant: GRANT } },
+      { poll: { visibility: "private", unattended: "refused", consent: CONSENT } },
       { public: {}, private: { poll: tool() } },
     );
-    expect(() => emit(onPrivate)).toThrow(/carries a grant/);
+    expect(() => emit(onPrivate)).toThrow(/carries a consent marking/);
     const onAllowed = source(
-      { read: { visibility: "public", unattended: "allowed", grant: GRANT } },
+      { read: { visibility: "public", unattended: "allowed", consent: CONSENT } },
       { public: { read: tool() }, private: {} },
     );
-    expect(() => emit(onAllowed)).toThrow(/carries a grant/);
+    expect(() => emit(onAllowed)).toThrow(/carries a consent marking/);
   });
 
-  test("refuses a grant whose pointers name nothing its schemas hold, or with no store_grant", () => {
-    const store = { visibility: "private", unattended: "refused" } as const;
-    const withGrant = (grant: typeof GRANT, withStore = true) =>
-      source(
-        { save: { ...SAVE, grant }, ...(withStore ? { store_grant: store } : {}) },
-        { public: { save: saveTool }, private: withStore ? { store_grant: tool() } : {} },
-      );
-    expect(() => emit(withGrant({ ...GRANT, subject: "/saved/missing" }))).toThrow(
-      /grant\.subject/,
+  test("refuses a consent marking whose pointers name nothing its schemas hold", () => {
+    const withConsent = (consent: typeof CONSENT) =>
+      source({ save: { ...SAVE, consent } }, { public: { save: saveTool }, private: {} });
+    expect(() => emit(withConsent({ ...CONSENT, subject: "/saved/missing" }))).toThrow(
+      /consent\.subject/,
     );
-    expect(() => emit(withGrant({ ...GRANT, tools: "/saved/id" }))).toThrow(/grant\.tools/);
-    expect(() => emit(withGrant({ ...GRANT, revision: "/saved/id" }))).toThrow(/grant\.revision/);
-    expect(() => emit(withGrant({ ...GRANT, statedTools: "/other" }))).toThrow(
-      /grant\.statedTools/,
+    expect(() => emit(withConsent({ ...CONSENT, subject: "/saved/tools" }))).toThrow(
+      /consent\.subject/,
     );
-    expect(() => emit(withGrant(GRANT, false))).toThrow(/no private store_grant/);
-    expect(() => emit(withGrant({ ...GRANT, scope: "" }))).toThrow(/names no scope/);
+    expect(() => emit(withConsent({ ...CONSENT, statedTools: "/other" }))).toThrow(
+      /consent\.statedTools/,
+    );
+    expect(() => emit(withConsent({ ...CONSENT, scope: "" }))).toThrow(/names no scope/);
   });
 
   test("refuses annotations on a private tool", () => {

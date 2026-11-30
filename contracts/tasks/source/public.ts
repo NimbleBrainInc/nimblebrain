@@ -262,7 +262,7 @@ const AllowedToolsField = Type.Array(
     minItems: 1,
     maxItems: MAX_ALLOWED_TOOLS,
     description:
-      'Tool name globs its runs are narrowed to, matched by the host; `*` matches any run of characters. ["*"] is every tool the run may reach. The run grant signs exactly this list.',
+      'Tool name globs its runs are narrowed to, matched by the host; `*` matches any run of characters. ["*"] is every tool the run may reach. A save that states this list records it as the run consent of the person who saves it.',
   },
 );
 
@@ -347,8 +347,8 @@ const UpdateManifest = Type.Object(
     description:
       "Patch of the manifest (field names as create). Omitted fields keep their values; null " +
       "clears one so its default applies. allowedTools is replaced, never cleared: an update " +
-      "that states it re-stamps the task's run grant over the list (the task waits to run until " +
-      "the grant is stored); one that omits it keeps the grant it has.",
+      "that states it records the list as its owner's run consent; one that omits it keeps the " +
+      "consent recorded before.",
   },
 );
 
@@ -752,21 +752,14 @@ const TaskTokenBudget = Type.Object({
   period: Type.Optional(OpenString(["daily", "monthly"] as const)),
 });
 
-/** A stored task, as create, update and status return it. Never carries its run grant. */
-const TaskRevision = Type.Integer({
-  minimum: 0,
-  description:
-    "The definition's revision: a number the implementation raises on every save that states allowedTools. The run grant issued for that save signs it, and store_grant stores a grant only for the current revision.",
-});
-
+/** A stored task, as create, update and status return it. */
 const TaskRecord = Type.Object({
   id: Type.String(),
   name: Type.String(),
   enabled: Type.Boolean(),
   body: Type.String({ description: "The prompt every run starts from." }),
-  revision: TaskRevision,
   allowedTools: Type.Array(Type.String(), {
-    description: "The tool globs its runs are narrowed to: what its run grant signs.",
+    description: "The tool globs its runs are narrowed to.",
   }),
   description: Type.Optional(Type.String()),
   schedule: Type.Optional(ScheduleOutput),
@@ -1056,12 +1049,12 @@ export const TasksRunsOutput = Type.Object({
  * state is read with `run_result`.
  */
 /**
- * The one-off an inline `definition` saved: its id and the tool globs it runs with, which
- * the host issues the run grant for (CONTRACT.md §9). Present exactly when the call gave a
+ * The one-off an inline `definition` saved: its id, which the host records the run consent
+ * for (CONTRACT.md §9), and the tool globs it runs with. Present exactly when the call gave a
  * `definition`.
  */
 const InlineTask = Type.Object(
-  { id: Type.String(), revision: TaskRevision, allowedTools: Type.Array(Type.String()) },
+  { id: Type.String(), allowedTools: Type.Array(Type.String()) },
   { description: "With a `definition`: the one-off it saved." },
 );
 
