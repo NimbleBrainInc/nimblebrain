@@ -335,7 +335,7 @@ def test_every_error_code_has_a_log_level(caplog: pytest.LogCaptureFixture) -> N
     with caplog.at_level(logging.DEBUG, logger="nimblebrain_server_sdk.errors"):
         for code in ErrorCode:
             _log_only(ServiceError(code))
-    levels = {r.code: r.levelno for r in caplog.records}  # ty: ignore[unresolved-attribute]
+    levels = {r.code: r.levelno for r in caplog.records}  # ty: ignore[missing-attribute]
     assert levels == {code.value: level for code, level in expected.items()}
 
 
