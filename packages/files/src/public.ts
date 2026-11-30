@@ -5,7 +5,7 @@
  */
 
 import { readFileSync } from "node:fs";
-import { fileNotFound, invalidInput, publicError } from "./contract.ts";
+import { fileNotFound, type Input, invalidInput, publicError } from "./contract.ts";
 import { cutText, extractPdfPages, extractText, TEXT_BOUND } from "./extract.ts";
 import {
   createFolder,
@@ -92,17 +92,13 @@ export interface FileAnswer {
   row: FileRow;
 }
 
-export function info(env: Env, caller: Caller, args: { id: string }): FileAnswer {
+export function info(env: Env, caller: Caller, args: Input<"info">): FileAnswer {
   const row = ownRow(env, caller, args.id);
   return { output: fileRecord(row, caller.workspaceId), row };
 }
 
 /** `read`: the file's text up to the bound, whole or by page (CONTRACT.md §8). */
-export async function read(
-  env: Env,
-  caller: Caller,
-  args: { id: string; pages?: number[]; maxBytes?: number },
-): Promise<FileAnswer> {
+export async function read(env: Env, caller: Caller, args: Input<"read">): Promise<FileAnswer> {
   const row = ownRow(env, caller, args.id);
   const bound = Math.min(args.maxBytes ?? TEXT_BOUND, TEXT_BOUND);
   const base = {
@@ -149,20 +145,8 @@ function bodyOf(env: Env, caller: Caller, row: FileRow): Buffer {
   return readFileSync(path);
 }
 
-interface CreateArgs {
-  manifest: {
-    filename: string;
-    folder?: string;
-    mimeType: string;
-    tags?: string[];
-    description?: string;
-  };
-  body: string;
-  encoding?: "base64" | "text";
-}
-
 /** `create`: a new file from the body the caller sends, provenance from the context. */
-export function create(env: Env, caller: Caller, args: CreateArgs): FileAnswer {
+export function create(env: Env, caller: Caller, args: Input<"create">): FileAnswer {
   const { manifest } = args;
   const data = decodeBody(args.body, args.encoding ?? "base64");
   if (data.length > MAX_CREATE_BYTES) {
@@ -197,11 +181,7 @@ export function create(env: Env, caller: Caller, args: CreateArgs): FileAnswer {
   });
 }
 
-export function tag(
-  env: Env,
-  caller: Caller,
-  args: { id: string; add?: string[]; remove?: string[] },
-) {
+export function tag(env: Env, caller: Caller, args: Input<"tag">) {
   return env.store.mutate(caller.workspaceId, (tx) => {
     const row = tx.state.files[args.id];
     if (!row || row.ownerId !== caller.ownerId) throw fileNotFound(args.id);
@@ -213,14 +193,14 @@ export function tag(
   });
 }
 
-export function move(env: Env, caller: Caller, args: { ids: string[]; folderId: string }) {
+export function move(env: Env, caller: Caller, args: Input<"move">) {
   return env.store.mutate(caller.workspaceId, (tx) => ({
     ids: args.ids,
     folderId: moveFiles(tx.state, caller.ownerId, args.ids, args.folderId),
   }));
 }
 
-export function remove(env: Env, caller: Caller, args: { id: string }) {
+export function remove(env: Env, caller: Caller, args: Input<"delete">) {
   return env.store.mutate(caller.workspaceId, (tx) => {
     const row = tx.state.files[args.id];
     if (!row || row.ownerId !== caller.ownerId) throw fileNotFound(args.id);
@@ -230,28 +210,20 @@ export function remove(env: Env, caller: Caller, args: { id: string }) {
   });
 }
 
-export function createFolderTool(
-  env: Env,
-  caller: Caller,
-  args: { manifest: { name: string; parentId?: string } },
-) {
+export function createFolderTool(env: Env, caller: Caller, args: Input<"create_folder">) {
   const now = iso(env.now());
   return env.store.mutate(caller.workspaceId, (tx) =>
     createFolder(tx.state, caller.ownerId, args.manifest, now),
   );
 }
 
-export function updateFolderTool(
-  env: Env,
-  caller: Caller,
-  args: { id: string; manifest: { name?: string; parentId?: string } },
-) {
+export function updateFolderTool(env: Env, caller: Caller, args: Input<"update_folder">) {
   return env.store.mutate(caller.workspaceId, (tx) =>
     updateFolder(tx.state, caller.ownerId, { id: args.id, ...args.manifest }),
   );
 }
 
-export function deleteFolderTool(env: Env, caller: Caller, args: { id: string }) {
+export function deleteFolderTool(env: Env, caller: Caller, args: Input<"delete_folder">) {
   return env.store.mutate(caller.workspaceId, (tx) => {
     deleteFolder(tx.state, caller.ownerId, args.id);
     return { deleted: true };

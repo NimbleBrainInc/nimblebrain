@@ -107,9 +107,17 @@ interface SchemaRef {
 interface ContractDocument {
   $id: string;
   contract: string;
-  tools: Record<string, { visibility: "public" | "private"; input: SchemaRef; output: SchemaRef }>;
+  tools: Record<
+    string,
+    {
+      visibility: "public" | "private";
+      annotations?: Record<string, boolean>;
+      input: SchemaRef;
+      output: SchemaRef;
+    }
+  >;
   errors: {
-    public: Array<{ code: string; prefix: string }>;
+    public: Array<{ code: string }>;
     private: Array<{ code: string }>;
   };
   $defs: Record<string, Record<string, unknown>>;
@@ -124,12 +132,6 @@ export const PUBLIC_TOOLS: readonly string[] = toolsOf("public");
 export const PRIVATE_TOOLS: readonly string[] = toolsOf("private");
 
 const PRIVATE_CODES = new Set(CONTRACT.errors.private.map((e) => e.code));
-
-function publicPrefix(code: string): string {
-  const entry = CONTRACT.errors.public.find((e) => e.code === code);
-  if (!entry) throw new Error(`the contract has no public error "${code}"`);
-  return entry.prefix;
-}
 
 /** Resolve a `$ref` local to the document (`#/<json pointer>`). */
 function resolveRef(ref: string): Record<string, unknown> {
@@ -208,7 +210,7 @@ export interface ListedTool {
   description?: string;
   inputSchema: unknown;
   outputSchema?: unknown;
-  annotations?: { readOnlyHint?: boolean };
+  annotations?: Record<string, unknown>;
 }
 
 /** One MCP connection under one context, as this runner's transport options carry it. */
@@ -295,12 +297,13 @@ function privateCode(r: CallResult): string | undefined {
   return code;
 }
 /**
- * A public error whose text begins with the prefix of `kind`. Its `code` is checked once, by
- * "public errors carry their code", so a host whose errors only lack the code fails one case.
+ * A public error with code `kind`, from `errors.public`. Its `error` is free text, so only its
+ * presence is checked: `code` is the API.
  */
-function expectPublicError(r: CallResult, kind: string, rest = ""): void {
-  const { error } = errorBody(r);
-  assert(String(error).startsWith(`${publicPrefix(kind)}${rest}`), `error ${error}`);
+function expectPublicError(r: CallResult, kind: string): void {
+  const { code, error } = errorBody(r);
+  assert(code === kind, `code ${String(code)}, want ${kind}`);
+  assert(typeof error === "string", "error is not text");
 }
 
 // ── Harness ──────────────────────────────────────────────────────────────
@@ -359,6 +362,25 @@ export function checkAbsent(tools: ListedTool[], names: readonly string[]): void
   const hidden = new Set(names);
   const shown = tools.filter((t) => hidden.has(t.name)).map((t) => t.name);
   assert(shown.length === 0, `private tools listed: ${shown.join(", ")}`);
+}
+
+/**
+ * Every listed public tool carries exactly the annotations its entry in the document states, no
+ * more, and no listed private tool carries any.
+ */
+export function checkAnnotations(tools: ListedTool[]): void {
+  for (const t of tools) {
+    const entry = CONTRACT.tools[t.name];
+    if (!entry) continue;
+    if (entry.visibility === "private") {
+      const got = t.annotations;
+      assert(!got || Object.keys(got).length === 0, `${t.name} is annotated`);
+      continue;
+    }
+    const want = entry.annotations;
+    assert(want, `the document states no annotations for ${t.name}`);
+    eq(t.annotations ?? {}, want, `${t.name} annotations`);
+  }
 }
 
 /**
@@ -564,7 +586,7 @@ async function fullWalls(c: FullCtx, other: Conn, elsewhere: Conn): Promise<void
       [other, "other owner"],
       [elsewhere, "other workspace"],
     ] as const) {
-      expectPublicError(await conn.call("get", { id: c.id }), "conversation_not_found", c.id);
+      expectPublicError(await conn.call("get", { id: c.id }), "conversation_not_found");
       eq((await okCall(conn, "events", { id: c.id })).events, [], `${who} events`);
     }
     eq(
@@ -641,7 +663,7 @@ async function fullLifecycle(c: FullCtx): Promise<void> {
   await h.run("delete removes it; a second delete answers false", async () => {
     const temp = await createdId(host);
     eq((await okCall(host, "delete", { id: temp })).deleted, true, "delete");
-    expectPublicError(await host.call("get", { id: temp }), "conversation_not_found", temp);
+    expectPublicError(await host.call("get", { id: temp }), "conversation_not_found");
     eq((await okCall(host, "delete", { id: temp })).deleted, false, "again");
   });
 }
@@ -667,7 +689,6 @@ async function fullDeleteWorkspace(c: FullCtx): Promise<void> {
       expectPublicError(
         await b.call("get", { id: ids[1], expand: "metadata" }),
         "conversation_not_found",
-        ids[1],
       );
       eq((await okCall(a, "delete_workspace", {})).deleted, [], "idempotent");
     } finally {
@@ -740,12 +761,9 @@ async function publicSurface(h: Harness, opts: RunnerOptions, conn: Conn): Promi
       assert(refused, "events answered");
     });
   }
-  await h.run("read-only tools are annotated readOnlyHint", async () => {
-    const contract = new Set<string>(PUBLIC_TOOLS);
-    for (const t of (await conn.listTools()).filter((x) => contract.has(x.name))) {
-      eq(t.annotations?.readOnlyHint === true, t.name !== "update", `${t.name} readOnlyHint`);
-    }
-  });
+  await h.run("every public tool lists the document's annotations", async () =>
+    checkAnnotations(await conn.listTools()),
+  );
   await h.run(`lists ${UI_URI} as an MCP App`, async () => {
     const { resources } = await conn.client.listResources();
     const r = resources.find((x) => x.uri === UI_URI);
@@ -770,15 +788,14 @@ async function publicSurface(h: Harness, opts: RunnerOptions, conn: Conn): Promi
 }
 
 async function publicErrors(h: Harness, conn: Conn): Promise<void> {
-  await h.run("get of an unknown id is conversation_not_found naming it", async () => {
-    const e = errorBody(await conn.call("get", { id: ABSENT_ID }));
-    eq(e.error, `${publicPrefix("conversation_not_found")}${ABSENT_ID}`, "error");
+  await h.run("get of an unknown id is conversation_not_found", async () => {
+    expectPublicError(await conn.call("get", { id: ABSENT_ID }), "conversation_not_found");
   });
   await h.run("an omitted id outside a chat is no_current_conversation", async () => {
     expectPublicError(await conn.call("get", {}), "no_current_conversation");
   });
   await h.run("invalid arguments are invalid_input, refused before the handler", async () => {
-    expectPublicError(await conn.call("update", {}), "invalid_input", '"update"');
+    expectPublicError(await conn.call("update", {}), "invalid_input");
   });
   await h.run("public errors carry their code", async () => {
     const cases: Array<[string, Record<string, unknown>, string]> = [

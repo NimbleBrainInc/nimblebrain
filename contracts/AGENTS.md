@@ -19,8 +19,10 @@ version is one JSON document, emitted to the published tree at
   says whether a call made inside an unattended run may reach it; the host reads it from the
   document, never from a list of its own. A private tool is always `refused`. `grant: true`
   marks a tool the host stamps a run grant on, only ever a public tool refused to unattended
-  runs. `annotations`, when a contract states them, sit on public tools only and are what an
-  implementation lists for the tool. The emitter refuses anything else.
+  runs. Every public tool states its MCP `annotations` (`readOnlyHint`, and `destructiveHint`
+  beside `readOnlyHint: false`): they are what an implementation lists for the tool and what
+  the host reads to tell a write, never derived from another marking. A private tool carries
+  none. The emitter refuses anything else.
 - **The document's `$id` is stated in `source/`, never derived from its `contract` field.**
   `contract` is the identity (the name `implements[].contract` uses); the `$id` is where the
   document lives. The document is a valid JSON Schema 2020-12 document and compiles whole.
@@ -33,11 +35,21 @@ version is one JSON document, emitted to the published tree at
   a public schema whole; the emitter refuses either. Underscores keep each key a plain identifier, so codegen can name a type after it.
 - **One emitter writes every contract.** `scripts/emit-contracts.ts` lists each contract's
   `source/index.ts`; a new contract adds its line there. Edit a source, run
-  `bun run emit:contracts`, commit the document. `bun run check:contracts` (in
-  `verify:static`) runs the emitter with `--check` and fails on a missing or stale document.
-- **Versioning is in each `CONTRACT.md`** (`major.minor`; same major compatible; a minor only
-  adds and is served in place; anything else is a new major directory). A change to the
-  emitted document is a contract change: decide which it is before landing it.
+  `bun run emit:contracts`, commit the document and its types. `bun run check:contracts` (in
+  `verify:static`) runs the emitter with `--check` and fails on a missing or stale file.
+- **Each document's TypeScript types are emitted beside it**, as `types.d.ts`
+  (`scripts/emit-types.ts`): a type per `$defs` entry, named in PascalCase after its key, and a
+  `Tools` map of each tool's input and output. They are written from the published JSON, not
+  the TypeBox sources, so they say what every reader of the document reads, and a shared schema
+  a tool names by `$ref` stays a named type. The emitter throws on a keyword that would shape a
+  value it does not read, so a new keyword is a decision there. Each plugin imports its
+  contract's types (`Input<T>` in its `src/contract.ts`), and its handlers take the input its
+  schema checked as that type.
+- **Versioning is one rule for every contract: `VERSIONING.md`.** `major.minor`; same major
+  compatible; a minor only adds and is served in place; anything else (a change to a tool's
+  `visibility`, `unattended`, `grant` or `annotations` among it) is a new major directory. Each
+  `CONTRACT.md` points at it and lists only what a minor of that contract may add beyond it. A
+  change to the emitted document is a contract change: decide which it is before landing it.
 - **The call context is one shared spec, not each contract's.** `host-context/CONTEXT.md` is
   the normative rule for how a host stamps scope and principal on every request
   (`params._meta["ai.nimblebrain/context"]`) and when a server believes it; its schema is

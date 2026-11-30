@@ -16,10 +16,12 @@ export type Visibility = "public" | "private";
  */
 export type Unattended = "allowed" | "refused";
 
+/**
+ * One error a contract's tools may answer. `code` is the API a caller decides on; the
+ * `error` text beside it is free, so the document states none.
+ */
 export interface ContractError {
   code: string;
-  /** A public error's `error` begins with this text. */
-  prefix?: string;
   meaning: string;
 }
 
@@ -35,8 +37,10 @@ export interface ContractToolEntry {
   grant?: true;
   /**
    * The MCP tool annotations an implementation lists for this tool, stated
-   * where the document can be checked against what a server lists. Only on a
-   * public tool: a private one is never listed to an agent.
+   * where the document can be checked against what a server lists. Required on
+   * every public tool (`readOnlyHint`, and `destructiveHint` beside
+   * `readOnlyHint: false`), never derived from another marking; absent on a
+   * private one, which is never listed to an agent.
    */
   annotations?: ToolAnnotations;
 }

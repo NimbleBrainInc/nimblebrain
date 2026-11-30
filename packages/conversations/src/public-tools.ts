@@ -5,6 +5,7 @@
  */
 
 import { ToolCallError } from "../../server-sdk/src/index.ts";
+import type { Input } from "./contract.ts";
 import {
   type DisplayConversation,
   type DisplayMessage,
@@ -115,14 +116,7 @@ function decodeCursor(cursor: string, sortBy: SortBy): CursorPoint {
   );
 }
 
-export interface ListInput {
-  limit?: number;
-  cursor?: string;
-  search?: string;
-  sortBy?: SortBy;
-  dateFrom?: string;
-  dateTo?: string;
-}
+export type ListInput = Input<"list">;
 
 export interface ListPage {
   conversations: Row[];
@@ -218,7 +212,7 @@ async function project(store: ConversationStore, scope: Scope, id: string, runAc
 export async function getTool(
   store: ConversationStore,
   scope: Scope,
-  input: { id: string; expand?: "metadata" | "messages" | "full"; limit?: number },
+  input: Input<"get"> & { id: string },
   activeId: string | undefined,
 ) {
   const conv = await project(store, scope, input.id, input.id === activeId);
@@ -302,11 +296,7 @@ function snippetsOf(texts: string[], query: string): Array<{ snippet: string }> 
   return matches;
 }
 
-export async function searchTool(
-  store: ConversationStore,
-  scope: Scope,
-  input: { query: string; limit?: number },
-) {
+export async function searchTool(store: ConversationStore, scope: Scope, input: Input<"search">) {
   const query = input.query.trim();
   if (!query) {
     throw new ToolCallError(
@@ -337,7 +327,7 @@ export async function searchTool(
 export async function updateTool(
   store: ConversationStore,
   scope: Scope,
-  input: { id: string; title: string },
+  input: Input<"update"> & { id: string },
 ) {
   try {
     await store.append(scope, input.id, [
@@ -412,7 +402,7 @@ function foldMessages(
 export async function statsTool(
   store: ConversationStore,
   scope: Scope,
-  input: { period?: "day" | "week" | "month" | "all" },
+  input: Input<"stats">,
   now = new Date(),
 ) {
   const period = input.period ?? "week";
@@ -472,7 +462,7 @@ function renderMessage(msg: DisplayMessage): string {
 export async function exportTool(
   store: ConversationStore,
   scope: Scope,
-  input: { id: string; format: "markdown" | "json" },
+  input: Input<"export"> & { id: string },
 ) {
   const conv = await project(store, scope, input.id, false);
   if (input.format === "json") return { content: JSON.stringify(conv.messages, null, 2) };

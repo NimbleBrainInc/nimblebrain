@@ -10,6 +10,7 @@
  */
 
 import { createHash } from "node:crypto";
+import type { Input } from "./contract.ts";
 import { folderNotFound, invalidInput } from "./contract.ts";
 import {
   ancestry,
@@ -29,30 +30,8 @@ import type { FileRow, FolderRow, WorkspaceState } from "./store.ts";
 export const FILE_KINDS: readonly FileKind[] = ["image", "document", "data", "font", "other"];
 export const FILE_SOURCES = ["chat", "agent", "app", "manual"] as const;
 
-export interface ListInput {
-  folderId?: string;
-  recursive?: boolean;
-  query?: string;
-  kinds?: FileKind[];
-  sources?: string[];
-  conversationId?: string;
-  runId?: string;
-  createdAfter?: string;
-  createdBefore?: string;
-  tags?: string[];
-  mimeType?: string;
-  sort?: "createdAt" | "filename" | "size";
-  order?: "asc" | "desc";
-  limit?: number;
-  cursor?: string;
-}
-
-export interface SearchInput {
-  query: string;
-  tags?: string[];
-  mimeType?: string;
-  limit?: number;
-}
+export type ListInput = Input<"list">;
+export type SearchInput = Input<"search">;
 
 /** A file's public record: everything but the wall it is kept behind. */
 export function fileRecord(row: FileRow, workspaceId: string): Record<string, unknown> {
@@ -116,7 +95,7 @@ const FILE_PREDICATES: Array<(input: ListInput) => Predicate | null> = [
   },
   ({ sources }) => {
     if (!nonEmpty(sources)) return null;
-    const set = new Set(sources);
+    const set = new Set<string>(sources);
     return { facet: "sources", test: (f) => set.has(f.source) };
   },
   ({ conversationId: id }) => (id ? { test: (f) => f.conversationId === id } : null),

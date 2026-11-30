@@ -473,12 +473,17 @@ The document's `errors` is the closed list. A failed call writes nothing.
 - **Public tools, and a tool name the server does not have**: `isError: true`, text JSON
   `{ code, error }`. `code` is one of `file_not_found`, `folder_not_found`, `conflict`,
   `not_paged`, `extraction_failed`, `too_large`, `type_not_allowed`, `scope_missing`,
-  `invalid_input`, `unknown_tool`, and `error` begins with that code's prefix in
-  `errors.public`. A caller decides on `code`, never on the text.
+  `invalid_input`, `quota_exceeded`, `unknown_tool`.
+- **`code` is the API; `error` is free text** for people and models. An implementation words
+  it as it likes and MAY change it in any release (`contracts/VERSIONING.md` §4); a caller
+  decides on `code`, never on the text.
 - **Private tools**: `isError: true`, text JSON `{ code, error }`. `code` is one of
   `forbidden`, `invalid_input`, `scope_missing`, `too_large`, `type_not_allowed`,
-  `upload_not_found`, `upload_incomplete`, `internal_error`. `error` is diagnostic only. A URI
+  `upload_not_found`, `upload_incomplete`, `quota_exceeded`, `internal_error`. `error` is diagnostic only. A URI
   `resolve` cannot find is an answer (`found: false`), not an error.
+- **`quota_exceeded`**, public and private, is a refusal for a limit of the implementation's
+  own configuration (a count, a size or a rate it allows), not one this contract states;
+  nothing was written. A limit the contract states keeps its own code.
 - No error carries a transfer URL or names where a body is stored.
 - A refusal before any tool runs (a missing credential, `context_mismatch`) is the transport's.
 
@@ -511,16 +516,13 @@ The document's `errors` is the closed list. A failed call writes nothing.
 
 ## 14. Versioning
 
-- The version is `major.minor`. The document's URL names the major (`…/files/v1/…`).
-- **The same major is compatible.** An implementation at `M.m` meets a need for `N.n` when
-  `M = N` and `m >= n`. A host states the minor it needs and refuses an implementation below
-  it.
-- **A minor only adds**: an optional input field, an output field, a tool, an error code, a
-  resource, a paged type for `read`, a type on the allowlist, a value of a public output's
-  string set (§5).
+The version is `major.minor`, and the rule for what a minor may add and what needs a new major
+is [`contracts/VERSIONING.md`](../VERSIONING.md), shared by every contract. For this contract:
+
+- **A minor may also add** a paged type for `read`, a type on the allowlist, or a value of a
+  public output's string set (§5).
 - **Versioning holds both ways.** Every private input carries the host's `version`, and an
   implementation MUST NOT answer a field that version does not define in a private output.
-- **Anything else is a new major**, at its own URL beside this one.
 
 ## 15. Differences from the files tools these replace
 
@@ -537,10 +539,8 @@ difference:
 - **`search`'s `limit` is an integer from 1 to 200.**
 - **`create`'s body is bounded** at 4 MiB decoded (`too_large`), and its type must be on the
   allowlist (`type_not_allowed`), the same one every door's intake enforces.
-- **Errors are `{ code, error }`** with the closed codes of §11, not a bare `{ error }`. The
-  texts keep `File not found: ` and `Folder not found: `; a taken folder name, a folder moved
-  into itself and a non-empty folder are `Conflict: …`; a bad base64 body is
-  `Invalid arguments for "create": …`.
+- **Errors are `{ code, error }`** with the closed codes of §11, not a bare `{ error }`. A
+  caller decides on `code`; the text is free (§11).
 - **Annotations are stated for every tool**: `destructiveHint: true` on `tag`, `move`,
   `update_folder`, `delete` and `delete_folder`, `destructiveHint: false` on `create` and
   `create_folder`, and `idempotentHint: false` on
@@ -604,4 +604,6 @@ public tool is allowed unattended and every private one refused, the private inp
 `version`, transfer URLs appear only in private outputs, and nothing names a blob key or a
 storage location.
 
-Generate types for another language from the document's `$defs`; never write them by hand.
+TypeScript types are emitted from the document's `$defs` beside it, at
+[`schemas/contracts/files/v1/types.d.ts`](../../schemas/contracts/files/v1/types.d.ts). Generate types
+for another language from the same `$defs` (draft 2020-12); never write them by hand.

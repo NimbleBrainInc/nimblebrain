@@ -1,12 +1,15 @@
 import { describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { type TSchema, Type } from "@sinclair/typebox";
 import Ajv2020 from "ajv/dist/2020.js";
 import addFormats from "ajv-formats";
+import ts from "typescript";
 import { ALLOWED_MIME_TYPES, FILE_KINDS } from "../../../contracts/files/source/public.ts";
 import type { ContractSource } from "../../../contracts/scripts/contract-source.ts";
 import { emit } from "../../../contracts/scripts/emit-contracts.ts";
+import { emitTypes, tsType, typeName } from "../../../contracts/scripts/emit-types.ts";
 import {
   ALLOWED_TYPES as PLUGIN_ALLOWED_TYPES,
   EXTENSION_MIME as PLUGIN_EXTENSION_MIME,
@@ -32,7 +35,10 @@ interface Document {
   version: string;
   cardinality: string;
   tools: Record<string, ToolEntry>;
-  errors: { public: Array<{ code: string; prefix?: string }>; private: Array<{ code: string }> };
+  errors: {
+    public: Array<{ code: string; meaning: string }>;
+    private: Array<{ code: string; meaning: string }>;
+  };
   $defs: Record<string, Record<string, unknown>>;
 }
 
@@ -98,6 +104,19 @@ describe.each(Object.entries(DOCUMENTS))("the %s contract document", (_name, doc
     }
   });
 
+  test("every public tool states its annotations, and no private one", () => {
+    for (const [tool, entry] of Object.entries(doc.tools)) {
+      if (entry.visibility !== "public") {
+        expect(entry.annotations, tool).toBeUndefined();
+        continue;
+      }
+      expect(typeof entry.annotations?.readOnlyHint, tool).toBe("boolean");
+      if (entry.annotations?.readOnlyHint === false) {
+        expect(typeof entry.annotations.destructiveHint, tool).toBe("boolean");
+      }
+    }
+  });
+
   test("a grant sits only on a public tool refused to unattended runs", () => {
     for (const entry of Object.values(doc.tools)) {
       if (entry.grant === undefined) continue;
@@ -107,8 +126,15 @@ describe.each(Object.entries(DOCUMENTS))("the %s contract document", (_name, doc
     }
   });
 
-  test("every public error has a prefix", () => {
-    for (const error of doc.errors.public) expect(error.prefix).toBeString();
+  test("lists quota_exceeded among its public and its private errors", () => {
+    expect(doc.errors.public.map((e) => e.code)).toContain("quota_exceeded");
+    expect(doc.errors.private.map((e) => e.code)).toContain("quota_exceeded");
+  });
+
+  test("states no error text: code is the API", () => {
+    for (const error of [...doc.errors.public, ...doc.errors.private]) {
+      expect(Object.keys(error).sort()).toEqual(["code", "meaning"]);
+    }
   });
 });
 
@@ -161,6 +187,22 @@ describe("the tasks contract document", () => {
       "run_batch",
       "update",
     ]);
+  });
+
+  test("annotates the reads read-only, and says which writes destroy", () => {
+    const hint = (h: string, v: boolean) => names((t) => t.annotations?.[h] === v);
+    expect(hint("readOnlyHint", true)).toEqual([
+      "batch",
+      "batches",
+      "list",
+      "run_result",
+      "runs",
+      "stats",
+      "status",
+      "upcoming",
+    ]);
+    expect(hint("destructiveHint", false)).toEqual(["create", "run", "run_batch"]);
+    expect(hint("destructiveHint", true)).toEqual(["batch_control", "cancel", "delete", "update"]);
   });
 
   test("stamps a grant on the tools that save or start work", () => {
@@ -671,18 +713,17 @@ describe("the files contract document", () => {
       "folder_not_found",
       "invalid_input",
       "not_paged",
+      "quota_exceeded",
       "scope_missing",
       "too_large",
       "type_not_allowed",
       "unknown_tool",
     ]);
-    expect(doc.errors.public.find((e) => e.code === "scope_missing")?.prefix).toBe(
-      "Scope missing: ",
-    );
     expect(doc.errors.private.map((e) => e.code).sort()).toEqual([
       "forbidden",
       "internal_error",
       "invalid_input",
+      "quota_exceeded",
       "scope_missing",
       "too_large",
       "type_not_allowed",
@@ -813,7 +854,12 @@ describe("the emitter", () => {
   test("emits a well-formed source", () => {
     const ok = source(
       {
-        save: { visibility: "public", unattended: "refused", grant: true },
+        save: {
+          visibility: "public",
+          unattended: "refused",
+          grant: true,
+          annotations: { readOnlyHint: false, destructiveHint: false },
+        },
         poll: { visibility: "private", unattended: "refused" },
       },
       {
@@ -852,9 +898,35 @@ describe("the emitter", () => {
     expect(() => emit(bad)).toThrow(/carries annotations/);
   });
 
+  test("refuses a public tool that states no annotations, or no destructiveHint when it writes", () => {
+    const none = source(
+      { read: { visibility: "public", unattended: "allowed" } },
+      { public: { read: tool() }, private: {} },
+    );
+    expect(() => emit(none)).toThrow(/states no annotations/);
+    const noReadOnly = source(
+      { read: { visibility: "public", unattended: "allowed", annotations: {} } },
+      { public: { read: tool() }, private: {} },
+    );
+    expect(() => emit(noReadOnly)).toThrow(/states no readOnlyHint/);
+    const noDestructive = source(
+      {
+        save: { visibility: "public", unattended: "allowed", annotations: { readOnlyHint: false } },
+      },
+      { public: { save: tool() }, private: {} },
+    );
+    expect(() => emit(noDestructive)).toThrow(/states no destructiveHint/);
+  });
+
   test("refuses a $ref in a public tool's schema", () => {
     const bad = source(
-      { read: { visibility: "public", unattended: "allowed" } },
+      {
+        read: {
+          visibility: "public",
+          unattended: "allowed",
+          annotations: { readOnlyHint: true },
+        },
+      },
       {
         public: { read: tool(Type.Object({ x: Type.Unsafe({ $ref: "#/$defs/item" }) })) },
         private: {},
@@ -871,5 +943,97 @@ describe("the emitter", () => {
       { public: {}, private: { poll: tool(nested) } },
     );
     expect(() => emit(bad)).toThrow(/nests \$defs/);
+  });
+});
+
+describe("the types emitted beside each document", () => {
+  const paths = Object.keys(DOCUMENTS).map((name) =>
+    resolve(ROOT, `schemas/contracts/${name}/v1/types.d.ts`),
+  );
+
+  test("each compiles on its own, strict, with its declarations checked", () => {
+    const program = ts.createProgram(paths, {
+      strict: true,
+      noEmit: true,
+      skipLibCheck: false,
+      types: [],
+    });
+    const problems = ts
+      .getPreEmitDiagnostics(program)
+      .map((d) => ts.flattenDiagnosticMessageText(d.messageText, "\n"));
+    expect(problems).toEqual([]);
+  });
+
+  test.each(Object.entries(DOCUMENTS))(
+    "%s names a type for every $defs entry and every tool",
+    (_n, doc) => {
+      const text = emitTypes(doc);
+      for (const key of Object.keys(doc.$defs)) {
+        expect(text).toContain(`export type ${typeName(key)} = `);
+      }
+      for (const tool of Object.keys(doc.tools)) {
+        expect(text).toContain(
+          `input: ${typeName(`${tool}_input`)}; output: ${typeName(`${tool}_output`)}`,
+        );
+      }
+    },
+  );
+
+  test("an array of a union holds any mix of its alternatives, and never one bare", () => {
+    const dir = mkdtempSync(join(tmpdir(), "contract-types-"));
+    const at = (name: string) => resolve(ROOT, `schemas/contracts/${name}/v1/types`);
+    const fixture = join(dir, "arrays.ts");
+    writeFileSync(
+      fixture,
+      [
+        `import type { ResolveOutput } from ${JSON.stringify(at("files"))};`,
+        `import type { GetOutput } from ${JSON.stringify(at("conversations"))};`,
+        `type Files = ResolveOutput["files"];`,
+        `declare const hit: Extract<Files[number], { found: true }>;`,
+        `export const files: Files = [hit, { uri: "files://a", found: false }];`,
+        `// @ts-expect-error one entry is not an array of entries`,
+        `export const bare: Files = { uri: "files://a", found: false };`,
+        `type Blocks = GetOutput["messages"][number]["blocks"];`,
+        `declare const tool: Extract<Blocks[number], { type: "tool" }>;`,
+        `export const blocks: Blocks = [{ type: "text", text: "a" }, { type: "reasoning", text: "b" }, tool];`,
+        `// @ts-expect-error one block is not an array of blocks`,
+        `export const one: Blocks = { type: "text", text: "a" };`,
+      ].join("\n"),
+    );
+    try {
+      const program = ts.createProgram([fixture], { strict: true, noEmit: true, types: [] });
+      const problems = ts
+        .getPreEmitDiagnostics(program)
+        .map((d) => ts.flattenDiagnosticMessageText(d.messageText, "\n"));
+      expect(problems).toEqual([]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+    expect(
+      tsType({ type: "array", items: { anyOf: [{ type: "object" }, { type: "string" }] } }, "x"),
+    ).toMatch(/^\(\{[\s\S]*\} \| string\)\[\]$/);
+  });
+
+  test("an open object takes any other key; a closed one does not", () => {
+    expect(tsType({ type: "object", properties: { a: { type: "string" } } }, "x")).toContain(
+      "[key: string]: unknown;",
+    );
+    expect(
+      tsType(
+        { type: "object", properties: { a: { type: "string" } }, additionalProperties: false },
+        "x",
+      ),
+    ).not.toContain("[key: string]");
+  });
+
+  test("a shared schema named by $ref is its named type", () => {
+    expect(tsType({ $ref: "#/$defs/work_spec" }, "x")).toBe("WorkSpec");
+  });
+
+  test("refuses a keyword that shapes a value it does not read", () => {
+    expect(() => tsType({ type: "array", prefixItems: [{ type: "string" }] }, "x")).toThrow(
+      /does not read "prefixItems"/,
+    );
+    expect(() => tsType({ allOf: [{ type: "object" }] }, "x")).toThrow(/only conditions are read/);
   });
 });

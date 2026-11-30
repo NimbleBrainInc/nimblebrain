@@ -43,20 +43,23 @@ The key words MUST, MUST NOT, SHOULD and MAY are as in RFC 2119.
 - **Each tool is `public` or `private`** (§3), **and `allowed` or `refused` unattended**: whether
   a call made inside an unattended run may reach it (host-context spec, §7). Every public tool
   is `allowed`; every private tool is `refused`.
+- **Every public tool states its MCP `annotations`** in its entry, and a server lists the tool
+  with exactly those. They are stated, never derived from another marking: a client decides
+  from them whether a call reads or writes. A private tool carries none; no agent sees it.
 
-| Tool | Visibility | Unattended | Operation |
-|---|---|---|---|
-| `list` | public | allowed | One page of the caller's conversations, newest first |
-| `get` | public | allowed | One conversation: its metadata and, by `expand`, its messages |
-| `search` | public | allowed | The caller's conversations whose title or message text contains a text |
-| `update` | public | allowed | Retitle a conversation |
-| `stats` | public | allowed | Token usage over a period |
-| `export` | public | allowed | A conversation as Markdown or JSON |
-| `create` | private | refused | Create a conversation |
-| `events` | private | refused | One page of a conversation's stored events, in order |
-| `append_events` | private | refused | Append events to a conversation |
-| `delete` | private | refused | Delete a conversation |
-| `delete_workspace` | private | refused | Delete every owner's conversations in a workspace |
+| Tool | Visibility | Unattended | Annotations | Operation |
+|---|---|---|---|---|
+| `list` | public | allowed | `readOnlyHint: true` | One page of the caller's conversations, newest first |
+| `get` | public | allowed | `readOnlyHint: true` | One conversation: its metadata and, by `expand`, its messages |
+| `search` | public | allowed | `readOnlyHint: true` | The caller's conversations whose title or message text contains a text |
+| `update` | public | allowed | `readOnlyHint: false`, `destructiveHint: true` | Retitle a conversation, replacing its title |
+| `stats` | public | allowed | `readOnlyHint: true` | Token usage over a period |
+| `export` | public | allowed | `readOnlyHint: true` | A conversation as Markdown or JSON |
+| `create` | private | refused | — | Create a conversation |
+| `events` | private | refused | — | One page of a conversation's stored events, in order |
+| `append_events` | private | refused | — | Append events to a conversation |
+| `delete` | private | refused | — | Delete a conversation |
+| `delete_workspace` | private | refused | — | Delete every owner's conversations in a workspace |
 
 ## 2. Scope and principal
 
@@ -159,9 +162,8 @@ workspace makes its storage again.
 ## 5. Results and the screen
 
 A success carries its payload in `structuredContent`, valid against the tool's output schema.
-A public tool also carries a human- and model-readable rendering in `content`. Every public
-tool except `update` is annotated `readOnlyHint: true`. Outputs are open: a client ignores
-fields it does not know.
+A public tool also carries a human- and model-readable rendering in `content`. Outputs are
+open: a client ignores fields it does not know.
 
 - `list` rows carry `active`, whether a reply is generating now. An implementation that cannot
   know reports `false`, and the host overlays the true value.
@@ -179,13 +181,17 @@ The document's `errors` is the closed list. A failed call writes nothing.
 
 - **Private tools**: `isError: true`, text JSON `{ code, error }`. `code` is one of
   `forbidden`, `invalid_input`, `scope_missing`, `conversation_not_found`,
-  `conversation_exists`, `conversation_corrupted`, `internal_error`.
+  `conversation_exists`, `conversation_corrupted`, `quota_exceeded`, `internal_error`.
   `error` is diagnostic only.
+- **`quota_exceeded`**, public and private, is a refusal for a limit of the implementation's
+  own configuration (a count, a size or a rate it allows), not one this contract states;
+  nothing was written. A limit the contract states keeps its own code.
 - **Public tools, and a tool name the server does not have**: `isError: true`, text JSON
   `{ code, error }`. `code` is one of `conversation_not_found`, `no_current_conversation`,
-  `scope_missing`, `invalid_input`, `unknown_tool`, and `error` begins with that code's
-  prefix in `errors.public`, the text models already read. A caller decides on `code`, never
-  on the text.
+  `scope_missing`, `invalid_input`, `quota_exceeded`, `unknown_tool`.
+- **`code` is the API; `error` is free text** for people and models. An implementation words
+  it as it likes and MAY change it in any release (`contracts/VERSIONING.md` §4); a caller
+  decides on `code`, never on the text.
 - Refusals before any tool runs (a missing or invalid credential, a context that contradicts a
   transport-verified dimension, `context_mismatch` in the host-context spec) belong to the
   transport.
@@ -212,16 +218,9 @@ answers (`false`, an empty list).
 
 ## 9. Versioning
 
-- The version is `major.minor`, in the document and in each implementation's declaration of
-  what it implements. The document's URL names the major only (`…/v1/contract.json`).
-- **The same major is compatible.** An implementation at `M.m` meets a need for `N.n` when
-  `M = N` and `m >= n`. A host states the minor it needs and refuses an implementation below
-  it; it ignores what a higher minor adds.
-- **A minor only adds**: an optional input field, an output field (outputs are open), a tool, an
-  error code or public error kind, a resource. A minor is served in place, at the same URL.
-- **Anything else is a new major**: a removed or renamed tool or field, a narrowed input, a
-  newly required input, a changed meaning, a tool changing visibility. A new major is
-  a new document at its own URL (`…/conversations/v2/contract.json`) beside the old one.
+The version is `major.minor`, and the rule for what a minor may add and what needs a new major
+is [`contracts/VERSIONING.md`](../VERSIONING.md), shared by every contract. This contract adds
+nothing to its list of what a minor may add.
 
 ## 10. Conformance
 
@@ -236,7 +235,7 @@ bun --no-env-file contracts/conversations/runner/conformance.ts \
 ```
 
 - **The whole contract**: `--server <url>` with `--carriage meta`, so the runner states each
-  call's host context (several scopes and both principals) as the host does. It checks every tool, the screen, the walls,
+  call's host context (several scopes and both principals) as the host does. It checks every tool and its annotations, the screen, the walls,
   and that each private tool answers a `person` with `forbidden` and changes nothing. An
   implementation is conformant when this run reports no failure.
 - **A host's agent-facing surface**: `--public-only` checks only the public tools, as a
@@ -248,5 +247,6 @@ bun --no-env-file contracts/conversations/runner/conformance.ts \
 `--protocol-version` say how the runner reaches an implementation; they are transport
 options, not contract. Run with no arguments for the full option list in the file's header.
 
-Generate types for another language from the document's `$defs` (draft 2020-12; each entry is
-self-contained, with no `$ref` of its own); never write them by hand.
+TypeScript types are emitted from the document's `$defs` beside it, at
+[`schemas/contracts/conversations/v1/types.d.ts`](../../schemas/contracts/conversations/v1/types.d.ts). Generate types
+for another language from the same `$defs` (draft 2020-12); never write them by hand.

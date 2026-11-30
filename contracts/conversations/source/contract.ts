@@ -9,32 +9,38 @@
 import type {
   ContractError,
   ContractToolEntry,
+  ToolAnnotations,
   Visibility,
 } from "../../scripts/contract-source.ts";
+
+const READ_ONLY: ToolAnnotations = { readOnlyHint: true };
+/** `update` replaces a conversation's title, so it is a write that removes what it replaces. */
+const REPLACES: ToolAnnotations = { readOnlyHint: false, destructiveHint: true };
 
 export const CONTRACT = {
   /** Where the document is served. Stated, never derived from `contract`. */
   $id: "https://schemas.nimblebrain.ai/contracts/conversations/v1/contract.json",
   title: "Conversations contract",
   description:
-    "The ai.nimblebrain.conversations contract: its identity, version, cardinality, tools " +
-    "with their visibility and schemas, and the closed list of errors. Every tool error is a " +
-    "tools/call result with isError: true whose first text content is JSON {code, error}. A " +
-    "private tool's code is from errors.private. A public tool's code, and the answer to a tool " +
-    "name the server does not have, is from errors.public, and its error begins with that " +
-    "entry's prefix. Beyond the prefix, error is diagnostic. A request refused before any tool " +
-    "runs is the transport's answer and outside this list.",
+    "The ai.nimblebrain.conversations contract: its identity, version, cardinality, its tools with " +
+    "their visibility, unattended marking, annotations and schemas, " +
+    "and the closed list of errors. Every tool error is a tools/call result with isError: " +
+    "true whose first text content is JSON {code, error}. A private tool's code is from " +
+    "errors.private; a public tool's code, and the answer to a tool name the server does not " +
+    "have, is from errors.public. code is the API; error is free text for people and models, " +
+    "never matched on. A request refused before any tool runs is the transport's answer and " +
+    "outside this list.",
   /** The contract's identity, the name a plugin's `implements[].contract` uses. */
   contract: "ai.nimblebrain.conversations",
   version: "1.0",
   cardinality: "singleton",
   tools: {
-    list: { visibility: "public", unattended: "allowed" },
-    get: { visibility: "public", unattended: "allowed" },
-    search: { visibility: "public", unattended: "allowed" },
-    update: { visibility: "public", unattended: "allowed" },
-    stats: { visibility: "public", unattended: "allowed" },
-    export: { visibility: "public", unattended: "allowed" },
+    list: { visibility: "public", unattended: "allowed", annotations: READ_ONLY },
+    get: { visibility: "public", unattended: "allowed", annotations: READ_ONLY },
+    search: { visibility: "public", unattended: "allowed", annotations: READ_ONLY },
+    update: { visibility: "public", unattended: "allowed", annotations: REPLACES },
+    stats: { visibility: "public", unattended: "allowed", annotations: READ_ONLY },
+    export: { visibility: "public", unattended: "allowed", annotations: READ_ONLY },
     create: { visibility: "private", unattended: "refused" },
     events: { visibility: "private", unattended: "refused" },
     append_events: { visibility: "private", unattended: "refused" },
@@ -45,30 +51,28 @@ export const CONTRACT = {
     public: [
       {
         code: "conversation_not_found",
-        prefix: "Conversation not found: ",
-        meaning:
-          "get, update or export named a conversation outside the caller's scope or absent; the id named follows the prefix.",
+        meaning: "get, update or export named a conversation outside the caller's scope or absent.",
       },
       {
         code: "no_current_conversation",
-        prefix: "No conversation in scope.",
         meaning: 'id was omitted, or "current", on a call made outside a chat.',
       },
       {
         code: "scope_missing",
-        prefix: "[conversations] no ",
         meaning:
           "tools/call reached a public tool with no workspace or no authenticated identity in its scope.",
       },
       {
         code: "invalid_input",
-        prefix: "Invalid arguments for ",
+        meaning: "The arguments do not match the tool's input schema. Nothing was written.",
+      },
+      {
+        code: "quota_exceeded",
         meaning:
-          "The arguments do not match the tool's input schema; the tool name follows the prefix, quoted. Nothing was written.",
+          "The implementation refused for a limit of its own configuration (a count, a size or a rate it allows, not one this contract states). Nothing was written.",
       },
       {
         code: "unknown_tool",
-        prefix: "Unknown tool ",
         meaning: "No tool by that name, public or private.",
       },
     ],
@@ -99,6 +103,11 @@ export const CONTRACT = {
       {
         code: "conversation_corrupted",
         meaning: "The stored conversation cannot be read.",
+      },
+      {
+        code: "quota_exceeded",
+        meaning:
+          "The implementation refused for a limit of its own configuration (a count, a size or a rate it allows, not one this contract states). Nothing was written.",
       },
       {
         code: "internal_error",

@@ -23,10 +23,15 @@
  *
  * The emitter refuses a source whose schemas and declared tools disagree, a
  * private tool that is not `unattended: "refused"`, a `grant` on a private
- * tool or on one an unattended run may call, annotations on a private tool,
+ * tool or on one an unattended run may call, annotations on a private tool, a public tool
+ * that does not state its annotations (`readOnlyHint`, and `destructiveHint` when it writes),
  * a `$ref` in a public tool's schema (public schemas are whole, for every MCP
  * client), a `$ref` that names no shared schema, and a nested `$defs` in any
  * tool's schema.
+ *
+ * Beside each document it writes `types.d.ts`: a TypeScript type for each `$defs` entry and a
+ * `Tools` map, written from the document (`emit-types.ts`), which each plugin imports so its
+ * handlers take the types the contract states.
  *
  * `--check` writes nothing. It exits 1 when a committed document is missing or
  * differs from what would be emitted, and prints the first differing line.
@@ -37,7 +42,13 @@ import { dirname, join, relative, resolve } from "node:path";
 import { SOURCE as CONVERSATIONS } from "../conversations/source/index.ts";
 import { SOURCE as FILES } from "../files/source/index.ts";
 import { SOURCE as TASKS } from "../tasks/source/index.ts";
-import type { ContractSource, ContractToolEntry, Visibility } from "./contract-source.ts";
+import type {
+  ContractSource,
+  ContractToolEntry,
+  ToolAnnotations,
+  Visibility,
+} from "./contract-source.ts";
+import { emitTypes } from "./emit-types.ts";
 
 /** Every contract this repository publishes. */
 export const SOURCES: readonly ContractSource[] = [CONVERSATIONS, TASKS, FILES];
@@ -100,8 +111,25 @@ function checkTool(source: ContractSource, tool: string, entry: ContractToolEntr
   if (annotations && visibility !== "public") {
     throw new Error(`${meta.contract}: private tool "${tool}" carries annotations`);
   }
+  if (visibility === "public") checkAnnotations(meta.contract, tool, annotations);
   for (const kind of ["input", "output"] as const) {
     checkToolSchema(source, `${tool}'s ${kind}`, visibility, pair[kind]);
+  }
+}
+
+/**
+ * Throw unless a public tool states its annotations: `readOnlyHint` always, and
+ * `destructiveHint` beside `readOnlyHint: false`. A client decides whether to ask a person
+ * before a call from these, so they are stated in the document, never derived from another
+ * marking or left to MCP's defaults.
+ */
+function checkAnnotations(contract: string, tool: string, annotations?: ToolAnnotations): void {
+  if (!annotations) throw new Error(`${contract}: public tool "${tool}" states no annotations`);
+  if (typeof annotations.readOnlyHint !== "boolean") {
+    throw new Error(`${contract}: public tool "${tool}" states no readOnlyHint`);
+  }
+  if (!annotations.readOnlyHint && typeof annotations.destructiveHint !== "boolean") {
+    throw new Error(`${contract}: public tool "${tool}" writes but states no destructiveHint`);
   }
 }
 
@@ -199,16 +227,27 @@ function firstDifference(committed: string, emitted: string): string {
   return "differs";
 }
 
+/**
+ * Every file the emitter writes for one source: the document, and beside it the TypeScript
+ * types written from the document's `$defs` (`emit-types.ts`).
+ */
+export function outputsOf(source: ContractSource): Array<{ path: string; text: string }> {
+  const path = pathOf(source.meta.$id);
+  const text = emit(source);
+  return [
+    { path, text },
+    { path: join(dirname(path), "types.d.ts"), text: emitTypes(JSON.parse(text)) },
+  ];
+}
+
 function main(): void {
   const check = process.argv.includes("--check");
   const problems: string[] = [];
-  for (const source of SOURCES) {
-    const path = pathOf(source.meta.$id);
+  for (const { path, text } of SOURCES.flatMap(outputsOf)) {
     const shown = relative(process.cwd(), path);
-    const text = emit(source);
     const current = existsSync(path) ? readFileSync(path, "utf-8") : null;
     if (current === text) {
-      process.stdout.write(`contract document up to date (${shown})\n`);
+      process.stdout.write(`up to date (${shown})\n`);
       continue;
     }
     if (!check) {
@@ -225,7 +264,7 @@ function main(): void {
   }
   if (problems.length > 0) {
     process.stderr.write(
-      `${problems.join("\n")}\n\nA contract document is out of date with its source. Run: bun run emit:contracts\n`,
+      `${problems.join("\n")}\n\nA contract document or its types are out of date with the source. Run: bun run emit:contracts\n`,
     );
     process.exit(1);
   }

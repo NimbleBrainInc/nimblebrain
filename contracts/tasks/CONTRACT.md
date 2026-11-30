@@ -9,9 +9,9 @@ implementation's public tools and screen.
 The contract is two things: this file, and one JSON document,
 [`schemas/contracts/tasks/v1/contract.json`](../../schemas/contracts/tasks/v1/contract.json),
 published at its `$id`. The document holds the identity, version, cardinality, every tool with
-its visibility, unattended and grant marking and its input and output schema, the schemas tools
-share, and the closed list of errors. It is language-neutral. The TypeBox sources it is emitted
-from (`source/`) are where it is authored, not part of it.
+its visibility, unattended and grant marking, annotations and its input and output schema, the
+schemas tools share, and the closed list of errors. It is language-neutral. The TypeBox sources
+it is emitted from (`source/`) are where it is authored, not part of it.
 
 The key words MUST, MUST NOT, SHOULD and MAY are as in RFC 2119.
 
@@ -42,30 +42,36 @@ The key words MUST, MUST NOT, SHOULD and MAY are as in RFC 2119.
   lists such a schema with the shared `$defs` it names bundled beside it. A public tool's
   schema is whole, with no `$ref`, so any MCP client reads it.
 - **Each tool is `public` or `private`** (§3), **`allowed` or `refused` unattended** (§10), and
-  **the public tools that save or start work carry `grant: true`** (§9):
+  **the public tools that save or start work carry `grant: true`** (§9).
+- **Every public tool states its MCP `annotations`** in its entry, and a server lists the tool
+  with exactly those. They are stated, never derived from another marking: a client decides
+  from them whether a call reads, writes or destroys. A private tool carries none. The
+  annotations below are `readOnlyHint: true` (read), `readOnlyHint: false, destructiveHint:
+  false` (add: saves or starts work, removes nothing) and `readOnlyHint: false,
+  destructiveHint: true` (change: patches, stops or removes what is stored).
 
-| Tool | Visibility | Unattended | Grant | Operation |
-|---|---|---|---|---|
-| `create` | public | refused | yes | Save a task definition |
-| `update` | public | refused | yes | Patch a definition; `null` clears a field |
-| `delete` | public | refused | | Delete a definition and its grant; its run history stays |
-| `list` | public | allowed | | One page of the caller's tasks |
-| `status` | public | allowed | | One task's definition, state and recent runs |
-| `run` | public | refused | yes | Ask for a run of a task, or of an inline one-off; answers its `runId` |
-| `run_result` | public | allowed | | One run by id, in whatever state it is |
-| `runs` | public | allowed | | Ended runs, newest first, filtered |
-| `cancel` | public | refused | | Cancel one run, queued or in flight |
-| `upcoming` | public | allowed | | Runs in flight and asked for, and the coming fires |
-| `stats` | public | allowed | | Per task, runs and verdicts since an instant |
-| `run_batch` | public | refused | yes | Run one task over many inputs |
-| `batch` | public | allowed | | One batch and a page of its item results |
-| `batches` | public | allowed | | The caller's batches |
-| `batch_control` | public | refused | yes | Pause, resume, cancel, or re-run a batch's failures |
-| `due` | private | refused | | The occurrences due in a workspace, for the host to enqueue, and the runs to stop |
-| `begin_run` | private | refused | | A claimed occurrence: skip it, or the run to execute |
-| `end_run` | private | refused | | Record how a run ended; answers the notices to deliver |
-| `offer_event` | private | refused | | Offer a routed notification to a task |
-| `delete_workspace` | private | refused | | Purge every owner's tasks, runs and batches in a workspace |
+| Tool | Visibility | Unattended | Grant | Annotations | Operation |
+|---|---|---|---|---|---|
+| `create` | public | refused | yes | add | Save a task definition |
+| `update` | public | refused | yes | change | Patch a definition; `null` clears a field |
+| `delete` | public | refused | | change | Delete a definition and its grant; its run history stays |
+| `list` | public | allowed | | read | One page of the caller's tasks |
+| `status` | public | allowed | | read | One task's definition, state and recent runs |
+| `run` | public | refused | yes | add | Ask for a run of a task, or of an inline one-off; answers its `runId` |
+| `run_result` | public | allowed | | read | One run by id, in whatever state it is |
+| `runs` | public | allowed | | read | Ended runs, newest first, filtered |
+| `cancel` | public | refused | | change | Cancel one run, queued or in flight |
+| `upcoming` | public | allowed | | read | Runs in flight and asked for, and the coming fires |
+| `stats` | public | allowed | | read | Per task, runs and verdicts since an instant |
+| `run_batch` | public | refused | yes | add | Run one task over many inputs |
+| `batch` | public | allowed | | read | One batch and a page of its item results |
+| `batches` | public | allowed | | read | The caller's batches |
+| `batch_control` | public | refused | yes | change | Pause, resume, cancel, or re-run a batch's failures |
+| `due` | private | refused | | — | The occurrences due in a workspace, for the host to enqueue, and the runs to stop |
+| `begin_run` | private | refused | | — | A claimed occurrence: skip it, or the run to execute |
+| `end_run` | private | refused | | — | Record how a run ended; answers the notices to deliver |
+| `offer_event` | private | refused | | — | Offer a routed notification to a task |
+| `delete_workspace` | private | refused | | — | Purge every owner's tasks, runs and batches in a workspace |
 
 ## 2. Scope and principal
 
@@ -151,8 +157,7 @@ The public tools' behaviour, where a schema cannot state it.
   internals are the implementation's.
 
 **Outputs.** A success carries its payload in `structuredContent`; a public tool also carries a
-readable rendering in `content`. Every tool marked `unattended: "allowed"` is annotated
-`readOnlyHint: true`.
+readable rendering in `content`.
 
 - **Every private input and output, every shared schema, and every public input is closed**
   (`additionalProperties: false` at every level, enums closed). The host refuses what it does
@@ -328,11 +333,12 @@ in the workspace, and any storage held for it. Idempotent.
 
 ## 6. The clock rule
 
-**Every instant the implementation decides on or records is the context's `now`, or an
-argument naming a horizon or a past instant**: `due`'s `until`, the outcome's `startedAt` and
-`endedAt`, an event's `receivedAt`, a schedule's `at` and a read's `since`. It MUST NOT read
-a clock. The host stamps `now` on every call (`contracts/host-context/CONTEXT.md` §2), so every
-decision is the host's clock and a stated `now` reproduces it.
+**This contract follows the host context's clock rule** (`contracts/host-context/CONTEXT.md`
+§2): every instant the implementation decides on or records is the context's `now`, or an
+argument naming a horizon or a past instant (`due`'s `until`, the outcome's `startedAt` and
+`endedAt`, an event's `receivedAt`, a schedule's `at` and a read's `since`), and a call without
+`now` fails `scope_missing`. It MUST NOT read a clock: it takes no decision outside a call, so
+the rule's exception names nothing here, and a stated `now` reproduces every decision.
 
 - **A schedule saved or changed is anchored on the `now` of the next `due`** for its workspace:
   that call computes its first occurrence.
@@ -505,11 +511,16 @@ The document's `errors` is the closed list. A failed call writes nothing.
 - **Public tools, and a tool name the server does not have**: `isError: true`, text JSON
   `{ code, error }`. `code` is one of `task_not_found`, `task_exists`, `run_not_found`,
   `batch_not_found`, `conflict`, `grant_missing`, `unattended_refused`, `scope_missing`,
-  `invalid_input`, `unknown_tool`, and `error` begins with that code's prefix in
-  `errors.public`. A caller decides on `code`, never on the text.
+  `invalid_input`, `quota_exceeded`, `unknown_tool`.
+- **`code` is the API; `error` is free text** for people and models. An implementation words
+  it as it likes and MAY change it in any release (`contracts/VERSIONING.md` §4); a caller
+  decides on `code`, never on the text.
 - **Private tools**: `isError: true`, text JSON `{ code, error }`. `code` is one of
   `forbidden`, `invalid_input`, `scope_missing`, `token_stale`, `run_not_found`,
-  `task_not_found`, `internal_error`. `error` is diagnostic only.
+  `task_not_found`, `quota_exceeded`, `internal_error`. `error` is diagnostic only.
+- **`quota_exceeded`**, public and private, is a refusal for a limit of the implementation's
+  own configuration (a count, a size or a rate it allows), not one this contract states;
+  nothing was written. A limit the contract states keeps its own code.
 - A refusal before any tool runs (a missing credential, `context_mismatch`) is the
   transport's; a refused read of or subscription to the hint resource is §5.1's.
 
@@ -540,20 +551,17 @@ The document's `errors` is the closed list. A failed call writes nothing.
 
 ## 15. Versioning
 
-- The version is `major.minor`. The document's URL names the major (`…/tasks/v1/…`).
-- **The same major is compatible.** An implementation at `M.m` meets a need for `N.n` when
-  `M = N` and `m >= n`. A host states the minor it needs and refuses an implementation below
-  it.
-- **A minor only adds**: an optional input field, an output field, a tool, an error code, a
-  resource, a work `kind`, a value of a public output's string set (§4), or a value of a closed
-  enum the host or implementation sends under the rule below.
+The version is `major.minor`, and the rule for what a minor may add and what needs a new major
+is [`contracts/VERSIONING.md`](../VERSIONING.md), shared by every contract. For this contract:
+
+- **A minor may also add** a work `kind`, a value of a public output's string set (§4), or a
+  value of a closed enum the host or implementation sends under the rule below.
 - **Versioning holds both ways.** Every private input carries the host's `version` of this
   contract. An implementation MUST NOT answer a decision, a work `kind`, a work-spec field, an
   occurrence field or a spend `unit` that version does not define, and a host MUST refuse what
   it does not know (§7). The host likewise sends an implementation only the `stopReason`,
   `error.code` and `errorReason` values its declared minor defines, mapping a newer one to
   `other`, `internal` or `tool_error`.
-- **Anything else is a new major**, at its own URL beside this one.
 - **Planned minors.** *Judging*: acceptance criteria and a judge on a definition, the `assess`
   and `judges` tools, a `call` work kind through which the host runs the judge's call, a
   person's verdict, and the verdict `uncertain` in use. *Poor-result policy*: `onPoorResult`
@@ -566,8 +574,8 @@ The conformance runner (`runner/conformance.ts`) speaks only MCP to an implement
 only this document. An implementation is conformant when it holds every rule this file states;
 the runner checks at least:
 
-- every tool's schemas, the walls, and the principal rule (each private tool answers a
-  `person` with `forbidden`);
+- every tool's schemas and annotations, the walls, and the principal rule (each private tool
+  answers a `person` with `forbidden`);
 - the hint resource: `tasks://due/<workspaceId>` reads `{}` and accepts a subscription from
   `host` for its own workspace, and refuses (`-32602`, `forbidden`) another principal and another
   workspace's URI;
@@ -587,7 +595,9 @@ the runner checks at least:
 
 The document is also held by unit tests: it compiles whole as JSON Schema 2020-12, every
 `$ref` resolves, the shared `$defs` exist and only private tools refer to them, `grant` sits
-only on public tools refused to unattended runs, the outcome's pairings hold, and the input
+only on public tools refused to unattended runs, every public tool states its annotations, the outcome's pairings hold, and the input
 schedule is exactly one of its forms.
 
-Generate types for another language from the document's `$defs`; never write them by hand.
+TypeScript types are emitted from the document's `$defs` beside it, at
+[`schemas/contracts/tasks/v1/types.d.ts`](../../schemas/contracts/tasks/v1/types.d.ts). Generate types
+for another language from the same `$defs` (draft 2020-12); never write them by hand.

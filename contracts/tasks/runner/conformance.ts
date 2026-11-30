@@ -110,6 +110,7 @@ interface ContractTool {
   visibility: "public" | "private";
   unattended: "allowed" | "refused";
   grant?: true;
+  annotations?: Record<string, boolean>;
   input: SchemaRef;
   output: SchemaRef;
 }
@@ -118,7 +119,7 @@ interface ContractDocument {
   contract: string;
   tools: Record<string, ContractTool>;
   errors: {
-    public: Array<{ code: string; prefix: string }>;
+    public: Array<{ code: string }>;
     private: Array<{ code: string }>;
   };
   $defs: Record<string, Obj>;
@@ -134,16 +135,9 @@ export const PUBLIC_TOOLS: readonly string[] = toolsWhere((t) => t.visibility ==
 export const PRIVATE_TOOLS: readonly string[] = toolsWhere((t) => t.visibility === "private");
 const GRANT_TOOLS = new Set(toolsWhere((t) => t.grant === true));
 const REFUSED_PUBLIC = toolsWhere((t) => t.visibility === "public" && t.unattended === "refused");
-const ALLOWED_TOOLS = toolsWhere((t) => t.unattended === "allowed");
 
 const PRIVATE_CODES = new Set(CONTRACT.errors.private.map((e) => e.code));
-const PUBLIC_CODES = new Map(CONTRACT.errors.public.map((e) => [e.code, e.prefix]));
-
-function publicPrefix(code: string): string {
-  const prefix = PUBLIC_CODES.get(code);
-  if (prefix === undefined) throw new Error(`the contract has no public error "${code}"`);
-  return prefix;
-}
+const PUBLIC_CODES = new Set(CONTRACT.errors.public.map((e) => e.code));
 
 function defKey(ref: string): string {
   if (!ref.startsWith(DEFS_PREFIX)) throw new Error(`unsupported $ref ${ref}`);
@@ -325,7 +319,7 @@ export interface ListedTool {
   description?: string;
   inputSchema: unknown;
   outputSchema?: unknown;
-  annotations?: { readOnlyHint?: boolean };
+  annotations?: Record<string, unknown>;
 }
 
 /** One MCP client under one context; views share the client under another context. */
@@ -493,11 +487,8 @@ function auditError(audit: Audit, tool: string, r: CallResult): void {
     }
     return;
   }
-  const prefix = PUBLIC_CODES.get(body.code);
-  if (prefix === undefined) {
+  if (!PUBLIC_CODES.has(body.code)) {
     audit.errorViolations.push(`${tool}: ${body.code} is not in errors.public`);
-  } else if (!body.error.startsWith(prefix)) {
-    audit.errorViolations.push(`${tool}: "${body.error.slice(0, 80)}" lacks prefix "${prefix}"`);
   }
 }
 
@@ -571,12 +562,14 @@ function expectCode(r: CallResult, code: string, what: string): void {
   assert(got === code, `${what}: code ${String(got)}, want ${code}`);
 }
 
-/** A public error with `code` whose text begins with its prefix (and `rest`). */
-function expectPublicError(r: CallResult, code: string, what: string, rest = ""): void {
+/**
+ * A public error with `code`, from `errors.public`. Its `error` is free text, so only its
+ * presence is checked: `code` is the API.
+ */
+function expectPublicError(r: CallResult, code: string, what: string): void {
   const { code: got, error } = errorBody(r);
   assert(got === code, `${what}: code ${String(got)}, want ${code}`);
-  const want = `${publicPrefix(code)}${rest}`;
-  assert(String(error).startsWith(want), `${what}: error "${error}" does not begin "${want}"`);
+  assert(typeof error === "string", `${what}: error is not text`);
 }
 
 /**
@@ -664,11 +657,22 @@ export function checkAbsent(tools: ListedTool[], names: readonly string[]): void
   assert(shown.length === 0, `private tools listed: ${shown.join(", ")}`);
 }
 
-/** Every tool the document marks `unattended: "allowed"` is annotated `readOnlyHint: true`. */
-export function checkReadOnlyHints(tools: ListedTool[]): void {
-  const allowed = new Set(ALLOWED_TOOLS);
-  for (const t of tools.filter((x) => allowed.has(x.name))) {
-    assert(t.annotations?.readOnlyHint === true, `${t.name} is not annotated readOnlyHint`);
+/**
+ * Every listed public tool carries exactly the annotations its entry in the document states, no
+ * more, and no listed private tool carries any.
+ */
+export function checkAnnotations(tools: ListedTool[]): void {
+  for (const t of tools) {
+    const entry = CONTRACT.tools[t.name];
+    if (!entry) continue;
+    if (entry.visibility === "private") {
+      const got = t.annotations;
+      assert(!got || Object.keys(got).length === 0, `${t.name} is annotated`);
+      continue;
+    }
+    const want = entry.annotations;
+    assert(want, `the document states no annotations for ${t.name}`);
+    eq(t.annotations ?? {}, want, `${t.name} annotations`);
   }
 }
 
@@ -861,8 +865,8 @@ async function surfaceCases(c: FullCtx, host: Conn): Promise<void> {
   await h.run("tools/list as host matches the contract schemas", async () =>
     checkToolList(await host.listTools(), [...PUBLIC_TOOLS, ...PRIVATE_TOOLS]),
   );
-  await h.run("every tool allowed unattended is annotated readOnlyHint", async () =>
-    checkReadOnlyHints(await host.listTools()),
+  await h.run("every tool lists the document's annotations", async () =>
+    checkAnnotations(await host.listTools()),
   );
   await h.run("an unknown tool is unknown_tool", async () => {
     expectPublicError(await host.call("no_such_tool", {}), "unknown_tool", "no_such_tool");
@@ -1102,16 +1106,11 @@ async function scopeCases(c: FullCtx): Promise<void> {
       "offer_event",
     );
   });
-  await h.run("invalid arguments are invalid_input naming the tool", async () => {
-    expectPublicError(await person.call("create", {}), "invalid_input", "create", '"create"');
-    expectPublicError(
-      await person.call("status", { taskId: 7 }),
-      "invalid_input",
-      "status",
-      '"status"',
-    );
+  await h.run("invalid arguments are invalid_input", async () => {
+    expectPublicError(await person.call("create", {}), "invalid_input", "create");
+    expectPublicError(await person.call("status", { taskId: 7 }), "invalid_input", "status");
     const extra = { manifest: { name: "Extra", surprise: true }, body: "x" };
-    expectPublicError(await person.call("create", extra), "invalid_input", "create", '"create"');
+    expectPublicError(await person.call("create", extra), "invalid_input", "create");
     expectCode(await host.conn.call("due", { version: VERSION }), "invalid_input", "due");
     expectCode(
       await host.conn.call("due", { version: "2.0", until: at(CLOCK_START) }),
@@ -1134,7 +1133,7 @@ async function wallCases(c: FullCtx): Promise<void> {
     const otherWs = person.as({ workspace: `${workspace}-elsewhere` });
     for (const conn of [otherOwner, otherWs]) {
       const who = `${conn.ctx.workspace}/${conn.ctx.owner}`;
-      expectPublicError(await conn.call("status", { taskId }), "task_not_found", who, taskId);
+      expectPublicError(await conn.call("status", { taskId }), "task_not_found", who);
       expectPublicError(await conn.call("update", { taskId, body: "x" }), "task_not_found", who);
       expectPublicError(await conn.call("run", { taskId }), "task_not_found", who);
       expectPublicError(await conn.call("run_result", { runId }), "run_not_found", who);
@@ -2514,7 +2513,7 @@ async function closingCases(c: FullCtx): Promise<void> {
   await h.run("notices carry no task name, prompt, input, output or error text", async () => {
     eq(audit.noticeLeaks, [], "leaks");
   });
-  await h.run("every error is from the contract's closed lists, with its prefix", async () => {
+  await h.run("every error is from the contract's closed lists", async () => {
     eq(audit.errorViolations, [], "violations");
   });
   await h.run(
@@ -2600,19 +2599,18 @@ async function publicSuite(h: Harness, opts: RunnerOptions, audit: Audit): Promi
       }
       assert(refused, "due answered");
     });
-    await h.run("every tool allowed unattended is annotated readOnlyHint", async () =>
-      checkReadOnlyHints(await conn.listTools()),
+    await h.run("every public tool lists the document's annotations", async () =>
+      checkAnnotations(await conn.listTools()),
     );
     await screenCases(h, conn);
-    await h.run("invalid arguments are invalid_input naming the tool", async () => {
-      expectPublicError(await conn.call("create", {}), "invalid_input", "create", '"create"');
+    await h.run("invalid arguments are invalid_input", async () => {
+      expectPublicError(await conn.call("create", {}), "invalid_input", "create");
     });
-    await h.run("status of an absent task is task_not_found naming it", async () => {
+    await h.run("status of an absent task is task_not_found", async () => {
       expectPublicError(
         await conn.call("status", { taskId: "no-such-task" }),
         "task_not_found",
         "status",
-        "",
       );
     });
     await h.run("create, read, update and delete a task", async () => {

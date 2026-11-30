@@ -12,8 +12,9 @@ name: Deploy Schemas
 # layout and versioning rules.
 #
 # Content type follows the name: `*.schema.json` is application/schema+json,
-# any other `*.json` is application/json. Any other extension fails the deploy
-# until a type is added below.
+# any other `*.json` is application/json, and `*.d.ts` (a contract's emitted
+# types) is text/plain, so a browser shows it rather than running it as script.
+# Any other extension fails the deploy until a type is added below.
 #
 # Legacy aliases: the flat `/v1/<name>` keys served before the per-thing layout
 # stay served as copies of their files, because `$schema` lines already in
@@ -73,6 +74,7 @@ jobs:
             case "$1" in
               *.schema.json) echo "application/schema+json" ;;
               *.json) echo "application/json" ;;
+              *.d.ts) echo "text/plain; charset=utf-8" ;;
               *) echo "no content type for $1; add one to schema-deploy.yml" >&2; return 1 ;;
             esac
           }

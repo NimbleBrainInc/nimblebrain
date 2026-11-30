@@ -9,11 +9,18 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import Ajv2020, { type ValidateFunction } from "ajv/dist/2020.js";
 import addFormats from "ajv-formats";
-import {
-  type ContractDocument,
-  publicErrorPrefix,
-  ToolCallError,
-} from "../../server-sdk/src/index.ts";
+import type { Tools } from "../../../schemas/contracts/tasks/v1/types.d.ts";
+import { type ContractDocument, ToolCallError } from "../../server-sdk/src/index.ts";
+
+/** A tool the contract names. */
+export type Tool = keyof Tools;
+/** A tool's input, as its schema in the document types it (`types.d.ts`, emitted from it). */
+export type Input<T extends Tool> = Tools[T]["input"];
+
+/** Whether the contract names `tool`. */
+export function isTool(tool: string): tool is Tool {
+  return Object.hasOwn(CONTRACT.tools, tool);
+}
 
 /** Where the document lives in this repository: the published schema tree. */
 const CONTRACT_PATH = resolve(import.meta.dir, "../../../schemas/contracts/tasks/v1/contract.json");
@@ -27,19 +34,25 @@ ajv.addSchema(CONTRACT);
 
 const validators = new Map<string, ValidateFunction>();
 
-function validatorOf(ref: string | undefined, what: string): ValidateFunction {
+function validatorOf<T = unknown>(ref: string | undefined, what: string): ValidateFunction<T> {
   const cached = validators.get(what);
-  if (cached) return cached;
-  const validate = ref ? ajv.getSchema(new URL(ref, CONTRACT.$id).href) : undefined;
+  if (cached) return cached as ValidateFunction<T>;
+  const validate = ref ? ajv.getSchema<T>(new URL(ref, CONTRACT.$id).href) : undefined;
   if (!validate) throw new Error(`the contract has no schema for ${what}`);
   validators.set(what, validate);
   return validate;
 }
 
-/** Check a tool's arguments against its input schema; the error text when they fail. */
-export function inputError(tool: string, args: unknown): string | null {
-  const validate = validatorOf(CONTRACT.tools[tool]?.input.$ref, `${tool} input`);
-  return validate(args) ? null : ajv.errorsText(validate.errors);
+/**
+ * A tool's arguments checked against its input schema: the input, typed as the schema says,
+ * or the error text when they fail.
+ */
+export function checkInput<T extends Tool>(
+  tool: T,
+  args: unknown,
+): { input: Input<T> } | { error: string } {
+  const validate = validatorOf<Input<T>>(CONTRACT.tools[tool]?.input.$ref, `${tool} input`);
+  return validate(args) ? { input: args } : { error: ajv.errorsText(validate.errors) };
 }
 
 /** Check a value against a shared `$defs` entry (used to hold this server's own answers). */
@@ -48,9 +61,26 @@ export function sharedSchemaError(name: string, value: unknown): string | null {
   return validate(value) ? null : ajv.errorsText(validate.errors);
 }
 
-/** A public tool's failure: its code, and text beginning with the code's prefix. */
+/**
+ * The words this server opens each public error's text with. The text is free (`code` is the
+ * API), so these are this server's own, kept as the messages models already read.
+ */
+const LEADS: Record<string, string> = {
+  task_not_found: "No task with id ",
+  task_exists: "A task with id ",
+  run_not_found: "No run ",
+  batch_not_found: "Batch not found: ",
+  conflict: "Conflict: ",
+  grant_missing: "No run grant: ",
+  unattended_refused: "Not available in an unattended run: ",
+  scope_missing: "[tasks] no ",
+  invalid_input: "Invalid arguments for ",
+  unknown_tool: "Unknown tool ",
+};
+
+/** A public tool's failure: its code, and this server's text for it. */
 export function publicError(code: string, rest: string): ToolCallError {
-  return new ToolCallError(code, `${publicErrorPrefix(CONTRACT, code)}${rest}`);
+  return new ToolCallError(code, `${LEADS[code] ?? ""}${rest}`);
 }
 
 /** A private tool's failure. */

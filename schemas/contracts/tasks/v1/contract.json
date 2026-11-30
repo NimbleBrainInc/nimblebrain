@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://schemas.nimblebrain.ai/contracts/tasks/v1/contract.json",
   "title": "Tasks contract",
-  "description": "The ai.nimblebrain.tasks contract: its identity, version, cardinality, its tools with their visibility, unattended marking, grant marking and schemas, the schemas tools share, and the closed list of errors. Every tool error is a tools/call result with isError: true whose first text content is JSON {code, error}. A private tool's code is from errors.private. A public tool's code, and the answer to a tool name the server does not have, is from errors.public, and its error begins with that entry's prefix. Beyond the prefix, error is diagnostic. A request refused before any tool runs is the transport's answer and outside this list. Normative rules: contracts/tasks/CONTRACT.md in the NimbleBrain repository.",
+  "description": "The ai.nimblebrain.tasks contract: its identity, version, cardinality, its tools with their visibility, unattended marking, grant marking, annotations and schemas, the schemas tools share, and the closed list of errors. Every tool error is a tools/call result with isError: true whose first text content is JSON {code, error}. A private tool's code is from errors.private; a public tool's code, and the answer to a tool name the server does not have, is from errors.public. code is the API; error is free text for people and models, never matched on. A request refused before any tool runs is the transport's answer and outside this list. Normative rules: contracts/tasks/CONTRACT.md in the NimbleBrain repository.",
   "contract": "ai.nimblebrain.tasks",
   "version": "1.0",
   "cardinality": "singleton",
@@ -11,6 +11,10 @@
       "visibility": "public",
       "unattended": "refused",
       "grant": true,
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false
+      },
       "input": {
         "$ref": "#/$defs/create_input"
       },
@@ -22,6 +26,10 @@
       "visibility": "public",
       "unattended": "refused",
       "grant": true,
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true
+      },
       "input": {
         "$ref": "#/$defs/update_input"
       },
@@ -32,6 +40,10 @@
     "delete": {
       "visibility": "public",
       "unattended": "refused",
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true
+      },
       "input": {
         "$ref": "#/$defs/delete_input"
       },
@@ -42,6 +54,9 @@
     "list": {
       "visibility": "public",
       "unattended": "allowed",
+      "annotations": {
+        "readOnlyHint": true
+      },
       "input": {
         "$ref": "#/$defs/list_input"
       },
@@ -52,6 +67,9 @@
     "status": {
       "visibility": "public",
       "unattended": "allowed",
+      "annotations": {
+        "readOnlyHint": true
+      },
       "input": {
         "$ref": "#/$defs/status_input"
       },
@@ -63,6 +81,10 @@
       "visibility": "public",
       "unattended": "refused",
       "grant": true,
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false
+      },
       "input": {
         "$ref": "#/$defs/run_input"
       },
@@ -73,6 +95,9 @@
     "run_result": {
       "visibility": "public",
       "unattended": "allowed",
+      "annotations": {
+        "readOnlyHint": true
+      },
       "input": {
         "$ref": "#/$defs/run_result_input"
       },
@@ -83,6 +108,9 @@
     "runs": {
       "visibility": "public",
       "unattended": "allowed",
+      "annotations": {
+        "readOnlyHint": true
+      },
       "input": {
         "$ref": "#/$defs/runs_input"
       },
@@ -93,6 +121,10 @@
     "cancel": {
       "visibility": "public",
       "unattended": "refused",
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true
+      },
       "input": {
         "$ref": "#/$defs/cancel_input"
       },
@@ -103,6 +135,9 @@
     "upcoming": {
       "visibility": "public",
       "unattended": "allowed",
+      "annotations": {
+        "readOnlyHint": true
+      },
       "input": {
         "$ref": "#/$defs/upcoming_input"
       },
@@ -113,6 +148,9 @@
     "stats": {
       "visibility": "public",
       "unattended": "allowed",
+      "annotations": {
+        "readOnlyHint": true
+      },
       "input": {
         "$ref": "#/$defs/stats_input"
       },
@@ -124,6 +162,10 @@
       "visibility": "public",
       "unattended": "refused",
       "grant": true,
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false
+      },
       "input": {
         "$ref": "#/$defs/run_batch_input"
       },
@@ -134,6 +176,9 @@
     "batch": {
       "visibility": "public",
       "unattended": "allowed",
+      "annotations": {
+        "readOnlyHint": true
+      },
       "input": {
         "$ref": "#/$defs/batch_input"
       },
@@ -144,6 +189,9 @@
     "batches": {
       "visibility": "public",
       "unattended": "allowed",
+      "annotations": {
+        "readOnlyHint": true
+      },
       "input": {
         "$ref": "#/$defs/batches_input"
       },
@@ -155,6 +203,10 @@
       "visibility": "public",
       "unattended": "refused",
       "grant": true,
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true
+      },
       "input": {
         "$ref": "#/$defs/batch_control_input"
       },
@@ -217,52 +269,46 @@
     "public": [
       {
         "code": "task_not_found",
-        "prefix": "No task with id ",
         "meaning": "The taskId names no task in the caller's scope: another owner's, another workspace's and a missing one answer alike."
       },
       {
         "code": "task_exists",
-        "prefix": "A task with id ",
         "meaning": "create named a task whose id is already stored in scope. Nothing was written."
       },
       {
         "code": "run_not_found",
-        "prefix": "No run ",
         "meaning": "The runId names no run in the caller's scope."
       },
       {
         "code": "batch_not_found",
-        "prefix": "Batch not found: ",
         "meaning": "The batchId names no batch in the caller's scope."
       },
       {
         "code": "conflict",
-        "prefix": "Conflict: ",
         "meaning": "The call contradicts what is stored: an idempotencyKey repeated with another definition, a run of a task that already has one running or queued, a batch action its state refuses, a budget at or below what is spent. Nothing was written."
       },
       {
         "code": "grant_missing",
-        "prefix": "No run grant: ",
         "meaning": "A tool marked grant was called with no grant in its host context. Nothing was written."
       },
       {
         "code": "unattended_refused",
-        "prefix": "Not available in an unattended run: ",
         "meaning": "A tool marked unattended \"refused\" was called with unattended: true in its host context. Nothing was read or written."
       },
       {
         "code": "scope_missing",
-        "prefix": "[tasks] no ",
         "meaning": "tools/call reached a public tool with no workspace, no authenticated identity, or no now in its host context."
       },
       {
         "code": "invalid_input",
-        "prefix": "Invalid arguments for ",
-        "meaning": "The arguments do not match the tool's input schema, or a rule the schema cannot state (an unknown timezone, a cron that does not parse, an input that fails the task's inputSchema); the tool name follows the prefix, quoted. Nothing was written."
+        "meaning": "The arguments do not match the tool's input schema, or a rule the schema cannot state (an unknown timezone, a cron that does not parse, an input that fails the task's inputSchema). Nothing was written."
+      },
+      {
+        "code": "quota_exceeded",
+        "meaning": "The implementation refused for a limit of its own configuration (a count, a size or a rate it allows, not one this contract states). Nothing was written."
       },
       {
         "code": "unknown_tool",
-        "prefix": "Unknown tool ",
         "meaning": "No tool by that name, public or private."
       }
     ],
@@ -290,6 +336,10 @@
       {
         "code": "task_not_found",
         "meaning": "offer_event named a task absent from the caller's scope."
+      },
+      {
+        "code": "quota_exceeded",
+        "meaning": "The implementation refused for a limit of its own configuration (a count, a size or a rate it allows, not one this contract states). Nothing was written."
       },
       {
         "code": "internal_error",

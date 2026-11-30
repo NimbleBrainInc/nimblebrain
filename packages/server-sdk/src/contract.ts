@@ -17,8 +17,18 @@ export interface ContractTool {
   unattended?: "allowed" | "refused";
   /** Whether the host stamps a run grant on a person's call to the tool. */
   grant?: true;
+  /** The MCP annotations a server lists for the tool; stated on every public tool. */
+  annotations?: ToolAnnotations;
   input: { $ref: string };
   output: { $ref: string };
+}
+
+/** The MCP tool annotations a contract document states for a public tool. */
+export interface ToolAnnotations {
+  readOnlyHint?: boolean;
+  destructiveHint?: boolean;
+  idempotentHint?: boolean;
+  openWorldHint?: boolean;
 }
 
 /** The parts of a contract document a server reads. */
@@ -28,7 +38,7 @@ export interface ContractDocument {
   version: string;
   tools: Record<string, ContractTool>;
   errors: {
-    public: Array<{ code: string; prefix: string }>;
+    public: Array<{ code: string }>;
     private: Array<{ code: string }>;
   };
   $defs: Record<string, Record<string, unknown>>;
@@ -37,6 +47,15 @@ export interface ContractDocument {
 /** The tool's visibility, or undefined when the contract has no such tool. */
 export function toolVisibility(doc: ContractDocument, tool: string): Visibility | undefined {
   return Object.hasOwn(doc.tools, tool) ? doc.tools[tool]?.visibility : undefined;
+}
+
+/**
+ * The annotations a server lists for a tool, from its entry in the document, or undefined for
+ * a tool the document states none for (every private tool).
+ */
+export function toolAnnotations(doc: ContractDocument, tool: string): ToolAnnotations | undefined {
+  const annotations = Object.hasOwn(doc.tools, tool) ? doc.tools[tool]?.annotations : undefined;
+  return annotations ? { ...annotations } : undefined;
 }
 
 /** The contract's tools of one visibility, in document order. */
@@ -90,13 +109,6 @@ export function contractSchema(
     defs[name] = shared;
   }
   return structuredClone({ ...schema, $defs: defs });
-}
-
-/** The prefix a public error's text begins with, from the document's `errors.public`. */
-export function publicErrorPrefix(doc: ContractDocument, code: string): string {
-  const entry = doc.errors.public.find((e) => e.code === code);
-  if (!entry) throw new Error(`${doc.contract}: no public error "${code}"`);
-  return entry.prefix;
 }
 
 /**

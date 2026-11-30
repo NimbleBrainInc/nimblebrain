@@ -26,15 +26,23 @@ import {
   type CallContext,
   contractSchema,
   declareHostMeta,
-  publicErrorPrefix,
   readHostContext,
   refuseUnlessAllowed,
   ToolCallError,
   type ToolErrorResult,
+  toolAnnotations,
   toolError,
   toolVisibility,
 } from "../../server-sdk/src/index.ts";
-import { CONTRACT, DESCRIPTIONS, inputError, sharedSchemaError } from "./contract.ts";
+import {
+  CONTRACT,
+  checkInput,
+  DESCRIPTIONS,
+  type Input,
+  isTool,
+  sharedSchemaError,
+  type Tool,
+} from "./contract.ts";
 import { beginRun, due, endRun, offerEvent, workspaceCounts } from "./flow.ts";
 import * as pub from "./public.ts";
 import { stats, upcoming } from "./reads.ts";
@@ -87,11 +95,16 @@ export interface ServerOptions {
 }
 
 type Args = Record<string, unknown>;
-// biome-ignore lint/suspicious/noExplicitAny: each input was checked against its contract schema
-type Checked = any;
-type Handler = (tx: Tx, caller: pub.Caller, args: Checked, retentionMs: number) => unknown;
+/** A tool's handler, taking the input its schema checked, typed as the document states it. */
+type Handler<T extends Tool> = (
+  tx: Tx,
+  caller: pub.Caller,
+  input: Input<T>,
+  retentionMs: number,
+) => unknown;
+type Handlers = { [T in Tool]?: Handler<T> };
 
-const PUBLIC: Record<string, Handler> = {
+const PUBLIC: Handlers = {
   create: pub.create,
   update: pub.update,
   delete: pub.remove,
@@ -109,7 +122,7 @@ const PUBLIC: Record<string, Handler> = {
   batch_control: pub.batchControl,
 };
 
-const PRIVATE: Record<string, Handler> = {
+const PRIVATE: Handlers = {
   due: (tx, caller, args, retentionMs) => due(tx, caller.now, args, retentionMs),
   begin_run: (tx, caller, args) => beginRun(tx, caller.now, args),
   end_run: (tx, _caller, args) => endRun(tx, args),
@@ -136,8 +149,9 @@ function success(result: Record<string, unknown>, readable: boolean) {
   };
 }
 
+/** Whether the document annotates the tool read-only, so it runs in a read transaction. */
 function isReadOnly(tool: string): boolean {
-  return CONTRACT.tools[tool]?.unattended === "allowed";
+  return toolAnnotations(CONTRACT, tool)?.readOnlyHint === true;
 }
 
 type Missing = "workspace" | "owner" | "now";
@@ -167,32 +181,39 @@ function scopeOf(tool: string, ctx: CallContext): pub.Caller | { missing: Missin
   };
 }
 
-function refusalBefore(tool: string, args: Args, ctx: CallContext): ToolErrorResult | null {
+/** The call's input once steps 2 to 4 pass, typed as its schema states it, or the refusal. */
+function admitted<T extends Tool>(
+  tool: T,
+  args: Args,
+  ctx: CallContext,
+): { input: Input<T> } | { refused: ToolErrorResult } {
   const visibility = toolVisibility(CONTRACT, tool);
-  if (!visibility)
-    return toolError("unknown_tool", `${publicErrorPrefix(CONTRACT, "unknown_tool")}"${tool}"`);
   const forbidden = refuseUnlessAllowed(CONTRACT, tool, ctx);
-  if (forbidden) return forbidden;
+  if (forbidden) return { refused: forbidden };
   if (
     visibility === "public" &&
     ctx.unattended === true &&
     CONTRACT.tools[tool]?.unattended === "refused"
   ) {
-    return toolError(
-      "unattended_refused",
-      `${publicErrorPrefix(CONTRACT, "unattended_refused")}"${tool}" authors, starts or stops work.`,
-    );
+    return {
+      refused: toolError(
+        "unattended_refused",
+        `Not available in an unattended run: "${tool}" authors, starts or stops work.`,
+      ),
+    };
   }
-  const invalid = inputError(tool, args);
-  if (invalid !== null) {
-    return toolError(
-      "invalid_input",
-      visibility === "public"
-        ? `${publicErrorPrefix(CONTRACT, "invalid_input")}"${tool}": ${invalid}`
-        : invalid,
-    );
+  const checked = checkInput(tool, args);
+  if ("error" in checked) {
+    return {
+      refused: toolError(
+        "invalid_input",
+        visibility === "public"
+          ? `Invalid arguments for "${tool}": ${checked.error}`
+          : checked.error,
+      ),
+    };
   }
-  return null;
+  return checked;
 }
 
 function scopeMissing(tool: string, missing: Missing): ToolErrorResult {
@@ -207,22 +228,22 @@ function scopeMissing(tool: string, missing: Missing): ToolErrorResult {
   if (missing === "now") {
     return toolError(
       "scope_missing",
-      `${publicErrorPrefix(CONTRACT, "scope_missing")}now in the host context: every call is judged at the host's instant.`,
+      `[tasks] no now in the host context: every call is judged at the host's instant.`,
     );
   }
   const what = missing === "workspace" ? "workspace" : "authenticated identity";
   return toolError(
     "scope_missing",
-    `${publicErrorPrefix(CONTRACT, "scope_missing")}${what} in scope: tasks are read and written only within one workspace, for one owner.`,
+    `[tasks] no ${what} in scope: tasks are read and written only within one workspace, for one owner.`,
   );
 }
 
 /** Run a private tool's handler, holding its answer to its closed output schema. */
-function runPrivate(
+function runPrivate<T extends Tool>(
   opts: Required<Omit<ServerOptions, "screenPath">>,
-  tool: string,
+  tool: T,
   caller: pub.Caller,
-  args: Args,
+  input: Input<T>,
 ) {
   if (tool === "delete_workspace") {
     const removed = opts.store.read(caller.workspaceId, (ws) => workspaceCounts(ws));
@@ -232,17 +253,17 @@ function runPrivate(
   const handler = PRIVATE[tool];
   if (!handler) throw new Error(`no handler for "${tool}"`);
   const result = opts.store.mutate(caller.workspaceId, (tx) =>
-    handler(tx, caller, args, opts.retentionMs),
+    handler(tx, caller, input, opts.retentionMs),
   ) as Args;
   const problem = sharedSchemaError(`${tool}_output`, result);
   if (problem) throw new Error(`${tool} answer fails its schema: ${problem}`);
   return result;
 }
 
-function runPublic(store: Store, tool: string, caller: pub.Caller, args: Args) {
+function runPublic<T extends Tool>(store: Store, tool: T, caller: pub.Caller, input: Input<T>) {
   const handler = PUBLIC[tool];
   if (!handler) throw new Error(`no handler for "${tool}"`);
-  const fn = (tx: Tx) => handler(tx, caller, args, 0);
+  const fn = (tx: Tx) => handler(tx, caller, input, 0);
   return (
     isReadOnly(tool) ? store.view(caller.workspaceId, fn) : store.mutate(caller.workspaceId, fn)
   ) as Args;
@@ -258,22 +279,24 @@ export async function callTool(
   args: Args,
   ctx: CallContext,
 ): Promise<ReturnType<typeof success> | ToolErrorResult> {
-  const refused = refusalBefore(tool, args, ctx);
-  if (refused) return refused;
+  if (!isTool(tool)) return toolError("unknown_tool", `Unknown tool "${tool}"`);
+  const checked = admitted(tool, args, ctx);
+  if ("refused" in checked) return checked.refused;
+  const { input } = checked;
   const scope = scopeOf(tool, ctx);
   if ("missing" in scope) return scopeMissing(tool, scope.missing);
   if (CONTRACT.tools[tool]?.grant === true && !ctx.grant) {
     return toolError(
       "grant_missing",
-      `${publicErrorPrefix(CONTRACT, "grant_missing")}the host stamped no run grant on this call to "${tool}"; nothing was written.`,
+      `No run grant: the host stamped no run grant on this call to "${tool}"; nothing was written.`,
     );
   }
   const visibility = toolVisibility(CONTRACT, tool);
   const full = { store: opts.store, retentionMs: opts.retentionMs ?? DEFAULT_RETENTION_MS };
   try {
     return visibility === "private"
-      ? success(runPrivate(full, tool, scope, args), false)
-      : success(runPublic(opts.store, tool, scope, args), true);
+      ? success(runPrivate(full, tool, scope, input), false)
+      : success(runPublic(opts.store, tool, scope, input), true);
   } catch (err) {
     if (err instanceof ToolCallError) return toolError(err.code, err.message);
     logInternal(tool, err);
@@ -333,16 +356,19 @@ export function buildServer(opts: ServerOptions, subscribed: Set<string> = new S
   declareHostMeta(server, HOST_META);
 
   server.setRequestHandler("tools/list", async () => ({
-    tools: Object.keys(CONTRACT.tools).map((name) => ({
-      name,
-      description: DESCRIPTIONS[name] ?? name,
-      inputSchema: contractSchema(CONTRACT, name, "input") as { type: "object" },
-      outputSchema: contractSchema(CONTRACT, name, "output") as { type: "object" },
-      ...(isReadOnly(name) ? { annotations: { readOnlyHint: true } } : {}),
-      // MCP Apps: a host that renders views shows the saved task as a card under
-      // the call, fed its result. The model still reads the text result.
-      ...(name === "create" ? { _meta: { ui: { resourceUri: CARD_URI } } } : {}),
-    })),
+    tools: Object.keys(CONTRACT.tools).map((name) => {
+      const annotations = toolAnnotations(CONTRACT, name);
+      return {
+        name,
+        description: DESCRIPTIONS[name] ?? name,
+        inputSchema: contractSchema(CONTRACT, name, "input") as { type: "object" },
+        outputSchema: contractSchema(CONTRACT, name, "output") as { type: "object" },
+        ...(annotations ? { annotations } : {}),
+        // MCP Apps: a host that renders views shows the saved task as a card under
+        // the call, fed its result. The model still reads the text result.
+        ...(name === "create" ? { _meta: { ui: { resourceUri: CARD_URI } } } : {}),
+      };
+    }),
   }));
 
   server.setRequestHandler("tools/call", async (request) => {

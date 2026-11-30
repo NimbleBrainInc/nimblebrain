@@ -4,7 +4,7 @@
  */
 
 import { Cron } from "croner";
-import { taskNotFound } from "./contract.ts";
+import { type Input, taskNotFound } from "./contract.ts";
 import { firesSince } from "./flow.ts";
 import type { RunRecord, TaskDef } from "./model.ts";
 import type { Caller } from "./public.ts";
@@ -19,9 +19,6 @@ import {
 } from "./schedule.ts";
 import type { Tx } from "./store.ts";
 
-// biome-ignore lint/suspicious/noExplicitAny: each input was checked against its contract schema
-type Checked = any;
-
 const DAY_MS = 86_400_000;
 const DEFAULT_UPCOMING_DAYS = 7;
 /** More fires than this in the window and a schedule is one `frequent` row. */
@@ -35,7 +32,7 @@ function ownerOpen(tx: Tx, caller: Caller): RunRecord[] {
   return Object.values(tx.ws.state.open).filter((r) => r.ownerId === caller.ownerId);
 }
 
-export function upcoming(tx: Tx, caller: Caller, args: Checked) {
+export function upcoming(tx: Tx, caller: Caller, args: Input<"upcoming">) {
   const days = args.days ?? DEFAULT_UPCOMING_DAYS;
   const now = Date.parse(caller.now);
   const windowEnd = now + days * DAY_MS;
@@ -176,7 +173,7 @@ const STATS_DEFAULT_DAYS = 30;
 const STATS_RECENT_RUNS = 14;
 const STATS_ERROR_CHARS = 240;
 
-export function stats(tx: Tx, caller: Caller, args: Checked) {
+export function stats(tx: Tx, caller: Caller, args: Input<"stats">) {
   const since =
     args.since ?? new Date(Date.parse(caller.now) - STATS_DEFAULT_DAYS * DAY_MS).toISOString();
   let tasks: TaskDef[];

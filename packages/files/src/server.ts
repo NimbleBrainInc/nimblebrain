@@ -23,15 +23,23 @@ import {
   type CallContext,
   contractSchema,
   declareHostMeta,
-  publicErrorPrefix,
   readHostContext,
   refuseUnlessAllowed,
   ToolCallError,
   type ToolErrorResult,
+  toolAnnotations,
   toolError,
   toolVisibility,
 } from "../../server-sdk/src/index.ts";
-import { CONTRACT, DESCRIPTIONS, inputError, outputError } from "./contract.ts";
+import {
+  CONTRACT,
+  checkInput,
+  DESCRIPTIONS,
+  type Input,
+  isTool,
+  outputError,
+  type Tool,
+} from "./contract.ts";
 import {
   beginUpload,
   completeUpload,
@@ -87,11 +95,15 @@ export interface ServerOptions {
 }
 
 type Args = Record<string, unknown>;
-// biome-ignore lint/suspicious/noExplicitAny: each input was checked against its contract schema
-type Checked = any;
-type Handler = (env: PrivateEnv, caller: pub.Caller, args: Checked) => unknown;
+/** A tool's handler, taking the input its schema checked, typed as the document states it. */
+type Handler<T extends Tool, R = unknown> = (
+  env: PrivateEnv,
+  caller: pub.Caller,
+  input: Input<T>,
+) => R;
+type Handlers<R = unknown> = { [T in Tool]?: Handler<T, R> };
 
-const PUBLIC: Record<string, Handler> = {
+const PUBLIC: Handlers = {
   list: pub.list,
   search: pub.search,
   tag: pub.tag,
@@ -103,15 +115,15 @@ const PUBLIC: Record<string, Handler> = {
 };
 
 /** The public tools besides `read` whose answer is one file, so carries its `resource_link`. */
-const ONE_FILE: Record<
-  string,
-  (env: PrivateEnv, caller: pub.Caller, args: Checked) => pub.FileAnswer
-> = {
+const ONE_FILE: Handlers<pub.FileAnswer> = {
   info: pub.info,
   create: pub.create,
 };
 
-const PRIVATE: Record<string, Handler> = {
+/** `read`, whose answer is one file with its text as the readable rendering. */
+const READ: Handlers<Promise<pub.FileAnswer>> = { read: pub.read };
+
+const PRIVATE: Handlers = {
   begin_upload: beginUpload,
   complete_upload: completeUpload,
   resolve: resolveUris,
@@ -158,23 +170,25 @@ function scopeOf(tool: string, ctx: CallContext): pub.Caller | { missing: "works
   };
 }
 
-function refusalBefore(tool: string, args: Args, ctx: CallContext): ToolErrorResult | null {
-  const visibility = toolVisibility(CONTRACT, tool);
-  if (!visibility) {
-    return toolError("unknown_tool", `${publicErrorPrefix(CONTRACT, "unknown_tool")}"${tool}"`);
-  }
+/** The call's input once steps 2 and 3 pass, typed as its schema states it, or the refusal. */
+function admitted<T extends Tool>(
+  tool: T,
+  args: Args,
+  ctx: CallContext,
+): { input: Input<T> } | { refused: ToolErrorResult } {
   const forbidden = refuseUnlessAllowed(CONTRACT, tool, ctx);
-  if (forbidden) return forbidden;
-  const invalid = inputError(tool, args);
-  if (invalid !== null) {
-    return toolError(
-      "invalid_input",
-      visibility === "public"
-        ? `${publicErrorPrefix(CONTRACT, "invalid_input")}"${tool}": ${invalid}`
-        : invalid,
-    );
+  if (forbidden) return { refused: forbidden };
+  const checked = checkInput(tool, args);
+  if ("error" in checked) {
+    const isPublic = toolVisibility(CONTRACT, tool) === "public";
+    return {
+      refused: toolError(
+        "invalid_input",
+        isPublic ? `Invalid arguments for "${tool}": ${checked.error}` : checked.error,
+      ),
+    };
   }
-  return null;
+  return checked;
 }
 
 function scopeMissing(tool: string, missing: "workspace" | "owner"): ToolErrorResult {
@@ -184,7 +198,7 @@ function scopeMissing(tool: string, missing: "workspace" | "owner"): ToolErrorRe
   const what = missing === "workspace" ? "no workspace" : "no authenticated identity";
   return toolError(
     "scope_missing",
-    `${publicErrorPrefix(CONTRACT, "scope_missing")}${what} in scope: files are read and written only within one workspace, for one owner.`,
+    `Scope missing: ${what} in scope: files are read and written only within one workspace, for one owner.`,
   );
 }
 
@@ -203,26 +217,32 @@ function fileLink(row: FileRow): Content {
   };
 }
 
-async function runPublic(env: PrivateEnv, tool: string, caller: pub.Caller, args: Args) {
-  if (tool === "read") {
-    const { output, row } = await pub.read(env, caller, args as Checked);
+async function runPublic<T extends Tool>(
+  env: PrivateEnv,
+  tool: T,
+  caller: pub.Caller,
+  input: Input<T>,
+) {
+  const read = READ[tool];
+  if (read) {
+    const { output, row } = await read(env, caller, input);
     return success(output, [fileLink(row), { type: "text", text: pub.readText(output) }]);
   }
   const one = ONE_FILE[tool];
   if (one) {
-    const { output, row } = one(env, caller, args);
+    const { output, row } = one(env, caller, input);
     return success(output, [fileLink(row), ...jsonText(output)]);
   }
   const handler = PUBLIC[tool];
   if (!handler) throw new Error(`no handler for "${tool}"`);
-  const result = handler(env, caller, args) as Args;
+  const result = handler(env, caller, input) as Args;
   return success(result, jsonText(result));
 }
 
-function runPrivate(env: PrivateEnv, tool: string, caller: pub.Caller, args: Args) {
+function runPrivate<T extends Tool>(env: PrivateEnv, tool: T, caller: pub.Caller, input: Input<T>) {
   const handler = PRIVATE[tool];
   if (!handler) throw new Error(`no handler for "${tool}"`);
-  const result = handler(env, caller, args) as Args;
+  const result = handler(env, caller, input) as Args;
   const problem = outputError(tool, result);
   if (problem) throw new Error(`${tool} answer fails its schema: ${problem}`);
   return success(result, [{ type: "text", text: JSON.stringify(result) }]);
@@ -239,16 +259,18 @@ export async function callTool(
   args: Args,
   ctx: CallContext,
 ): Promise<ReturnType<typeof success> | ToolErrorResult> {
-  const refused = refusalBefore(tool, args, ctx);
-  if (refused) return refused;
+  if (!isTool(tool)) return toolError("unknown_tool", `Unknown tool "${tool}"`);
+  const checked = admitted(tool, args, ctx);
+  if ("refused" in checked) return checked.refused;
+  const { input } = checked;
   const scope = scopeOf(tool, ctx);
   if ("missing" in scope) return scopeMissing(tool, scope.missing);
   const visibility = toolVisibility(CONTRACT, tool);
   try {
     sweepUploads(env, scope.workspaceId);
     return visibility === "private"
-      ? runPrivate(env, tool, scope, args)
-      : await runPublic(env, tool, scope, args);
+      ? runPrivate(env, tool, scope, input)
+      : await runPublic(env, tool, scope, input);
   } catch (err) {
     if (err instanceof ToolCallError) return toolError(err.code, err.message);
     logInternal(tool, err);
@@ -277,7 +299,7 @@ export function buildServer(opts: ServerOptions): Server {
 
   server.setRequestHandler("tools/list", async () => ({
     tools: Object.keys(CONTRACT.tools).map((name) => {
-      const annotations = CONTRACT.tools[name]?.annotations;
+      const annotations = toolAnnotations(CONTRACT, name);
       return {
         name,
         description: DESCRIPTIONS[name] ?? name,
