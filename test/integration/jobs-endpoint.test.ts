@@ -50,8 +50,29 @@ describe("GET /jobs", () => {
       expect(names.has(name)).toBe(true);
     }
     const purge = body.jobs.find((j) => j.name === "workspace.purge");
-    expect(purge?.exclusive).toBe(true);
-    expect(purge?.key).toBeUndefined();
+    expect(purge).toMatchObject({ exclusive: true, keyed: false, slots: 1 });
+    // One entry per job, never one per slot.
+    expect(body.jobs.length).toBe(names.size);
+  });
+
+  test("never names a key, though a keyed job serves workspaces", async () => {
+    const ws = await runtime.getWorkspaceStore().create("Jobs", {
+      members: [{ userId: "usr_jobs", role: "admin" }],
+    });
+    // The admin view names the workspace as a key of the tasks job.
+    const keyed = runtime
+      .getScheduler()
+      .status()
+      .filter((s) => s.key !== undefined);
+    expect(keyed.some((s) => s.key === ws.id)).toBe(true);
+
+    const res = await fetch(`${baseUrl}/jobs`);
+    const text = await res.text();
+    expect(text).not.toContain(ws.id);
+    expect(text).not.toContain('"key"');
+    const due = (JSON.parse(text) as JobsResponse).jobs.find((j) => j.name === "tasks.due");
+    expect(due?.keyed).toBe(true);
+    expect(due?.slots).toBeGreaterThanOrEqual(1);
   });
 
   test("is not served under /v1, the prefix the web proxy forwards", async () => {

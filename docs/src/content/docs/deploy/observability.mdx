@@ -133,15 +133,15 @@ In Kubernetes, point a `ServiceMonitor` (or your scrape config) at the platform 
 
 ### Jobs
 
-`GET /jobs` lists the runtime's periodic jobs (the purge of deleted workspaces, connector health checks, the run worker's due and claim loops and the rest), one entry per slot: a job that runs per workspace has one entry per workspace, with the workspace id as its `key`.
+`GET /jobs` lists the runtime's periodic jobs (the purge of deleted workspaces, connector health checks, the run worker's due and claim loops and the rest), one entry per job.
 
 ```bash
 curl http://platform:27247/jobs
 ```
 
-Each entry carries `name`, `key` (per-workspace jobs only), `exclusive` (whether the job must run in only one process), `running`, `lastStart`, `lastEnd`, `outcome` (`ok`, `error` or `deadline`), `failures` (consecutive runs that threw or overran) and `nextAt`. Times are ISO 8601; `nextAt` is `null` while a run is in flight.
+Each entry carries `name`, `exclusive` (whether the job must run in only one process), `keyed` (whether it runs once per workspace), `slots` (how many it runs: one, or one per workspace), `running`, `worstOutcome` (the worst last outcome among its slots: `deadline`, `error`, `not_owner` or `ok`), `failing` (slots whose last runs threw or overran), `oldestLastEnd` (the slot longest without a run) and `earliestNextAt`. Times are ISO 8601. A job that runs per workspace and serves none has no entry.
 
-Like `/metrics`, it is served at a bare path the web proxy does not forward and answers without sign-in, so keep it inside the cluster. It names workspace ids. An org admin can read the same list from the agent through `nb__status` with scope `jobs`.
+Like `/metrics`, it is served at a bare path the web proxy does not forward and answers without sign-in, so keep it inside the cluster. It names no workspace. An org admin can read the per-workspace detail from the agent through `nb__status` with scope `jobs`.
 
 The `nb_job_runs_total{job,outcome}`, `nb_job_duration_seconds{job}` and `nb_job_last_success_timestamp{job}` metrics record the same runs over time, labelled by job name only.
 

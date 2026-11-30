@@ -165,22 +165,24 @@ export interface HealthResponse {
 }
 /** How a job's last run ended. Mirrors `JobOutcome` (`src/scheduling/types.ts`). */
 export type JobOutcome = "ok" | "error" | "deadline" | "not_owner";
-/** One slot of a scheduler job. Mirrors `JobReport` (`src/scheduling/report.ts`). */
-export interface JobReport {
+/**
+ * One scheduler job, its slots folded together; it names no key, since a key
+ * is a workspace id. Mirrors `JobSummary` (`src/scheduling/report.ts`).
+ */
+export interface JobSummary {
     name: string;
-    /** Present for a keyed job's slot. */
-    key?: string;
     exclusive: boolean;
-    running: boolean;
-    lastStart: string | null;
-    lastEnd: string | null;
-    outcome: JobOutcome | null;
-    failures: number;
-    nextAt: string | null;
+    keyed: boolean;
+    slots: number;
+    running: number;
+    worstOutcome: JobOutcome | null;
+    failing: number;
+    oldestLastEnd: string | null;
+    earliestNextAt: string | null;
 }
-/** Every slot of every job the process's scheduler holds, in registration order. */
+/** Every job the process's scheduler holds a slot of, one entry each, in registration order. */
 export interface JobsResponse {
-    jobs: JobReport[];
+    jobs: JobSummary[];
 }
 /** One typeface role as served. Mirrors `BrandFont` (`web/src/theme/brand.ts`). */
 export interface BrandFontResponse {
