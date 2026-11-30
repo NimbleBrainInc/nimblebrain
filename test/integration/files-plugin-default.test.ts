@@ -456,14 +456,14 @@ describe("files__create", () => {
   }, 30_000);
 
   it("from a task run is the run's file, which the run's result names", async () => {
-    answer(
+    const { task } = answer<{ task: { id: string } }>(
       await callTasks(runtime, OWNER, WS, "create", {
         manifest: { name: "Writer", allowedTools: ["files__*"] },
         body: "write a file",
       }),
     );
     const asked = answer<{ runId: string }>(
-      await callTasks(runtime, OWNER, WS, "run", { taskId: "writer" }),
+      await callTasks(runtime, OWNER, WS, "run", { taskId: task.id }),
     );
     const ended = await waitForRun(runtime, OWNER, WS, asked.runId, 30_000);
     expect(ended.run.execution).toBe("completed");

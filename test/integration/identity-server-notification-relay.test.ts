@@ -201,6 +201,7 @@ describe("a person's own apps announce their writes to that person", () => {
           manifest: {
             name: "weekly-digest",
             schedule: { intervalMs: 7 * 24 * 60 * 60 * 1000 },
+            allowedTools: ["*"],
           },
           body: "Summarize the week.",
         },

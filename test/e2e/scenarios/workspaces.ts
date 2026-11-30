@@ -97,7 +97,7 @@ export const workspacesLifecycle: Scenario = {
     const turn = await t.client.turn(t.alice, ws, { message: "remember me" });
     const task = structured<{ task?: { id: string } }>(
       await t.client.tool(t.alice, ws, "tasks__create", {
-        manifest: { name: "E2E kept" },
+        manifest: { name: "E2E kept", allowedTools: ["*"] },
         body: "x",
       }),
     ).task;
