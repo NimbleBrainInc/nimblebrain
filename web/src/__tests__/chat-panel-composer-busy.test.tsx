@@ -27,8 +27,6 @@ mock.module("../api/client", () => ({
         structuredContent: {
           metadata: {
             id: args?.id ?? "conv_other",
-            ownerId: "u1",
-            workspaceId: "ws_00079598e311c160",
           },
           messages: [],
         },
