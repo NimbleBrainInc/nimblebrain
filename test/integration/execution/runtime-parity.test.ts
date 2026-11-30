@@ -19,6 +19,7 @@ import type { AcpDriver, AcpOutcome } from "../../../src/execution/acp/driver.ts
 import { createNativeRuntime } from "../../../src/execution/native-runtime.ts";
 import type { AgentRuntime, ResolvedRun, RunIO } from "../../../src/execution/types.ts";
 import type { TokenUsage } from "../../../src/usage/types.ts";
+import { rejectionOf } from "../../helpers/acp/rejection.ts";
 import {
   emptyLog,
   type ScriptedAgentOptions,
@@ -211,7 +212,7 @@ describe("acp runtime: the projection holds the run's bound", () => {
       billSummary: () => {},
     });
 
-    await expect(run).rejects.toBeDefined();
+    expect(await rejectionOf(run)).toBeDefined();
     expect(toolStarted).toBe(true);
     expect(sink.of("run.done").map((e) => e.data.stopReason)).toEqual(["cancelled"]);
     expect(sink.of("run.error")).toEqual([]);
@@ -232,13 +233,15 @@ describe("acp runtime: the projection holds the run's bound", () => {
     );
     const sink = collect();
 
-    await expect(
-      runtime.execute(resolvedRun(controller.signal), {
-        tools: new StaticToolRouter([LOOKUP], () => ({ content: [], isError: false })),
-        events: sink,
-        billSummary: () => {},
-      }),
-    ).rejects.toBeDefined();
+    expect(
+      await rejectionOf(
+        runtime.execute(resolvedRun(controller.signal), {
+          tools: new StaticToolRouter([LOOKUP], () => ({ content: [], isError: false })),
+          events: sink,
+          billSummary: () => {},
+        }),
+      ),
+    ).toBeDefined();
     expect(log.prompts).toEqual([]);
     expect(sink.of("run.done").map((e) => e.data.stopReason)).toEqual(["cancelled"]);
   });
@@ -263,7 +266,7 @@ describe("acp runtime: the projection holds the run's bound", () => {
     });
 
     const started = Date.now();
-    await expect(execution).rejects.toBeDefined();
+    expect(await rejectionOf(execution)).toBeDefined();
     const waited = Date.now() - started;
     expect(waited).toBeGreaterThanOrEqual(CANCEL_GRACE_MS);
     expect(waited).toBeLessThan(CANCEL_GRACE_MS + 2_000);
@@ -278,13 +281,15 @@ describe("acp runtime: the projection holds the run's bound", () => {
       scriptedConnection({ script: () => [], refuseSession: true }),
     );
 
-    await expect(
-      runtime.execute(resolvedRun(), {
-        tools: new StaticToolRouter([], () => ({ content: [], isError: false })),
-        events: sink,
-        billSummary: () => {},
-      }),
-    ).rejects.toThrow(/Invalid params/);
+    expect(
+      await rejectionOf(
+        runtime.execute(resolvedRun(), {
+          tools: new StaticToolRouter([], () => ({ content: [], isError: false })),
+          events: sink,
+          billSummary: () => {},
+        }),
+      ),
+    ).toMatchObject({ message: expect.stringMatching(/Invalid params/) });
     expect(sink.of("run.error")).toHaveLength(1);
   });
 });
@@ -387,13 +392,15 @@ describe("acp runtime cancelled with the driver's per-call usage", () => {
     });
     const sink = collect();
     const summaries: [string, number][] = [];
-    await expect(
-      runtime.execute(resolvedRun(controller.signal), {
-        tools: router,
-        events: sink,
-        billSummary: (model, usage) => summaries.push([model, usage.inputTokens]),
-      }),
-    ).rejects.toBeDefined();
+    expect(
+      await rejectionOf(
+        runtime.execute(resolvedRun(controller.signal), {
+          tools: router,
+          events: sink,
+          billSummary: (model, usage) => summaries.push([model, usage.inputTokens]),
+        }),
+      ),
+    ).toBeDefined();
     return { sink, summaries };
   }
 
@@ -605,12 +612,16 @@ describe("how the agent reaches the projection", () => {
     async (_what, mcp) => {
       const log = emptyLog();
       const sink = collect();
-      await expect(
-        scriptedRuntime(structuredClone(SCRIPT), { mcp, log }).execute(
-          resolvedRun(),
-          io(router(), sink),
+      expect(
+        await rejectionOf(
+          scriptedRuntime(structuredClone(SCRIPT), { mcp, log }).execute(
+            resolvedRun(),
+            io(router(), sink),
+          ),
         ),
-      ).rejects.toThrow(/takes no acp MCP server: it runs behind the bridge/);
+      ).toMatchObject({
+        message: expect.stringMatching(/takes no acp MCP server: it runs behind the bridge/),
+      });
       expect(log.mcpServers).toEqual([]);
       expect(sink.of("run.error")).toHaveLength(1);
     },

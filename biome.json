@@ -205,6 +205,15 @@
       "plugins": ["./biome-plugins/gray-matter-door.grit"]
     },
     {
+      "includes": [
+        "test/integration/execution/**/*.ts",
+        "test/eval/runtime-parity.eval.test.ts",
+        "test/helpers/acp/**/*.ts",
+        "packages/cli/test/subscription.test.ts"
+      ],
+      "plugins": ["./biome-plugins/acp-test-nested-wait.grit"]
+    },
+    {
       "includes": ["src/execution/**/*.ts"],
       "plugins": ["./biome-plugins/no-agent-process.grit"],
       "linter": {
