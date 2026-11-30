@@ -299,6 +299,8 @@ export interface RuntimeConfig {
     maxTotalSize?: number;
     maxFilesPerMessage?: number;
     maxExtractedTextSize?: number;
+    /** The host's type allowlist (bare types): what its intake takes in and its door serves as itself. */
+    allowedTypes?: string[];
   };
 }
 

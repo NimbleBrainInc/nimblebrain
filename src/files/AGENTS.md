@@ -28,13 +28,18 @@ code implements. The built-in implementation is `packages/files/` (`packages/fil
 - **The per-file limit is one value**: `files.maxFileSize` is passed to the bound server as
   `NB_FILES_MAX_FILE_BYTES` (`filesServerEnv`, `contract.ts`) when it starts, so the intake and
   `begin_upload` never disagree. Never give the plugin a limit of its own in `mcp.json`.
-- **Check before opening any upload**: count, each size, the total, the allowlist
-  (`mime.ts`, held to the contract document by `test/unit/contracts/contract-documents.test.ts`).
-  A part with no type is sent as `application/octet-stream`; the plugin records a text type
-  from the extension.
+- **Check before opening any upload**: count, each size, the total, the host's own type
+  allowlist. **The allowlist is host configuration** (`files.allowedTypes`, default
+  `DEFAULT_ALLOWED_TYPES` in `mime.ts`), not the contract's: the contract leaves type policy
+  to each side, and the plugin keeps its own list of the types it accepts. The same list
+  decides what the download door serves as itself. A part with no type is sent as
+  `application/octet-stream`; the plugin MAY record a type from the extension.
 - **Then begin, stream, complete.** `begin_upload` as `host` walled to the workspace and the
   uploader, with the turn's `conversationId` in the scope; the body streamed to the upload URL;
-  `complete_upload`. A step the plugin refused (a `ContractToolError`) is a 400; one that did not
+  `complete_upload`, which answers `{ file }`. **When `complete_upload` answers
+  `upload_not_found`, the plugin ended the upload** (a restart drops what it holds open), and
+  the body is begun, sent and completed once more from its spool (`complete` in `intake.ts`);
+  a second failure is the body's. A step the plugin refused (a `ContractToolError`) is a 400; one that did not
   reach it (not running, restarting, a transfer cut off) is `IntakeError.unavailable`, answered
   503 `files_unavailable` so the caller sends the file again. A chat turn with no conversation yet mints its id first
   (`ChatRequest.newConversationId`), so every record names it. The REST door is per file; a
@@ -71,15 +76,24 @@ code implements. The built-in implementation is `packages/files/` (`packages/fil
   absent and another owner's file answer alike.
   - The browser download, `GET /v1/workspaces/:wsId/files/:fileId` (`file-serve.ts`): the
     host's own headers (the record's `Content-Type`, parameters kept, when its bare type is
-    allowlisted and it is tokens throughout, else octet-stream; `nosniff`,
-    `FILE_BYTES_CSP`, a sanitised RFC 6266 `Content-Disposition`), one `Range` passed through.
+    on `files.allowedTypes` and it is tokens throughout, else octet-stream; `nosniff`,
+    `FILE_BYTES_CSP`, a sanitised RFC 6266 `Content-Disposition`). **One `Range`, rewritten**:
+    `parseRange` resolves `bytes=a-b`, `bytes=a-` and `bytes=-n` from the record's size to
+    the `bytes=a-b` a download URL must answer, and the door answers 416 itself for one past
+    the end; several ranges are served whole. Never pass a client's `Range` to the URL as
+    sent: the contract requires only `bytes=a-b` of it.
     `FILE_BYTES_CSP` is always sent: an operator can clear `NB_CSP`, and a stored HTML or SVG
     file must never run script on the shell's origin.
   - `resources/read` of `files://` at the MCP door (scoped to a source or not), the REST read
     and so the bridge: the host answers it whichever source the read names; the plugin never
-    does. The door's `resources/list` adds the caller's files from `list`. The chat's
+    does. The door's `resources/list` adds the caller's files from `list`, and its own
+    `resources/templates/list` (not one scoped to a source, which is that server's, passed
+    through) heads with `FILE_URI_TEMPLATE` (`uri.ts`) while files are on: the template is
+    the host's to advertise, since the read is the host's. The chat's
     rendering of a tool's `resource_link` (`web/src/components/ResourceLinkView.tsx`, the
-    document panel) reads through the REST read and downloads the bytes it got.
+    document panel) reads through the REST read and downloads the bytes it got, as a blob
+    URL typed `application/octet-stream` unless it is a raster image or a PDF
+    (`web/src/lib/blob-type.ts`), so an HTML or SVG file never renders on the shell's origin.
   - A run's prompt (`rehydrate.ts`): one batched `resolve` per run; images and a PDF the model
     takes are streamed in; a PDF it does not take is read as text through `read`.
   - A connector's host-resources read and list (`src/host-resources/resolver.ts`): `list`
@@ -90,8 +104,10 @@ code implements. The built-in implementation is `packages/files/` (`packages/fil
 ## Runs and purges
 
 - **`filesWritten` is the host's own record**: the bound source's result overlay sees each
-  successful `files__create` made inside a run (`RequestContext.runId`) and records its URI and
-  filename; the run's result takes them. No other tool's output is read for files.
+  successful `files__create` made inside a run (`RequestContext.runId`) and records the URI and
+  filename of the `{ file }` it answered; the run's result takes them.
+- **A record states every field** (`FileRecord`, `types.ts`), `null` when it has nothing to
+  say, with the file's `kind` and no owner or workspace: those are the call's scope. No other tool's output is read for files.
 - **A deleted workspace takes no files call** at any door: the files binding's call guard
   refuses every call but `delete_workspace` while the workspace is tombstoned. The purge calls
   `delete_workspace` like every other binding's (`src/workspace/AGENTS.md`).

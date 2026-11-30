@@ -28,6 +28,8 @@ export interface FakeFilesHost extends FilesHost {
   calls: Array<{ tool: string; scope: OwnerScope; args?: unknown }>;
   /** Text `read` answers by id; absent ids answer `extractedText: null`. */
   texts: Map<string, string>;
+  /** End every open upload, as a plugin that keeps them in memory does when it restarts. */
+  endUploads(): void;
 }
 
 function stream(bytes: Uint8Array): ReadableStream<Uint8Array> {
@@ -89,6 +91,7 @@ export function createFakeFilesHost(): FakeFilesHost {
       id,
       filename: file.filename,
       mimeType: file.mimeType,
+      kind: "other",
       size: body.byteLength,
       tags: file.tags ?? [],
       source: "agent",
@@ -96,6 +99,7 @@ export function createFakeFilesHost(): FakeFilesHost {
       runId: scope.runId ?? null,
       createdAt: new Date().toISOString(),
       description: null,
+      folderId: null,
     };
     files.set(id, { record, body, workspaceId: scope.workspaceId, ownerId: scope.ownerId });
     return record;
@@ -107,6 +111,7 @@ export function createFakeFilesHost(): FakeFilesHost {
     calls,
     texts,
     seed,
+    endUploads: () => uploads.clear(),
     async beginUpload(scope, args) {
       calls.push({ tool: "begin_upload", scope, args });
       const uploadId = `up_${++next}`;
@@ -122,7 +127,8 @@ export function createFakeFilesHost(): FakeFilesHost {
     async completeUpload(scope, uploadId) {
       calls.push({ tool: "complete_upload", scope });
       const open = uploads.get(uploadId);
-      if (!open?.body) throw new ContractToolError("upload_incomplete", "incomplete");
+      if (!open) throw new ContractToolError("upload_not_found", "no open upload");
+      if (!open.body) throw new ContractToolError("upload_incomplete", "incomplete");
       const args = open.args as { filename: string; mimeType: string; source: string };
       const record = seed(open.scope, {
         filename: args.filename,
@@ -130,7 +136,8 @@ export function createFakeFilesHost(): FakeFilesHost {
         body: open.body,
       });
       record.source = args.source;
-      return { uri: `files://${record.id}`, file: record };
+      uploads.delete(uploadId);
+      return { file: record };
     },
     async resolve(scope, uris) {
       calls.push({ tool: "resolve", scope, args: uris });
@@ -169,11 +176,7 @@ export function createFakeFilesHost(): FakeFilesHost {
       const start = typeof args.cursor === "string" ? Number(args.cursor) : 0;
       const page = mine.slice(start, start + limit);
       const end = start + page.length;
-      return {
-        files: page,
-        nextCursor: end < mine.length ? String(end) : null,
-        total: mine.length,
-      };
+      return { files: page, nextCursor: end < mine.length ? String(end) : null };
     },
     async delete(scope, id) {
       calls.push({ tool: "delete", scope, args: { id } });

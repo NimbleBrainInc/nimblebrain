@@ -1,14 +1,16 @@
 /**
- * The files server: one MCP server serving every tool of the files contract, its screen and
- * the `files://{id}` resource template. Each `tools/call` is decided in one order, under the
+ * The files server: one MCP server serving every tool of the files contract and its screen.
+ * It advertises no `files://` template and reads no `files://` URI: those are the host's
+ * (CONTRACT.md §5). Each `tools/call` is decided in one order, under the
  * host context it carries (`params._meta["ai.nimblebrain/context"]`,
  * `contracts/host-context/CONTEXT.md`):
  *
  *   1. a tool the contract does not name is `unknown_tool`;
  *   2. a private tool called by anyone but the host is `forbidden` (before input and scope);
  *   3. arguments that fail the tool's input schema are `invalid_input`;
- *   4. a call missing what its tool is walled to is `scope_missing` (`delete_workspace`: a
- *      workspace; every other tool: a workspace and an owner);
+ *   4. a call missing what its tool is walled to, or the context's `now`, is `scope_missing`
+ *      (`delete_workspace`: a workspace; every other tool: a workspace and an owner; every
+ *      tool: `now`, the instant the call records, CONTRACT.md §7);
  *   5. the tool runs, walled to that scope.
  *
  * No tool of this contract is refused unattended but the private ones, which step 2 already
@@ -58,7 +60,6 @@ import type { Transfers } from "./transfer.ts";
 export const SERVER_NAME = "files";
 export const SCREEN_URI = "ui://files/browser";
 export const MCP_APP_MIME_TYPE = "text/html;profile=mcp-app";
-export const FILE_URI_TEMPLATE = "files://{id}";
 
 /** This server's host metadata: the screen's place in a host's shell, answered on the handshake. */
 export const HOST_META = {
@@ -82,7 +83,7 @@ const SCREEN_PLACEHOLDER =
 export interface ServerOptions {
   store: Store;
   transfers: Transfers;
-  /** The plugin's clock, epoch ms. */
+  /** The transfer clock, epoch ms: URL expiry and completion windows. A record's time is the call's `now`. */
   now?: () => number;
   /** How long an upload URL lives, at most 900 s. */
   uploadTtlMs?: number;
@@ -90,6 +91,8 @@ export interface ServerOptions {
   downloadTtlMs?: number;
   /** The largest body `begin_upload` accepts. */
   maxFileBytes?: number;
+  /** The bytes one owner's files may hold in a workspace; no bound when absent. */
+  ownerQuotaBytes?: number;
   /** The built screen's HTML file; a placeholder page when absent. */
   screenPath?: string;
 }
@@ -155,18 +158,34 @@ export function envOf(opts: ServerOptions): PrivateEnv {
     uploadTtlMs: Math.min(opts.uploadTtlMs ?? MAX_UPLOAD_TTL_MS, MAX_UPLOAD_TTL_MS),
     downloadTtlMs: Math.min(opts.downloadTtlMs ?? MAX_DOWNLOAD_TTL_MS, MAX_DOWNLOAD_TTL_MS),
     maxFileBytes: opts.maxFileBytes ?? DEFAULT_MAX_FILE_BYTES,
+    ownerQuotaBytes: opts.ownerQuotaBytes ?? null,
   };
 }
 
-/** The scope a tool is walled to, or what is missing. */
-function scopeOf(tool: string, ctx: CallContext): pub.Caller | { missing: "workspace" | "owner" } {
+type Missing = "workspace" | "owner" | "now";
+
+/**
+ * The context's `now` as one ISO instant, or undefined when it has none or names no real date
+ * (the schema's pattern admits a month 13).
+ */
+function instantOf(now: string | undefined): string | undefined {
+  if (now === undefined) return undefined;
+  const ms = Date.parse(now);
+  return Number.isNaN(ms) ? undefined : new Date(ms).toISOString();
+}
+
+/** The scope a tool is walled to and the instant it records, or what is missing. */
+function scopeOf(tool: string, ctx: CallContext): pub.Caller | { missing: Missing } {
   if (!ctx.workspaceId || !isPathSegment(ctx.workspaceId)) return { missing: "workspace" };
   if (tool !== "delete_workspace" && !ctx.ownerId) return { missing: "owner" };
+  const now = instantOf(ctx.now);
+  if (now === undefined) return { missing: "now" };
   return {
     workspaceId: ctx.workspaceId,
     ownerId: ctx.ownerId ?? "",
     conversationId: ctx.conversationId ?? null,
     runId: ctx.runId ?? null,
+    now,
   };
 }
 
@@ -191,9 +210,20 @@ function admitted<T extends Tool>(
   return checked;
 }
 
-function scopeMissing(tool: string, missing: "workspace" | "owner"): ToolErrorResult {
+function scopeMissing(tool: string, missing: Missing): ToolErrorResult {
   if (toolVisibility(CONTRACT, tool) === "private") {
-    return toolError("scope_missing", `the call carries no ${missing} in its scope`);
+    return toolError(
+      "scope_missing",
+      missing === "now"
+        ? "the call carries no now in its host context"
+        : `the call carries no ${missing} in its scope`,
+    );
+  }
+  if (missing === "now") {
+    return toolError(
+      "scope_missing",
+      "Scope missing: no now in the host context: every file and folder is stamped with the host's instant.",
+    );
   }
   const what = missing === "workspace" ? "no workspace" : "no authenticated identity";
   return toolError(
@@ -317,10 +347,6 @@ export function buildServer(opts: ServerOptions): Server {
 
   server.setRequestHandler("resources/list", async () => ({
     resources: [{ uri: SCREEN_URI, name: "Files", mimeType: MCP_APP_MIME_TYPE }],
-  }));
-
-  server.setRequestHandler("resources/templates/list", async () => ({
-    resourceTemplates: [{ uriTemplate: FILE_URI_TEMPLATE, name: "file" }],
   }));
 
   server.setRequestHandler("resources/read", async (request) => {

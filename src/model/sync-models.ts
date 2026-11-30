@@ -10,11 +10,12 @@
 
 import { writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { DEFAULT_MAX_OUTPUT_TOKENS } from "../limits.ts";
 
 const API_URL = "https://models.dev/api.json";
 const SUPPORTED_PROVIDERS = ["anthropic", "openai", "google", "xai", "greenpt"];
-const OUTPUT_PATH = join(dirname(new URL(import.meta.url).pathname), "catalog-data.json");
+const OUTPUT_PATH = join(dirname(fileURLToPath(import.meta.url)), "catalog-data.json");
 
 // Models present upstream that the platform deliberately does not surface —
 // excluded from the catalog entirely, so they can't be selected in the picker

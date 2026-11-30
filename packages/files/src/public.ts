@@ -4,7 +4,6 @@
  * `ToolCallError` from `contract.ts`.
  */
 
-import { readFileSync } from "node:fs";
 import { fileNotFound, type Input, invalidInput, publicError } from "./contract.ts";
 import { cutText, extractPdfPages, extractText, TEXT_BOUND } from "./extract.ts";
 import {
@@ -17,19 +16,45 @@ import {
 } from "./folders.ts";
 import { bareType, hasText, isAllowed, PDF, recordedType } from "./mime.ts";
 import { fileRecord, type ListInput, listFiles, type SearchInput, searchFiles } from "./query.ts";
-import { type FileRow, mintId, type Store } from "./store.ts";
+import { type FileRow, mintId, type Store, type WorkspaceState } from "./store.ts";
 
-/** Who a call is for, from its host context. */
+/** Who a call is for, and when, from its host context. */
 export interface Caller {
   workspaceId: string;
   ownerId: string;
   conversationId: string | null;
   runId: string | null;
+  /** The context's `now`, as an ISO instant: every instant the call records (CONTRACT.md §7). */
+  now: string;
 }
 
 export interface Env {
   store: Store;
+  /** The transfer clock, epoch ms: URL expiry and the completion window, never a record's time. */
   now: () => number;
+  /** The bytes one owner's files may hold in a workspace, or null for no bound. */
+  ownerQuotaBytes?: number | null;
+}
+
+/** The most tags one file carries (CONTRACT.md §4). */
+const MAX_TAGS = 50;
+
+/** The bytes the owner's files hold in the workspace. */
+export function ownerBytes(state: WorkspaceState, ownerId: string): number {
+  let total = 0;
+  for (const f of Object.values(state.files)) if (f.ownerId === ownerId) total += f.size;
+  return total;
+}
+
+/**
+ * Whether `adding` more bytes fit the owner's quota (CONTRACT.md §5). The quota is this
+ * plugin's configuration; past it, the caller answers `quota_exceeded`.
+ */
+export function quotaRoom(env: Env, state: WorkspaceState, ownerId: string, adding: number) {
+  const quota = env.ownerQuotaBytes ?? null;
+  if (quota === null) return { fits: true, quota, used: 0 };
+  const used = ownerBytes(state, ownerId);
+  return { fits: used + adding <= quota, quota, used };
 }
 
 /** The most bytes `create` stores, decoded (CONTRACT.md §7). */
@@ -72,18 +97,12 @@ function ownRow(env: Env, caller: Caller, id: string): FileRow {
   return row;
 }
 
-const iso = (ms: number) => new Date(ms).toISOString();
-
 export function list(env: Env, caller: Caller, args: ListInput) {
-  return env.store.view(caller.workspaceId, (s) =>
-    listFiles(s, caller.workspaceId, caller.ownerId, args),
-  );
+  return env.store.view(caller.workspaceId, (s) => listFiles(s, caller.ownerId, args));
 }
 
 export function search(env: Env, caller: Caller, args: SearchInput) {
-  return env.store.view(caller.workspaceId, (s) =>
-    searchFiles(s, caller.workspaceId, caller.ownerId, args),
-  );
+  return env.store.view(caller.workspaceId, (s) => searchFiles(s, caller.ownerId, args));
 }
 
 /** A public answer about one file: its payload, and the record its `resource_link` names. */
@@ -94,7 +113,7 @@ export interface FileAnswer {
 
 export function info(env: Env, caller: Caller, args: Input<"info">): FileAnswer {
   const row = ownRow(env, caller, args.id);
-  return { output: fileRecord(row, caller.workspaceId), row };
+  return { output: fileRecord(row), row };
 }
 
 /** `read`: the file's text up to the bound, whole or by page (CONTRACT.md §8). */
@@ -139,10 +158,11 @@ export async function read(env: Env, caller: Caller, args: Input<"read">): Promi
   };
 }
 
-function bodyOf(env: Env, caller: Caller, row: FileRow): Buffer {
+/** Where the file's body is stored: extraction reads it there, so this process never holds a PDF. */
+function bodyOf(env: Env, caller: Caller, row: FileRow): string {
   const path = env.store.bodyPath(caller.workspaceId, row.id);
   if (!path) throw new Error(`the body of ${row.id} is missing`);
-  return readFileSync(path);
+  return path;
 }
 
 /** `create`: a new file from the body the caller sends, provenance from the context. */
@@ -158,8 +178,15 @@ export function create(env: Env, caller: Caller, args: Input<"create">): FileAns
   const mimeType = recordedType(manifest.filename, manifest.mimeType);
   if (!isAllowed(mimeType)) throw publicError("type_not_allowed", mimeType);
   const segments = pathSegments("create", manifest.folder ?? "");
-  const now = iso(env.now());
+  const now = caller.now;
   return env.store.mutate(caller.workspaceId, (tx) => {
+    const room = quotaRoom(env, tx.state, caller.ownerId, data.length);
+    if (!room.fits) {
+      throw publicError(
+        "quota_exceeded",
+        `your files hold ${room.used} bytes of ${room.quota}; this file's ${data.length} do not fit. Delete files to make room.`,
+      );
+    }
     const folderId = ensureFolderPath(tx.state, caller.ownerId, segments, now);
     const row: FileRow = {
       id: mintId("fl"),
@@ -177,7 +204,7 @@ export function create(env: Env, caller: Caller, args: Input<"create">): FileAns
     };
     tx.state.files[row.id] = row;
     tx.putBody(row.id, data);
-    return { output: { id: row.id, filename: row.filename, size: row.size, folderId }, row };
+    return { output: { file: fileRecord(row) }, row };
   });
 }
 
@@ -188,6 +215,12 @@ export function tag(env: Env, caller: Caller, args: Input<"tag">) {
     const tags = new Set(row.tags);
     for (const t of args.add ?? []) tags.add(t);
     for (const t of args.remove ?? []) tags.delete(t);
+    if (tags.size > MAX_TAGS) {
+      throw invalidInput(
+        "tag",
+        `a file carries at most ${MAX_TAGS} tags; this would make ${tags.size}`,
+      );
+    }
     tx.state.files[row.id] = { ...row, tags: [...tags] };
     return { id: row.id, tags: [...tags] };
   });
@@ -211,9 +244,8 @@ export function remove(env: Env, caller: Caller, args: Input<"delete">) {
 }
 
 export function createFolderTool(env: Env, caller: Caller, args: Input<"create_folder">) {
-  const now = iso(env.now());
   return env.store.mutate(caller.workspaceId, (tx) =>
-    createFolder(tx.state, caller.ownerId, args.manifest, now),
+    createFolder(tx.state, caller.ownerId, args.manifest, caller.now),
   );
 }
 

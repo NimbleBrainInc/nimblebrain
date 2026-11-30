@@ -38,11 +38,10 @@ export interface ReadAnswer {
   truncated?: boolean;
 }
 
-/** One page of `list`. */
+/** One page of `list`. `total` is optional in the contract, and the kernel reads none. */
 export interface ListPage {
   files: FileRecord[];
   nextCursor: string | null;
-  total: number;
 }
 
 /** The scope of a call walled to an owner: the workspace, the owner, and the turn or run it is for. */
@@ -64,7 +63,8 @@ export interface FilesHost {
       description?: string;
     },
   ): Promise<OpenUpload>;
-  completeUpload(scope: OwnerScope, uploadId: string): Promise<{ uri: string; file: FileRecord }>;
+  /** The new file's record: `complete_upload` answers `{ file }`, its URI `files://<file.id>`. */
+  completeUpload(scope: OwnerScope, uploadId: string): Promise<{ file: FileRecord }>;
   /** Every URI's answer, in order, in batches of {@link RESOLVE_MAX_URIS}. */
   resolve(scope: OwnerScope, uris: readonly string[]): Promise<Resolved[]>;
   read(scope: OwnerScope, id: string, maxBytes: number): Promise<ReadAnswer>;
@@ -93,7 +93,7 @@ export function createFilesHost(server: BoundServer): FilesHost {
       return answer<OpenUpload>(await server.call("begin_upload", { version, ...args }, scope));
     },
     async completeUpload(scope, uploadId) {
-      return answer<{ uri: string; file: FileRecord }>(
+      return answer<{ file: FileRecord }>(
         await server.call("complete_upload", { version, uploadId }, scope),
       );
     },

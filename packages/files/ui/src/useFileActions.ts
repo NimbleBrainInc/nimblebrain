@@ -2,7 +2,7 @@ import { useApp, useFileUpload, useNotify } from "@nimblebrain/synapse/react";
 import { useCallback, useState } from "react";
 import { errorText } from "./Dialogs";
 import { confirmAction } from "./notice";
-import { ROOT } from "./types";
+import { ROOT, wireFolderId } from "./types";
 import { readUploadRefusal, type UploadRefusal } from "./upload";
 
 const NOTICE_MS = 4000;
@@ -50,9 +50,10 @@ export function useFileActions(reload: () => void) {
     async (ids: string[], target: string) => {
       try {
         const fileIds = ids.filter((id) => id.startsWith("fl_"));
-        if (fileIds.length > 0) await call("move", { ids: fileIds, folderId: target });
+        if (fileIds.length > 0)
+          await call("move", { ids: fileIds, folderId: wireFolderId(target) });
         for (const id of ids.filter((x) => x.startsWith("fd_"))) {
-          await call("update_folder", { id, manifest: { parentId: target } });
+          await call("update_folder", { id, manifest: { parentId: wireFolderId(target) } });
         }
         flash(`Moved ${plural(ids.length, "item")}`);
       } finally {

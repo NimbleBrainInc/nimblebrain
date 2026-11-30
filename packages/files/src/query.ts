@@ -33,12 +33,16 @@ export const FILE_SOURCES = ["chat", "agent", "app", "manual"] as const;
 export type ListInput = Input<"list">;
 export type SearchInput = Input<"search">;
 
-/** A file's public record: everything but the wall it is kept behind. */
-export function fileRecord(row: FileRow, workspaceId: string): Record<string, unknown> {
+/**
+ * A file's public record: every field the contract's record states, `null` where it has
+ * nothing to say, and not the wall it is kept behind (its owner and workspace are the call's).
+ */
+export function fileRecord(row: FileRow): Record<string, unknown> {
   return {
     id: row.id,
     filename: row.filename,
     mimeType: row.mimeType,
+    kind: fileKind(row.mimeType),
     size: row.size,
     tags: [...row.tags],
     source: row.source,
@@ -47,8 +51,6 @@ export function fileRecord(row: FileRow, workspaceId: string): Record<string, un
     createdAt: row.createdAt,
     description: row.description,
     folderId: row.folderId,
-    ownerId: row.ownerId,
-    workspaceId,
   };
 }
 
@@ -70,7 +72,7 @@ interface Predicate {
 function placePredicate(input: ListInput, index: FolderIndex): Predicate | null {
   if (input.folderId === undefined) return null;
   const folder = normalizeFolderId(input.folderId);
-  if (folder !== null && !index.byId.has(folder)) throw folderNotFound(input.folderId);
+  if (folder !== null && !index.byId.has(folder)) throw folderNotFound(folder);
   if (!input.recursive) return { test: (f) => effectiveFolder(index, f) === folder };
   if (folder === null) return null;
   const ids = subtreeIds(index, folder);
@@ -215,12 +217,7 @@ function decodeCursor(cursor: string, digest: string): Position {
   return { value: c.v, id: c.i };
 }
 
-export function listFiles(
-  state: WorkspaceState,
-  workspaceId: string,
-  ownerId: string,
-  input: ListInput,
-) {
+export function listFiles(state: WorkspaceState, ownerId: string, input: ListInput) {
   const digest = queryDigest(input);
   const after = input.cursor === undefined ? null : decodeCursor(input.cursor, digest);
   const all = ownerFiles(state, ownerId);
@@ -243,7 +240,7 @@ export function listFiles(
   const folderId = input.folderId === undefined ? undefined : normalizeFolderId(input.folderId);
   return {
     files: page.map((f) => ({
-      ...fileRecord(f, workspaceId),
+      ...fileRecord(f),
       folderId: effectiveFolder(index, f),
       folderPath: folderPath(index, effectiveFolder(index, f)),
     })),
@@ -257,12 +254,7 @@ export function listFiles(
   };
 }
 
-export function searchFiles(
-  state: WorkspaceState,
-  workspaceId: string,
-  ownerId: string,
-  input: SearchInput,
-) {
+export function searchFiles(state: WorkspaceState, ownerId: string, input: SearchInput) {
   const query = input.query.toLowerCase();
   const files = ownerFiles(state, ownerId)
     .filter((f) => !input.tags?.length || input.tags.every((t) => f.tags.includes(t)))
@@ -272,7 +264,7 @@ export function searchFiles(
       comparePositions({ value: a.createdAt, id: a.id }, { value: b.createdAt, id: b.id }, "desc"),
     );
   return {
-    files: files.slice(0, input.limit ?? 20).map((f) => fileRecord(f, workspaceId)),
+    files: files.slice(0, input.limit ?? 20).map((f) => fileRecord(f)),
     total: files.length,
   };
 }

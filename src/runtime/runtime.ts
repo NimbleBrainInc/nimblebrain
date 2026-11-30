@@ -2415,16 +2415,17 @@ export class Runtime {
 
   /**
    * Record a successful `create` on the files contract made inside a run: its
-   * `files://<id>` and the `filename` from the call's own output. No other
-   * tool's output is read for files.
+   * `files://<file.id>` and the `file.filename` from the call's own output
+   * (`{ file }`). No other tool's output is read for files.
    */
   private recordFileWritten(tool: string, result: ToolResult): void {
     const runId = getRequestContext()?.runId;
     if (tool !== "create" || result.isError || !runId) return;
-    const out = (result.structuredContent ?? {}) as { id?: unknown; filename?: unknown };
-    if (typeof out.id !== "string" || typeof out.filename !== "string") return;
+    const out = (result.structuredContent ?? {}) as { file?: { id?: unknown; filename?: unknown } };
+    const file = out.file;
+    if (typeof file?.id !== "string" || typeof file.filename !== "string") return;
     const written = this._filesWritten.get(runId) ?? [];
-    written.push({ uri: fileIdToUri(out.id), name: out.filename });
+    written.push({ uri: fileIdToUri(file.id), name: file.filename });
     this._filesWritten.set(runId, written);
   }
 

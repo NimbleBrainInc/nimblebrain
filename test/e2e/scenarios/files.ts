@@ -35,19 +35,22 @@ export const filesTools: Scenario = {
       body: `# Report\n${MARK.txt}\n`,
       encoding: "text",
     });
-    const report = structured<{ id: string; filename: string; folderId: string | null }>(made);
-    const pdf = structured<{ id: string }>(
+    // create answers { file }, the whole record.
+    const report = structured<{ file: { id: string; filename: string; folderId: string | null } }>(
+      made,
+    ).file;
+    const pdf = structured<{ file: { id: string } }>(
       await call("create", {
         manifest: { filename: "paper.pdf", mimeType: "application/pdf", tags: [tag] },
         body: b64(ATTACHMENTS.pdf.bytes),
       }),
-    );
-    const png = structured<{ id: string }>(
+    ).file;
+    const png = structured<{ file: { id: string } }>(
       await call("create", {
         manifest: { filename: "dot.png", mimeType: "image/png", tags: [tag] },
         body: b64(ATTACHMENTS.png.bytes),
       }),
-    );
+    ).file;
 
     await t.check("create writes the file with source agent, making its folder path", async () => {
       expect(!made.isError && report.id, "created", textOf(made));
@@ -160,7 +163,7 @@ export const filesTools: Scenario = {
         await call("move", { ids: [pdf.id, png.id], folderId: folder.id }),
       );
       expectEq(r.folderId, folder.id, "destination");
-      const bad = await call("move", { ids: [report.id, "file_missing0000"], folderId: "root" });
+      const bad = await call("move", { ids: [report.id, "file_missing0000"], folderId: null });
       expect(bad.isError, "a missing id refuses the move", textOf(bad));
       const info = structured<{ folderId: string | null }>(await call("info", { id: report.id }));
       expect(info.folderId !== null, "nothing moved", info);
@@ -334,13 +337,13 @@ export const filesOwnerWall: Scenario = {
       userId: bobId,
       role: "member",
     });
-    const file = structured<{ id: string }>(
+    const file = structured<{ file: { id: string } }>(
       await t.client.tool(t.alice, ws, "files__create", {
         manifest: { filename: "alice.txt", mimeType: "text/plain" },
         body: "alice only",
         encoding: "text",
       }),
-    );
+    ).file;
 
     await t.check(
       "Bob, in the same workspace, cannot list, read or download Alice's file",

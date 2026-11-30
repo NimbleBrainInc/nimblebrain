@@ -82,22 +82,22 @@ export const CONTRACT = {
       {
         code: "type_not_allowed",
         meaning:
-          "create named a MIME type outside the allowlist (CONTRACT.md §7). Nothing was written.",
+          "create named a type the implementation does not accept, judged on the type it would record; which types it accepts is its configuration (CONTRACT.md §5). Nothing was written.",
       },
       {
         code: "scope_missing",
         meaning:
-          "tools/call reached a public tool with no workspace or no authenticated identity in its scope.",
+          "tools/call reached a public tool with no workspace, no authenticated identity or no now in its host context. Nothing was read or written.",
       },
       {
         code: "invalid_input",
         meaning:
-          "The arguments do not match the tool's input schema, or a rule the schema cannot state (a body that is not the base64 its encoding names, a folder path with an empty segment). Nothing was written.",
+          "The arguments do not match the tool's input schema, or a rule the schema cannot state (a body that is not the base64 its encoding names, a folder path with an empty segment or more than 32 names, a folder placed deeper than 32 levels, a file that would carry more than 50 tags). Nothing was written.",
       },
       {
         code: "quota_exceeded",
         meaning:
-          "The implementation refused for a limit of its own configuration (a count, a size or a rate it allows, not one this contract states). Nothing was written.",
+          "The implementation refused for a limit of its own configuration (a count, a size or a rate it allows, such as the bytes one owner's files may hold; not one this contract states). Nothing was written.",
       },
       {
         code: "unknown_tool",
@@ -112,12 +112,13 @@ export const CONTRACT = {
       },
       {
         code: "invalid_input",
-        meaning: "The arguments do not match the tool's input schema. Nothing was written.",
+        meaning:
+          "The arguments do not match the tool's input schema, or begin_upload's folder breaks a rule the schema cannot state (an empty segment, more than 32 names). Nothing was written.",
       },
       {
         code: "scope_missing",
         meaning:
-          "The call reached the server with no workspace in its scope, or begin_upload, complete_upload or resolve with no owner. Nothing was read or written.",
+          "The call reached the server with no workspace or no now in its host context, or begin_upload, complete_upload or resolve with no owner. Nothing was read or written.",
       },
       {
         code: "too_large",
@@ -126,12 +127,13 @@ export const CONTRACT = {
       },
       {
         code: "type_not_allowed",
-        meaning: "begin_upload named a MIME type outside the allowlist. Nothing was written.",
+        meaning:
+          "begin_upload named a type the implementation does not accept, judged on the type it would record (CONTRACT.md §5). Nothing was written.",
       },
       {
         code: "upload_not_found",
         meaning:
-          "complete_upload named no open upload in the caller's scope: unknown, expired, or another owner's or workspace's. Nothing was written.",
+          "complete_upload named no open upload in the caller's scope: unknown, past its completion window, ended by the implementation (a restart), or another owner's or workspace's. Nothing was written; the host begins the upload once more.",
       },
       {
         code: "upload_incomplete",
@@ -141,7 +143,7 @@ export const CONTRACT = {
       {
         code: "quota_exceeded",
         meaning:
-          "The implementation refused for a limit of its own configuration (a count, a size or a rate it allows, not one this contract states). Nothing was written.",
+          "The implementation refused for a limit of its own configuration (a count, a size or a rate it allows, such as the bytes one owner's files may hold; not one this contract states). Nothing was written; from complete_upload, the upload stays open until it expires.",
       },
       {
         code: "internal_error",

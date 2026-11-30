@@ -36,7 +36,9 @@ When you attach a file to a message:
 3. That text is included as context in the conversation; an image or a PDF goes to the model as the file itself when the model takes it, and a PDF a model cannot take is read as text
 4. The agent can reference the file content when responding
 
-The plugin bounds its own extraction: a PDF is read until its text passes its limit (at most 2,000 pages or 5 seconds), and a Word or Excel file that would expand to far more is not extracted. It is still stored and attached, and the agent sees its name, type, and size.
+The plugin bounds its own extraction: a PDF is read in a process of its own, until its text passes its limit (at most 2,000 pages or 5 seconds), and that process is stopped if it needs more than 512 MB of memory or 15 seconds; a Word or Excel file that would expand to far more is not extracted. A file whose text is not extracted is still stored and attached, and the agent sees its name, type, and size.
+
+Which types you can attach is the deployment's setting ([`files.allowedTypes`](/config/nimblebrain-json/#files)); the table above is the default.
 
 Files **live in the workspace you upload them to**, under your own private partition — another member of that workspace can't see your files, and a file uploaded in one workspace isn't reachable from another. A `files://<id>` reference resolves within the workspace the conversation belongs to. Browse and organize them in the [Files app](/using/files/).
 

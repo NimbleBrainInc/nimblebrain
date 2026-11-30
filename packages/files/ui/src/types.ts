@@ -54,5 +54,13 @@ export interface ListResult {
 export type SortField = "createdAt" | "filename" | "size";
 export type SortOrder = "asc" | "desc";
 
-/** The id `folderId` takes for the top level. */
+/**
+ * The screen's own name for the top level, which has no id: the contract names it `null`
+ * (CONTRACT.md §4), and {@link wireFolderId} turns this back into `null` on every call.
+ */
 export const ROOT = "root";
+
+/** A folder the screen holds, as a tool takes it: `null` for the top level. */
+export function wireFolderId(id: string): string | null {
+  return id === ROOT ? null : id;
+}

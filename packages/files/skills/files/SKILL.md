@@ -31,14 +31,16 @@ workspace and this person. Never ask which workspace a file is in, and never use
 
 - **`files__search {query}`** when you know part of its name, description or a tag. It
   matches case-insensitively and answers the newest first.
-- **`files__list`** to browse or filter: by `folderId` (`"root"` is the top level; add
+- **`files__list`** to browse or filter: by `folderId` (`null` is the top level; add
   `recursive: true` for everything below), `kinds` (`image`, `document`, `data`, `font`,
   `other`), `sources` (`chat` attached in a chat, `agent` written by an agent, `app` or
   `manual` uploaded), `conversationId`, `runId`, `createdAfter`/`createdBefore`, `tags`,
-  `mimeType` (a prefix such as `image/`). `total` and `facets` count every match.
+  `mimeType` (a prefix such as `image/`). `total` and `facets`, when answered, count every
+  match. Each file names its `kind`.
 - A list answers at most `limit` files (default 20). When `nextCursor` is not null, pass it
   back as `cursor` with the same filters and sort, unchanged, for the next page.
-- A file's id is the `<id>` of its `files://<id>` URI.
+- A file's id is the `<id>` of its `files://<id>` URI. `files__create` answers `{ file }`, the
+  new file's record: its id is `file.id`.
 
 ## Read a file
 
@@ -69,16 +71,19 @@ workspace and this person. Never ask which workspace a file is in, and never use
   alphabet. The body is at most 4 MiB.
 - `manifest` is `{filename, mimeType, folder?, tags?, description?}`. A generic or empty
   `mimeType` for a known text extension (`.md`, `.py`, `.typ`…) is recorded as that
-  extension's text type. `folder` is a path such as `Reports/Q3`; missing folders are made.
+  extension's text type. `folder` is a path such as `Reports/Q3`, at most 32 folders deep;
+  missing folders are made. A filename is at most 255 characters with no control characters,
+  a description at most 2000, and a file carries at most 50 tags of at most 64 characters.
 - A file's content never changes: to revise one, create the new version and delete the old
   one if the person wants it gone.
 
 ## Organize
 
 - **`files__tag {id, add, remove}`** to label files.
-- **`files__move {ids, folderId}`** moves every id or none.
+- **`files__move {ids, folderId}`** moves every id or none; `folderId: null` is the top level.
 - **`files__create_folder`**, **`files__update_folder`** (rename with `manifest.name`, move
-  with `manifest.parentId`) and **`files__delete_folder`** (only an empty folder). Folder
+  with `manifest.parentId`, `null` for the top level) and **`files__delete_folder`** (only an
+  empty folder). Folder
   names are unique beside each other, ignoring case.
 - **`files__delete {id}`** removes a file and its content for good. Confirm with the person
   first unless they asked for it plainly.
@@ -88,4 +93,6 @@ workspace and this person. Never ask which workspace a file is in, and never use
 Every error is `{code, error}`; decide on `code`. `file_not_found` and `folder_not_found`
 mean the id names nothing of this person's here (check the id with `files__search`);
 `conflict` names what stands in the way; `not_paged` means `pages` was given for a file with
-no pages; `too_large` and `type_not_allowed` mean the file cannot be stored as asked.
+no pages; `too_large` and `type_not_allowed` mean the file cannot be stored as asked;
+`quota_exceeded` means the person's files are full: tell them, and offer to delete files they
+no longer need.

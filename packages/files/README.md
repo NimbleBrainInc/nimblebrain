@@ -8,8 +8,8 @@ The files people and agents keep in NimbleBrain: an [Agent Plugins](https://agen
   `move`, `delete`, `create_folder`, `update_folder`, `delete_folder`.
 - **Private tools** (the host only): `begin_upload`, `complete_upload`, `resolve`,
   `delete_workspace`. Any other caller gets `forbidden`.
-- **Screen**: `ui://files/browser`. **Resource template**: `files://{id}`, which the host
-  answers.
+- **Screen**: `ui://files/browser`. A `files://<id>` URI is the host's: it advertises the
+  template and answers every read; this server does neither.
 
 Bodies never cross MCP beyond `create`'s 4 MiB: the host PUTs an upload to the URL
 `begin_upload` answers and completes it with `complete_upload`, and fetches a file from the
@@ -32,8 +32,14 @@ request carries the host context
 
 ```json
 { "principal": "person", "workspaceId": "ws_0123456789abcdef", "ownerId": "user_1",
-  "conversationId": "conv_0123456789abcdef" }
+  "conversationId": "conv_0123456789abcdef", "now": "2026-01-01T12:00:00.000Z" }
 ```
+
+`now` is required: every record is stamped with it, and a call without it is
+`scope_missing`. Transfer URLs expire on the server's own clock.
+
+The types it accepts, the type it records for a generic one and each type's kind are this
+plugin's own (`src/mime.ts`); any other type is `type_not_allowed`.
 
 Over Streamable HTTP, at `/mcp`, every request presents the host's credential, and transfer
 URLs are served on the same origin under `/t/`:
@@ -53,6 +59,7 @@ when it does. The origin transfer URLs name is the listener's own unless
 | Flag | Default | Meaning |
 |---|---|---|
 | `--max-file-bytes <n>` | `$NB_FILES_MAX_FILE_BYTES`, else 26214400 (25 MiB) | the largest upload `begin_upload` accepts |
+| `--owner-quota-bytes <n>` | `$NB_FILES_OWNER_QUOTA_BYTES`, else no bound | the bytes one owner's files may hold in a workspace; a write past it is `quota_exceeded` |
 | `--upload-ttl <s>` | 900 | how long an upload URL lives (at most 900) |
 | `--download-ttl <s>` | 300 | how long a download URL lives (at most 300) |
 | `--screen <file>` | `ui/dist/index.html` | the screen's built HTML |
