@@ -510,7 +510,7 @@ function targetOf(
   const { taskId, definition } = args;
   if (taskId !== undefined && definition === undefined) return requireTask(tx, caller, taskId);
   if (taskId === undefined && definition !== undefined) {
-    // The owner is in the seed: the host keys run consent by task id across the workspace (§9).
+    // The owner is in the seed, so two owners' keyed one-offs never share an id (§4).
     const seed =
       args.idempotencyKey === undefined
         ? undefined

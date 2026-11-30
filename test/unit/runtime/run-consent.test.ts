@@ -12,8 +12,8 @@ import { createFilesystemRunConsents } from "../../../src/providers/consent/file
 import type { RunConsents } from "../../../src/providers/consent/types.ts";
 import { createRunConsentLedger, openRunConsents } from "../../../src/runtime/run-consent.ts";
 
-const KEY = { contract: "ai.example", workspaceId: "ws_a", subject: "task_1" };
-const CONSENT = { ownerId: "u_1", tools: ["files__*"] };
+const KEY = { contract: "ai.example", workspaceId: "ws_a", ownerId: "u_1", subject: "task_1" };
+const CONSENT = { tools: ["files__*"] };
 
 let dir: string;
 let consents: RunConsents;
@@ -35,13 +35,17 @@ describe("the run consent ledger", () => {
     expect(await ledger.lookup(KEY)).toEqual(CONSENT);
   });
 
-  test("a record replaces one of the same owner; one of another owner is removed, not replaced", async () => {
+  test("a record replaces the owner's own; two owners sharing a subject hold independent records", async () => {
     const ledger = createRunConsentLedger(consents);
+    const theirs = { ...KEY, ownerId: "u_2" };
     await ledger.record(KEY, CONSENT);
-    await ledger.record(KEY, { ownerId: "u_1", tools: ["mail__*"] });
-    expect(await ledger.lookup(KEY)).toEqual({ ownerId: "u_1", tools: ["mail__*"] });
-    await ledger.record(KEY, { ownerId: "u_2", tools: ["files__*"] });
-    expect(await ledger.lookup(KEY)).toBeNull();
+    await ledger.record(theirs, { tools: ["mail__*"] });
+    expect(await ledger.lookup(KEY)).toEqual(CONSENT);
+    expect(await ledger.lookup(theirs)).toEqual({ tools: ["mail__*"] });
+    await ledger.record(KEY, { tools: ["calendar__*"] });
+    expect(await ledger.lookup(KEY)).toEqual({ tools: ["calendar__*"] });
+    expect(await ledger.lookup(theirs)).toEqual({ tools: ["mail__*"] });
+    expect(await ledger.lookup({ ...KEY, ownerId: "u_3" })).toBeNull();
   });
 
   test("with nothing in flight, no record answers null at once (a crash before the write)", async () => {

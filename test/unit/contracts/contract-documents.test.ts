@@ -343,7 +343,7 @@ describe("the tasks contract document", () => {
     expect(schema("delete_workspace_output")({ removed: { ...removed, keys: 0 } })).toBe(false);
   });
 
-  test("begin_run answers a skip, or a run with its id and its task's id beside the work", () => {
+  test("begin_run answers a skip, or a run with its id, its task's id and owner beside the work", () => {
     const output = schema("begin_run_output");
     expect(output({ decision: "skip", reason: "disabled" })).toBe(true);
     const interrupted = { runId: "run_1", token: 2 };
@@ -351,10 +351,13 @@ describe("the tasks contract document", () => {
     expect(output({ decision: "skip", reason: "lost", interrupted, notices: [notice] })).toBe(true);
     expect(output({ decision: "skip", reason: "x", grant: "g" })).toBe(false);
     const work = { kind: "agent", prompt: "Summarize.", allowedTools: ["*"] };
-    const run = { decision: "run", runId: "run_1", taskId: "task_1", work };
+    const run = { decision: "run", runId: "run_1", taskId: "task_1", ownerId: "usr_1", work };
     expect(output(run)).toBe(true);
     const { taskId: _taskId, ...withoutTask } = run;
     expect(output(withoutTask)).toBe(false);
+    const { ownerId: _ownerId, ...withoutOwner } = run;
+    expect(output(withoutOwner)).toBe(false);
+    expect(output({ ...run, ownerId: "" })).toBe(false);
     const { allowedTools: _allowed, ...untooled } = work;
     expect(output({ ...run, work: untooled })).toBe(false);
     const begin = schema("begin_run_input");

@@ -370,11 +370,12 @@ the file.
 ### Run consent *(ADR-0076, tasks contract)*
 The host's own record that an owner, in a workspace, set up one piece of work under a
 contract, with the tools it may call, to run as them unattended: `(contract, workspace,
-subject) → { owner, tools }`, kept in the kernel's `RunConsents` provider. The host writes it
+owner, subject) → { tools }`, kept in the kernel's `RunConsents` provider. The host writes it
 after a person's successful call, outside any run, to a tool its contract marks with
 `consent`, from the subject the result names and the tools the arguments state, before it
-releases the answer. At run time it looks the record up by the run's subject: none ends the
-run `consent_missing`; otherwise the run acts as the record's owner, if still a member, and
+releases the answer. At run time it looks the record up by the owner and subject the
+implementation names for the run: none ends the run `consent_missing`; otherwise the run acts
+as that owner, if still a member, and
 reaches only tools matching both the record and the work. It never crosses the contract and
 does not bind the run's prompt. Distinct from a personal connector's grant and from the model
 gateway's per-run grant (ADR-0063).

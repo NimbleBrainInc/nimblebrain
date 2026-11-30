@@ -807,15 +807,22 @@ describe("run consent is the host's (CONTRACT.md §9)", () => {
     );
   }
 
-  test("a definition saved with its tools is listed at once, and its run answers no grant", async () => {
+  test("a definition saved with its tools is listed at once; its run answers its owner and no grant", async () => {
     const { runId, taskId } = await ok("run", {
       definition: { body: "once", manifest: { name: "One-off", allowedTools: ["files__*"] } },
     });
     const occurrence = await listed(runId, T0);
     expect(occurrence.ref).toBe(`r:${runId}`);
     const begun = await begin(occurrence.ref, T0);
-    expect(begun).toEqual({ decision: "run", runId, taskId, work: begun.work });
+    expect(begun).toEqual({ decision: "run", runId, taskId, ownerId: OWNER, work: begun.work });
     expect(begun.work.allowedTools).toEqual(["files__*"]);
+    // A repeat of the same claim answers the same owner.
+    const again = await ok(
+      "begin_run",
+      { version: "1.0", ref: occurrence.ref, token: token - 1 },
+      "host",
+    );
+    expect(again.ownerId).toBe(OWNER);
   });
 
   test("an update of its tools while a run is queued: the queued claim runs with the new tools", async () => {
@@ -883,8 +890,9 @@ describe("run consent is the host's (CONTRACT.md §9)", () => {
       expect(saved[`${tool}:usr_bob`]).not.toBe(saved[`${tool}:usr_alice`]);
     }
     for (const [who, taskId] of Object.entries(saved)) {
-      const found = await ledger.lookup({ contract, workspaceId: WS, subject: taskId });
-      expect(found?.ownerId).toBe(who.split(":")[1]);
+      const [, ownerId = ""] = who.split(":");
+      const found = await ledger.lookup({ contract, workspaceId: WS, ownerId, subject: taskId });
+      expect(found?.tools).toEqual(ownerId === "usr_bob" ? ["*"] : ["mail__*"]);
     }
   });
 

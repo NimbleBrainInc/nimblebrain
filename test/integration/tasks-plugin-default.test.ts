@@ -178,9 +178,11 @@ function pluginState(wsId = WS): string {
   return readFileSync(join(PLUGIN_DATA, "workspaces", wsId, "state.json"), "utf-8");
 }
 
-/** The kernel's run consent record for a task of this workspace. */
-function consentOf(taskId: string) {
-  return runtime.getRunConsents().get({ contract: TASKS, workspaceId: WS, subject: taskId });
+/** The kernel's run consent record the owner made for a task of this workspace. */
+function consentOf(taskId: string, ownerId = OWNER.id) {
+  return runtime
+    .getRunConsents()
+    .get({ contract: TASKS, workspaceId: WS, ownerId, subject: taskId });
 }
 
 /** The ended runs of a task, newest first. */
@@ -239,7 +241,7 @@ describe("the default binding", () => {
 describe("a task from chat-equivalent calls", () => {
   it("create records the kernel's run consent: the caller, and the tools the call stated", async () => {
     const id = await create("Echo", "say hello");
-    expect(await consentOf(id)).toEqual({ ownerId: OWNER.id, tools: ["*"] });
+    expect(await consentOf(id)).toEqual({ tools: ["*"] });
     expect(pluginState()).not.toContain('"grant"');
   });
 
@@ -266,7 +268,7 @@ describe("a task from chat-equivalent calls", () => {
       }),
     );
     expect(asked.task).toEqual({ id: asked.taskId, allowedTools: ["*"] });
-    expect(await consentOf(asked.taskId)).toEqual({ ownerId: OWNER.id, tools: ["*"] });
+    expect(await consentOf(asked.taskId)).toEqual({ tools: ["*"] });
     const ended = await waitForRun(runtime, OWNER, WS, asked.runId);
     expect(ended.run.execution).toBe("completed");
   }, 30_000);
@@ -357,8 +359,8 @@ describe("a run reaches the tools both its consent and its work allow", () => {
     await runtime
       .getRunConsents()
       .put(
-        { contract: TASKS, workspaceId: WS, subject: id },
-        { ownerId: OWNER.id, tools: ["tasks__list"] },
+        { contract: TASKS, workspaceId: WS, ownerId: OWNER.id, subject: id },
+        { tools: ["tasks__list"] },
       );
     const tools = await runAndOffered(id, "scoped run 4");
     expect(tools).toContain("tasks__list");
@@ -396,7 +398,9 @@ describe("a run reaches the tools both its consent and its work allow", () => {
     // Every task in the workspace lost its record above; put the others back as they were.
     for (const [subject, consent] of saved) {
       if (consent)
-        await runtime.getRunConsents().put({ contract: TASKS, workspaceId: WS, subject }, consent);
+        await runtime
+          .getRunConsents()
+          .put({ contract: TASKS, workspaceId: WS, ownerId: OWNER.id, subject }, consent);
     }
   }, 30_000);
 });
@@ -617,7 +621,7 @@ describe("forged authority reaches nothing", () => {
       });
       expect(bridged.isError).toBeFalsy();
       expect(pluginState()).not.toContain("usr_forged");
-      expect(await consentOf(doorTask)).toEqual({ ownerId: OWNER.id, tools: ["*"] });
+      expect(await consentOf(doorTask)).toEqual({ tools: ["*"] });
       const asked = (await client.callTool({
         name: "tasks__run",
         arguments: { taskId: doorTask },

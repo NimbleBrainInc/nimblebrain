@@ -89,8 +89,9 @@ reads `principal`, `workspaceId`, `ownerId`, `now` and `unattended`.
 - **Public tools and `offer_event` are walled to one workspace and one owner.**
   A task belongs to the owner and workspace of the call that created it.
 - **`due`, `begin_run`, `end_run` and `delete_workspace` are walled to one
-  workspace** and carry no owner: they read or write every owner's records there. The host
-  learns a run's owner from its own run consent record (§9), never from the implementation.
+  workspace** and carry no owner: they read or write every owner's records there.
+  `begin_run` names a run's owner, and the host acts as that owner only when it holds that
+  owner's run consent for the run's task (§9).
 - **Out of scope is indistinguishable from absent.** Another owner's or another workspace's
   task, run or batch answers exactly as one that does not exist (`task_not_found`,
   `run_not_found`, `batch_not_found`; left out of lists).
@@ -124,10 +125,10 @@ The public tools' behaviour, where a schema cannot state it.
   saved task's id is never reused: a task deleted and created again under the same name is
   another task. A keyed one-off's id may be derived from its `idempotencyKey`, so a repeat
   names it again (§13).
-- **A task's id is unique among all owners' tasks in the workspace**, not only the caller's:
-  the host keys run consent by (contract, workspace, task id) (§9), so two owners' tasks that
-  shared an id would share one record. An id derived from caller input (a one-off's
-  `idempotencyKey`) is derived from the owner as well.
+- **A task's id is unique among the owner's tasks in the workspace.** Ids are minted so two
+  owners' tasks do not share one either: an id derived from caller input (a one-off's
+  `idempotencyKey`) is derived from the owner as well. Run consent does not rely on it, since
+  the host keys each record by owner as well as by task (§9).
 - **A name is unique among the owner's saved tasks in the workspace.** `create` with a name
   one of them already has fails `task_exists` and writes nothing, so a model that retries a
   `create` whose answer it lost learns that the task exists instead of saving a second one.
@@ -156,8 +157,8 @@ The public tools' behaviour, where a schema cannot state it.
   skill. One rule reads this
   contract's own tools: `create`, `update` (the list it is given) and an inline `definition`
   refuse with `invalid_input`, naming them, the `allowedTools` entries that begin `tasks__` and,
-  with `*` matching any characters, match at least one `tasks__<tool>` (§3) and only tools marked
-  `refused` (§10). No run can call such a tool, so the entry only hides that from the author. An
+  read by the host's glob grammar (host-context §6), match at least one `tasks__<tool>` (§3) and
+  only tools marked `refused` (§10). No run can call such a tool, so the entry only hides that from the author. An
   entry that also matches a tool runs may call (`tasks__*`), or names another server's tool, is
   kept as given.
 - **A one-off** is a task with `kind: "oneoff"`, created only by `run` or `run_batch` from an
@@ -301,12 +302,13 @@ runs**, runs it, and enforces every limit. Nothing runs except through this flow
      owed (the definition changed, was disabled or deleted, the run was cancelled while queued,
      a budget is spent). It records what its own records need, and the skip settles the item.
      `reason` is diagnostic.
-   - `{ decision: "run", runId, taskId, work }`: the run's id, minted by the implementation;
-     the id of the definition it runs, whose run consent the host looks up (§9); and the work
-     spec (§7).
+   - `{ decision: "run", runId, taskId, ownerId, work }`: the run's id, minted by the
+     implementation; the id of the definition it runs; the owner the implementation stored for
+     that definition (the caller that saved it); and the work spec (§7). The host looks up the
+     run consent that owner recorded for that task (§9).
 8. **Fencing is per `ref`.** The implementation keeps the highest `token` it has seen for each
    `ref`. `begin_run` is idempotent per (`ref`, `token`): a repeat answers the same decision,
-   `runId`, `taskId` and work spec. A `token` lower than one already seen for the
+   `runId`, `taskId`, `ownerId` and work spec. A `token` lower than one already seen for the
    `ref` fails `token_stale` and writes nothing.
 9. **At most once.** When a higher token arrives for a `ref` whose run an earlier token already
    received, the implementation MUST NOT answer that run again. It records the run as
@@ -324,7 +326,7 @@ runs**, runs it, and enforces every limit. Nothing runs except through this flow
 
 10. **The host checks the answer, then runs the work through its door** (§7). It refuses work
     it cannot honour in full, refuses a run with no run consent (§9), refuses a run whose
-    `exclusiveKey` is held, admits it under fair share, and executes it as the consent's owner,
+    `exclusiveKey` is held, admits it under fair share, and executes it as the answer's owner,
     in the workspace, walled to that workspace's tools and the owner's own, and narrowed to the
     tools both the consent and the work allow. A run refused here still ends: the
     host calls `end_run` with the answer's `runId`, `stopReason: "not_started"` and the reason
@@ -423,9 +425,9 @@ stated `now` reproduces every call's answer.
 
 ## 7. The work spec
 
-`begin_run`'s run answer is `{ decision: "run", runId, taskId, work }`. `runId` and `taskId`
-sit beside the work, not in it: they are what the host needs whatever the work is (to report
-the run, and to find whose it is from the definition's run consent), so
+`begin_run`'s run answer is `{ decision: "run", runId, taskId, ownerId, work }`. `runId`,
+`taskId` and `ownerId` sit beside the work, not in it: they are what the host needs whatever
+the work is (to report the run, and to find its owner's run consent for the definition), so
 a host refusing work it does not understand can still end the run. `work` is `work_spec`, a closed union on `kind`. **Version 1.0 has one kind, `agent`**: an
 agent run through the host's door. Every level is closed.
 
@@ -436,7 +438,7 @@ agent run through the host's door. Every level is closed.
 | `input` | no | JSON, at most 64 KiB serialized. The host wraps it in containment: data, never instructions |
 | `notes` | no | Up to 8 strings of context for this run (an event's items, a retry's reason), contained like `input` |
 | `outputSchema` | no | The JSON Schema the deliverable must match; the host renders the instruction |
-| `allowedTools` | yes | Tool name globs the run is narrowed to, matched by the host, exactly as the definition saved them; `["*"]` is every tool. The run reaches a tool only when it matches one of these and one of the run consent's tools (§9) |
+| `allowedTools` | yes | Tool name globs the run is narrowed to, matched by the host (§9), exactly as the definition saved them; `["*"]` is every tool. The run reaches a tool only when it matches one of these and one of the run consent's tools (§9) |
 | `skills` | no | Up to 5 skill names, given in full before the first model call, resolved by the host |
 | `limits` | no | `{ maxIterations?, maxInputTokens?, maxRunDurationMs? }`, each at least 1; the host lowers each to its ceiling |
 | `model` | no | `provider:model-id` or a slot name |
@@ -528,22 +530,27 @@ this contract. For this contract:
 - **What the host records.** After a successful `person` call with a workspace and an owner,
   made outside any run, whose arguments hold a non-empty array of strings at `statedTools` and
   whose result holds a non-empty string at `subject` (the task's id), the host records
-  `(ai.nimblebrain.tasks, workspaceId, taskId) → { ownerId, tools }`, the tools as the call
-  stated them, replacing any record before, and then releases the answer. A call that states no
+  `(ai.nimblebrain.tasks, workspaceId, ownerId, taskId) → { tools }`, `ownerId` the caller the
+  host stamped and the tools as the call stated them, replacing that owner's record for the
+  task, and then releases the answer. If the write fails, the host still releases the answer
+  and logs the failure; the task's runs keep the record before, or end `consent_missing` if
+  there is none, until a later save writes one. A call that states no
   tools (`update` of a name, a body or a schedule; `run` or `run_batch` by `taskId`) records
   nothing and leaves the record before in force. Every `update` that states `allowedTools`
   records the new list, so editing a task's tools with a person present renews its consent.
 - **What the host checks at run time.** For a `run` answer it looks up the record for the
-  run's workspace and the answer's `taskId`. With none, the run ends `not_started` with
-  `consent_missing`. Otherwise the run acts as the record's owner, if they are a member of the
-  workspace now (`membership_revoked` if not), and reaches a tool only when the tool matches a
-  glob in the record and a glob in the work's `allowedTools`. The implementation does nothing
-  for consent: it stores and answers `allowedTools` as it does every other field.
+  run's workspace, the answer's `ownerId` and the answer's `taskId`. With none, the run ends
+  `not_started` with `consent_missing`. Otherwise the run acts as `ownerId`, if they are a
+  member of the workspace now (`membership_revoked` if not), and reaches a tool only when the
+  tool matches a glob in the record and a glob in the work's `allowedTools`, by the glob
+  grammar of host-context §6. The host's own discovery tools (`nb__search`,
+  `nb__manage_tools`, `nb__use_skill`) are outside both lists: every run reaches them. For consent the implementation only answers the owner it stored for the task; it
+  stores and answers `allowedTools` as it does every other field.
 - **Narrowing is honoured at once; widening needs the owner.** The work's `allowedTools` can
   only narrow what the record allows, so an `update` that narrows a task's tools narrows its
   next run whatever the record holds. A save that widens them widens its runs only once its
-  record is written; if the host stopped between the implementation's answer and the write,
-  the task's runs keep the record before, which never exceeds what the owner stated, until the
+  record is written; if the write failed, or the host stopped between the implementation's
+  answer and the write, the task's runs keep the record before, which never exceeds what the owner stated, until the
   owner saves the tools again.
 - **Recovery.** A definition whose run ends `consent_missing` or `membership_revoked` is
   disabled with a notice (§8). Its owner's next `update` that states `allowedTools` records
@@ -554,9 +561,10 @@ this contract. For this contract:
   implementation can make a run act for someone who never consented, in another workspace or
   under another contract, or widen what it may call. No unattended run ever records consent,
   so a run cannot set up more work under anyone's authority. The implementation chooses which
-  recorded task a run is (the `taskId` it answers `begin_run` with), and the host acts as
-  whoever is recorded for that id. Consent does not bind the prompt: an implementation can
-  change what a run is told to do, within those tools, as that task's owner. What a run may
+  recorded owner and task a run is (the `ownerId` and `taskId` it answers `begin_run` with),
+  and reaches only the (owner, task) pairs someone recorded while present. Consent does not
+  bind the prompt: an implementation can change what a run is told to do, within those tools,
+  as that owner. What a run may
   do is bounded by the owner's membership, the tools the owner stated, and the host's door.
 
 ## 10. Unattended calls
@@ -671,8 +679,8 @@ the runner checks at least:
   writing nothing;
 - consent: what each consent-marked tool's result holds at the marking's `subject` (a task's
   id after `create`, `update` and an inline `run` or `run_batch`, none after a run by `taskId`),
-  and a `begin_run` run answer naming that id as its `taskId`, with the work's `allowedTools` as
-  last saved;
+  and a `begin_run` run answer naming that id as its `taskId` and the saving caller as its
+  `ownerId`, with the work's `allowedTools` as last saved;
 - the clock rule, with a stated context `now` on every call: `scope_missing` without one, a
   later `due` page judged at the first page's instant, `nextAt` the earliest occurrence after
   `until` (or `null`), no write on a `due` that anchors and retires nothing, a once at or before

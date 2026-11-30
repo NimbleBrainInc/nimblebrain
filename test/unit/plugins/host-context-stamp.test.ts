@@ -247,7 +247,7 @@ describe("run consent, recorded after a successful call", () => {
         options,
       );
     const answer = (id: number) => transport.onmessage?.({ jsonrpc: "2.0", id, result: saved });
-    const key = { contract: "ai.example", workspaceId: "ws_a", subject: "task_1" };
+    const key = { contract: "ai.example", workspaceId: "ws_a", ownerId: "u_1", subject: "task_1" };
     return { ledger, transport, delivered, create, answer, key };
   }
 
@@ -278,27 +278,22 @@ describe("run consent, recorded after a successful call", () => {
     answer(1);
     await tick();
     expect(delivered).toHaveLength(1);
-    expect(await ledger.lookup(key)).toEqual({ ownerId: "u_1", tools: ["a__*"] });
+    expect(await ledger.lookup(key)).toEqual({ tools: ["a__*"] });
   });
 
-  test("a subject answered to two owners records neither, so no run acts as the wrong one", async () => {
-    // A stub implementation that breaks §6's uniqueness rule: both owners' saves name task_1.
+  test("two owners whose saves name one subject each record their own", async () => {
     const { ledger, create, answer, key } = overLedger();
     const as = (owner: string, fn: () => Promise<void>) =>
       runWithRequestContext({ identity: { id: owner } as UserIdentity, workspaceId: "ws_a" }, fn);
     await as("u_1", () => create(1));
     answer(1);
     await tick();
-    expect((await ledger.lookup(key))?.ownerId).toBe("u_1");
     await as("u_2", () => create(2));
     answer(2);
     await tick();
-    expect(await ledger.lookup(key)).toBeNull();
-    // The same owner saving again is an ordinary replace.
-    await as("u_1", () => create(3));
-    answer(3);
-    await tick();
-    expect((await ledger.lookup(key))?.ownerId).toBe("u_1");
+    expect(await ledger.lookup(key)).toEqual({ tools: ["a__*"] });
+    expect(await ledger.lookup({ ...key, ownerId: "u_2" })).toEqual({ tools: ["a__*"] });
+    expect(await ledger.lookup({ ...key, ownerId: "u_3" })).toBeNull();
   });
 
   test("the record is the result's subject, the call's owner, and the tools the call stated", () => {
@@ -311,8 +306,8 @@ describe("run consent, recorded after a successful call", () => {
     const result = { task: { id: "task_1", allowedTools: ["*"] } };
     // The result's tools are never read: a server cannot widen what the person stated.
     expect(consentRecord("ai.example", POINTERS, call, result)).toEqual({
-      key: { contract: "ai.example", workspaceId: "ws_a", subject: "task_1" },
-      consent: { ownerId: "u_1", tools: ["gmail__*", "files__*"] },
+      key: { contract: "ai.example", workspaceId: "ws_a", ownerId: "u_1", subject: "task_1" },
+      consent: { tools: ["gmail__*", "files__*"] },
     });
     expect(consentRecord("ai.example", POINTERS, call, { runId: "run_1" })).toBeNull();
     expect(consentRecord("ai.example", POINTERS, call, { task: { id: "" } })).toBeNull();
@@ -344,8 +339,8 @@ describe("run consent, recorded after a successful call", () => {
     await recorder.record({ ...call, args: { manifest: {} } }, saved);
     expect(puts).toEqual([
       {
-        key: { contract: "ai.example", workspaceId: "ws_a", subject: "task_1" },
-        consent: { ownerId: "u_1", tools: ["a__*"] },
+        key: { contract: "ai.example", workspaceId: "ws_a", ownerId: "u_1", subject: "task_1" },
+        consent: { tools: ["a__*"] },
       },
     ]);
   });

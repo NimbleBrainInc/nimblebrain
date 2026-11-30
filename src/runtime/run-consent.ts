@@ -1,5 +1,4 @@
 import { join } from "node:path";
-import { log } from "../observability/log.ts";
 import { createFilesystemRunConsents } from "../providers/consent/filesystem.ts";
 import type { RunConsent, RunConsentKey, RunConsents } from "../providers/consent/types.ts";
 
@@ -47,11 +46,9 @@ export interface RunConsentLedger {
    */
   saving(contract: string, workspaceId: string): () => void;
   /**
-   * Write a record, replacing one of the same owner. A record held by another owner means the
-   * implementation answered one subject to two owners, which its contract forbids
-   * (host-context §6): the host removes that record and writes none, so neither owner's work
-   * runs as the other, and every run of the subject ends without consent until a record is
-   * written again.
+   * Write a record, replacing the one with the same key. The key holds the saving caller as
+   * `ownerId`, so two owners who name one subject hold two records and neither replaces the
+   * other's.
    */
   record(key: RunConsentKey, consent: RunConsent): Promise<void>;
   /**
@@ -93,14 +90,6 @@ export function createRunConsentLedger(
       };
     },
     async record(key, consent) {
-      const held = await consents.get(key);
-      if (held && held.ownerId !== consent.ownerId) {
-        await consents.delete(key);
-        log.warn("[run-consent] an implementation answered one subject to two owners; removed", {
-          contract: key.contract,
-        });
-        return;
-      }
       await consents.put(key, consent);
     },
     async lookup(key, signal) {

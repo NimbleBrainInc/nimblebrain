@@ -241,12 +241,11 @@ registry, and resolving the plugins an operator configures (ADR-0068, ADR-0076).
   send. Its answer, when it succeeded, reaches the caller only once the host has written the
   record (`consentRecord`: the arguments state a non-empty array of non-empty strings at
   `statedTools`, and the result holds a non-empty string at `subject`; the record is
-  `(contract, workspaceId, subject) → { ownerId, tools: stated }`) in the `RunConsents`
+  `(contract, workspaceId, ownerId, subject) → { tools: stated }`) in the `RunConsents`
   provider. The stated tools are recorded, never the result's, so a server cannot widen them. A
   call that states no tools (a rename) or a result naming no subject (a run by id) records
-  nothing and leaves the record before. A record held by another owner is removed and none
-  written (`RunConsentLedger.record`), so an implementation that answers one subject to two
-  owners runs neither as the other. Writes are not ordered: a record is a replace, and a
+  nothing and leaves the record before. The owner is the call's stamped caller and part of the
+  key, so two owners who name one subject hold two records. Writes are not ordered: a record is a replace, and a
   run reaches only tools in both its record and its work, so a reordered save can only leave a
   run narrower than its owner stated. A failed write is logged and the answer still delivered;
   a cancelled or timed-out call stops holding runs at once but stays pending, so a success the

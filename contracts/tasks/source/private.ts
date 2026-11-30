@@ -507,6 +507,11 @@ export const PRIVATE_SCHEMAS = {
             description:
               "The id of the definition the run belongs to: the subject whose run consent the host looks up.",
           }),
+          ownerId: Type.String({
+            minLength: 1,
+            description:
+              "The owner the implementation stored for the definition: the owner whose run consent for taskId the host looks up, and whom the run acts as.",
+          }),
           work: Ref("work_spec", WorkSpec),
         },
         CLOSED,

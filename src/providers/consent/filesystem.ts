@@ -20,10 +20,11 @@ import type { RunConsent, RunConsentKey, RunConsents } from "./types.ts";
  * provider opened again on the directory reads every record as it was.
  *
  * - **One directory per workspace, one JSON file per record**:
- *   `<dir>/<sha256(workspaceId)>/<sha256(JSON [contract, subject])>.json`. The
- *   hashes keep any id a safe file name, and JSON of the pair is an encoding no
- *   split of one string can alias, so the key is the path and a read needs no
- *   index. Deleting a workspace removes its directory.
+ *   `<dir>/<sha256(workspaceId)>/<sha256(JSON [contract, ownerId, subject])>.json`.
+ *   The hashes keep any id a safe file name, and JSON of the triple is an
+ *   encoding no split of one string can alias, so the key is the path and a
+ *   read needs no index. Deleting a workspace removes its directory and syncs
+ *   the parent, so the removal survives a crash as a write does.
  * - **Every write is atomic and synced.** A record is written to a temp file,
  *   fsynced, renamed over its name, and the directory fsynced, so a reader sees
  *   the old record or the new one, and a write that resolved survives a crash.
@@ -48,17 +49,33 @@ const sha256 = (text: string) => createHash("sha256").update(text).digest("hex")
 const isText = (v: unknown): v is string => typeof v === "string" && v.length > 0;
 
 function checkKey(key: RunConsentKey): void {
-  if (!isText(key.contract) || !isText(key.workspaceId) || !isText(key.subject)) {
-    throw new Error("a run consent key needs a non-empty contract, workspaceId and subject");
+  if (
+    !isText(key.contract) ||
+    !isText(key.workspaceId) ||
+    !isText(key.ownerId) ||
+    !isText(key.subject)
+  ) {
+    throw new Error(
+      "a run consent key needs a non-empty contract, workspaceId, ownerId and subject",
+    );
   }
 }
 
 function checkConsent(consent: RunConsent): void {
-  if (!isText(consent.ownerId)) throw new Error("a run consent needs a non-empty ownerId");
   if (!Array.isArray(consent.tools) || consent.tools.length === 0) {
     throw new Error("a run consent needs at least one tool");
   }
   if (!consent.tools.every(isText)) throw new Error("a run consent's tools are non-empty strings");
+}
+
+/** Sync `dir`, so a rename or a removal inside it survives a crash. */
+function syncDir(dir: string): void {
+  const dirFd = openSync(dir, "r");
+  try {
+    fsyncSync(dirFd);
+  } finally {
+    closeSync(dirFd);
+  }
 }
 
 /** Write `text` to `path` atomically and durably: temp file, fsync, rename, fsync the directory. */
@@ -77,12 +94,7 @@ function writeSynced(dir: string, path: string, text: string): void {
     rmSync(tmp, { force: true });
     throw err;
   }
-  const dirFd = openSync(dir, "r");
-  try {
-    fsyncSync(dirFd);
-  } finally {
-    closeSync(dirFd);
-  }
+  syncDir(dir);
 }
 
 /** Remove the temp files a crash left under `dir`, one level of workspace directories deep. */
@@ -109,7 +121,7 @@ export function createFilesystemRunConsents(opts: FilesystemRunConsentsOptions):
   const recordPath = (key: RunConsentKey) =>
     join(
       workspaceDir(key.workspaceId),
-      `${sha256(JSON.stringify([key.contract, key.subject]))}.json`,
+      `${sha256(JSON.stringify([key.contract, key.ownerId, key.subject]))}.json`,
     );
 
   return {
@@ -121,7 +133,7 @@ export function createFilesystemRunConsents(opts: FilesystemRunConsentsOptions):
       checkConsent(consent);
       const wsDir = workspaceDir(key.workspaceId);
       mkdirSync(wsDir, { recursive: true, mode: 0o700 });
-      const record = { ...key, ownerId: consent.ownerId, tools: [...consent.tools] };
+      const record = { ...key, tools: [...consent.tools] };
       writeSynced(wsDir, recordPath(key), `${JSON.stringify(record)}\n`);
     },
 
@@ -136,19 +148,14 @@ export function createFilesystemRunConsents(opts: FilesystemRunConsentsOptions):
         throw err;
       }
       const record = JSON.parse(text) as RunConsentKey & RunConsent;
-      return { ownerId: record.ownerId, tools: [...record.tools] };
-    },
-
-    async delete(key) {
-      open();
-      checkKey(key);
-      rmSync(recordPath(key), { force: true });
+      return { tools: [...record.tools] };
     },
 
     async deleteWorkspace(workspaceId) {
       open();
       if (!isText(workspaceId)) throw new Error("deleteWorkspace needs a non-empty workspaceId");
       rmSync(workspaceDir(workspaceId), { recursive: true, force: true });
+      syncDir(dir);
     },
 
     async close() {

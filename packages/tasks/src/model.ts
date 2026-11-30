@@ -238,6 +238,7 @@ export interface Fence {
 /** What `begin_run` answered a run with, kept so a repeat answers the same. */
 export interface RunAnswer {
   taskId: string;
+  ownerId: string;
   work: Record<string, unknown>;
 }
 

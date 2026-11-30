@@ -101,8 +101,9 @@ runs on this process's own timer and clock (`startRetention`, `src/server.ts`; s
 - **Run consent is the host's** (CONTRACT.md §9): the consent-marked tools (`create`,
   `update`, an inline `run` or `run_batch`) answer the task's id at the document's pointer
   (`task.id`; `savedOneoff`, `src/public.ts`), and the plugin keeps nothing for consent. A
-  saved definition's work is listed at once, and `begin_run` answers the work's
-  `allowedTools` as last saved; the host narrows each run to those and its own record.
+  saved definition's work is listed at once, and `begin_run` answers the task's stored owner
+  as `ownerId` and the work's `allowedTools` as last saved; the host looks up that owner's
+  record for the task and narrows each run to both lists.
 - **The change hint** `tasks://due/<workspaceId>`: the store raises a change after any
   committed call that alters what `due` answers (a definition saved or deleted, a run asked
   for or cancelled, a batch moved, an event accepted, a run ended), and the transport sends
@@ -160,9 +161,9 @@ the sidebar placement (`HOST_META`), through the server SDK's `declareHostMeta`.
   verdict or `onPoorResult`. A deliverable that fails its output schema reads `Poor result` and
   raises a notice.
 - **Ids are minted** (`task_<16 hex>`, a one-off `oneoff_<hex>`, its hex from the hash of
-  its owner, tool and idempotency key when it has one), never derived from the name. An id is
-  unique across every owner in the workspace, because the host keys run consent by it, so an
-  id derived from caller input always hashes the owner too. A saved task's name is unique per
+  its owner, tool and idempotency key when it has one), never derived from the name. An id
+  derived from caller input hashes the owner too, so two owners' tasks never share an id; the
+  host keys run consent by owner and task, so consent does not depend on it. A saved task's name is unique per
   owner (`savedTaskNamed`): `create` and a rename to a taken name answer `task_exists`, so a
   model retrying a lost `create` saves one task.
 - **`allowedTools` is required** on every definition (`["*"]` is every tool) and an update

@@ -107,7 +107,7 @@ describe("tasks plugin: the whole contract", () => {
       "tools/list as host matches the contract schemas",
       "every private tool answers a person with forbidden and changes nothing",
       "every refused public tool answers an unattended call unattended_refused",
-      "create answers the subject at the consent marking; begin_run answers it as taskId with the saved tools",
+      "create answers the subject at the consent marking; begin_run answers it as taskId, its owner and the saved tools",
       "an update that states no tools keeps the tools, and names no consent",
       "an update that states its tools names the subject; its next run has them",
       "a run by taskId answers no task, so it names no consent",

@@ -27,8 +27,13 @@ export interface RunConsentsCapabilities {
   durable?: boolean;
 }
 
-const KEY: RunConsentKey = { contract: "ai.example.work", workspaceId: "ws-a", subject: "task-1" };
-const CONSENT: RunConsent = { ownerId: "user-1", tools: ["files__*", "gmail__send"] };
+const KEY: RunConsentKey = {
+  contract: "ai.example.work",
+  workspaceId: "ws-a",
+  ownerId: "user-1",
+  subject: "task-1",
+};
+const CONSENT: RunConsent = { tools: ["files__*", "gmail__send"] };
 
 async function rejects(promise: Promise<unknown>): Promise<void> {
   const err = await promise.then(
@@ -66,7 +71,7 @@ export function describeRunConsentsConformance(
 
       test("a put is read back deep-equal, order and repeats kept", () =>
         withConsents(async ({ consents }) => {
-          const consent = { ownerId: "user-1", tools: ["b__*", "a__*", "b__*"] };
+          const consent = { tools: ["b__*", "a__*", "b__*"] };
           await consents.put(KEY, consent);
           expect(await consents.get(KEY)).toEqual(consent);
         }));
@@ -74,7 +79,7 @@ export function describeRunConsentsConformance(
       test("a put replaces the record whole", () =>
         withConsents(async ({ consents }) => {
           await consents.put(KEY, CONSENT);
-          const next = { ownerId: "user-2", tools: ["files__read"] };
+          const next = { tools: ["files__read"] };
           await consents.put(KEY, next);
           expect(await consents.get(KEY)).toEqual(next);
         }));
@@ -85,47 +90,51 @@ export function describeRunConsentsConformance(
             KEY,
             { ...KEY, contract: "ai.example.other" },
             { ...KEY, workspaceId: "ws-b" },
+            { ...KEY, ownerId: "user-2" },
             { ...KEY, subject: "task-2" },
           ];
           for (const [i, key] of keys.entries()) {
-            await consents.put(key, { ownerId: `user-${i}`, tools: [`t${i}`] });
+            await consents.put(key, { tools: [`t${i}`] });
           }
           for (const [i, key] of keys.entries()) {
-            expect(await consents.get(key)).toEqual({ ownerId: `user-${i}`, tools: [`t${i}`] });
+            expect(await consents.get(key)).toEqual({ tools: [`t${i}`] });
           }
         }));
 
       test("no split of a key's parts aliases another key", () =>
         withConsents(async ({ consents }) => {
-          const a = { contract: "a:b", workspaceId: "w", subject: "c" };
-          const b = { contract: "a", workspaceId: "w", subject: "b:c" };
-          await consents.put(a, { ownerId: "o-a", tools: ["x"] });
+          const a = { contract: "a:b", workspaceId: "w", ownerId: "o", subject: "c" };
+          const b = { contract: "a", workspaceId: "w", ownerId: "o", subject: "b:c" };
+          const c = { contract: "a", workspaceId: "w", ownerId: "o:b", subject: "c" };
+          await consents.put(a, { tools: ["x"] });
           expect(await consents.get(b)).toBeNull();
-          await consents.put(b, { ownerId: "o-b", tools: ["y"] });
-          expect((await consents.get(a))?.ownerId).toBe("o-a");
+          expect(await consents.get(c)).toBeNull();
+          await consents.put(b, { tools: ["y"] });
+          await consents.put(c, { tools: ["z"] });
+          expect(await consents.get(a)).toEqual({ tools: ["x"] });
         }));
 
       test("the stored copy is the provider's: changing what was put or got changes nothing", () =>
         withConsents(async ({ consents }) => {
-          const consent = { ownerId: "user-1", tools: ["files__*"] };
+          const consent = { tools: ["files__*"] };
           await consents.put(KEY, consent);
           consent.tools.push("gmail__*");
           const got = await consents.get(KEY);
           got?.tools.push("calendar__*");
-          expect(await consents.get(KEY)).toEqual({ ownerId: "user-1", tools: ["files__*"] });
+          expect(await consents.get(KEY)).toEqual({ tools: ["files__*"] });
         }));
 
       test("two puts of one key settle on one of them, whole", () =>
         withConsents(async ({ consents }) => {
-          const one = { ownerId: "user-1", tools: ["a"] };
-          const two = { ownerId: "user-2", tools: ["b", "c"] };
+          const one = { tools: ["a"] };
+          const two = { tools: ["b", "c"] };
           await Promise.all([consents.put(KEY, one), consents.put(KEY, two)]);
           expect([one, two]).toContainEqual((await consents.get(KEY)) as RunConsent);
         }));
 
       test("a key with an empty part is rejected, and nothing is written", () =>
         withConsents(async ({ consents }) => {
-          for (const part of ["contract", "workspaceId", "subject"] as const) {
+          for (const part of ["contract", "workspaceId", "ownerId", "subject"] as const) {
             const key = { ...KEY, [part]: "" };
             await rejects(consents.put(key, CONSENT));
             await rejects(consents.get(key));
@@ -133,35 +142,12 @@ export function describeRunConsentsConformance(
           expect(await consents.get(KEY)).toBeNull();
         }));
 
-      test("an empty owner, no tools or an empty tool is rejected, and nothing is written", () =>
+      test("no tools or an empty tool is rejected, and nothing is written", () =>
         withConsents(async ({ consents }) => {
           await consents.put(KEY, CONSENT);
-          await rejects(consents.put(KEY, { ownerId: "", tools: ["a"] }));
-          await rejects(consents.put(KEY, { ownerId: "user-9", tools: [] }));
-          await rejects(consents.put(KEY, { ownerId: "user-9", tools: ["a", ""] }));
+          await rejects(consents.put(KEY, { tools: [] }));
+          await rejects(consents.put(KEY, { tools: ["a", ""] }));
           expect(await consents.get(KEY)).toEqual(CONSENT);
-        }));
-    });
-
-    describe("delete", () => {
-      test("removes the one record, and nothing else", () =>
-        withConsents(async ({ consents }) => {
-          const other = { ...KEY, subject: "task-2" };
-          await consents.put(KEY, CONSENT);
-          await consents.put(other, CONSENT);
-          await consents.delete(KEY);
-          expect(await consents.get(KEY)).toBeNull();
-          expect(await consents.get(other)).toEqual(CONSENT);
-        }));
-
-      test("is idempotent, and rejects a key with an empty part", () =>
-        withConsents(async ({ consents }) => {
-          await consents.delete(KEY);
-          await consents.put(KEY, CONSENT);
-          await consents.delete(KEY);
-          await consents.delete(KEY);
-          expect(await consents.get(KEY)).toBeNull();
-          await rejects(consents.delete({ ...KEY, subject: "" }));
         }));
     });
 
@@ -169,11 +155,13 @@ export function describeRunConsentsConformance(
       test("removes every record of the workspace, under every contract, and nothing else", () =>
         withConsents(async ({ consents }) => {
           const other = { ...KEY, contract: "ai.example.other", subject: "s" };
+          const otherOwner = { ...KEY, ownerId: "user-2" };
           const elsewhere = { ...KEY, workspaceId: "ws-b" };
-          for (const key of [KEY, other, elsewhere]) await consents.put(key, CONSENT);
+          for (const key of [KEY, other, otherOwner, elsewhere]) await consents.put(key, CONSENT);
           await consents.deleteWorkspace("ws-a");
           expect(await consents.get(KEY)).toBeNull();
           expect(await consents.get(other)).toBeNull();
+          expect(await consents.get(otherOwner)).toBeNull();
           expect(await consents.get(elsewhere)).toEqual(CONSENT);
         }));
 
@@ -207,7 +195,6 @@ export function describeRunConsentsConformance(
           await consents.close();
           await rejects(consents.put(KEY, CONSENT));
           await rejects(consents.get(KEY));
-          await rejects(consents.delete(KEY));
           await rejects(consents.deleteWorkspace("ws-a"));
         }));
 

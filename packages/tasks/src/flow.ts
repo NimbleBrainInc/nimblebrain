@@ -319,6 +319,7 @@ export type BeginAnswer =
       decision: "run";
       runId: string;
       taskId: string;
+      ownerId: string;
       work: Record<string, unknown>;
     }
   | {
@@ -365,6 +366,7 @@ function answerOf(tx: Tx, answer: FenceAnswer): BeginAnswer {
     decision: "run",
     runId: answer.runId,
     taskId: given.taskId,
+    ownerId: given.ownerId,
     work: given.work,
   };
 }
@@ -551,8 +553,9 @@ function start(
   const work = workSpec(tx, task, run, now, batch);
   const problem = sharedSchemaError("work_spec", work);
   if (problem) throw new Error(`the work spec of run ${run.id} fails its schema: ${problem}`);
-  tx.putBlob(blobNames.answer(run.id), { taskId: task.id, work } satisfies RunAnswer);
-  return { decision: "run", runId: run.id, taskId: task.id, work };
+  const answer = { taskId: task.id, ownerId: task.ownerId, work } satisfies RunAnswer;
+  tx.putBlob(blobNames.answer(run.id), answer);
+  return { decision: "run", runId: run.id, ...answer };
 }
 
 /** The work spec of `run` (CONTRACT.md §7): data and limits, never prompt text around them. */

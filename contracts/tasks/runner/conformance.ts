@@ -13,7 +13,7 @@
  * The runner plays the host. It states the host context on every call. Run consent is the
  * host's own record (CONTRACT.md §9), so the runner keeps none: it checks only that a
  * consent-marked call's result names the subject at the marking's pointer, and that
- * `begin_run` answers that subject as the run's `taskId`. It is the host's clock: the `now` it stamps on every call's host context (a person's calls too),
+ * `begin_run` answers that subject as the run's `taskId` and the saving caller as its `ownerId`. It is the host's clock: the `now` it stamps on every call's host context (a person's calls too),
  * every `until` it sends, and every instant in an outcome come from a fake clock that starts
  * on 2031-03-01T00:00:00Z, never from the wall clock, so a decision or a record an
  * implementation takes on its own clock shows. The clock stands where the last host call
@@ -1158,7 +1158,8 @@ function subjectOf(tool: string, args: Obj, out: Obj): string | null {
 /**
  * Run consent is the host's own record (CONTRACT.md §9): the implementation answers the
  * subject at the marking's pointer, lists a saved definition's work at once, and answers its
- * runs with that subject as `taskId` and the tools as last saved.
+ * runs with that subject as `taskId`, the saving caller as `ownerId`, and the tools as last
+ * saved.
  */
 async function consentCases(c: FullCtx): Promise<void> {
   const { h, audit } = c;
@@ -1166,7 +1167,7 @@ async function consentCases(c: FullCtx): Promise<void> {
   const t = CLOCK_START;
   let scheduled = "";
   await h.run(
-    "create answers the subject at the consent marking; begin_run answers it as taskId with the saved tools",
+    "create answers the subject at the consent marking; begin_run answers it as taskId, its owner and the saved tools",
     async () => {
       const args = {
         manifest: {
@@ -1183,6 +1184,7 @@ async function consentCases(c: FullCtx): Promise<void> {
       assert(occ, "a definition saved with its tools was not listed");
       const answer = await beginRun(host, occ, 1, t);
       eq(answer.taskId, scheduled, "taskId");
+      eq(answer.ownerId, person.ctx.owner, "ownerId");
       eq(obj(answer.work, "work").allowedTools, ["files__*"], "work.allowedTools");
       await host.end(String(answer.runId), 1, outcome({ start: t, output: "ok" }));
     },
@@ -1255,6 +1257,7 @@ async function consentRunCases(c: FullCtx, host: Host, person: Conn): Promise<vo
     eq([...(task.allowedTools as string[])].sort(), [...tools].sort(), "tools");
     const answer = await beginRun(host, occ, 1, t);
     eq(answer.taskId, out.taskId, "taskId");
+    eq(answer.ownerId, person.ctx.owner, "ownerId");
     await host.end(String(answer.runId), 1, outcome({ start: t }));
   });
   await h.run("a run by taskId answers no task, so it names no consent", async () => {
@@ -1277,6 +1280,7 @@ async function consentRunCases(c: FullCtx, host: Host, person: Conn): Promise<vo
     eq(subjectOf("run_batch", args, out), task.id, "the subject");
     const answer = await beginRun(host, made[0] as Occurrence, 1, t + 2 * HOUR);
     eq(answer.taskId, task.id, "taskId");
+    eq(answer.ownerId, person.ctx.owner, "ownerId");
     await host.end(String(answer.runId), 1, outcome({ start: t + 2 * HOUR }));
   });
 }
@@ -1945,7 +1949,7 @@ async function idempotencyCases(
   await h.run(
     "two owners' inline runs under the same idempotencyKey are different one-offs",
     async () => {
-      // The host keys run consent by task id across the workspace (§4, §9).
+      // A keyed one-off's id is derived from its owner as well as its key (§4).
       const key = `shared-${serial++}`;
       const other = person.as({ owner: `${c.opts.owner}-other` });
       const mine = await okCall(person, "run", { definition: inline("mine"), idempotencyKey: key });
@@ -1963,7 +1967,7 @@ async function idempotencyCases(
   await h.run(
     "two owners' first create and keyed run_batch in a fresh workspace mint different ids",
     async () => {
-      // §4: a task id is unique among all owners, whichever of create, run or run_batch mints it.
+      // §4: ids are minted so two owners' tasks do not share one, whichever tool mints it.
       const owners = ["first", "second"].map(
         (who) => scenario(c, "owner-ids", `${c.opts.owner}-${who}`).person,
       );

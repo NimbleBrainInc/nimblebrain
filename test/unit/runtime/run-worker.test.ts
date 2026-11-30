@@ -1,7 +1,12 @@
 import { afterEach, describe, expect, it, jest } from "bun:test";
-import type { RunConsent } from "../../../src/providers/consent/types.ts";
+import type {
+  RunConsent,
+  RunConsentKey,
+  RunConsents,
+} from "../../../src/providers/consent/types.ts";
 import type { Claim, EnqueueRequest, WorkQueue } from "../../../src/providers/queue/types.ts";
 import { createRunAdmission } from "../../../src/runtime/admission.ts";
+import { createRunConsentLedger } from "../../../src/runtime/run-consent.ts";
 import {
   createRunWorker,
   DUE_INTERVAL_MS,
@@ -17,6 +22,22 @@ import { emptyUsage } from "../../../src/usage/types.ts";
 const WS = "ws-a";
 const OWNER = "user-a";
 const TASK = "task_1";
+
+/** Run consents in memory, keyed as the provider keys them: enough for the ledger's lookups. */
+function memoryConsents(): RunConsents {
+  const records = new Map<string, RunConsent>();
+  const name = (k: RunConsentKey) =>
+    JSON.stringify([k.contract, k.workspaceId, k.ownerId, k.subject]);
+  return {
+    multiProcess: false,
+    put: async (key, consent) => {
+      records.set(name(key), { tools: [...consent.tools] });
+    },
+    get: async (key) => records.get(name(key)) ?? null,
+    deleteWorkspace: async () => {},
+    close: async () => {},
+  };
+}
 
 /** An in-memory work queue: any pending item is claimable at once; settles are recorded. */
 function fakeQueue() {
@@ -99,6 +120,7 @@ function harness(
     isMember?: () => Promise<boolean>;
     consent?: (
       workspaceId: string,
+      ownerId: string,
       subject: string,
       signal: AbortSignal,
     ) => Promise<RunConsent | null>;
@@ -145,7 +167,7 @@ function harness(
     queue: q.queue,
     admission: createRunAdmission({ maxConcurrentRuns: 4, maxQueuedRuns: 0 }),
     spend,
-    consent: opts.consent ?? (async () => ({ ownerId: OWNER, tools: ["*"] })),
+    consent: opts.consent ?? (async () => ({ tools: ["*"] })),
     execute: opts.execute ?? (async (request) => taskResult(request.runId ?? "run")),
     limitsOf: () => ({ maxIterations: 5, maxRunDurationMs: 600_000 }),
     isMember: opts.isMember ?? (async () => true),
@@ -210,6 +232,7 @@ describe("run worker — exclusive keys", () => {
           decision: "run",
           runId: `run-${args.ref as string}`,
           taskId: TASK,
+          ownerId: OWNER,
           work: { kind: "agent", prompt: "go", allowedTools: ["*"], exclusiveKey: "k" },
         }),
       },
@@ -273,6 +296,7 @@ describe("run worker — an end that is not acknowledged", () => {
         decision: "run",
         runId: "run-a",
         taskId: TASK,
+        ownerId: OWNER,
         work: { kind: "unknown", prompt: "go" },
       }),
       end_run: async (args) => (endDown ? transportDown(args) : { notices: [] }),
@@ -303,6 +327,7 @@ describe("run worker — an end that is not acknowledged", () => {
               decision: "run",
               runId: "run-b",
               taskId: TASK,
+              ownerId: OWNER,
               work: { kind: "agent", prompt: "go", allowedTools: ["*"], spendAccounts: [account] },
             };
           }
@@ -313,6 +338,7 @@ describe("run worker — an end that is not acknowledged", () => {
                 decision: "run",
                 runId: "run-a",
                 taskId: TASK,
+                ownerId: OWNER,
                 work: {
                   kind: "agent",
                   prompt: "go",
@@ -510,6 +536,7 @@ describe("run worker — run consent", () => {
     opts: {
       consent?: (
         workspaceId: string,
+        ownerId: string,
         subject: string,
         signal: AbortSignal,
       ) => Promise<RunConsent | null>;
@@ -534,27 +561,63 @@ describe("run worker — run consent", () => {
     return { end: h.ends[0], doors };
   }
 
-  const run = (work: Record<string, unknown> = {}, taskId = TASK) => ({
+  const run = (work: Record<string, unknown> = {}, taskId = TASK, ownerId = OWNER) => ({
     decision: "run",
     runId: "run-a",
     taskId,
+    ownerId,
     work: { kind: "agent", prompt: "go", allowedTools: ["files__*"], ...work },
   });
-  const consented =
-    (tools: string[], ownerId = OWNER) =>
-    async () => ({ ownerId, tools });
+  const consented = (tools: string[]) => async () => ({ tools });
 
-  it("looks the record up by the run's workspace and the answer's taskId, and acts as its owner", async () => {
-    const asked: Array<[string, string]> = [];
-    const { end, doors } = await runAnswered(run({}, "task_9"), {
-      consent: async (workspaceId, subject) => {
-        asked.push([workspaceId, subject]);
-        return { ownerId: "usr_owner", tools: ["files__*"] };
+  it("looks the record up by the run's workspace and the answer's owner and taskId, and acts as that owner", async () => {
+    const asked: Array<[string, string, string]> = [];
+    const { end, doors } = await runAnswered(run({}, "task_9", "usr_owner"), {
+      consent: async (workspaceId, ownerId, subject) => {
+        asked.push([workspaceId, ownerId, subject]);
+        return { tools: ["files__*"] };
       },
     });
-    expect(asked).toEqual([[WS, "task_9"]]);
+    expect(asked).toEqual([[WS, "usr_owner", "task_9"]]);
     expect(end?.outcome.stopReason).toBe("complete");
     expect(doors[0]?.identity?.id).toBe("usr_owner");
+  });
+
+  it("two owners sharing a subject hold independent records, and each run acts as its own owner", async () => {
+    const ledger = createRunConsentLedger(memoryConsents());
+    const subject = "task_shared";
+    const key = (ownerId: string) => ({
+      contract: "ai.example",
+      workspaceId: WS,
+      ownerId,
+      subject,
+    });
+    await ledger.record(key("usr_a"), { tools: ["files__*"] });
+    await ledger.record(key("usr_b"), { tools: ["gmail__*"] });
+    const consent = (workspaceId: string, ownerId: string, s: string) =>
+      ledger.lookup({ contract: "ai.example", workspaceId, ownerId, subject: s });
+    const a = await runAnswered(run({ allowedTools: ["*"] }, subject, "usr_a"), { consent });
+    const b = await runAnswered(run({ allowedTools: ["*"] }, subject, "usr_b"), { consent });
+    expect(a.doors[0]?.identity?.id).toBe("usr_a");
+    expect(a.doors[0]?.consentedTools).toEqual(["files__*"]);
+    expect(b.doors[0]?.identity?.id).toBe("usr_b");
+    expect(b.doors[0]?.consentedTools).toEqual(["gmail__*"]);
+  });
+
+  it("an answer naming an owner with no record for the task ends consent_missing, never another owner's", async () => {
+    const ledger = createRunConsentLedger(memoryConsents());
+    const subject = "task_shared";
+    await ledger.record(
+      { contract: "ai.example", workspaceId: WS, ownerId: "usr_a", subject },
+      { tools: ["*"] },
+    );
+    const { end, doors } = await runAnswered(run({}, subject, "usr_mallory"), {
+      consent: (workspaceId, ownerId, s) =>
+        ledger.lookup({ contract: "ai.example", workspaceId, ownerId, subject: s }),
+    });
+    expect(end?.outcome.stopReason).toBe("not_started");
+    expect(end?.outcome.error).toMatchObject({ code: "consent_missing", transient: false });
+    expect(doors).toEqual([]);
   });
 
   it("hands the door both lists: the work's tools and the consent's", async () => {
@@ -587,7 +650,7 @@ describe("run worker — run consent", () => {
     const h = harness(
       { begin_run: async () => run() },
       {
-        consent: (_workspaceId, _subject, signal) =>
+        consent: (_workspaceId, _ownerId, _subject, signal) =>
           new Promise((resolve) => {
             waiting = true;
             signal.addEventListener("abort", () => resolve(null), { once: true });

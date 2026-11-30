@@ -18,10 +18,10 @@
  *    taken in the turn the claim returns. `begin_run` is called with the claim's
  *    fencing token. A skip settles the item (an `interrupted` earlier run is
  *    ended with the host's own `end_run`, usage from metering).
- * 3. **Run.** The run consent recorded for the answer's `taskId` in this
- *    workspace must exist (§9); the run acts as its owner, if that owner is a
- *    member now, and reaches only tools that match both the consent's globs and
- *    the work's `allowedTools`. At most one run per
+ * 3. **Run.** The run consent recorded in this workspace for the answer's
+ *    `ownerId` and `taskId` must exist (§9); the run acts as that owner, if they
+ *    are a member now, and reaches only tools that match both the consent's
+ *    globs and the work's `allowedTools`. At most one run per
  *    `exclusiveKey` per workspace is in flight: an in-process set, which is the
  *    whole of it because the filesystem queue serves one process
  *    (`multiProcess: false`); a queue for several processes brings the Leases
@@ -152,7 +152,7 @@ type BeginAnswer =
       interrupted?: { runId: string; token: number };
       notices?: RunNotice[];
     }
-  | { decision: "run"; runId: string; taskId: string; work: WorkSpec };
+  | { decision: "run"; runId: string; taskId: string; ownerId: string; work: WorkSpec };
 
 /** The bound server, as the worker reaches it: as `host`, by contract. */
 export interface TasksServer {
@@ -178,11 +178,16 @@ export interface RunWorkerDeps {
   admission: RunAdmission;
   spend: SpendBalances;
   /**
-   * The run consent recorded for `subject` in `workspaceId` under this contract, or null when
-   * there is none (`RunConsentLedger.lookup`). `signal` aborts as the worker stops, ending
-   * the wait for a save in flight.
+   * The run consent `ownerId` recorded for `subject` in `workspaceId` under this contract, or
+   * null when there is none (`RunConsentLedger.lookup`). `signal` aborts as the worker stops,
+   * ending the wait for a save in flight.
    */
-  consent(workspaceId: string, subject: string, signal?: AbortSignal): Promise<RunConsent | null>;
+  consent(
+    workspaceId: string,
+    ownerId: string,
+    subject: string,
+    signal?: AbortSignal,
+  ): Promise<RunConsent | null>;
   /** The door: `Runtime.executeTask`. */
   execute(request: TaskRequest): Promise<TaskResult>;
   /** The caps a run executes under: its work's, lowered to the operator's ceilings. */
@@ -819,17 +824,17 @@ export function createRunWorker(deps: RunWorkerDeps): RunWorker {
     workspaceId: string,
     answer: Extract<BeginAnswer, { decision: "run" }>,
   ): Promise<{ outcome?: RunOutcome; ownerId?: string; consented?: string[] }> {
-    const consent = await deps.consent(workspaceId, answer.taskId, stopping.signal);
+    const { ownerId } = answer;
+    const consent = await deps.consent(workspaceId, ownerId, answer.taskId, stopping.signal);
     if (!consent && stopped) {
       // Not the task's fault: a run that never started for shutdown is not a missing consent.
       const why = "The host shut down while the run waited for its consent.";
       return { outcome: notStarted("internal", true, why) };
     }
     if (!consent) {
-      const why = "No run consent is on record for the run's task.";
+      const why = "No run consent is on record for the run's owner and task.";
       return { outcome: notStarted("consent_missing", false, why) };
     }
-    const { ownerId } = consent;
     if (!(await deps.isMember(workspaceId, ownerId))) {
       const why = "The run's owner is no longer a member of the workspace.";
       return { outcome: notStarted("membership_revoked", false, why), ownerId };

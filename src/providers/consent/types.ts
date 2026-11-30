@@ -12,14 +12,15 @@
  *
  * ## Keys and values
  *
- * A record is named by its key, `(contract, workspaceId, subject)`: three
- * non-empty strings, opaque to the provider, compared exactly. Keys that differ
+ * A record is named by its key, `(contract, workspaceId, ownerId, subject)`:
+ * four non-empty strings, opaque to the provider, compared exactly. `ownerId`
+ * is the person who saved the work and whom its runs act as. Keys that differ
  * in any part never collide, however their parts are split
- * (`("a:b", "w", "c")` and `("a", "w", "b:c")` are two records).
+ * (`("a:b", "w", "o", "c")` and `("a", "w", "o", "b:c")` are two records), so
+ * two owners who name the same subject hold two records.
  *
- * Its value is `{ ownerId, tools }`: the person the work's runs act as, and the
- * tool globs those runs may call, as the person stated them (order and
- * repeats kept). `ownerId` is non-empty; `tools` holds at least one entry, each
+ * Its value is `{ tools }`: the tool globs the work's runs may call, as the
+ * person stated them (order and repeats kept), at least one entry, each
  * non-empty. A value that breaks a rule, or a key with an empty part, is
  * rejected and changes nothing.
  *
@@ -36,14 +37,14 @@ export interface RunConsentKey {
   contract: string;
   /** The workspace the work belongs to. Non-empty. */
   workspaceId: string;
+  /** The person who saved the work, whom its runs act as. Non-empty. */
+  ownerId: string;
   /** What the consent admits runs of, as the contract's marking names it (a task's id). Non-empty. */
   subject: string;
 }
 
 /** What a run consent record holds. */
 export interface RunConsent {
-  /** The person the work's runs act as. Non-empty. */
-  ownerId: string;
   /** The tool globs the work's runs may call, as stated. At least one, each non-empty. */
   tools: string[];
 }
@@ -54,8 +55,8 @@ export interface RunConsents {
    * `get` from this instance (and, for a durable implementation, from one
    * opened again on the same store) returns it.
    *
-   * Rejects a key with an empty part, an empty `ownerId`, and a `tools` that is
-   * empty or holds an empty entry, changing nothing. The provider keeps its own
+   * Rejects a key with an empty part, and a `tools` that is empty or holds an
+   * empty entry, changing nothing. The provider keeps its own
    * copy: changing `consent` after the call changes nothing it keeps.
    */
   put(key: RunConsentKey, consent: RunConsent): Promise<void>;
@@ -66,12 +67,6 @@ export interface RunConsents {
    * Rejects a key with an empty part.
    */
   get(key: RunConsentKey): Promise<RunConsent | null>;
-
-  /**
-   * Remove the record for `key`. Idempotent: a key with no record is already removed.
-   * Rejects a key with an empty part.
-   */
-  delete(key: RunConsentKey): Promise<void>;
 
   /**
    * Remove every record whose `workspaceId` is `workspaceId`, under every

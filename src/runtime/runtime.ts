@@ -1742,8 +1742,8 @@ export class Runtime {
       queue: this.getWorkQueue(),
       admission: this.getRunAdmission(),
       spend: this.getSpendBalances(),
-      consent: (workspaceId, subject, signal) =>
-        ledger.lookup({ contract: TASKS_CONTRACT, workspaceId, subject }, signal),
+      consent: (workspaceId, ownerId, subject, signal) =>
+        ledger.lookup({ contract: TASKS_CONTRACT, workspaceId, ownerId, subject }, signal),
       execute: (request) => this.executeTask(request),
       limitsOf: (limits) =>
         effectiveRunLimits(limits ?? {}, this.getRunsConfig(), this.getMaxIterations()),

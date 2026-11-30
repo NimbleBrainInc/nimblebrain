@@ -136,31 +136,37 @@ The host keeps it in its own store; it never crosses the contract.
   The arguments MUST hold a non-empty array of strings at `statedTools` and the result a
   non-empty string at `subject`; otherwise the host records nothing. A call that states no
   tools changed nothing consent covers, so the record kept before still covers its subject.
-- **The record is `(contract, workspaceId, subject) → { ownerId, tools }`**: the contract's
-  name, the call's workspace, the subject the result named, the call's owner, and the tools
-  the arguments stated. A later record for the same key replaces it, so a contract that marks
-  a tool makes its subjects unique among all owners in a workspace. The host writes it
-  before it releases the call's answer to its caller, so a caller that saw the work saved
-  finds its consent recorded.
-- **A subject answered to two owners records neither.** When a save would replace a record
-  whose owner is not the call's owner, the implementation broke the uniqueness rule above.
-  The host then removes that record, writes none, and logs a warning naming the contract, so
-  it never runs one owner's work as the other: every run of that subject ends without
-  consent until a record is written again.
-- **At run time the host looks the record up by the contract, the run's workspace and the
-  subject the implementation names for the run.** No record admits nothing: the run ends
-  without starting, and the contract says how. The run acts as the record's owner, if that
-  owner is a member of the workspace now. A tool is callable in the run only when it matches
-  a glob in the record and a glob in the tool list the implementation gives for the run, so
-  the implementation can narrow what a run may call and never widen it. Membership is checked
-  at every run, so a record needs no expiry.
+- **The record is `(contract, workspaceId, ownerId, subject) → { tools }`**: the contract's
+  name, the call's workspace, the call's owner (the caller the host stamped), the subject the
+  result named, and the tools the arguments stated. A later record for the same key replaces
+  it. The owner is part of the key, so two owners who name the same subject hold two records
+  and neither replaces the other's: a subject need be unique only among one owner's work.
+- **The host writes the record before it releases the call's answer to its caller**, so a
+  caller that saw the work saved finds its consent recorded. If the write fails, the host
+  still releases the answer, since the work is saved either way, and logs the failure: the
+  work's runs keep the record written before, or end without consent if there is none, until
+  a later save writes one.
+- **At run time the host looks the record up by the contract, the run's workspace, and the
+  owner and subject the implementation names for the run.** No record admits nothing: the run
+  ends without starting, and the contract says how. The run acts as that owner, if they are a
+  member of the workspace now. Membership is checked at every run, so a record needs no
+  expiry.
+- **A tool is callable in the run only when it is in both lists**: it matches a glob in the
+  record and a glob in the tool list the implementation gives for the run, so the
+  implementation can narrow what a run may call and never widen it. A glob's only wildcard is
+  `*`, which matches any run of characters (none included); every other character matches
+  itself, and a glob matches the whole tool name, never a part of it. The host's own discovery
+  tools (`nb__search`, `nb__manage_tools`, `nb__use_skill`), by which a run finds and loads the
+  tools and skills it may use, are outside both lists: every run reaches them, and neither
+  list grants or withholds them.
 - **What consent binds, and what it does not.** A run acts only as a person who stated consent
   while present, in this workspace and under this contract, and only within the tools that
-  person stated: an implementation cannot run as someone who never consented, run in another
-  workspace or under another contract, or widen what a run may call. The implementation
-  chooses which recorded subject a run is, and the host acts as whoever is recorded for it.
+  person stated for that subject: an implementation can reach only the (owner, subject) pairs
+  someone recorded while present, and cannot run as someone who never consented, run in
+  another workspace or under another contract, or widen what a run may call. The
+  implementation chooses which recorded owner and subject a run is.
   Consent does not bind the rest of the work (a prompt, an input): an implementation is
-  trusted with what a run is asked to do, within those tools, as that subject's owner.
+  trusted with what a run is asked to do, within those tools, as that owner.
 
 ## 7. Unattended calls
 

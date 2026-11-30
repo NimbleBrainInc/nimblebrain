@@ -145,8 +145,8 @@ export function consentRecord(
   const subject = pointerValue(structured, pointers.subject);
   if (!isText(subject)) return null;
   return {
-    key: { contract, workspaceId: call.workspaceId, subject },
-    consent: { ownerId: call.ownerId, tools: [...stated] },
+    key: { contract, workspaceId: call.workspaceId, ownerId: call.ownerId, subject },
+    consent: { tools: [...stated] },
   };
 }
 
