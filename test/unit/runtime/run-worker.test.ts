@@ -1005,6 +1005,41 @@ describe("run worker — due sleeps until nextAt", () => {
     expect(timed.claims.map((c) => [c.key, (c.at - start) / MINUTE])).toEqual([["s:soon", 8]]);
   });
 
+  it("calls every workspace again before its last until, with more workspaces than any cap and slow calls", async () => {
+    const clock = createFakeClock();
+    // Each call takes most of its deadline; 80 workspaces at 4 at a time would
+    // wait 20 calls' time for their turn, past the horizon.
+    const CALL_MS = DUE_DEADLINE_MS - 10_000;
+    const workspaces = Array.from({ length: 80 }, (_, i) => `ws-${i}`);
+    const calls = new Map<string, Array<{ at: number; until: number }>>();
+    const h = harness(
+      { begin_run: noRun },
+      {
+        clock,
+        workspaceIds: async () => workspaces,
+        due: async (ws, args) => {
+          const list = calls.get(ws) ?? [];
+          list.push({ at: clock.now(), until: Date.parse(args.until as string) });
+          calls.set(ws, list);
+          await clock.sleep(CALL_MS, new AbortController().signal);
+          return nothingDue;
+        },
+      },
+    );
+    current = h.worker;
+    await h.worker.start();
+    await clock.advance(3 * DUE_HORIZON_MS);
+    expect([...calls.keys()].sort()).toEqual([...workspaces].sort());
+    for (const ws of workspaces) {
+      const list = calls.get(ws) ?? [];
+      for (let i = 1; i < list.length; i++) {
+        expect((list[i]?.at ?? 0) - (list[i - 1]?.at ?? 0)).toBeLessThan(DUE_HORIZON_MS);
+        expect(list[i]?.at).toBeLessThan(list[i - 1]?.until ?? 0);
+      }
+      expect(list.length).toBeGreaterThanOrEqual(4);
+    }
+  });
+
   it("asks a workspace whose due call failed again after the retry wait, not the backstop", async () => {
     const clock = createFakeClock();
     const start = clock.now();

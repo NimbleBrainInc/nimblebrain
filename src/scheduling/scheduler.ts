@@ -180,8 +180,9 @@ function validateShape(job: Job): void {
   const bad = (what: string): never => rejectJob(job, what);
   if (job.concurrency !== undefined) {
     if (!job.keys) bad("concurrency applies to a keyed job only");
-    if (!(Number.isInteger(job.concurrency) && job.concurrency >= 1)) {
-      bad("concurrency must be an integer of at least 1");
+    const c = job.concurrency;
+    if (!((Number.isInteger(c) && c >= 1) || c === Number.POSITIVE_INFINITY)) {
+      bad("concurrency must be an integer of at least 1, or Infinity");
     }
   }
   if (job.atBoot && typeof job.atBoot === "object") {

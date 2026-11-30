@@ -92,13 +92,12 @@ export const DUE_DEADLINE_MS = 60_000;
 /**
  * How far past `now` a `due` lists. Longer than the longest backstop and a
  * listing's deadline together, so the next call always comes before `until`
- * (§5.1), with room for a workspace waiting its turn among the others.
+ * (§5.1). That sum is the whole wait only because no workspace waits on
+ * another: `tasks.due` has no concurrency cap.
  */
 export const DUE_HORIZON_MS = 15 * 60_000;
 /** When a `due` call fails (the server restarting), how soon it is asked again. */
 export const DUE_RETRY_MS = 30_000;
-/** How many workspaces' `due` calls may be in flight at once. */
-const DUE_CONCURRENCY = 4;
 /** A claim's lease, extended while its run is in flight. */
 const LEASE_MS = 60_000;
 const EXTEND_MS = 20_000;
@@ -1153,7 +1152,10 @@ export function createRunWorker(deps: RunWorkerDeps): RunWorker {
       // Enqueueing is idempotent per key, so two processes listing one
       // workspace enqueue one item: not exclusive.
       keys: async () => [...served.keys()],
-      concurrency: DUE_CONCURRENCY,
+      // No cap: under one, a workspace's call would wait for the others', a
+      // wait that grows with the workspaces served and can pass `until`.
+      // Calls are rare (one per horizon or hint per workspace).
+      concurrency: Number.POSITIVE_INFINITY,
       run: ({ key, signal }) => (key ? dueRun(key, signal) : Promise.resolve()),
     });
   }
