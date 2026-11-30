@@ -27,7 +27,10 @@ export function newTaskId(): string {
   return `task_${randomBytes(8).toString("hex")}`;
 }
 
-/** A one-off's id: derived from its idempotency key's hash when it has one, else fresh. */
+/**
+ * A one-off's id: derived from the hash of its owner's idempotency key when it has one, else
+ * fresh. The owner is in what is hashed, so no two owners' one-offs share an id.
+ */
 export function oneoffId(keyHash?: string): string {
   return `oneoff_${keyHash ?? randomBytes(8).toString("hex")}`;
 }

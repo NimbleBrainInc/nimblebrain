@@ -159,8 +159,10 @@ the sidebar placement (`HOST_META`), through the server SDK's `declareHostMeta`.
 - **Judging is not here** (CONTRACT.md §15): no criteria, judge, `assess`, `judges`, person's
   verdict or `onPoorResult`. A deliverable that fails its output schema reads `Poor result` and
   raises a notice.
-- **Ids are minted** (`task_<16 hex>`, a one-off `oneoff_<hex>`, its hex from its idempotency
-  key's hash when it has one), never derived from the name. A saved task's name is unique per
+- **Ids are minted** (`task_<16 hex>`, a one-off `oneoff_<hex>`, its hex from the hash of
+  its owner, tool and idempotency key when it has one), never derived from the name. An id is
+  unique across every owner in the workspace, because the host keys run consent by it, so an
+  id derived from caller input always hashes the owner too. A saved task's name is unique per
   owner (`savedTaskNamed`): `create` and a rename to a taken name answer `task_exists`, so a
   model retrying a lost `create` saves one task.
 - **`allowedTools` is required** on every definition (`["*"]` is every tool) and an update

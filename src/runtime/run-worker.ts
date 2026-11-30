@@ -179,9 +179,10 @@ export interface RunWorkerDeps {
   spend: SpendBalances;
   /**
    * The run consent recorded for `subject` in `workspaceId` under this contract, or null when
-   * there is none (`RunConsentLedger.lookup`).
+   * there is none (`RunConsentLedger.lookup`). `signal` aborts as the worker stops, ending
+   * the wait for a save in flight.
    */
-  consent(workspaceId: string, subject: string): Promise<RunConsent | null>;
+  consent(workspaceId: string, subject: string, signal?: AbortSignal): Promise<RunConsent | null>;
   /** The door: `Runtime.executeTask`. */
   execute(request: TaskRequest): Promise<TaskResult>;
   /** The caps a run executes under: its work's, lowered to the operator's ceilings. */
@@ -512,6 +513,8 @@ export function createRunWorker(deps: RunWorkerDeps): RunWorker {
   const timers: Array<ReturnType<typeof setInterval>> = [];
   let unsubscribe: (() => void) | null = null;
   let stopped = false;
+  /** Aborts as the worker stops, so a run waiting on a consent save does not hold shutdown. */
+  const stopping = new AbortController();
   let pumping = false;
   let pumpAgain = false;
 
@@ -816,7 +819,12 @@ export function createRunWorker(deps: RunWorkerDeps): RunWorker {
     workspaceId: string,
     answer: Extract<BeginAnswer, { decision: "run" }>,
   ): Promise<{ outcome?: RunOutcome; ownerId?: string; consented?: string[] }> {
-    const consent = await deps.consent(workspaceId, answer.taskId);
+    const consent = await deps.consent(workspaceId, answer.taskId, stopping.signal);
+    if (!consent && stopped) {
+      // Not the task's fault: a run that never started for shutdown is not a missing consent.
+      const why = "The host shut down while the run waited for its consent.";
+      return { outcome: notStarted("internal", true, why) };
+    }
     if (!consent) {
       const why = "No run consent is on record for the run's task.";
       return { outcome: notStarted("consent_missing", false, why) };
@@ -1105,6 +1113,7 @@ export function createRunWorker(deps: RunWorkerDeps): RunWorker {
     async stop() {
       if (stopped) return;
       stopped = true;
+      stopping.abort();
       for (const timer of timers) clearInterval(timer);
       unsubscribe?.();
       for (const run of running.values()) run.stop("shutdown");

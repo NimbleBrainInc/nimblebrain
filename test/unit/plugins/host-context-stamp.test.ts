@@ -5,6 +5,9 @@
  */
 
 import { describe, expect, test } from "bun:test";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { Transport } from "@modelcontextprotocol/client";
 import type { UserIdentity } from "../../../src/identity/provider.ts";
 import {
@@ -17,8 +20,9 @@ import {
   stampHostContext,
   unknownConsentScope,
 } from "../../../src/plugins/bound-servers.ts";
+import { createFilesystemRunConsents } from "../../../src/providers/consent/filesystem.ts";
 import { runWithRequestContext } from "../../../src/runtime/request-context.ts";
-import type { RunConsentLedger } from "../../../src/runtime/run-consent.ts";
+import { createRunConsentLedger, type RunConsentLedger } from "../../../src/runtime/run-consent.ts";
 
 /** The params of a stamped request. */
 function paramsOf(message: unknown): { name?: string; _meta: Record<string, unknown> } {
@@ -217,6 +221,41 @@ describe("run consent, recorded after a successful call", () => {
     w.transport.onclose?.();
     expect(w.settles()).toBe(2);
     expect(closed).toBe(1);
+  });
+
+  test("a cancelled or timed-out call settles at once, so a lookup does not wait for it", async () => {
+    const ledger = createRunConsentLedger(
+      createFilesystemRunConsents({ dir: mkdtempSync(join(tmpdir(), "stamp-consent-")) }),
+    );
+    const transport: Transport = {
+      start: async () => {},
+      close: async () => {},
+      send: async () => {},
+    };
+    stamped(transport, consentRecorder({ contract: "ai.example", marks: MARKS, ledger }));
+    const create = (id: number, options?: { requestSignal: AbortSignal }) =>
+      transport.send(
+        {
+          jsonrpc: "2.0",
+          id,
+          method: "tools/call",
+          params: { name: "create", arguments: { manifest: { allowedTools: ["a__*"] } } },
+        },
+        options,
+      );
+    const key = { contract: "ai.example", workspaceId: "ws_a", subject: "task_1" };
+    await asPerson(() => create(1));
+    await transport.send({
+      jsonrpc: "2.0",
+      method: "notifications/cancelled",
+      params: { requestId: 1, reason: "timed out" },
+    });
+    const aborted = new AbortController();
+    await asPerson(() => create(2, { requestSignal: aborted.signal }));
+    aborted.abort();
+    const started = Date.now();
+    expect(await ledger.lookup(key)).toBeNull();
+    expect(Date.now() - started).toBeLessThan(1_000);
   });
 
   test("the record is the result's subject, the call's owner, and the tools the call stated", () => {

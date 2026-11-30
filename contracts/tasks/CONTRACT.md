@@ -120,8 +120,14 @@ The public tools' behaviour, where a schema cannot state it.
   patches: an omitted field keeps its value, `null` clears it.
 - **A task's id is minted by the implementation** when the definition is saved, matches
   `^[a-z0-9][a-z0-9_-]{0,63}$`, and is stable for the definition's life. It is never derived
-  from the name, so a rename keeps every reference and consent that names the task, and it is
-  never reused: a task deleted and created again under the same name is another task.
+  from the name, so a rename keeps every reference and consent that names the task, and a
+  saved task's id is never reused: a task deleted and created again under the same name is
+  another task. A keyed one-off's id may be derived from its `idempotencyKey`, so a repeat
+  names it again (§13).
+- **A task's id is unique among all owners' tasks in the workspace**, not only the caller's:
+  the host keys run consent by (contract, workspace, task id) (§9), so two owners' tasks that
+  shared an id would share one record. An id derived from caller input (a one-off's
+  `idempotencyKey`) is derived from the owner as well.
 - **A name is unique among the owner's saved tasks in the workspace.** `create` with a name
   one of them already has fails `task_exists` and writes nothing, so a model that retries a
   `create` whose answer it lost learns that the task exists instead of saving a second one.
@@ -542,16 +548,16 @@ this contract. For this contract:
 - **Recovery.** A definition whose run ends `consent_missing` or `membership_revoked` is
   disabled with a notice (§8). Its owner's next `update` that states `allowedTools` records
   consent, and with `enabled: true` turns the task back on.
-- **Threat model.** The implementation is trusted with the prompt. Consent stops forgery (no
-  person, agent or implementation can make a run act for another owner, in another workspace
-  or under another contract: the host takes all three from its own record) and
-  self-propagation (no unattended run ever records consent, so a run cannot set up more work
-  under anyone's authority). It binds one task and the tools its owner stated: the host looks
-  the record up by the task's id, and a run reaches only tools in both the record and the
-  work, so an implementation can neither reuse one task's consent for another owner nor widen
-  what a run may call. It does not bind the prompt: an implementation can change what a task's
-  runs are told to do, within those tools, as its owner. What a run may do is bounded by the
-  owner's membership, the tools the owner stated, and the host's door.
+- **Threat model.** The implementation is trusted with the prompt. A run acts only as a
+  person who stated consent while present, in this workspace and under this contract, and
+  reaches only tools in both that person's stated tools and the work: no person, agent or
+  implementation can make a run act for someone who never consented, in another workspace or
+  under another contract, or widen what it may call. No unattended run ever records consent,
+  so a run cannot set up more work under anyone's authority. The implementation chooses which
+  recorded task a run is (the `taskId` it answers `begin_run` with), and the host acts as
+  whoever is recorded for that id. Consent does not bind the prompt: an implementation can
+  change what a run is told to do, within those tools, as that task's owner. What a run may
+  do is bounded by the owner's membership, the tools the owner stated, and the host's door.
 
 ## 10. Unattended calls
 

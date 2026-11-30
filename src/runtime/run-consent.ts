@@ -49,10 +49,10 @@ export interface RunConsentLedger {
   /**
    * The record for `key`. When there is none, wait for the consent-marked calls in flight
    * under its contract and workspace (a save's subject is known only from its answer, so
-   * every one there), at most `CONSENT_WAIT_MS`, and read again: a run that races the save
-   * that created its work finds the record that save writes.
+   * every one there), at most `CONSENT_WAIT_MS` or until `signal` aborts, and read again: a
+   * run that races the save that created its work finds the record that save writes.
    */
-  lookup(key: RunConsentKey): Promise<RunConsent | null>;
+  lookup(key: RunConsentKey, signal?: AbortSignal): Promise<RunConsent | null>;
 }
 
 export function createRunConsentLedger(
@@ -85,19 +85,23 @@ export function createRunConsentLedger(
       };
     },
     record: (key, consent) => consents.put(key, consent),
-    async lookup(key) {
+    async lookup(key, signal) {
       const found = await consents.get(key);
       if (found) return found;
       const pending = inFlight.get(scopeOf(key.contract, key.workspaceId));
-      if (!pending || pending.size === 0) return null;
+      if (!pending || pending.size === 0 || signal?.aborted) return null;
       let timer: ReturnType<typeof setTimeout> | undefined;
+      let stop = () => {};
       const timeout = new Promise<void>((resolve) => {
         timer = setTimeout(resolve, waitMs);
+        stop = resolve;
+        signal?.addEventListener("abort", stop, { once: true });
       });
       try {
         await Promise.race([Promise.all([...pending]), timeout]);
       } finally {
         clearTimeout(timer);
+        signal?.removeEventListener("abort", stop);
       }
       return consents.get(key);
     },

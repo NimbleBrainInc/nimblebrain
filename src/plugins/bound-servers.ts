@@ -408,18 +408,28 @@ export function stampHostContext(message: Message, context: HostContext): Messag
  * caller only once its record is written (or found not due), so a caller that saw work saved
  * finds its consent recorded. From the call's send to that moment the call is in flight in the
  * ledger, so a run of its work that races the answer waits for the record. A connection that
- * closes settles every call still in flight on it. Any other message passes at once.
+ * closes settles every call still in flight on it, and a call its caller cancels or times out
+ * (a `notifications/cancelled` naming it, or its request signal aborting) is settled then and
+ * records nothing, since the server sends no answer to it. Any other message passes at once.
  */
 export function stamped(transport: Transport, consent?: ConsentRecording): Transport {
   const send = transport.send.bind(transport);
   const pending = new Map<string | number, { call: ConsentCall; settle: () => void }>();
+  /** A call its caller gave up on gets no answer the client reads, so it records nothing. */
+  const abandon = (id: string | number) => {
+    pending.get(id)?.settle();
+    pending.delete(id);
+  };
   transport.send = (message, options) => {
     const context = currentContext();
     const call = consent ? consentCall(message, context, consent.marks) : undefined;
     if (consent && call) {
       const id = (message as { id: string | number }).id;
       pending.set(id, { call, settle: consent.saving(call) });
+      options?.requestSignal?.addEventListener("abort", () => abandon(id), { once: true });
     }
+    const cancelled = cancelledRequest(message);
+    if (cancelled !== undefined) abandon(cancelled);
     return send(stampHostContext(message, { ...context, now: new Date().toISOString() }), options);
   };
   if (!consent) return transport;
@@ -475,6 +485,14 @@ export function stamped(transport: Transport, consent?: ConsentRecording): Trans
     },
   });
   return transport;
+}
+
+/** The request a `notifications/cancelled` names, when `message` is one. */
+function cancelledRequest(message: Message): string | number | undefined {
+  const { method, params } = message as { method?: unknown; params?: { requestId?: unknown } };
+  if (method !== "notifications/cancelled") return undefined;
+  const id = params?.requestId;
+  return typeof id === "string" || typeof id === "number" ? id : undefined;
 }
 
 /** The `{ code, error }` text of a tool error result. */

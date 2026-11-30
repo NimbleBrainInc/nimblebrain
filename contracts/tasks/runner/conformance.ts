@@ -1942,6 +1942,24 @@ async function idempotencyCases(
     expectPublicError(other, "conflict", "run");
     await okCall(person, "cancel", { runId: first.runId });
   });
+  await h.run(
+    "two owners' inline runs under the same idempotencyKey are different one-offs",
+    async () => {
+      // The host keys run consent by task id across the workspace (§4, §9).
+      const key = `shared-${serial++}`;
+      const other = person.as({ owner: `${c.opts.owner}-other` });
+      const mine = await okCall(person, "run", { definition: inline("mine"), idempotencyKey: key });
+      const theirs = await okCall(other, "run", {
+        definition: inline("theirs"),
+        idempotencyKey: key,
+      });
+      const ids = [mine, theirs].map((out) => str(obj(out.task, "task").id, "task.id"));
+      assert(ids[0] !== ids[1], `both owners' one-offs have the id ${ids[0]}`);
+      eq([mine.taskId, theirs.taskId], ids, "taskId is the one-off's id");
+      await okCall(person, "cancel", { runId: mine.runId });
+      await okCall(other, "cancel", { runId: theirs.runId });
+    },
+  );
 }
 
 async function activeRunCase(c: FullCtx, host: Host, person: Conn, taskId: string): Promise<void> {

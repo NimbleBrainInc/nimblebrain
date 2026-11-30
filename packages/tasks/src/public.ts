@@ -510,7 +510,11 @@ function targetOf(
   const { taskId, definition } = args;
   if (taskId !== undefined && definition === undefined) return requireTask(tx, caller, taskId);
   if (taskId === undefined && definition !== undefined) {
-    const seed = args.idempotencyKey === undefined ? undefined : `${tool}:${args.idempotencyKey}`;
+    // The owner is in the seed: the host keys run consent by task id across the workspace (§9).
+    const seed =
+      args.idempotencyKey === undefined
+        ? undefined
+        : keyName(caller.ownerId, tool, args.idempotencyKey);
     return ensureOneoff(tx, caller, tool, definition, seed);
   }
   throw invalidInput(

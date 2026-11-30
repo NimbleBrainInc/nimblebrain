@@ -79,6 +79,15 @@ describe("the run consent ledger", () => {
     expect(await ledger.lookup(KEY)).toBeNull();
   });
 
+  test("a stop signal ends the wait for a save in flight", async () => {
+    const ledger = createRunConsentLedger(consents, { waitMs: 60_000 });
+    ledger.saving(KEY.contract, KEY.workspaceId);
+    const stopping = new AbortController();
+    const found = ledger.lookup(KEY, stopping.signal);
+    stopping.abort();
+    expect(await found).toBeNull();
+  });
+
   test("the runtime's consents live under <workDir>/consent", async () => {
     const opened = openRunConsents(dir);
     await opened.put(KEY, CONSENT);

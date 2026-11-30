@@ -138,7 +138,8 @@ The host keeps it in its own store; it never crosses the contract.
   tools changed nothing consent covers, so the record kept before still covers its subject.
 - **The record is `(contract, workspaceId, subject) → { ownerId, tools }`**: the contract's
   name, the call's workspace, the subject the result named, the call's owner, and the tools
-  the arguments stated. A later record for the same key replaces it. The host writes it
+  the arguments stated. A later record for the same key replaces it, so a contract that marks
+  a tool makes its subjects unique among all owners in a workspace. The host writes it
   before it releases the call's answer to its caller, so a caller that saw the work saved
   finds its consent recorded.
 - **At run time the host looks the record up by the contract, the run's workspace and the
@@ -148,11 +149,13 @@ The host keeps it in its own store; it never crosses the contract.
   a glob in the record and a glob in the tool list the implementation gives for the run, so
   the implementation can narrow what a run may call and never widen it. Membership is checked
   at every run, so a record needs no expiry.
-- **What consent binds, and what it does not.** It binds a person, a workspace, one subject and
-  its tools: an implementation cannot choose who a run acts as, run it in another workspace or
-  under another contract, or widen what it may call. It does not bind the rest of the work (a
-  prompt, an input): an implementation is trusted with what the subject's runs are asked to
-  do, within those tools, as its owner.
+- **What consent binds, and what it does not.** A run acts only as a person who stated consent
+  while present, in this workspace and under this contract, and only within the tools that
+  person stated: an implementation cannot run as someone who never consented, run in another
+  workspace or under another contract, or widen what a run may call. The implementation
+  chooses which recorded subject a run is, and the host acts as whoever is recorded for it.
+  Consent does not bind the rest of the work (a prompt, an input): an implementation is
+  trusted with what a run is asked to do, within those tools, as that subject's owner.
 
 ## 7. Unattended calls
 

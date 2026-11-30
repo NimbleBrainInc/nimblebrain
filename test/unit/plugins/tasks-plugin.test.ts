@@ -34,6 +34,9 @@ import {
   startRetention,
 } from "../../../packages/tasks/src/server.ts";
 import { Store } from "../../../packages/tasks/src/store.ts";
+import { consentRecord } from "../../../src/plugins/bound-servers.ts";
+import { createFilesystemRunConsents } from "../../../src/providers/consent/filesystem.ts";
+import { createRunConsentLedger } from "../../../src/runtime/run-consent.ts";
 
 const WS = "ws_t1t1t1t1t1t1t1t1";
 const OWNER = "usr_tasks";
@@ -835,6 +838,54 @@ describe("run consent is the host's (CONTRACT.md §9)", () => {
     const [occurrence] = (await due(T0, T0 + 2 * HOUR)).occurrences;
     expect(occurrence).toBeDefined();
     expect(await begin(occurrence.ref, T0 + 2 * HOUR)).toMatchObject({ decision: "run" });
+  });
+
+  test("two owners' inline runs under one idempotencyKey keep their own consent", async () => {
+    const ledger = createRunConsentLedger(
+      createFilesystemRunConsents({ dir: join(dir, "consent") }),
+      { waitMs: 0 },
+    );
+    const marks = {
+      scope: "definition",
+      subject: "/task/id",
+      statedTools: "/definition/manifest/allowedTools",
+    };
+    const contract = "ai.nimblebrain.tasks";
+    const as = (ownerId: string) => ({
+      principal: "person" as const,
+      workspaceId: WS,
+      ownerId,
+      now: iso(T0),
+    });
+    const saved: Record<string, string> = {};
+    for (const tool of ["run", "run_batch"]) {
+      for (const [ownerId, tools] of [
+        ["usr_bob", ["*"]],
+        ["usr_alice", ["mail__*"]],
+      ] as const) {
+        const args = {
+          idempotencyKey: `daily-report-${tool}`,
+          definition: { manifest: { allowedTools: tools }, body: `${ownerId}'s prompt` },
+          ...(tool === "run_batch" ? { items: [1] } : {}),
+        };
+        const r = (await callTool({ store }, tool, args, as(ownerId))) as Result;
+        expect(r.isError).toBeFalsy();
+        const made = consentRecord(
+          contract,
+          marks,
+          { tool, args, workspaceId: WS, ownerId },
+          r.structuredContent,
+        );
+        if (!made) throw new Error(`${tool}: no consent record`);
+        await ledger.record(made.key, made.consent);
+        saved[`${tool}:${ownerId}`] = made.key.subject;
+      }
+      expect(saved[`${tool}:usr_bob`]).not.toBe(saved[`${tool}:usr_alice`]);
+    }
+    for (const [who, taskId] of Object.entries(saved)) {
+      const found = await ledger.lookup({ contract, workspaceId: WS, subject: taskId });
+      expect(found?.ownerId).toBe(who.split(":")[1]);
+    }
   });
 
   test("no task output carries a revision or a grant", async () => {
