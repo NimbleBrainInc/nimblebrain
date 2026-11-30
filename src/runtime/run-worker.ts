@@ -9,8 +9,9 @@
  * two scheduler jobs (`src/scheduling/`): `tasks.due`, keyed by the workspaces
  * it serves, and `work.claim`. For every workspace it serves:
  *
- * 1. **Due.** The job `tasks.due` calls private `due` for the workspace at its
- *    backstop and at once on the change hint (`tasks://due/<workspaceId>`,
+ * 1. **Due.** The job `tasks.due` calls private `due` for the workspace one
+ *    horizon before the answer's `nextAt`, at a 10-minute backstop, and at
+ *    once on the change hint (`tasks://due/<workspaceId>`,
  *    watched per workspace as `host`), on a serve and on the bound server's
  *    reconnect, with an `until` past the next call; the implementation judges
  *    it at the `now` the transport stamps on the call's host context. Each
@@ -78,15 +79,24 @@ export const TASKS_CONTRACT = "ai.nimblebrain.tasks";
 /** The work queue item kind of an occurrence: its payload is `{ workspaceId, ref }`. */
 export const RUN_ITEM_KIND = "tasks.run";
 
-/** The backstop of `tasks.due`: how often `due` is called for each workspace when nothing wakes it. */
-export const DUE_INTERVAL_MS = 30_000;
+/**
+ * The backstop of `tasks.due`: the longest a workspace goes without a `due`
+ * call. Between calls the job sleeps until the answer's `nextAt`, less the
+ * horizon, and the change hint wakes it for any write that owes work sooner.
+ */
+export const DUE_BACKSTOP_MS = 10 * 60_000;
+/** The fraction the backstop varies by, so workspaces served together spread out. */
+export const DUE_JITTER = 0.1;
 /** How long one `due` listing may take before its run counts as an overrun. */
 export const DUE_DEADLINE_MS = 60_000;
 /**
- * How far past `now` a `due` lists. Longer than the backstop and a listing's
- * deadline together, so the next call always comes before `until` (§5.1).
+ * How far past `now` a `due` lists. Longer than the longest backstop and a
+ * listing's deadline together, so the next call always comes before `until`
+ * (§5.1), with room for a workspace waiting its turn among the others.
  */
-export const DUE_HORIZON_MS = 120_000;
+export const DUE_HORIZON_MS = 15 * 60_000;
+/** When a `due` call fails (the server restarting), how soon it is asked again. */
+export const DUE_RETRY_MS = 30_000;
 /** How many workspaces' `due` calls may be in flight at once. */
 const DUE_CONCURRENCY = 4;
 /** A claim's lease, extended while its run is in flight. */
@@ -247,7 +257,7 @@ interface DueAnswer {
   occurrences: Array<{ key: string; ref: string; notBefore?: string }>;
   cancel: string[];
   nextCursor: string | null;
-  /** The earliest occurrence after `until`; the worker keeps its own cadence beside it. */
+  /** The earliest occurrence after `until`: `tasks.due` asks again one horizon before it. */
   nextAt: string | null;
 }
 
@@ -564,32 +574,58 @@ export function createRunWorker(deps: RunWorkerDeps): RunWorker {
     return page;
   }
 
-  async function listDue(workspaceId: string, signal: AbortSignal): Promise<void> {
-    const args = { version, until: new Date(now() + DUE_HORIZON_MS).toISOString() };
+  /**
+   * List what is due for a workspace up to one horizon ahead, enqueue it and stop
+   * what it cancels. Returns `until` and the answer's `nextAt`, both epoch ms.
+   */
+  async function listDue(
+    workspaceId: string,
+    signal: AbortSignal,
+  ): Promise<{ until: number; nextAt: number | null }> {
+    const until = now() + DUE_HORIZON_MS;
+    const args = { version, until: new Date(until).toISOString() };
     const cancel = new Set<string>();
     let cursor: string | null = null;
+    let nextAt: string | null = null;
     do {
       const answer = await duePage(workspaceId, args, cursor);
       for (const occurrence of answer.occurrences) await enqueue(workspaceId, occurrence);
       for (const id of answer.cancel) cancel.add(id);
       cursor = answer.nextCursor;
+      nextAt = answer.nextAt;
     } while (cursor && served.has(workspaceId) && !signal.aborted);
-    for (const runId of cancel) {
+    stopCancelled(workspaceId, cancel);
+    return { until, nextAt: nextAt === null ? null : Date.parse(nextAt) };
+  }
+
+  /** Stop each run `due` cancelled that this process runs in the workspace. */
+  function stopCancelled(workspaceId: string, runIds: Iterable<string>): void {
+    for (const runId of runIds) {
       const run = running.get(runId);
       if (run?.workspaceId === workspaceId) run.stop("cancelled");
     }
   }
 
-  /** One run of `tasks.due` for a workspace: watch its hint, then list what is due. */
+  /**
+   * One run of `tasks.due` for a workspace: watch its hint, list what is due,
+   * and ask to run again one horizon before the answer's `nextAt`, so that
+   * occurrence is listed before it is due. With no `nextAt` (or one that is not
+   * after `until`, which the contract never answers) the backstop decides. A
+   * failed call is asked again after {@link DUE_RETRY_MS}; `until` of the last
+   * listing still stands.
+   */
   async function dueRun(workspaceId: string, signal: AbortSignal): Promise<JobResult> {
     const st = served.get(workspaceId);
     // Dropped: its slot lasts until the job lists its keys again, and does nothing.
     if (!st || stopped) return;
     try {
       await ensureWatch(workspaceId, st);
-      await listDue(workspaceId, signal);
+      const { until, nextAt } = await listDue(workspaceId, signal);
+      if (nextAt === null || !Number.isFinite(nextAt) || nextAt <= until) return;
+      return { nextAt: nextAt - DUE_HORIZON_MS };
     } catch (err) {
       log.warn("[run-worker] due failed", { workspaceId, error: messageOf(err) });
+      return { nextAt: now() + DUE_RETRY_MS };
     }
   }
 
@@ -1111,8 +1147,8 @@ export function createRunWorker(deps: RunWorkerDeps): RunWorker {
     return deps.scheduler.register({
       name: "tasks.due",
       atBoot: true,
-      every: DUE_INTERVAL_MS,
-      jitter: 0,
+      every: DUE_BACKSTOP_MS,
+      jitter: DUE_JITTER,
       deadlineMs: DUE_DEADLINE_MS,
       // Enqueueing is idempotent per key, so two processes listing one
       // workspace enqueue one item: not exclusive.

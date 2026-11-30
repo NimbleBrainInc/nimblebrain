@@ -4,7 +4,11 @@ import { createRunAdmission } from "../../../src/runtime/admission.ts";
 import { createRunGrants, newRunGrantKey } from "../../../src/runtime/run-grant.ts";
 import {
   createRunWorker,
-  DUE_INTERVAL_MS,
+  DUE_BACKSTOP_MS,
+  DUE_DEADLINE_MS,
+  DUE_HORIZON_MS,
+  DUE_JITTER,
+  DUE_RETRY_MS,
   RUN_ITEM_KIND,
   type RunOutcome,
   type RunWorker,
@@ -164,7 +168,10 @@ function harness(
       return () => reconnectListeners.delete(listener);
     },
   };
-  const scheduler = opts.clock ? createScheduler({ clock: opts.clock }) : createScheduler();
+  // On the fake clock, jitter draws its middle: every backstop is exact.
+  const scheduler = opts.clock
+    ? createScheduler({ clock: opts.clock, random: () => 0.5 })
+    : createScheduler();
   scheduler.start();
   schedulers.push(scheduler);
   const worker = createRunWorker({
@@ -526,7 +533,7 @@ describe("run worker — the interval", () => {
     const before = (id: string) => h.dues.filter((d) => d === id).length;
     const atStart = { a: before(WS), later: before("ws-later") };
 
-    await advance(3 * DUE_INTERVAL_MS, 5_000);
+    await advance(3 * DUE_BACKSTOP_MS * (1 + DUE_JITTER), 30_000);
     expect(workspaceIds).toHaveBeenCalledTimes(1);
     expect(before(WS)).toBeGreaterThanOrEqual(atStart.a + 3);
     expect(before("ws-later")).toBeGreaterThanOrEqual(atStart.later + 3);
@@ -541,7 +548,7 @@ describe("run worker — the interval", () => {
     await h.worker.drop(WS);
     const atDrop = h.dues.length;
 
-    await advance(3 * DUE_INTERVAL_MS, 5_000);
+    await advance(3 * DUE_BACKSTOP_MS * (1 + DUE_JITTER), 30_000);
     expect(h.dues.length).toBe(atDrop);
   });
 });
@@ -698,7 +705,7 @@ describe("run worker — tasks.due on the scheduler", () => {
     await h.worker.start();
     await clock.flush();
     expect(h.dues.sort()).toEqual([WS, "ws-b"]);
-    await clock.advance(DUE_INTERVAL_MS);
+    await clock.advance(DUE_BACKSTOP_MS);
     expect(h.dues.filter((d) => d === WS).length).toBe(2);
     expect(h.dues.filter((d) => d === "ws-b").length).toBe(2);
     const slots = h.scheduler.status().filter((s) => s.name === "tasks.due");
@@ -773,7 +780,7 @@ describe("run worker — tasks.due on the scheduler", () => {
     const atDrop = h.dues.filter((d) => d === WS).length;
     h.hint(WS);
     h.reconnect();
-    await clock.advance(3 * DUE_INTERVAL_MS);
+    await clock.advance(3 * DUE_BACKSTOP_MS);
     expect(h.dues.filter((d) => d === WS).length).toBe(atDrop);
     expect(h.dues.filter((d) => d === "ws-b").length).toBeGreaterThanOrEqual(3);
     const keys = h.scheduler
@@ -905,5 +912,120 @@ describe("run worker — work.claim on the scheduler", () => {
     expect(timed.claims.map((c) => c.at - timed.claims[0]!.at)).toEqual([0, 0, 0, 0, 2 * SECOND]);
     for (const release of releases.splice(0)) release();
     await clock.flush();
+  });
+});
+
+describe("run worker — due sleeps until nextAt", () => {
+  const noRun: Handler = async () => ({ decision: "skip" });
+  const MINUTE = 60_000;
+
+  /**
+   * A tasks implementation holding occurrences at fixed times, answering `due` as
+   * the contract says: those at or before `until` listed, the earliest after it
+   * as `nextAt`. Records each call's time and `until`.
+   */
+  function plugin(clock: FakeClock) {
+    const owed: Array<{ key: string; at: number }> = [];
+    const calls: Array<{ at: number; until: number; listed: string[] }> = [];
+    const due = (_ws: string, args: Record<string, unknown>) => {
+      const until = Date.parse(args.until as string);
+      const listed = owed.filter((o) => o.at <= until);
+      const later = owed.filter((o) => o.at > until).map((o) => o.at);
+      calls.push({ at: clock.now(), until, listed: listed.map((o) => o.key) });
+      return {
+        occurrences: listed.map((o) => ({
+          key: o.key,
+          ref: o.key,
+          notBefore: new Date(o.at).toISOString(),
+        })),
+        cancel: [],
+        nextCursor: null,
+        nextAt: later.length > 0 ? new Date(Math.min(...later)).toISOString() : null,
+      };
+    };
+    return { owed, calls, due };
+  }
+
+  it("keeps the contract's rule: the horizon outlasts the longest backstop and a call's deadline", () => {
+    expect(DUE_HORIZON_MS).toBeGreaterThan(DUE_BACKSTOP_MS * (1 + DUE_JITTER) + DUE_DEADLINE_MS);
+  });
+
+  it("asks an idle workspace at the backstop only, each call before the last one's until", async () => {
+    const clock = createFakeClock();
+    const start = clock.now();
+    const p = plugin(clock);
+    const h = harness({ begin_run: noRun }, { clock, due: p.due });
+    current = h.worker;
+    await h.worker.start();
+    await clock.advance(35 * MINUTE);
+    expect(p.calls.map((c) => (c.at - start) / MINUTE)).toEqual([0, 10, 20, 30]);
+    for (let i = 1; i < p.calls.length; i++) {
+      expect(p.calls[i]?.at).toBeLessThan(p.calls[i - 1]?.until ?? 0);
+    }
+  });
+
+  it("lists an occurrence past the horizon one horizon before it is due, ahead of the backstop", async () => {
+    const clock = createFakeClock();
+    const start = clock.now();
+    const p = plugin(clock);
+    // Due 3 minutes past the first call's horizon.
+    const dueAt = start + DUE_HORIZON_MS + 3 * MINUTE;
+    p.owed.push({ key: "s:1", at: dueAt });
+    const h = harness({ begin_run: noRun }, { clock, due: p.due });
+    current = h.worker;
+    await h.worker.start();
+    await clock.flush();
+    expect(p.calls[0]?.listed).toEqual([]);
+    await clock.advance(3 * MINUTE);
+    expect(p.calls.map((c) => [(c.at - start) / MINUTE, c.listed])).toEqual([
+      [0, []],
+      [3, ["s:1"]],
+    ]);
+    expect(p.calls[1]?.at).toBeLessThan(dueAt);
+  });
+
+  it("lists a run due in 3 minutes at once when the hint announces it, and runs it at its time", async () => {
+    const clock = createFakeClock();
+    const start = clock.now();
+    const p = plugin(clock);
+    const timed = timedQueue(clock);
+    const h = harness({ begin_run: noRun }, { clock, due: p.due, queue: timed.queue });
+    current = h.worker;
+    await h.worker.start();
+    await clock.advance(5 * MINUTE);
+    // A schedule saved now, due in 3 minutes: the save sends the hint.
+    p.owed.push({ key: "s:soon", at: clock.now() + 3 * MINUTE });
+    h.hint(WS);
+    await clock.flush();
+    expect(p.calls.map((c) => [(c.at - start) / MINUTE, c.listed])).toEqual([
+      [0, []],
+      [5, ["s:soon"]],
+    ]);
+    await clock.advance(3 * MINUTE);
+    expect(timed.claims.map((c) => [c.key, (c.at - start) / MINUTE])).toEqual([["s:soon", 8]]);
+  });
+
+  it("asks a workspace whose due call failed again after the retry wait, not the backstop", async () => {
+    const clock = createFakeClock();
+    const start = clock.now();
+    const times: number[] = [];
+    let down = true;
+    const h = harness(
+      { begin_run: noRun },
+      {
+        clock,
+        due: () => {
+          times.push(clock.now() - start);
+          if (down) throw new Error("connection closed");
+          return nothingDue;
+        },
+      },
+    );
+    current = h.worker;
+    await h.worker.start();
+    await clock.advance(DUE_RETRY_MS);
+    down = false;
+    await clock.advance(DUE_RETRY_MS);
+    expect(times).toEqual([0, DUE_RETRY_MS, 2 * DUE_RETRY_MS]);
   });
 });
