@@ -176,33 +176,45 @@ export const blobNames = {
 // ── Grants pending ───────────────────────────────────────────────────────
 
 /**
- * Whether `task` waits for a grant its saves issued (CONTRACT.md §9): marked by this server
- * process and not yet stored. A marker an earlier process left is not pending.
+ * Whether `task` waits for the grant of its latest save (CONTRACT.md §9): that save was recorded
+ * by this server process, and the grant stored is not for its revision. Keyed to the latest
+ * save, never counted, so a lost issuance is superseded by the next save and a repeated store
+ * changes nothing.
  */
 export function grantPending(task: TaskDef, instance: string): boolean {
-  return task.grantPending?.instance === instance && task.grantPending.awaiting > 0;
+  return task.pendingInstance === instance && !grantCurrent(task);
+}
+
+/** Whether the stored grant was issued for the definition's current revision. */
+export function grantCurrent(task: TaskDef): boolean {
+  return task.grant !== undefined && (task.grantRevision ?? 0) === (task.revision ?? 0);
 }
 
 /**
  * A save that stated `allowedTools` succeeded, so the host issues a grant for it: the
- * definition waits for one more grant. When it has work a `due` may already have listed (a
- * queued run, a placed occurrence), that work is listed under a new generation once the
- * grant lands, so a claim of it made before then skips without ending it and its old key,
- * settled by that skip, is not the one listed again.
+ * definition moves to a new revision and waits for that revision's grant, superseding any
+ * earlier save's. When it has work a `due` may already have listed (a queued run, a placed
+ * occurrence), that work is listed under a new generation once the grant lands, so a claim
+ * of it made before then skips without ending it and its old key, settled by that skip, is
+ * not the one listed again.
  */
 export function awaitGrant(state: WorkspaceState, task: TaskDef, instance: string): void {
-  const awaiting = grantPending(task, instance) ? (task.grantPending?.awaiting ?? 0) : 0;
-  task.grantPending = { instance, awaiting: awaiting + 1 };
+  task.revision = (task.revision ?? 0) + 1;
+  task.pendingInstance = instance;
   const listed =
     task.nextRunAt !== undefined ||
     Object.values(state.open).some((r) => r.taskUid === task.uid && r.status === "queued");
   if (listed) task.generation = (task.generation ?? 0) + 1;
 }
 
-/** `store_grant` landed: keep the grant, and wait for one fewer. */
-export function grantStored(task: TaskDef, grant: string, instance: string): void {
+/**
+ * `store_grant`: keep a grant issued for the definition's current revision. Whether it changed
+ * anything: the same grant again is a no-op. A grant for another revision is the caller's to
+ * refuse (`grant_stale`) before this.
+ */
+export function grantStored(task: TaskDef, grant: string, revision: number): boolean {
+  if (task.grant === grant && (task.grantRevision ?? 0) === revision) return false;
   task.grant = grant;
-  const awaiting = grantPending(task, instance) ? (task.grantPending?.awaiting ?? 1) - 1 : 0;
-  if (awaiting > 0) task.grantPending = { instance, awaiting };
-  else delete task.grantPending;
+  task.grantRevision = revision;
+  return true;
 }

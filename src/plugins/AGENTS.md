@@ -239,14 +239,15 @@ registry, and resolving the plugins an operator configures (ADR-0068, ADR-0076).
   owner and outside any run (`grantableCall`), is remembered by request id; its answer, when
   it succeeded, reaches the caller only once the host has read what the grant binds
   (`grantClaims`: the arguments state a non-empty array of strings at `statedTools`, and the
-  result holds a string at `subject` and, at `tools`, the stated array as a set), signed it with
+  result holds a string at `subject`, an integer at `revision`, and, at `tools`, the stated array
+  as a set), signed it (the revision among the claims) with
   the runtime's grant key (`src/runtime/run-grant.ts`) under the marking's `scope`, and stored
   it with the contract's private `store_grant`, as `host` in the call's workspace and owner
   (`grantIssuer`). A call that states no tools (a rename), a result naming no subject (a run by
   id), or other tools than stated gets none. Issuance is serialized per (contract, workspace,
   owner, subject). A store that reached no answer is sent once more, a refusal the server
   answered is final, and a second failure is logged with the answer still delivered (the
-  contract says what its server does meanwhile). Binding refuses a marking whose scope
+  contract says what its server does meanwhile). `store_grant` carries the revision. Binding refuses a marking whose scope
   `KNOWN_GRANT_SCOPES` lacks (`bindGrants`). It keys on the document's markings and never names
   a contract or a plugin. A host call, any other tool, and an unattended call never
   issue one, so no run obtains authority for another.

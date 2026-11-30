@@ -110,6 +110,7 @@ function harness(
     ownerId: OWNER,
     grantScope: "definition",
     subject: TASK,
+    revision: 1,
     tools: ["*"],
   });
   const spend = createSpendBalances();
@@ -541,6 +542,7 @@ describe("run worker — a run its grant does not cover", () => {
       ownerId: OWNER,
       grantScope: "definition",
       subject: TASK,
+      revision: 1,
       tools: ["files__*"],
       ...claims,
     } as Parameters<typeof h.grants.sign>[0]);

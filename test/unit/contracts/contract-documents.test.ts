@@ -15,7 +15,7 @@ const ROOT = resolve(import.meta.dir, "../../..");
 interface ToolEntry {
   visibility: string;
   unattended: string;
-  grant?: { scope: string; subject: string; tools: string; statedTools: string };
+  grant?: { scope: string; subject: string; revision: string; tools: string; statedTools: string };
   annotations?: Record<string, boolean>;
   input: { $ref: string };
   output: { $ref: string };
@@ -114,7 +114,13 @@ describe.each(Object.entries(DOCUMENTS))("the %s contract document", (_name, doc
   test("a grant sits only on a public tool refused to unattended runs", () => {
     for (const entry of Object.values(doc.tools)) {
       if (entry.grant === undefined) continue;
-      expect(Object.keys(entry.grant).sort()).toEqual(["scope", "statedTools", "subject", "tools"]);
+      expect(Object.keys(entry.grant).sort()).toEqual([
+        "revision",
+        "scope",
+        "statedTools",
+        "subject",
+        "tools",
+      ]);
       expect(entry.grant.scope).toBe("definition");
       expect(entry.visibility).toBe("public");
       expect(entry.unattended).toBe("refused");
@@ -216,12 +222,14 @@ describe("the tasks contract document", () => {
       const grant = doc.tools[tool]?.grant as NonNullable<ToolEntry["grant"]>;
       const output = doc.$defs[`${tool}_output`];
       expect(at(output, grant.subject)?.type, tool).toBe("string");
+      expect(at(output, grant.revision)?.type, tool).toBe("integer");
       expect(at(output, grant.tools)?.type, tool).toBe("array");
       expect(at(doc.$defs[`${tool}_input`], grant.statedTools)?.type, tool).toBe("array");
     }
     expect(doc.tools.create?.grant).toEqual({
       scope: "definition",
       subject: "/task/id",
+      revision: "/task/revision",
       tools: "/task/allowedTools",
       statedTools: "/manifest/allowedTools",
     });
@@ -229,13 +237,22 @@ describe("the tasks contract document", () => {
   });
 
   test("a saved definition's result names its id and tools; a run by id names none", () => {
-    const task = { id: "task_1", name: "T", enabled: true, body: "Go.", allowedTools: ["*"] };
+    const task = {
+      id: "task_1",
+      name: "T",
+      enabled: true,
+      body: "Go.",
+      revision: 1,
+      allowedTools: ["*"],
+    };
     expect(schema("create_output")({ task })).toBe(true);
     const { allowedTools: _tools, ...untooled } = task;
     expect(schema("create_output")({ task: untooled })).toBe(false);
     expect(schema("run_output")({ runId: "run_1", taskId: "task_1" })).toBe(true);
-    const inline = { id: "oneoff_1", allowedTools: ["files__*"] };
+    const inline = { id: "oneoff_1", revision: 1, allowedTools: ["files__*"] };
     expect(schema("run_output")({ runId: "run_1", taskId: "oneoff_1", task: inline })).toBe(true);
+    const { revision: _revision, ...unrevised } = task;
+    expect(schema("create_output")({ task: unrevised })).toBe(false);
   });
 
   test('allowedTools is required on every definition, and ["*"] is one', () => {
@@ -293,11 +310,13 @@ describe("the tasks contract document", () => {
     ]);
   });
 
-  test("store_grant takes the subject and the grant, and answers that it stored", () => {
+  test("store_grant takes the subject, its revision and the grant, and answers that it stored", () => {
     const input = schema("store_grant_input");
-    expect(input({ version: "1.0", subject: "task_1", grant: "g" })).toBe(true);
-    expect(input({ version: "1.0", taskId: "task_1", grant: "g" })).toBe(false);
-    expect(input({ version: "1.0", subject: "task_1" })).toBe(false);
+    expect(input({ version: "1.0", subject: "task_1", revision: 2, grant: "g" })).toBe(true);
+    expect(input({ version: "1.0", subject: "task_1", grant: "g" })).toBe(false);
+    expect(input({ version: "1.0", taskId: "task_1", revision: 2, grant: "g" })).toBe(false);
+    expect(input({ version: "1.0", subject: "task_1", revision: 2 })).toBe(false);
+    expect(doc.errors.private.map((e: { code: string }) => e.code)).toContain("grant_stale");
     expect(schema("store_grant_output")({ stored: true })).toBe(true);
   });
 
@@ -468,7 +487,14 @@ describe("the tasks contract document", () => {
 
   test("a read returns the schedule as one open object", () => {
     const status = schema("status_output");
-    const task = { id: "t", name: "T", enabled: true, body: "Go.", allowedTools: ["*"] };
+    const task = {
+      id: "t",
+      name: "T",
+      enabled: true,
+      body: "Go.",
+      revision: 0,
+      allowedTools: ["*"],
+    };
     const read = (schedule: object) => status({ task: { ...task, schedule }, recentRuns: [] });
     expect(read({ cron: "0 7 * * *", timezone: "UTC" })).toBe(true);
     expect(read({ intervalMs: 60000, rrule: "FREQ=DAILY" })).toBe(true);
@@ -503,7 +529,14 @@ describe("the tasks contract document", () => {
     expect(runs({ runs: [queued], nextCursor: "opaque" })).toBe(true);
     expect(schema("run_output")({ runId: "run_1", taskId: "t" })).toBe(true);
     expect(schema("run_output")({ runId: "run_1" })).toBe(false);
-    const task = { id: "t", name: "T", enabled: true, body: "Go.", allowedTools: ["*"] };
+    const task = {
+      id: "t",
+      name: "T",
+      enabled: true,
+      body: "Go.",
+      revision: 0,
+      allowedTools: ["*"],
+    };
     expect(schema("create_output")({ task })).toBe(true);
     const counts = Object.fromEntries(
       ["pending", "queued", "running", "pass", "fail", "uncertain"]
@@ -981,13 +1014,16 @@ describe("the emitter", () => {
   const GRANT = {
     scope: "definition",
     subject: "/saved/id",
+    revision: "/saved/revision",
     tools: "/saved/tools",
     statedTools: "/tools",
   };
   const Tools = Type.Array(Type.String());
   const saveTool = tool(
     Type.Object({ tools: Tools }),
-    Type.Object({ saved: Type.Object({ id: Type.String(), tools: Tools }) }),
+    Type.Object({
+      saved: Type.Object({ id: Type.String(), revision: Type.Integer(), tools: Tools }),
+    }),
   );
   const SAVE = {
     visibility: "public",
@@ -1041,6 +1077,7 @@ describe("the emitter", () => {
       /grant\.subject/,
     );
     expect(() => emit(withGrant({ ...GRANT, tools: "/saved/id" }))).toThrow(/grant\.tools/);
+    expect(() => emit(withGrant({ ...GRANT, revision: "/saved/id" }))).toThrow(/grant\.revision/);
     expect(() => emit(withGrant({ ...GRANT, statedTools: "/other" }))).toThrow(
       /grant\.statedTools/,
     );

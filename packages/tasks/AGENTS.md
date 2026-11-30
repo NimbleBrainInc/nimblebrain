@@ -81,17 +81,21 @@ runs on this process's own timer and clock (`startRetention`, `src/server.ts`; s
   that received its work. Every later claim answers the same `interrupted` until that run's
   `end_run` lands, so a second takeover never strands it. `end_run` is accepted from
   the run's token only, first-wins: an ended run answers its stored notices.
-- **Grants pending** (`grantPending`, `src/records.ts`): a call that states `allowedTools`
-  (`create`, `update` with them, an inline `run` or `run_batch`) marks its definition pending
-  under this process's `Tx.instance`, counting the grants awaited; `store_grant` counts one
-  down. While pending, `due` lists none of its work and `begin_run` of its work answers skip
-  `grant_pending`, recording and disabling nothing. A save made while the task had work a `due`
+- **Revisions and grants pending** (`src/records.ts`): a call that states `allowedTools`
+  (`create`, `update` with them, an inline `run` or `run_batch`) raises the definition's
+  `revision`, answered as `task.revision`, and records `pendingInstance` (this process's
+  `Tx.instance`). `store_grant` stores a grant only for the current revision (another is
+  `grant_stale`; the same grant again is a no-op) and records `grantRevision`. Pending
+  (`grantPending`) is keyed to the latest save, never counted: this process recorded it and
+  `grantRevision` is not `revision`. While pending, `due` lists none of its work and `begin_run`
+  of its work answers skip `grant_pending`, recording and disabling nothing. A save made while the task had work a `due`
   may have listed (a queued run, a placed `nextRunAt`) bumps `generation`, which every ref
   carries as `~<n>`, so that work is listed again under a new key after the grant lands (the
   host's queue settled the old key on the skip), and a claim of an older generation skips
   without ending anything. A marker left by an earlier process is not pending.
-- **A definition with no stored grant, not pending, runs nothing**: `begin_run` answers skip
-  `grant_missing`, records the run skipped, disables the definition with a notice (a scheduled
+- **Only a grant for the current revision runs**: not pending, `begin_run` answers skip
+  `grant_missing` with no grant, `grant_invalid` with one for an earlier revision; either records
+  the run skipped and disables the definition with a notice (a scheduled
   one moves `nextRunAt` on, a batch run pauses its batch). That is the crash backstop: a
   restart between a save and its `store_grant`.
 - **What a claim checks**: scheduled: the occurrence is still `nextRunAt`, the task enabled,

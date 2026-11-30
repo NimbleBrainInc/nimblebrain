@@ -553,6 +553,12 @@ export const PRIVATE_SCHEMAS = {
           description:
             "The id of the task the grant authorizes: the subject the host read from the call it issued the grant after.",
         }),
+        revision: Type.Integer({
+          minimum: 0,
+          description:
+            "The revision the host read from the call it issued the grant after, and signed. " +
+            "Stored only when it is the definition's current revision; otherwise grant_stale.",
+        }),
         grant: Grant("The run grant, to store for the task verbatim, replacing any stored before."),
       },
       CLOSED,

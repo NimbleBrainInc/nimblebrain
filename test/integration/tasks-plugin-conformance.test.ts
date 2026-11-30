@@ -39,7 +39,7 @@ const HOST_META_KEY = "ai.nimblebrain/host";
 const PANEL_URI = "ui://tasks/panel";
 
 /** Every case of the full run: the runner's case list, all of which must pass. */
-const FULL_CASES = 102;
+const FULL_CASES = 103;
 /** Public-only mode against an implementation: it serves the private tools it implements. */
 const PUBLIC_ONLY_EXPECTED_FAILURE = "no private tool is listed";
 
@@ -110,6 +110,7 @@ describe("tasks plugin: the whole contract", () => {
       "a saved definition is not listed until its store_grant lands, and is not disabled",
       "an update with new tools while a run is queued: the claim skips grant_pending, then it runs under a new key",
       "an update that states no tools stores no grant; the grant it has still runs",
+      "overlapping saves: a grant for an earlier revision is grant_stale and releases nothing; the same grant again is a no-op",
       "begin_run answers the grant stored after create, verbatim, beside its taskId",
       'allowedTools is required; ["*"] is kept as every tool',
       "due answers nextAt, the earliest occurrence owed after until",

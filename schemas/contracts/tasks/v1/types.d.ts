@@ -82,6 +82,8 @@ export type CreateOutput = {
     enabled: boolean;
     /** The prompt every run starts from. */
     body: string;
+    /** The definition's revision: a number the implementation raises on every save that states allowedTools. The run grant issued for that save signs it, and store_grant stores a grant only for the current revision. */
+    revision: number;
     /** The tool globs its runs are narrowed to: what its run grant signs. */
     allowedTools: string[];
     description?: string;
@@ -243,6 +245,8 @@ export type UpdateOutput = {
     enabled: boolean;
     /** The prompt every run starts from. */
     body: string;
+    /** The definition's revision: a number the implementation raises on every save that states allowedTools. The run grant issued for that save signs it, and store_grant stores a grant only for the current revision. */
+    revision: number;
     /** The tool globs its runs are narrowed to: what its run grant signs. */
     allowedTools: string[];
     description?: string;
@@ -411,6 +415,8 @@ export type StatusOutput = {
     enabled: boolean;
     /** The prompt every run starts from. */
     body: string;
+    /** The definition's revision: a number the implementation raises on every save that states allowedTools. The run grant issued for that save signs it, and store_grant stores a grant only for the current revision. */
+    revision: number;
     /** The tool globs its runs are narrowed to: what its run grant signs. */
     allowedTools: string[];
     description?: string;
@@ -599,6 +605,8 @@ export type RunOutput = {
   /** With a `definition`: the one-off it saved. */
   task?: {
     id: string;
+    /** The definition's revision: a number the implementation raises on every save that states allowedTools. The run grant issued for that save signs it, and store_grant stores a grant only for the current revision. */
+    revision: number;
     allowedTools: string[];
     [key: string]: unknown;
   };
@@ -1028,6 +1036,8 @@ export type RunBatchOutput = {
   /** With a `definition`: the one-off it saved. */
   task?: {
     id: string;
+    /** The definition's revision: a number the implementation raises on every save that states allowedTools. The run grant issued for that save signs it, and store_grant stores a grant only for the current revision. */
+    revision: number;
     allowedTools: string[];
     [key: string]: unknown;
   };
@@ -1328,6 +1338,8 @@ export type StoreGrantInput = {
   version: string;
   /** The id of the task the grant authorizes: the subject the host read from the call it issued the grant after. */
   subject: string;
+  /** The revision the host read from the call it issued the grant after, and signed. Stored only when it is the definition's current revision; otherwise grant_stale. */
+  revision: number;
   /** The run grant, to store for the task verbatim, replacing any stored before. */
   grant: string;
 };

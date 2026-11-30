@@ -8,8 +8,8 @@
  *   occurrence) is a queued run record; its ref is `r:<run id>` and its key adds its
  *   `notBefore`. Either ref ends `~<generation>` once the task has one, so a save that
  *   stated `allowedTools` relists its work under new keys.
- * - **Grants pending.** A definition waiting for the grant its last save issued
- *   (`grantPending`) has none of its work listed, and a claim of work listed before that save
+ * - **Grants pending.** A definition waiting for the grant of its latest save that stated
+ *   its tools (`grantPending`, keyed to its revision) has none of its work listed, and a claim of work listed before that save
  *   answers skip `grant_pending`, ending nothing; `store_grant` raises the hint, and the work
  *   is listed again under its new generation.
  * - **Fencing is per ref** (`state.fences`): the highest token seen and what it was
@@ -40,6 +40,7 @@ import {
   clearDisableState,
   disable,
   findTask,
+  grantCurrent,
   grantPending,
   newRunId,
   removeTask,
@@ -584,29 +585,39 @@ function endUnstarted(
 }
 
 /**
- * A definition with no stored grant runs nothing (CONTRACT.md §9): the run is recorded
- * skipped `grant_missing`, the definition disabled, and a notice answered. A batch run so
- * refused pauses its batch.
+ * A definition with no grant for its current revision, and not pending, runs nothing
+ * (CONTRACT.md §9): `grant_missing` when it holds none, `grant_invalid` when the one it holds
+ * was issued for an earlier save (whose tools may differ). The run is recorded skipped, the
+ * definition disabled, and a notice answered. A batch run so refused pauses its batch.
  */
-function grantMissing(tx: Tx, task: TaskDef, run: RunRecord, now: number): BeginAnswer {
-  const reason = "grant_missing";
+function grantRefused(
+  tx: Tx,
+  task: TaskDef,
+  run: RunRecord,
+  now: number,
+  reason: "grant_missing" | "grant_invalid",
+): BeginAnswer {
   if (task.inFlight === run.id) {
     delete task.inFlight;
     advanceAfterSkip(task, now);
   }
+  const why =
+    reason === "grant_missing"
+      ? "It has no run grant"
+      : "Its run grant is for an earlier save of its tools";
   const notices: Notice[] = [];
   const batch = run.batchId ? tx.ws.state.batches[run.batchId] : undefined;
-  if (batch) notices.push(...refuseBatchRun(tx, batch, run, "It has no run grant", now));
+  if (batch) notices.push(...refuseBatchRun(tx, batch, run, why, now));
   endUnstarted(
     tx,
     run,
     "skipped",
-    "It has no run grant: its owner saves it with its tools (allowedTools) to store one",
+    `${why}: its owner saves it with its tools (allowedTools) to store one`,
     iso(now),
   );
-  // Waiting for a grant ended with the process that marked it (CONTRACT.md §9).
-  delete task.grantPending;
-  if (disable(task, "It has no run grant. Save it with its tools to store one.", iso(now))) {
+  // Waiting for a grant ended with the process that recorded the save (CONTRACT.md §9).
+  delete task.pendingInstance;
+  if (disable(task, `${why}. Save it with its tools to store one.`, iso(now))) {
     notices.push(disabledNotice(run.id, task.ownerId, "no_grant", run.id));
   }
   tx.changed();
@@ -622,7 +633,9 @@ function start(
   token: number,
   now: number,
 ): BeginAnswer {
-  if (task.grant === undefined) return grantMissing(tx, task, run, now);
+  // Pending was answered before this (`decide`): only a grant for the current revision runs.
+  if (task.grant === undefined) return grantRefused(tx, task, run, now, "grant_missing");
+  if (!grantCurrent(task)) return grantRefused(tx, task, run, now, "grant_invalid");
   const grant = task.grant;
   run.status = "running";
   run.startedAt = iso(now);

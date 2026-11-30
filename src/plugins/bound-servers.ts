@@ -135,8 +135,8 @@ const isToolList = (v: unknown): v is string[] =>
 /**
  * The claims a successful result of `call` binds, or null when it gets no grant
  * (host-context §6): the arguments state the tools (a non-empty array of strings at
- * `statedTools`), and the result holds a non-empty string at `subject` and, at `tools`, an
- * array equal to the stated one as a set. A call that states no tools changed nothing a grant
+ * `statedTools`), and the result holds a non-empty string at `subject`, a non-negative integer
+ * at `revision`, and, at `tools`, an array equal to the stated one as a set. A call that states no tools changed nothing a grant
  * binds, so the grant stored before still covers its subject; a result whose tools differ
  * from the stated ones would widen or narrow what the person said, so it gets none. The
  * claims carry the marking's scope.
@@ -150,14 +150,17 @@ export function grantClaims(
   const stated = pointerValue(call.args, pointers.statedTools);
   if (!isToolList(stated)) return null;
   const subject = pointerValue(structured, pointers.subject);
+  const revision = pointerValue(structured, pointers.revision);
   const tools = pointerValue(structured, pointers.tools);
   if (!isText(subject) || !isToolList(tools) || !sameToolSet(stated, tools)) return null;
+  if (typeof revision !== "number" || !Number.isInteger(revision) || revision < 0) return null;
   return {
     contract,
     workspaceId: call.workspaceId,
     ownerId: call.ownerId,
     grantScope: pointers.scope,
     subject,
+    revision,
     tools,
   };
 }
@@ -182,7 +185,8 @@ export function unknownGrantScope(marks: Readonly<Record<string, GrantPointers>>
  * owner, subject), so grants for one subject are stored in the order their calls answered
  * and the last stored is the latest call's. A store that reached no answer (the server
  * restarted between the call and its grant) is sent once more, since `store_grant` is
- * idempotent; a refusal the server answered (the task was deleted meanwhile) is final. A
+ * idempotent; a refusal the server answered (the task was deleted, or a later save made the
+ * grant stale) is final. A
  * second failure rejects, for the caller to log.
  */
 export function grantIssuer(opts: {
@@ -190,18 +194,20 @@ export function grantIssuer(opts: {
   marks: Readonly<Record<string, GrantPointers>>;
   sign: GrantSigner;
   store: (
-    subject: string,
-    grant: string,
+    grant: { subject: string; revision: number; grant: string },
     scope: { workspaceId: string; ownerId: string },
   ) => Promise<unknown>;
 }): GrantIssuing {
   const { contract, marks, sign, store } = opts;
   const issuing = new Map<string, Promise<void>>();
-  const storeOnce = async (subject: string, grant: string, granted: GrantedCall) => {
+  const storeOnce = async (
+    stored: { subject: string; revision: number; grant: string },
+    granted: GrantedCall,
+  ) => {
     const scope = { workspaceId: granted.workspaceId, ownerId: granted.ownerId };
-    await store(subject, grant, scope).catch((err) => {
+    await store(stored, scope).catch((err) => {
       if (err instanceof ContractToolError) throw err;
-      return store(subject, grant, scope);
+      return store(stored, scope);
     });
   };
   return {
@@ -216,7 +222,7 @@ export function grantIssuer(opts: {
       const key = JSON.stringify([contract, claims.workspaceId, claims.ownerId, claims.subject]);
       const grant = sign(claims);
       const mine = (issuing.get(key) ?? Promise.resolve()).then(() =>
-        storeOnce(claims.subject, grant, granted),
+        storeOnce({ subject: claims.subject, revision: claims.revision, grant }, granted),
       );
       const settled = mine.catch(() => {});
       issuing.set(key, settled);
@@ -533,8 +539,7 @@ function bindGrants(
   binding: ContractBinding,
   signGrant: GrantSigner | undefined,
   store: (
-    subject: string,
-    grant: string,
+    grant: { subject: string; revision: number; grant: string },
     scope: { workspaceId: string; ownerId: string },
   ) => Promise<unknown>,
 ): GrantIssuing | undefined {
@@ -587,8 +592,8 @@ async function startBoundServer(
     throw new Error(`[plugins] ${name}: the runtime has no source name for ${binding.contract}`);
   }
   mkdirSync(plugin.dataDir, { recursive: true });
-  const grants = bindGrants(name, binding, signGrant, (subject, grant, scope) =>
-    call(STORE_GRANT_TOOL, { version: binding.hostVersion, subject, grant }, scope),
+  const grants = bindGrants(name, binding, signGrant, (stored, scope) =>
+    call(STORE_GRANT_TOOL, { version: binding.hostVersion, ...stored }, scope),
   );
   const unattendedRefused = new Set(binding.unattendedRefused);
   // Set once the source exists: a crash is reported through the sink it is given.

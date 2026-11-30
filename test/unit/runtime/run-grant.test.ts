@@ -13,6 +13,7 @@ const CLAIMS: RunGrantClaims = {
   ownerId: "usr_a",
   grantScope: "definition",
   subject: "task_1",
+  revision: 3,
   tools: ["files__*", "gmail__*", "files__*"],
 };
 

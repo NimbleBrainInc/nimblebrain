@@ -240,7 +240,7 @@ describe("a task from chat-equivalent calls", () => {
       o: OWNER.id,
       g: "definition",
     });
-    expect([claims.s, claims.t]).toEqual([id, ["*"]]);
+    expect([claims.s, claims.r, claims.t]).toEqual([id, 1, ["*"]]);
   });
 
   it("update re-stamps the grant over the tools as they now stand", async () => {
@@ -281,13 +281,13 @@ describe("a task from chat-equivalent calls", () => {
     const asked = answer<{
       runId: string;
       taskId: string;
-      task?: { id: string; allowedTools: string[] };
+      task?: { id: string; revision: number; allowedTools: string[] };
     }>(
       await tasks("run", {
         definition: { manifest: { name: "Inline", allowedTools: ["*"] }, body: "inline work" },
       }),
     );
-    expect(asked.task).toEqual({ id: asked.taskId, allowedTools: ["*"] });
+    expect(asked.task).toEqual({ id: asked.taskId, revision: 1, allowedTools: ["*"] });
     const ended = await waitForRun(runtime, OWNER, WS, asked.runId);
     expect(ended.run.execution).toBe("completed");
   }, 30_000);

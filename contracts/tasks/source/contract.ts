@@ -15,12 +15,14 @@ const ADDITIVE: ToolAnnotations = { readOnlyHint: false, destructiveHint: false 
 const DESTRUCTIVE: ToolAnnotations = { readOnlyHint: false, destructiveHint: true };
 
 /**
- * What a grant binds, read from a saved definition's result (`task`), where the caller stated
- * its tools, and what the grant admits: runs of the one definition (CONTRACT.md §9).
+ * What a grant binds, read from a saved definition's result (`task`: its id, its revision and
+ * its tools), where the caller stated its tools, and what the grant admits: runs of the one
+ * definition (CONTRACT.md §9).
  */
 const SAVED = {
   scope: "definition",
   subject: "/task/id",
+  revision: "/task/revision",
   tools: "/task/allowedTools",
   statedTools: "/manifest/allowedTools",
 } as const;
@@ -154,6 +156,11 @@ export const CONTRACT = {
         code: "quota_exceeded",
         meaning:
           "The implementation refused for a limit of its own configuration (a count, a size or a rate it allows, not one this contract states). Nothing was written.",
+      },
+      {
+        code: "grant_stale",
+        meaning:
+          "store_grant named a revision other than the definition's current one: a later save superseded the grant. Nothing was written; the host does not retry it.",
       },
       {
         code: "internal_error",

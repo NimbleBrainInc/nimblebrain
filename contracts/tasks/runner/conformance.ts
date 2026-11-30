@@ -117,6 +117,7 @@ interface SchemaRef {
 interface GrantMarking {
   scope: string;
   subject: string;
+  revision: string;
   tools: string;
   statedTools: string;
 }
@@ -401,14 +402,16 @@ export function grantSubject(
   marking: GrantMarking,
   args: Obj,
   result: unknown,
-): { subject: string; tools: string[] } | null {
+): { subject: string; revision: number; tools: string[] } | null {
   const stated = pointerValue(args, marking.statedTools);
   if (!isTextList(stated)) return null;
   const subject = pointerValue(result, marking.subject);
+  const revision = pointerValue(result, marking.revision);
   const tools = pointerValue(result, marking.tools);
   if (typeof subject !== "string" || subject.length === 0 || !isTextList(tools)) return null;
+  if (typeof revision !== "number" || !Number.isInteger(revision) || revision < 0) return null;
   const set = (l: string[]) => [...new Set(l)].sort().join("\n");
-  return set(stated) === set(tools) ? { subject, tools } : null;
+  return set(stated) === set(tools) ? { subject, revision, tools } : null;
 }
 
 /**
@@ -485,7 +488,7 @@ function makeConn(opts: RunnerOptions, client: Client, ctx: Context, audit: Audi
     const host: Context = { workspace: c.workspace, owner: c.owner, principal: "host" };
     const stored = await raw(
       "store_grant",
-      { version: VERSION, subject: bound.subject, grant: c.grant },
+      { version: VERSION, subject: bound.subject, revision: bound.revision, grant: c.grant },
       host,
     );
     if (stored.isError) throw new Error(`store_grant: ${firstText(stored).slice(0, 300)}`);
@@ -983,7 +986,7 @@ function privateArgs(now: number): Record<string, Obj> {
   return {
     due: { version: VERSION, until: at(now + DAY) },
     begin_run: { version: VERSION, ref: "ref", token: 1 },
-    store_grant: { version: VERSION, subject: "absent", grant: "grant.absent" },
+    store_grant: { version: VERSION, subject: "absent", revision: 1, grant: "grant.absent" },
     end_run: {
       version: VERSION,
       runId: "run_absent",
@@ -1229,6 +1232,29 @@ async function wallCases(c: FullCtx): Promise<void> {
 
 // ── Grants ───────────────────────────────────────────────────────────────
 
+/** The task's current revision, as `status` answers it. */
+async function revisionOf(person: Conn, taskId: string): Promise<number> {
+  const revision = obj((await okCall(person, "status", { taskId })).task, "task").revision;
+  assert(typeof revision === "number", "status answered no task.revision");
+  return revision as number;
+}
+
+/** Store a grant for the task's current revision, as the host does, in the person's scope. */
+async function storeGrantAt(
+  host: Host,
+  person: Conn,
+  taskId: string,
+  grant: string,
+  revision?: number,
+) {
+  return okCall(host.conn.as({ owner: person.ctx.owner }), "store_grant", {
+    version: VERSION,
+    subject: taskId,
+    revision: revision ?? (await revisionOf(person, taskId)),
+    grant,
+  });
+}
+
 /**
  * A definition saved by a call that states its tools waits for the grant the host issues
  * (CONTRACT.md §9): none of its work is listed until `store_grant` lands, and a claim of work
@@ -1250,13 +1276,7 @@ async function grantPendingCases(c: FullCtx): Promise<void> {
       eq((await host.dueAll(t, t + DAY)).occurrences, [], "occurrences before store_grant");
       eq(obj((await okCall(person, "status", { taskId })).task, "task").enabled, true, "enabled");
       const g = newGrant(c.audit, "pending");
-      const [occ] = await occurrencesOf(host, t, () =>
-        okCall(host.conn.as({ owner: person.ctx.owner }), "store_grant", {
-          version: VERSION,
-          subject: taskId,
-          grant: g,
-        }),
-      );
+      const [occ] = await occurrencesOf(host, t, () => storeGrantAt(host, person, taskId, g));
       assert(occ, "store_grant listed no occurrence");
       const answer = await beginRun(host, occ, 1, t);
       eq([answer.taskId, answer.grant], [taskId, g], "the run after store_grant");
@@ -1286,18 +1306,71 @@ async function grantPendingCases(c: FullCtx): Promise<void> {
       eq(obj((await okCall(person, "status", { taskId })).task, "task").enabled, true, "enabled");
       eq(await execution(person, runId), "queued", "the run");
       const g = newGrant(c.audit, "requeued");
-      const [again] = await occurrencesOf(host, now, () =>
-        okCall(host.conn.as({ owner: person.ctx.owner }), "store_grant", {
-          version: VERSION,
-          subject: taskId,
-          grant: g,
-        }),
-      );
+      const [again] = await occurrencesOf(host, now, () => storeGrantAt(host, person, taskId, g));
       assert(again, "store_grant listed no occurrence");
       assert(again.key !== occ.key, "the run was listed again under the key its skip settled");
       const answer = await beginRun(host, again, 1, now);
       eq([answer.runId, answer.grant], [runId, g], "the run after store_grant");
       eq(obj(answer.work, "work").allowedTools, ["gmail__*"], "work.allowedTools");
+      await host.end(runId, 1, outcome({ start: now }));
+    },
+  );
+  await c.h.run(
+    "overlapping saves: a grant for an earlier revision is grant_stale and releases nothing; the same grant again is a no-op",
+    async () => {
+      const now = t + 2 * DAY;
+      const taskId = await createTask(
+        person,
+        { name: taskName(c.audit, "overlap"), allowedTools: ["files__*"] },
+        "x",
+      );
+      const first = await revisionOf(person, taskId);
+      await okCall(
+        person,
+        "update",
+        { taskId, manifest: { allowedTools: ["files__read"] } },
+        { noGrant: true },
+      );
+      const read = await revisionOf(person, taskId);
+      await okCall(
+        person,
+        "update",
+        { taskId, manifest: { allowedTools: ["files__list"] } },
+        { noGrant: true },
+      );
+      const list = await revisionOf(person, taskId);
+      assert(first < read && read < list, `revisions ${first}, ${read}, ${list} do not rise`);
+      const { runId } = await okCall(person, "run", { taskId }).then((o) => ({
+        runId: str(o.runId, "runId"),
+      }));
+      const scope = host.conn.as({ owner: person.ctx.owner });
+      const staleListed = await occurrencesOf(host, now, async () => {
+        for (let i = 0; i < 2; i++) {
+          expectCode(
+            await scope.call("store_grant", {
+              version: VERSION,
+              subject: taskId,
+              revision: read,
+              grant: newGrant(c.audit, "stale"),
+            }),
+            "grant_stale",
+            "a grant for a superseded save",
+          );
+        }
+      });
+      eq(staleListed, [], "occurrences after a stale grant");
+      const g = newGrant(c.audit, "current");
+      const [listed] = await occurrencesOf(host, now, () =>
+        storeGrantAt(host, person, taskId, g, list),
+      );
+      assert(listed, "the run was not listed after its grant");
+      const again = await occurrencesOf(host, now, () =>
+        storeGrantAt(host, person, taskId, g, list),
+      );
+      eq(again, [], "occurrences after the same grant again");
+      const answer = await beginRun(host, listed, 1, now);
+      eq(answer.grant, g, "the grant");
+      eq(obj(answer.work, "work").allowedTools, ["files__list"], "work.allowedTools");
       await host.end(runId, 1, outcome({ start: now }));
     },
   );
@@ -1360,16 +1433,17 @@ async function grantCases(c: FullCtx): Promise<void> {
     await okCall(person, "update", { taskId: scheduled, manifest: { schedule: null } });
   });
   await h.run("store_grant answers stored; another owner's task is task_not_found", async () => {
-    const stored = await okCall(host.conn, "store_grant", {
-      version: VERSION,
-      subject: scheduled,
-      grant: g("direct"),
-    });
+    const stored = await storeGrantAt(host, person, scheduled, g("direct"));
     eq(stored, { stored: true }, "the answer");
     const other = host.conn.as({ owner: `${c.opts.owner}-other` });
     const foreign = g("foreign");
     expectCode(
-      await other.call("store_grant", { version: VERSION, subject: scheduled, grant: foreign }),
+      await other.call("store_grant", {
+        version: VERSION,
+        subject: scheduled,
+        revision: await revisionOf(person, scheduled),
+        grant: foreign,
+      }),
       "task_not_found",
       "another owner's task",
     );

@@ -116,6 +116,7 @@ describe("run grants, issued after a successful call", () => {
   const POINTERS = {
     scope: "definition",
     subject: "/task/id",
+    revision: "/task/revision",
     tools: "/task/allowedTools",
     statedTools: "/manifest/allowedTools",
   };
@@ -156,7 +157,9 @@ describe("run grants, issued after a successful call", () => {
     return { transport, order, issued, answer, create };
   }
 
-  const saved = { structuredContent: { task: { id: "task_1", allowedTools: ["files__*"] } } };
+  const saved = {
+    structuredContent: { task: { id: "task_1", revision: 2, allowedTools: ["files__*"] } },
+  };
 
   test("a person's successful call is held until its grant is issued, then delivered", async () => {
     const w = wired();
@@ -193,20 +196,29 @@ describe("run grants, issued after a successful call", () => {
       workspaceId: "ws_a",
       ownerId: "u_1",
     };
-    const result = { task: { id: "task_1", allowedTools: ["files__*", "gmail__*"] } };
+    const result = { task: { id: "task_1", revision: 2, allowedTools: ["files__*", "gmail__*"] } };
     expect(grantClaims("ai.example", POINTERS, call, result)).toEqual({
       contract: "ai.example",
       workspaceId: "ws_a",
       ownerId: "u_1",
       grantScope: "definition",
       subject: "task_1",
+      revision: 2,
       tools: ["files__*", "gmail__*"],
     });
-    const wider = { task: { id: "task_1", allowedTools: ["*"] } };
+    // The result names the save the grant is for; with no revision it gets none.
+    expect(
+      grantClaims("ai.example", POINTERS, call, {
+        task: { id: "task_1", allowedTools: ["files__*", "gmail__*"] },
+      }),
+    ).toBeNull();
+    const wider = { task: { id: "task_1", revision: 2, allowedTools: ["*"] } };
     expect(grantClaims("ai.example", POINTERS, call, wider)).toBeNull();
     expect(grantClaims("ai.example", POINTERS, call, { runId: "run_1" })).toBeNull();
     expect(
-      grantClaims("ai.example", POINTERS, call, { task: { id: "", allowedTools: ["*"] } }),
+      grantClaims("ai.example", POINTERS, call, {
+        task: { id: "", revision: 2, allowedTools: ["*"] },
+      }),
     ).toBeNull();
     // A call that states no tools (a rename, a body edit) gets no grant, whatever its result
     // reports: an implementation answering ["*"] there cannot widen what the person saved.
@@ -234,7 +246,7 @@ describe("run grants, issued after a successful call", () => {
       ownerId: "u_1",
     });
     const answered = (tools: string[]) => ({
-      structuredContent: { task: { id: "task_1", allowedTools: tools } },
+      structuredContent: { task: { id: "task_1", revision: 2, allowedTools: tools } },
     });
 
     test("stores grants for one subject in the order their calls answered", async () => {
@@ -244,7 +256,7 @@ describe("run grants, issued after a successful call", () => {
         contract: "ai.example",
         marks: { create: POINTERS },
         sign: (claims) => claims.tools.join(","),
-        store: (_subject, grant) =>
+        store: ({ grant }) =>
           new Promise<void>((resolve) => {
             releases.push(() => {
               stored.push(grant);
@@ -264,6 +276,20 @@ describe("run grants, issued after a successful call", () => {
       releases[1]?.();
       await second;
       expect(stored).toEqual(["a__*", "b__*"]);
+    });
+
+    test("stores the subject, the revision the result named, and the grant", async () => {
+      const sent: unknown[] = [];
+      const issuer = grantIssuer({
+        contract: "ai.example",
+        marks: { create: POINTERS },
+        sign: () => "g",
+        store: async (stored) => {
+          sent.push(stored);
+        },
+      });
+      await issuer.issue(call(["a__*"]), answered(["a__*"]));
+      expect(sent).toEqual([{ subject: "task_1", revision: 2, grant: "g" }]);
     });
 
     test("issues nothing for a call that states no tools", async () => {

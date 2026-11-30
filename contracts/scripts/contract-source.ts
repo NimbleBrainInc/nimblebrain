@@ -58,6 +58,8 @@ export interface ContractToolEntry {
 export interface GrantMarking {
   scope: string;
   subject: string;
+  /** Into the result: the subject's revision (an integer), which the grant signs and `store_grant` names. */
+  revision: string;
   tools: string;
   statedTools: string;
 }

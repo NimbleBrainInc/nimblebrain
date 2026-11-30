@@ -753,11 +753,18 @@ const TaskTokenBudget = Type.Object({
 });
 
 /** A stored task, as create, update and status return it. Never carries its run grant. */
+const TaskRevision = Type.Integer({
+  minimum: 0,
+  description:
+    "The definition's revision: a number the implementation raises on every save that states allowedTools. The run grant issued for that save signs it, and store_grant stores a grant only for the current revision.",
+});
+
 const TaskRecord = Type.Object({
   id: Type.String(),
   name: Type.String(),
   enabled: Type.Boolean(),
   body: Type.String({ description: "The prompt every run starts from." }),
+  revision: TaskRevision,
   allowedTools: Type.Array(Type.String(), {
     description: "The tool globs its runs are narrowed to: what its run grant signs.",
   }),
@@ -1054,7 +1061,7 @@ export const TasksRunsOutput = Type.Object({
  * `definition`.
  */
 const InlineTask = Type.Object(
-  { id: Type.String(), allowedTools: Type.Array(Type.String()) },
+  { id: Type.String(), revision: TaskRevision, allowedTools: Type.Array(Type.String()) },
   { description: "With a `definition`: the one-off it saved." },
 );
 

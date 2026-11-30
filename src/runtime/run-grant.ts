@@ -7,7 +7,7 @@ import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
  *
  * A grant is `v1.<claims>.<signature>`: `claims` the base64url JSON
  * `{ "c": contract, "w": workspaceId, "o": ownerId, "g": grantScope, "s": subject,
- * "t": tools }` (`tools` sorted and unique, since the grant signs a set), `signature`
+ * "r": revision, "t": tools }` (`tools` sorted and unique, since the grant signs a set), `signature`
  * the base64url HMAC-SHA256 of `v1.<claims>` under the installation's grant key.
  * The format is the host's; a plugin stores it verbatim and never reads it.
  *
@@ -40,6 +40,8 @@ export interface RunGrantClaims {
   grantScope: string;
   /** The id of what the grant admits runs of (a task's id). */
   subject: string;
+  /** The subject's revision when the grant was issued: the save it was issued for. */
+  revision: number;
   /** The tool globs those runs are narrowed to, as a set: sorted, each once. */
   tools: string[];
 }
@@ -76,10 +78,19 @@ const isText = (v: unknown): v is string => typeof v === "string" && v.length > 
 
 /** The claims a decoded payload names, or null when any is missing or of the wrong type. */
 function claimsOf(value: unknown): RunGrantClaims | null {
-  const { c, w, o, g, s, t } = (value ?? {}) as Record<string, unknown>;
+  const { c, w, o, g, s, r, t } = (value ?? {}) as Record<string, unknown>;
   if (!isText(c) || !isText(w) || !isText(o) || !isText(g) || !isText(s)) return null;
+  if (typeof r !== "number" || !Number.isInteger(r) || r < 0) return null;
   if (!Array.isArray(t) || t.length === 0 || !t.every(isText)) return null;
-  return { contract: c, workspaceId: w, ownerId: o, grantScope: g, subject: s, tools: t };
+  return {
+    contract: c,
+    workspaceId: w,
+    ownerId: o,
+    grantScope: g,
+    subject: s,
+    revision: r,
+    tools: t,
+  };
 }
 
 /** Grants signed and verified under `key` (the credential's base64url value). */
@@ -88,7 +99,7 @@ export function createRunGrants(key: string): RunGrants {
   if (secret.length < 32) throw new Error(`${RUN_GRANT_KEY_CREDENTIAL} holds fewer than 32 bytes`);
   const mac = (payload: string) => createHmac("sha256", secret).update(payload).digest();
   return {
-    sign({ contract, workspaceId, ownerId, grantScope, subject, tools }) {
+    sign({ contract, workspaceId, ownerId, grantScope, subject, revision, tools }) {
       const claims = Buffer.from(
         JSON.stringify({
           c: contract,
@@ -96,6 +107,7 @@ export function createRunGrants(key: string): RunGrants {
           o: ownerId,
           g: grantScope,
           s: subject,
+          r: revision,
           t: toolSet(tools),
         }),
       ).toString("base64url");

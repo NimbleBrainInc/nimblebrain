@@ -172,9 +172,12 @@ function checkNameFree(tx: Tx, caller: Caller, name: string, exceptId?: string):
   }
 }
 
-/** The saved task's run grant fields as the grant marking reads them: `task.id`, `task.allowedTools`. */
-function grantSubject(task: TaskDef): { id: string; allowedTools: string[] } {
-  return { id: task.id, allowedTools: [...task.allowedTools] };
+/**
+ * The saved task's run grant fields as the grant marking reads them: `task.id`,
+ * `task.revision`, `task.allowedTools`.
+ */
+function grantSubject(task: TaskDef): { id: string; revision: number; allowedTools: string[] } {
+  return { id: task.id, revision: task.revision ?? 0, allowedTools: [...task.allowedTools] };
 }
 
 function requireTask(tx: Tx, caller: Caller, taskId: string): TaskDef {
@@ -531,10 +534,10 @@ export function run(tx: Tx, caller: Caller, args: Input<"run">) {
   const task = targetOf(tx, caller, "run", args);
   const problem = runInputProblem(task.inputSchema, args.input);
   if (problem) throw invalidInput("run", problem);
-  // With an inline definition, the one-off it saved, which the host grants (§9): it waits
-  // for that grant. A failure below writes nothing, this mark included.
-  const saved = args.definition !== undefined ? { task: grantSubject(task) } : {};
+  // With an inline definition, the one-off it saved, which the host grants (§9): it moves to a
+  // new revision and waits for that grant. A failure below writes nothing, this mark included.
   if (args.definition !== undefined) awaitGrant(tx.ws.state, task, tx.instance);
+  const saved = args.definition !== undefined ? { task: grantSubject(task) } : {};
   const keyed =
     args.idempotencyKey === undefined
       ? undefined
@@ -709,10 +712,10 @@ function newBatch(caller: Caller, task: TaskDef, args: Input<"run_batch">): Batc
 
 export function runBatch(tx: Tx, caller: Caller, args: Input<"run_batch">) {
   const task = targetOf(tx, caller, "run_batch", args);
-  // With an inline definition, the one-off it saved, which the host grants (§9): it waits
-  // for that grant. A failure below writes nothing, this mark included.
-  const saved = args.definition !== undefined ? { task: grantSubject(task) } : {};
+  // With an inline definition, the one-off it saved, which the host grants (§9): it moves to a
+  // new revision and waits for that grant. A failure below writes nothing, this mark included.
   if (args.definition !== undefined) awaitGrant(tx.ws.state, task, tx.instance);
+  const saved = args.definition !== undefined ? { task: grantSubject(task) } : {};
   const keyed =
     args.idempotencyKey === undefined
       ? undefined
@@ -815,13 +818,18 @@ export function batchControl(tx: Tx, caller: Caller, args: Input<"batch_control"
 export function storeGrant(
   tx: Tx,
   caller: Caller,
-  args: { subject: string; grant: string },
+  args: { subject: string; revision: number; grant: string },
 ): { stored: true } {
   const task = findTask(tx.ws.state, caller.ownerId, args.subject);
   if (!task) throw privateError("task_not_found", `no task "${args.subject}" of this owner`);
-  grantStored(task, args.grant, tx.instance);
+  if (args.revision !== (task.revision ?? 0)) {
+    throw privateError(
+      "grant_stale",
+      `revision ${args.revision} is not the task's current revision ${task.revision ?? 0}: a later save superseded it`,
+    );
+  }
   // The definition's work, held while it waited, is the host's to claim now.
-  tx.changed();
+  if (grantStored(task, args.grant, args.revision)) tx.changed();
   return { stored: true };
 }
 

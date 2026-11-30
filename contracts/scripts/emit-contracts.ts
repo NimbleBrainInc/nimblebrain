@@ -151,8 +151,9 @@ function checkGrant(
   if (typeof grant.scope !== "string" || grant.scope.length === 0) {
     throw new Error(`${meta.contract}: "${tool}"'s grant names no scope`);
   }
-  const want: Array<["subject" | "tools" | "statedTools", unknown, string]> = [
+  const want: Array<["subject" | "revision" | "tools" | "statedTools", unknown, string]> = [
     ["subject", output, "string"],
+    ["revision", output, "integer"],
     ["tools", output, "array"],
     ["statedTools", input, "array"],
   ];

@@ -13,6 +13,7 @@
       "grant": {
         "scope": "definition",
         "subject": "/task/id",
+        "revision": "/task/revision",
         "tools": "/task/allowedTools",
         "statedTools": "/manifest/allowedTools"
       },
@@ -33,6 +34,7 @@
       "grant": {
         "scope": "definition",
         "subject": "/task/id",
+        "revision": "/task/revision",
         "tools": "/task/allowedTools",
         "statedTools": "/manifest/allowedTools"
       },
@@ -93,6 +95,7 @@
       "grant": {
         "scope": "definition",
         "subject": "/task/id",
+        "revision": "/task/revision",
         "tools": "/task/allowedTools",
         "statedTools": "/definition/manifest/allowedTools"
       },
@@ -179,6 +182,7 @@
       "grant": {
         "scope": "definition",
         "subject": "/task/id",
+        "revision": "/task/revision",
         "tools": "/task/allowedTools",
         "statedTools": "/definition/manifest/allowedTools"
       },
@@ -365,6 +369,10 @@
       {
         "code": "quota_exceeded",
         "meaning": "The implementation refused for a limit of its own configuration (a count, a size or a rate it allows, not one this contract states). Nothing was written."
+      },
+      {
+        "code": "grant_stale",
+        "meaning": "store_grant named a revision other than the definition's current one: a later save superseded the grant. Nothing was written; the host does not retry it."
       },
       {
         "code": "internal_error",
@@ -615,6 +623,7 @@
             "name",
             "enabled",
             "body",
+            "revision",
             "allowedTools"
           ],
           "properties": {
@@ -630,6 +639,11 @@
             "body": {
               "description": "The prompt every run starts from.",
               "type": "string"
+            },
+            "revision": {
+              "minimum": 0,
+              "description": "The definition's revision: a number the implementation raises on every save that states allowedTools. The run grant issued for that save signs it, and store_grant stores a grant only for the current revision.",
+              "type": "integer"
             },
             "allowedTools": {
               "description": "The tool globs its runs are narrowed to: what its run grant signs.",
@@ -1157,6 +1171,7 @@
             "name",
             "enabled",
             "body",
+            "revision",
             "allowedTools"
           ],
           "properties": {
@@ -1172,6 +1187,11 @@
             "body": {
               "description": "The prompt every run starts from.",
               "type": "string"
+            },
+            "revision": {
+              "minimum": 0,
+              "description": "The definition's revision: a number the implementation raises on every save that states allowedTools. The run grant issued for that save signs it, and store_grant stores a grant only for the current revision.",
+              "type": "integer"
             },
             "allowedTools": {
               "description": "The tool globs its runs are narrowed to: what its run grant signs.",
@@ -1601,6 +1621,7 @@
             "name",
             "enabled",
             "body",
+            "revision",
             "allowedTools"
           ],
           "properties": {
@@ -1616,6 +1637,11 @@
             "body": {
               "description": "The prompt every run starts from.",
               "type": "string"
+            },
+            "revision": {
+              "minimum": 0,
+              "description": "The definition's revision: a number the implementation raises on every save that states allowedTools. The run grant issued for that save signs it, and store_grant stores a grant only for the current revision.",
+              "type": "integer"
             },
             "allowedTools": {
               "description": "The tool globs its runs are narrowed to: what its run grant signs.",
@@ -2159,11 +2185,17 @@
           "type": "object",
           "required": [
             "id",
+            "revision",
             "allowedTools"
           ],
           "properties": {
             "id": {
               "type": "string"
+            },
+            "revision": {
+              "minimum": 0,
+              "description": "The definition's revision: a number the implementation raises on every save that states allowedTools. The run grant issued for that save signs it, and store_grant stores a grant only for the current revision.",
+              "type": "integer"
             },
             "allowedTools": {
               "type": "array",
@@ -3481,11 +3513,17 @@
           "type": "object",
           "required": [
             "id",
+            "revision",
             "allowedTools"
           ],
           "properties": {
             "id": {
               "type": "string"
+            },
+            "revision": {
+              "minimum": 0,
+              "description": "The definition's revision: a number the implementation raises on every save that states allowedTools. The run grant issued for that save signs it, and store_grant stores a grant only for the current revision.",
+              "type": "integer"
             },
             "allowedTools": {
               "type": "array",
@@ -4420,6 +4458,7 @@
       "required": [
         "version",
         "subject",
+        "revision",
         "grant"
       ],
       "properties": {
@@ -4432,6 +4471,11 @@
           "minLength": 1,
           "description": "The id of the task the grant authorizes: the subject the host read from the call it issued the grant after.",
           "type": "string"
+        },
+        "revision": {
+          "minimum": 0,
+          "description": "The revision the host read from the call it issued the grant after, and signed. Stored only when it is the definition's current revision; otherwise grant_stale.",
+          "type": "integer"
         },
         "grant": {
           "minLength": 1,

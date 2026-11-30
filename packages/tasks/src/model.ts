@@ -95,13 +95,21 @@ export interface TaskDef extends DefinitionFields {
    */
   grant?: string;
   /**
-   * The definition waits for grants (CONTRACT.md §9): a save that stated `allowedTools` made
-   * the host issue one, and `awaiting` of those are not stored yet. Pending only while
-   * `instance` is this server process's (`Tx.instance`): a marker left by an earlier process
-   * means its grant was lost with it, so the definition runs on the grant it has, or reads as
-   * missing. While pending, `due` lists none of its work and `begin_run` skips it.
+   * The definition's revision (CONTRACT.md §9): raised by every save that states
+   * `allowedTools`, answered as `task.revision`, and signed into the grant the host issues for
+   * that save. Absent reads as 0.
    */
-  grantPending?: { instance: string; awaiting: number };
+  revision?: number;
+  /** The revision `grant` was issued for. Absent reads as 0. */
+  grantRevision?: number;
+  /**
+   * The server process (`Tx.instance`) that recorded the latest save stating `allowedTools`.
+   * The definition is pending, waiting for that save's grant, while this is the current
+   * process's and `grantRevision` is not `revision`. A save recorded by an earlier process
+   * lost its issuance with it, so the definition is not pending: with no grant for its
+   * revision it is skipped `grant_missing` or `grant_invalid`.
+   */
+  pendingInstance?: string;
   /**
    * Counts the saves that stated `allowedTools` while the task had work a `due` may have
    * listed. Occurrence refs carry it (`~<generation>`), so that work is skipped when claimed,

@@ -97,15 +97,33 @@ const STATED: Record<string, (args: Answer) => unknown> = {
 let holdGrants = false;
 
 /** Store a grant for the task as the host does after a grant-marked call. */
-async function storeGrant(taskId: string, grant = GRANT, on: Store = store) {
+async function storeGrant(taskId: string, grant = GRANT, revision?: number, on: Store = store) {
+  const stored = await storeGrantCall(taskId, grant, revision, on);
+  if (stored.isError) throw new Error(`store_grant: ${stored.content[0]?.text}`);
+}
+
+/** The task's current revision, as `status` answers it. */
+async function revisionOf(taskId: string, on: Store = store): Promise<number> {
+  const ctx = { principal: "person" as const, workspaceId: WS, ownerId: OWNER, now: iso(clock) };
+  const r = (await callTool({ store: on }, "status", { taskId }, ctx)) as Result;
+  return Number((r.structuredContent as Answer).task.revision);
+}
+
+/** `store_grant` as the host sends it, for the task's current revision unless one is named. */
+async function storeGrantCall(
+  taskId: string,
+  grant = GRANT,
+  revision?: number,
+  on: Store = store,
+): Promise<Result> {
   const ownerCtx = { principal: "host" as const, workspaceId: WS, ownerId: OWNER, now: iso(clock) };
-  const stored = (await callTool(
+  const at = revision ?? (await revisionOf(taskId, on));
+  return (await callTool(
     { store: on },
     "store_grant",
-    { version: "1.0", subject: taskId, grant },
+    { version: "1.0", subject: taskId, revision: at, grant },
     ownerCtx,
   )) as Result;
-  if (stored.isError) throw new Error(`store_grant: ${stored.content[0]?.text}`);
 }
 
 /**
@@ -128,7 +146,8 @@ async function call(
   const stated = STATED[tool]?.(given as Answer);
   if (principal === "person" && !r.isError && task?.id) {
     if (tool === "create") ids.set(aliasOf(String((given.manifest as Answer).name)), task.id);
-    if (stated !== undefined && !holdGrants) await storeGrant(task.id);
+    const revision = (task as { revision?: number }).revision;
+    if (stated !== undefined && !holdGrants) await storeGrant(task.id, GRANT, revision);
   }
   return r;
 }
@@ -871,7 +890,7 @@ describe("grants pending (CONTRACT.md §9)", () => {
     expect(await begin(old.ref, T0)).toEqual({ decision: "skip", reason: "grant_pending" });
     expect((await due(T0)).occurrences).toEqual([]);
     expect((await ok("status", { taskId: "report" })).task.enabled).toBe(true);
-    await storeGrant(idOf("report"), "grant-opaque-2");
+    await storeGrant(idOf("report"), "grant-opaque-2", await revisionOf(idOf("report")));
     const relisted = await listed(runId, T0);
     expect(relisted.ref).not.toBe(old.ref);
     expect(relisted.key).not.toBe(old.key);
@@ -880,17 +899,64 @@ describe("grants pending (CONTRACT.md §9)", () => {
     expect(begun.work.allowedTools).toEqual(["gmail__*"]);
   });
 
-  test("the waiting ends only when every grant its saves issued is stored", async () => {
-    await ok("create", { manifest: { name: "Twice", allowedTools: ["a__*"] }, body: "p" });
+  test("overlapping saves: the first save's grant stored late is stale and releases nothing", async () => {
+    await ok("create", { manifest: { name: "Twice", allowedTools: ["files__*"] }, body: "p" });
     holdGrants = true;
-    await ok("update", { taskId: "twice", manifest: { allowedTools: ["b__*"] } });
-    await ok("update", { taskId: "twice", manifest: { allowedTools: ["c__*"] } });
+    const first = (
+      await ok("update", { taskId: "twice", manifest: { allowedTools: ["files__read"] } })
+    ).task.revision;
+    const second = (
+      await ok("update", { taskId: "twice", manifest: { allowedTools: ["files__list"] } })
+    ).task.revision;
+    expect(second).toBeGreaterThan(first);
     const { runId } = await ok("run", { taskId: "twice" });
-    await storeGrant(idOf("twice"), "grant-b");
+    for (let i = 0; i < 2; i++) {
+      const stale = await storeGrantCall(idOf("twice"), "grant-read", first);
+      expect(JSON.parse(stale.content[0]?.text ?? "{}").code).toBe("grant_stale");
+    }
     expect(await listed(runId, T0)).toBeUndefined();
-    await storeGrant(idOf("twice"), "grant-c");
+    await storeGrant(idOf("twice"), "grant-list", second);
+    const begun = await begin((await listed(runId, T0)).ref, T0);
+    expect(begun).toMatchObject({ decision: "run", grant: "grant-list" });
+    expect(begun.work.allowedTools).toEqual(["files__list"]);
+  });
+
+  test("a lost issuance is superseded by the next save, whose grant releases the work", async () => {
+    await ok("create", { manifest: { name: "Lost", allowedTools: ["files__*"] }, body: "p" });
+    holdGrants = true;
+    await ok("update", { taskId: "lost", manifest: { allowedTools: ["gmail__*"] } });
+    const { runId } = await ok("run", { taskId: "lost" });
+    expect(await listed(runId, T0)).toBeUndefined();
+    // The owner saves it again with its tools; this save's grant lands.
+    holdGrants = false;
+    await ok("update", { taskId: "lost", manifest: { allowedTools: ["gmail__*"] } });
+    const begun = await begin((await listed(runId, T0)).ref, T0);
+    expect(begun).toMatchObject({ decision: "run", grant: GRANT });
+  });
+
+  test("storing the same grant again is a no-op: the work still runs with it", async () => {
+    holdGrants = true;
+    await ok("create", { manifest: { name: "Again", allowedTools: ["files__*"] }, body: "p" });
+    const revision = await revisionOf(idOf("again"));
+    await storeGrant(idOf("again"), "grant-once", revision);
+    await storeGrant(idOf("again"), "grant-once", revision);
+    const { runId } = await ok("run", { taskId: "again" });
+    expect(await begin((await listed(runId, T0)).ref, T0)).toMatchObject({
+      decision: "run",
+      grant: "grant-once",
+    });
+  });
+
+  test("a restart with a grant for an earlier save: skipped grant_invalid and disabled, never run", async () => {
+    await ok("create", { manifest: { name: "Earlier", allowedTools: ["files__*"] }, body: "p" });
+    holdGrants = true;
+    await ok("update", { taskId: "earlier", manifest: { allowedTools: ["gmail__*"] } });
+    const { runId } = await ok("run", { taskId: "earlier" });
+    store = new Store(dir);
     const occurrence = await listed(runId, T0);
-    expect(await begin(occurrence.ref, T0)).toMatchObject({ decision: "run", grant: "grant-c" });
+    const skipped = await begin(occurrence.ref, T0);
+    expect(skipped).toMatchObject({ decision: "skip", reason: "grant_invalid" });
+    expect((await ok("status", { taskId: "earlier" })).task.enabled).toBe(false);
   });
 
   test("a restart before store_grant: the definition is no longer pending, and with no grant is grant_missing", async () => {
@@ -923,6 +989,7 @@ describe("grants pending (CONTRACT.md §9)", () => {
       ownerId: OWNER,
       grantScope: "definition",
       subject: idOf("wide"),
+      revision: await revisionOf(idOf("wide")),
       tools,
     });
     expect(grant.length).toBeGreaterThan(4096);

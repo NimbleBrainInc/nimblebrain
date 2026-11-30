@@ -83,6 +83,7 @@ describe("loadContracts", () => {
     expect(tasks?.grants.create).toEqual({
       scope: "definition",
       subject: "/task/id",
+      revision: "/task/revision",
       tools: "/task/allowedTools",
       statedTools: "/manifest/allowedTools",
     });
@@ -123,6 +124,7 @@ describe("loadContracts", () => {
     const grant = {
       scope: "definition",
       subject: "/task/id",
+      revision: "/task/revision",
       tools: "/task/allowedTools",
       statedTools: "/tools",
     };
@@ -136,7 +138,13 @@ describe("loadContracts", () => {
 
   test("refuses a grant marking with no scope", () => {
     for (const scope of [undefined, "", 7]) {
-      const grant = { scope, subject: "/task/id", tools: "/t", statedTools: "/s" };
+      const grant = {
+        scope,
+        subject: "/task/id",
+        revision: "/r",
+        tools: "/t",
+        statedTools: "/s",
+      };
       expect(() =>
         parseContractDefinition(
           doc({ tools: { save: { visibility: "public", unattended: "refused", grant } } }),
@@ -146,17 +154,18 @@ describe("loadContracts", () => {
     }
   });
 
-  test("refuses a grant marking that is not three JSON Pointers", () => {
+  test("refuses a grant marking that is not four JSON Pointers", () => {
     for (const grant of [
-      { scope: "definition", subject: "/task/id", tools: "/task/allowedTools" },
-      { scope: "definition", subject: "task.id", tools: "/t", statedTools: "/s" },
+      { scope: "definition", subject: "/task/id", revision: "/r", tools: "/task/allowedTools" },
+      { scope: "definition", subject: "task.id", revision: "/r", tools: "/t", statedTools: "/s" },
+      { scope: "definition", subject: "/task/id", tools: "/t", statedTools: "/s" },
     ]) {
       expect(() =>
         parseContractDefinition(
           doc({ tools: { save: { visibility: "public", unattended: "refused", grant } } }),
           "f.json",
         ),
-      ).toThrow(/grant must name subject, tools and statedTools as JSON Pointers/);
+      ).toThrow(/grant must name subject, revision, tools and statedTools as JSON Pointers/);
     }
   });
 

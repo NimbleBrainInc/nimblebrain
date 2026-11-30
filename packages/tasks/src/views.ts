@@ -31,6 +31,7 @@ export function taskRecord(
       name: task.name,
       enabled: task.enabled,
       body: task.prompt,
+      revision: task.revision ?? 0,
       allowedTools: [...task.allowedTools],
     },
     {

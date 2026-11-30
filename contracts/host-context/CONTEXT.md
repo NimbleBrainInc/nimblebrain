@@ -117,12 +117,14 @@ for a person. The **run grant** is the host's signed record that a person, in a 
 up one piece of work under a contract, with the tools it may call, to run as them unattended.
 
 - **A contract marks the tools whose success issues a grant** with a `grant` entry in the
-  tool's entry of its document: `{ "scope": <string>, "subject": <pointer>, "tools": <pointer>,
-  "statedTools": <pointer> }`. `scope` names what the grant admits; version 1 defines
+  tool's entry of its document: `{ "scope": <string>, "subject": <pointer>, "revision":
+  <pointer>, "tools": <pointer>, "statedTools": <pointer> }`. `scope` names what the grant admits; version 1 defines
   `definition`, runs of the one definition `subject` names, and reserves every other value. The
   others are JSON Pointers (RFC 6901). `subject` and `tools` point into the call's result
   (`structuredContent`): the id of what the grant admits runs of, a string, and the tool globs
-  those runs are narrowed to, an array of strings. `statedTools` points into the call's
+  those runs are narrowed to, an array of strings. `revision` points into the result too: a
+  non-negative integer the server raises on every save of the subject that states its tools,
+  naming the save the grant is issued for. `statedTools` points into the call's
   arguments, where the caller states those globs. Only a public tool marked `unattended:
   "refused"` may carry it, and a contract that marks one serves a private `store_grant`. A host
   reads the scope from the marking and refuses to bind a server to a document whose marking
@@ -135,17 +137,21 @@ up one piece of work under a contract, with the tools it may call, to run as the
   obtain authority for another run.
 - **It issues one only when the arguments state the tools, and reads what the grant binds from
   the result.** The arguments MUST hold a non-empty array of strings at `statedTools`, the
-  result a non-empty string at `subject`, and the result at `tools` an array equal to the stated
+  result a non-empty string at `subject`, a non-negative integer at `revision`, and the
+  result at `tools` an array equal to the stated
   one as a set; otherwise the host issues nothing. A call that states no tools changed nothing
   a grant binds, so the grant stored before still covers its subject; a result naming tools
   other than the stated ones would widen or narrow what the caller said. So a server cannot
   widen the tools the caller stated, and cannot obtain a grant over tools nobody stated.
 - **The grant is signed by the host over its claims**: the contract's name, `workspaceId`,
-  `ownerId`, `grantScope` (the marking's `scope`), `subject`, and `tools` as a set. The format
+  `ownerId`, `grantScope` (the marking's `scope`), `subject`, `revision`, and `tools` as a set. The format
   is the host's to choose and to change, and opaque to the server.
-- **The host stores it with the contract's private `store_grant({ version, subject, grant })`**,
-  as `host`, walled to the call's workspace and owner. The server stores the grant verbatim for
-  `subject`, replacing the one stored before, and answers once it is durable. It never parses
+- **The host stores it with the contract's private `store_grant({ version, subject, revision,
+  grant })`**, as `host`, walled to the call's workspace and owner. The server stores the grant
+  verbatim for `subject` only when `revision` is the subject's current revision, replacing the
+  one stored before, and answers once it is durable; for any other revision it refuses (a later
+  save superseded the grant) and stores nothing, and the host does not retry that. The same
+  grant for the same revision again changes nothing. It never parses
   it, never shows it in a public output, and never hands it to another server; it gives it back
   when the host runs the work (the contract says where), beside the id of the work's subject.
   The host serializes issuance per (contract, workspace, owner, subject), so grants for one
