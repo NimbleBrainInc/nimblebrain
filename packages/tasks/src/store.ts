@@ -17,6 +17,11 @@
  *   (`state.log`): an append is committed by the replace that records the new length. A crash
  *   before the rename leaves the call undone, and the host's retry applies it whole. A call
  *   that throws evicts the workspace from memory, so its partial changes are never seen.
+ * - **A call that changed nothing writes nothing.** The state's serialization is compared
+ *   with the one last committed (or loaded); with no blob, ended run or compaction either,
+ *   no file is written and no directory made. Mutators change plain objects in many
+ *   modules, so the comparison stands in for a dirty flag each would have to set; it can
+ *   only over-detect (a reordered key), never miss, since the disk holds exactly that string.
  * - **Loading cuts the log to its committed length** before anything reads or appends, which
  *   drops an uncommitted append and a torn tail alike, then folds it (the last line per run
  *   id wins). Compaction (retention) writes the log whole to the next generation's file, and
@@ -81,6 +86,8 @@ export interface Tx {
 export class Store {
   readonly #root: string;
   readonly #cache = new Map<string, Workspace>();
+  /** Each cached workspace's state as `state.json` holds it (or would, when it has none). */
+  readonly #committed = new Map<string, string>();
   readonly #listeners = new Set<(workspaceId: string) => void>();
 
   constructor(dataDir: string) {
@@ -99,11 +106,11 @@ export class Store {
     const effects = new Effects(this.#dir(workspaceId), ws);
     try {
       const result = fn(effects.tx);
-      effects.commit();
+      this.#committed.set(workspaceId, effects.commit(this.#committed.get(workspaceId)));
       if (effects.hint) for (const listener of this.#listeners) listener(workspaceId);
       return result;
     } catch (err) {
-      this.#cache.delete(workspaceId);
+      this.#evict(workspaceId);
       throw err;
     }
   }
@@ -125,8 +132,13 @@ export class Store {
 
   /** Remove every record and file held for the workspace. */
   removeWorkspace(workspaceId: string): void {
-    this.#cache.delete(workspaceId);
+    this.#evict(workspaceId);
     rmSync(this.#dir(workspaceId), { recursive: true, force: true });
+  }
+
+  #evict(workspaceId: string): void {
+    this.#cache.delete(workspaceId);
+    this.#committed.delete(workspaceId);
   }
 
   #dir(workspaceId: string): string {
@@ -147,6 +159,7 @@ export class Store {
     const ws: Workspace = { id: workspaceId, state, ended };
     removeOrphanBlobs(dir, ws);
     this.#cache.set(workspaceId, ws);
+    this.#committed.set(workspaceId, JSON.stringify(state));
     return ws;
   }
 }
@@ -192,7 +205,17 @@ class Effects {
     };
   }
 
-  commit(): void {
+  /**
+   * Apply the call's effects; answers the state's serialization as now committed. Nothing
+   * is written when the state still reads as `committed` and the call left no other effect.
+   */
+  commit(committed: string | undefined): string {
+    const unchanged =
+      this.#puts.size === 0 && this.#drops.size === 0 && this.#ended.length === 0 && !this.#compact;
+    if (unchanged) {
+      const text = JSON.stringify(this.#ws.state);
+      if (text === committed) return text;
+    }
     const blobs = join(this.#dir, "blobs");
     if (this.#puts.size > 0) mkdirSync(blobs, { recursive: true });
     for (const [name, value] of this.#puts)
@@ -211,9 +234,11 @@ class Effects {
       appendDurably(join(this.#dir, before), text);
       state.log = { file: before, length: state.log.length + Buffer.byteLength(text, "utf-8") };
     }
-    atomicWrite(join(this.#dir, "state.json"), JSON.stringify(state));
+    const text = JSON.stringify(state);
+    atomicWrite(join(this.#dir, "state.json"), text);
     if (state.log.file !== before) rmSync(join(this.#dir, before), { force: true });
     for (const name of this.#drops) rmSync(blobPath(this.#dir, name), { force: true });
+    return text;
   }
 }
 

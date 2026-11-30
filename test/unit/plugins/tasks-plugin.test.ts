@@ -15,6 +15,8 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
+  statSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -175,6 +177,32 @@ describe("the store", () => {
     expect(logOf()).not.toBe(before);
     store = new Store(dir);
     expect((await ok("runs", { taskId: "old" })).runs).toEqual([]);
+  });
+
+  test("a due that changes nothing writes nothing; one that changes something commits", async () => {
+    await ok("create", { manifest: { name: "Tick", schedule: { intervalMs: HOUR } }, body: "p" });
+    const statePath = join(wsDir(), "state.json");
+    // The first due anchors the schedule and stamps the definition's first host instant.
+    await due(T0);
+    const anchored = readFileSync(statePath, "utf-8");
+    const stamp = new Date(T0 - HOUR);
+    utimesSync(statePath, stamp, stamp);
+    await due(T0 + MIN);
+    await due(T0 + 2 * MIN);
+    expect(statSync(statePath).mtimeMs).toBe(stamp.getTime());
+    expect(readFileSync(statePath, "utf-8")).toBe(anchored);
+    await ok("update", { taskId: "tick", manifest: { schedule: { intervalMs: 2 * HOUR } } });
+    await due(T0 + 3 * MIN);
+    expect(statSync(statePath).mtimeMs).not.toBe(stamp.getTime());
+    expect(readFileSync(statePath, "utf-8")).not.toBe(anchored);
+  });
+
+  test("a due in a workspace with no state creates no directory", async () => {
+    expect((await due(T0)).occurrences).toEqual([]);
+    expect(existsSync(wsDir())).toBe(false);
+    store = new Store(dir);
+    await due(T0 + MIN);
+    expect(existsSync(join(dir, "workspaces"))).toBe(false);
   });
 
   test("a blob no record names is removed on load", async () => {
