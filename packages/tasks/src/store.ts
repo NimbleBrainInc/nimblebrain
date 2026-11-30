@@ -84,7 +84,7 @@ export interface Tx {
   changed(): void;
   /**
    * This server process's id, minted when the store is opened. A definition is pending its
-   * grant only under the process that marked it (`TaskDef.grantPending`).
+   * grant only under the process that recorded its latest save (`TaskDef.pendingInstance`).
    */
   instance: string;
 }
