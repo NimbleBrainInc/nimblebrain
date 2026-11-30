@@ -236,6 +236,7 @@ import type {
 } from "../prompt/compose.ts";
 import { composeSystemSegments } from "../prompt/compose.ts";
 import { renderUnattendedPrompt } from "../prompt/unattended-work.ts";
+import type { RunConsents } from "../providers/consent/types.ts";
 import type { WorkQueue } from "../providers/queue/types.ts";
 import { createScheduler } from "../scheduling/scheduler.ts";
 import type { JobHandle, Scheduler } from "../scheduling/types.ts";
@@ -336,7 +337,7 @@ import {
   READ_RESOURCE_TOOL,
   RECORD_READ_MAX_CHARS,
 } from "../tools/system-tools.ts";
-import { isToolAllowedForRun, unmatchedAllowedTools } from "../tools/tool-pattern.ts";
+import { runToolFilter, unmatchedAllowedTools } from "../tools/tool-pattern.ts";
 import type { ResourceData, Tool, ToolSource } from "../tools/types.ts";
 import { toToolSchema } from "../tools/types.ts";
 import { ledgerUsageByRun } from "../usage/aggregate.ts";
@@ -381,13 +382,8 @@ import {
   runWithRequestContext,
 } from "./request-context.ts";
 import { type BufferedRunEvent, RunBus } from "./run-bus.ts";
+import { createRunConsentLedger, openRunConsents, type RunConsentLedger } from "./run-consent.ts";
 import { type RunDeadline, runDeadline } from "./run-deadline.ts";
-import {
-  createRunGrants,
-  newRunGrantKey,
-  RUN_GRANT_KEY_CREDENTIAL,
-  type RunGrants,
-} from "./run-grant.ts";
 import {
   createRunKey,
   parseRunKeyRing,
@@ -614,25 +610,6 @@ async function readRunKeyRingJson(
     purpose: "run key",
   });
   return stored ? stored.reveal() : null;
-}
-
-/**
- * The installation's run-grant key: one instance-scope secret in the credential
- * store (`RUN_GRANT_KEY_CREDENTIAL`), so a sealing backend holds it sealed like
- * any other. Minted on first boot when absent. Deleting it makes the next boot
- * mint another, and every stored grant then fails until it is re-stamped.
- */
-async function loadRunGrants(store: CredentialStore): Promise<RunGrants> {
-  const scope = { kind: "instance" } as const;
-  const read = { caller: "runtime", purpose: "run grants" };
-  let stored = (await store.get(scope, RUN_GRANT_KEY_CREDENTIAL, read))?.reveal();
-  if (!stored) {
-    await store.put(scope, RUN_GRANT_KEY_CREDENTIAL, newRunGrantKey());
-    stored = (await store.get(scope, RUN_GRANT_KEY_CREDENTIAL, read))?.reveal();
-  }
-  if (!stored)
-    throw new Error(`[runtime] the credential store did not keep ${RUN_GRANT_KEY_CREDENTIAL}`);
-  return createRunGrants(stored);
 }
 
 /** Where each enabled system plugin lives. */
@@ -926,8 +903,10 @@ export class Runtime {
   private readonly _filesWritten = new Map<string, Array<{ uri: string; name: string }>>();
   /** The run worker over {@link _tasks}: what turns the tasks contract's due work into runs. */
   private _runWorker: RunWorker | null = null;
-  /** Signs the run grant a person's call to a grant-marked contract tool carries. */
-  private _runGrants: RunGrants | null = null;
+  /** The run consents (`src/providers/consent/`); see {@link getRunConsents}. */
+  private _runConsents?: RunConsents;
+  /** The kernel's side of run consent over {@link _runConsents}; see {@link getConsentLedger}. */
+  private _consentLedger?: RunConsentLedger;
   /** The last delete, restore or purge queued for each workspace (`oneAtATime`). */
   private readonly _tombstoneOps = new Map<string, Promise<void>>();
   /**
@@ -1626,6 +1605,7 @@ export class Runtime {
       await stopBoundServers(rt._boundServers).catch(() => {});
       // Release the queue's lock, so a boot retried in this process can take it.
       await rt._workQueue?.close().catch(() => {});
+      await rt._runConsents?.close().catch(() => {});
       throw err;
     }
   }
@@ -1676,15 +1656,11 @@ export class Runtime {
               : null,
         ],
       ]);
-      // A grant-marked contract tool needs the key its grants are signed with.
-      const signs = resolved.bindings.some((b) => Object.keys(b.grants).length > 0);
-      if (signs) this._runGrants = await loadRunGrants(this.getCredentialStore());
-      const grants = this._runGrants;
       this._boundServers = await startBoundServers(
         resolved,
         events,
         overlays,
-        grants ? (claims) => grants.sign(claims) : undefined,
+        this.getConsentLedger(),
         guards,
         // The operator's per-file limit is the files server's too, by the host's launch convention.
         new Map([[FILES_CONTRACT, filesServerEnv(this.getFilesConfig().maxFileSize)]]),
@@ -1718,9 +1694,9 @@ export class Runtime {
       this._files = createFilesHost(files);
     }
     const tasks = this._boundServers.get(TASKS_CONTRACT);
-    if (tasks && this._runGrants) {
+    if (tasks) {
       this._tasks = tasks;
-      this._runWorker = this.createTasksRunWorker(tasks, this._runGrants);
+      this._runWorker = this.createTasksRunWorker(tasks);
     }
     return [...this._boundServers.values()].map((server) => server.source);
   }
@@ -1749,10 +1725,11 @@ export class Runtime {
 
   /**
    * The run worker over the bound tasks server (`run-worker.ts`): it asks the
-   * server what is due, runs each occurrence through the door as the grant's
-   * owner, reports how it ended, and delivers the notices it is answered.
+   * server what is due, runs each occurrence through the door as the owner its
+   * run consent names, reports how it ended, and delivers the notices it is answered.
    */
-  private createTasksRunWorker(tasks: BoundServer, grants: RunGrants): RunWorker {
+  private createTasksRunWorker(tasks: BoundServer): RunWorker {
+    const ledger = this.getConsentLedger();
     return createRunWorker({
       server: {
         hostVersion: tasks.hostVersion,
@@ -1765,7 +1742,8 @@ export class Runtime {
       queue: this.getWorkQueue(),
       admission: this.getRunAdmission(),
       spend: this.getSpendBalances(),
-      grants,
+      consent: (workspaceId, subject) =>
+        ledger.lookup({ contract: TASKS_CONTRACT, workspaceId, subject }),
       execute: (request) => this.executeTask(request),
       limitsOf: (limits) =>
         effectiveRunLimits(limits ?? {}, this.getRunsConfig(), this.getMaxIterations()),
@@ -2363,6 +2341,7 @@ export class Runtime {
         content: [{ type: "text", text: renderUnattendedPrompt(request) }],
         userId: requestIdentity.id,
         ...(request.allowedTools ? { allowedTools: request.allowedTools } : {}),
+        ...(request.consentedTools ? { consentedTools: request.consentedTools } : {}),
         ...(request.skills?.length ? { skills: request.skills } : {}),
       },
       budget: {
@@ -2695,7 +2674,7 @@ export class Runtime {
       identityId: ownerId,
       workspaceId: spec.workspaceId,
       perCallWorkspaceMap,
-      allowedTools: spec.input.allowedTools,
+      runTools: spec.input,
       attended,
     });
 
@@ -3027,14 +3006,14 @@ export class Runtime {
     }
 
     // ── The tool set ────────────────────────────────────────────────────────
-    // An unattended run's `allowedTools` bounds what its router reaches (see
-    // `_buildIdentityToolRouter`), so the same predicate bounds what it is
-    // shown; otherwise the model is offered tools every call to which is refused.
+    // An unattended run's `allowedTools`, within its owner's consent, bounds what
+    // its router reaches (see `_buildIdentityToolRouter`), so the same predicate
+    // bounds what it is shown; otherwise the model is offered tools every call to
+    // which is refused.
+    const runToolAllowed = attended ? undefined : runToolFilter(spec.input);
     const runAllowedTools = attended ? undefined : spec.input.allowedTools;
     const listedTools = await this.listRunTools(spec.workspaceId, identity, attended);
-    const allTools = runAllowedTools
-      ? listedTools.filter((t) => isToolAllowedForRun(t.name, runAllowedTools))
-      : listedTools;
+    const allTools = listedTools.filter((t) => runToolAllowed?.(t.name) ?? true);
     if (runAllowedTools?.length) {
       await this.assertDeclaredToolsReachable(spec.workspaceId, identity.id, runAllowedTools);
     }
@@ -3752,22 +3731,22 @@ export class Runtime {
     identityId: string;
     workspaceId: string;
     perCallWorkspaceMap: Map<string, string>;
-    allowedTools: string[] | undefined;
+    /** The run's tool lists (`allowedTools`, `consentedTools`). */
+    runTools: { allowedTools?: string[]; consentedTools?: string[] };
     attended: boolean;
   }): ToolRouter {
     const { identityId, workspaceId, perCallWorkspaceMap, attended } = opts;
-    // An unattended run's `allowedTools` is its owner's limit, so it bounds what
-    // the run can reach. A chat's only sets the turn-start tools: the person is
-    // present, and a hidden tool stays promotable through `nb__manage_tools`.
-    const allowedTools = attended ? undefined : opts.allowedTools;
+    // An unattended run's tools are its owner's limit, so they bound what the run
+    // can reach (`runToolFilter`). A chat's `allowedTools` only sets the turn-start
+    // tools: the person is present, and a hidden tool stays promotable through
+    // `nb__manage_tools`.
+    const isToolAllowed = attended ? undefined : runToolFilter(opts.runTools);
     return new IdentityToolRouter({
       identityId,
       workspaceId,
       runtime: this,
       caller: attended ? "chat" : "task",
-      ...(allowedTools
-        ? { isToolAllowed: (name: string) => isToolAllowedForRun(name, allowedTools) }
-        : {}),
+      ...(isToolAllowed ? { isToolAllowed } : {}),
       onWorkspaceDispatch: (callId, wsId) => {
         perCallWorkspaceMap.set(callId, wsId);
       },
@@ -5244,6 +5223,7 @@ export class Runtime {
       const scope = { kind: "workspace", wsId } as const;
       const credentials = this.getCredentialStore();
       for (const { key } of await credentials.list(scope)) await credentials.delete(scope, key);
+      await this.getRunConsents().deleteWorkspace(wsId);
       await this._workspaceStore.remove(wsId);
     } catch (err) {
       const error = err instanceof Error ? err.message : String(err);
@@ -7268,6 +7248,22 @@ export class Runtime {
     return this._workQueue;
   }
 
+  /**
+   * The run consents (`src/providers/consent/`, `<workDir>/consent`): the kernel's own record
+   * of who set up each piece of unattended work and the tools its runs may call. Closed at
+   * shutdown with the work queue. Created on first use.
+   */
+  getRunConsents(): RunConsents {
+    this._runConsents ??= openRunConsents(this.getWorkDir());
+    return this._runConsents;
+  }
+
+  /** The ledger over {@link getRunConsents}: the bound servers write through it, the run worker reads. */
+  getConsentLedger(): RunConsentLedger {
+    this._consentLedger ??= createRunConsentLedger(this.getRunConsents());
+    return this._consentLedger;
+  }
+
   /** Get the resolved work directory path. */
   getWorkDir(): string {
     return resolveWorkDir(this.config);
@@ -7444,6 +7440,9 @@ export class Runtime {
     // Every item still in the queue stays on disk for the next process.
     await this._workQueue?.close();
     this._workQueue = undefined;
+    await this._runConsents?.close();
+    this._runConsents = undefined;
+    this._consentLedger = undefined;
     // Release the ledger last: a turn aborted just above can still be inside a
     // `doStream()` that has already spent, and that call is recordable until it
     // returns. Ownership-checked, so a sibling runtime that installed its own

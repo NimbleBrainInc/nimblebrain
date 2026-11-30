@@ -165,9 +165,9 @@ registry, and resolving the plugins an operator configures (ADR-0068, ADR-0076).
   (`visibility`), the tools refused unattended (`unattended: "refused"`, every private tool too),
   the public tools that write (annotated `readOnlyHint: false`, announced to the caller's views
   after a successful call),
-  the tools whose success issues a run grant with the scope and pointers each is read at
-  (`grants`, from a `grant` marking; refused at load on any other than a public tool refused
-  unattended, or with no scope), and
+  the tools whose success records run consent with the scope and pointers each is read at
+  (`consents`, from a `consent` marking; refused at load on any other than a public tool
+  refused unattended, or with no scope), and
   the version the kernel consumes (`hostVersion`, sent as `version` on
   a private call). Which tools carry which marking is the contract's decision, never the
   plugin's.
@@ -233,24 +233,24 @@ registry, and resolving the plugins an operator configures (ADR-0068, ADR-0076).
   that scope or add a second way to present `host`.
 - **The send stamps `unattended`.** A `person` request made inside an unattended run
   (`RequestContext.unattended`) carries `unattended: true`; a value a caller put in `_meta` is
-  overwritten. No grant travels in the context.
-- **The same transport issues run grants, after the call** (`stamped` with `GrantIssuing`,
-  host-context §6). A `person` `tools/call` to a grant-marked tool, with a workspace and an
-  owner and outside any run (`grantableCall`), is remembered by request id; its answer, when
-  it succeeded, reaches the caller only once the host has read what the grant binds
-  (`grantClaims`: the arguments state a non-empty array of strings at `statedTools`, and the
-  result holds a string at `subject`, an integer at `revision`, and, at `tools`, the stated array
-  as a set), signed it (the revision among the claims) with
-  the runtime's grant key (`src/runtime/run-grant.ts`) under the marking's `scope`, and stored
-  it with the contract's private `store_grant`, as `host` in the call's workspace and owner
-  (`grantIssuer`). A call that states no tools (a rename), a result naming no subject (a run by
-  id), or other tools than stated gets none. Issuance is serialized per (contract, workspace,
-  owner, subject). A store that reached no answer is sent once more, a refusal the server
-  answered is final, and a second failure is logged with the answer still delivered (the
-  contract says what its server does meanwhile). `store_grant` carries the revision. Binding refuses a marking whose scope
-  `KNOWN_GRANT_SCOPES` lacks (`bindGrants`). It keys on the document's markings and never names
-  a contract or a plugin. A host call, any other tool, and an unattended call never
-  issue one, so no run obtains authority for another.
+  overwritten. No run consent travels in the context.
+- **The same transport records run consent, after the call** (`stamped` with
+  `ConsentRecording`, host-context §6). A `person` `tools/call` to a consent-marked tool, with
+  a workspace and an owner and outside any run (`consentCall`), is remembered by request id
+  and is in flight in the runtime's consent ledger (`src/runtime/run-consent.ts`) from its
+  send. Its answer, when it succeeded, reaches the caller only once the host has written the
+  record (`consentRecord`: the arguments state a non-empty array of non-empty strings at
+  `statedTools`, and the result holds a non-empty string at `subject`; the record is
+  `(contract, workspaceId, subject) → { ownerId, tools: stated }`) in the `RunConsents`
+  provider. The stated tools are recorded, never the result's, so a server cannot widen them. A
+  call that states no tools (a rename) or a result naming no subject (a run by id) records
+  nothing and leaves the record before. Writes are not ordered: a record is a replace, and a
+  run reaches only tools in both its record and its work, so a reordered save can only leave a
+  run narrower than its owner stated. A failed write is logged and the answer still delivered;
+  a closed connection settles its calls in flight. Binding refuses a marking whose scope
+  `KNOWN_CONSENT_SCOPES` lacks (`bindConsent`). It keys on the document's markings and never
+  names a contract or a plugin. A host call, any other tool, and an unattended call never
+  record one, so no run obtains authority for another.
 - **Refused-unattended tools are refused by the source** (`refusedUnattended`): a call made
   inside an unattended run to one answers `unattended_refused` before the server sees it, and
   `Runtime.listRunTools` leaves them out of a run's tools (`Runtime.isUnattendedRefused`, which

@@ -8,17 +8,17 @@ import { describe, expect, test } from "bun:test";
 import type { Transport } from "@modelcontextprotocol/client";
 import type { UserIdentity } from "../../../src/identity/provider.ts";
 import {
-  ContractToolError,
-  type GrantedCall,
-  grantClaims,
-  grantIssuer,
+  type ConsentCall,
+  consentRecord,
+  consentRecorder,
   HOST_CONTEXT_META_KEY,
   pointerValue,
   stamped,
   stampHostContext,
-  unknownGrantScope,
+  unknownConsentScope,
 } from "../../../src/plugins/bound-servers.ts";
 import { runWithRequestContext } from "../../../src/runtime/request-context.ts";
+import type { RunConsentLedger } from "../../../src/runtime/run-consent.ts";
 
 /** The params of a stamped request. */
 function paramsOf(message: unknown): { name?: string; _meta: Record<string, unknown> } {
@@ -112,12 +112,10 @@ describe("stamped", () => {
 /** A message the transport delivers to its client. */
 type Inbound = Parameters<NonNullable<Transport["onmessage"]>>[0];
 
-describe("run grants, issued after a successful call", () => {
+describe("run consent, recorded after a successful call", () => {
   const POINTERS = {
     scope: "definition",
     subject: "/task/id",
-    revision: "/task/revision",
-    tools: "/task/allowedTools",
     statedTools: "/manifest/allowedTools",
   };
   const MARKS = { create: POINTERS };
@@ -128,9 +126,10 @@ describe("run grants, issued after a successful call", () => {
     );
 
   /** A transport whose answers the test delivers, recording what reached the client and when. */
-  function wired() {
+  function wired(record?: () => Promise<void>) {
     const order: string[] = [];
-    const issued: Array<{ call: GrantedCall; result: Record<string, unknown> }> = [];
+    const recorded: Array<{ call: ConsentCall; result: Record<string, unknown> }> = [];
+    let settles = 0;
     const transport: Transport = {
       start: async () => {},
       close: async () => {},
@@ -138,10 +137,18 @@ describe("run grants, issued after a successful call", () => {
     };
     stamped(transport, {
       marks: MARKS,
-      async issue(call, result) {
+      saving: () => {
+        order.push("saving");
+        return () => {
+          settles++;
+          order.push("settled");
+        };
+      },
+      async record(call, result) {
         await Promise.resolve();
-        issued.push({ call, result });
-        order.push("issued");
+        await record?.();
+        recorded.push({ call, result });
+        order.push("recorded");
       },
     });
     transport.onmessage = (message) => order.push(`delivered ${(message as { id: number }).id}`);
@@ -154,21 +161,21 @@ describe("run grants, issued after a successful call", () => {
         method: "tools/call",
         params: { name: "create", arguments: { manifest: { allowedTools: ["files__*"] } } },
       });
-    return { transport, order, issued, answer, create };
+    return { transport, order, recorded, answer, create, settles: () => settles };
   }
 
-  const saved = {
-    structuredContent: { task: { id: "task_1", revision: 2, allowedTools: ["files__*"] } },
-  };
+  const saved = { structuredContent: { task: { id: "task_1", allowedTools: ["files__*"] } } };
+  const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
 
-  test("a person's successful call is held until its grant is issued, then delivered", async () => {
+  test("a person's successful call is in flight from its send, and held until recorded", async () => {
     const w = wired();
     await asPerson(() => w.create(1));
+    expect(w.order).toEqual(["saving"]);
     w.answer(1, saved);
-    expect(w.order).toEqual([]);
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(w.order).toEqual(["issued", "delivered 1"]);
-    expect(w.issued[0]?.call).toEqual({
+    expect(w.order).toEqual(["saving"]);
+    await tick();
+    expect(w.order).toEqual(["saving", "recorded", "settled", "delivered 1"]);
+    expect(w.recorded[0]?.call).toEqual({
       tool: "create",
       args: { manifest: { allowedTools: ["files__*"] } },
       workspaceId: "ws_a",
@@ -176,7 +183,7 @@ describe("run grants, issued after a successful call", () => {
     });
   });
 
-  test("an error answer, an unattended call and a call with no owner issue nothing", async () => {
+  test("an error answer settles and delivers at once; an unattended or ownerless call is not a save", async () => {
     const w = wired();
     await asPerson(() => w.create(1));
     w.answer(1, { isError: true, content: [] });
@@ -184,168 +191,88 @@ describe("run grants, issued after a successful call", () => {
     w.answer(2, saved);
     await w.create(3);
     w.answer(3, saved);
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(w.issued).toEqual([]);
-    expect(w.order).toEqual(["delivered 1", "delivered 2", "delivered 3"]);
+    await tick();
+    expect(w.recorded).toEqual([]);
+    expect(w.order).toEqual(["saving", "settled", "delivered 1", "delivered 2", "delivered 3"]);
   });
 
-  test("the claims bind the result's task and tools, which must equal what was stated", () => {
-    const call: GrantedCall = {
+  test("a record that fails still settles and delivers the answer", async () => {
+    const w = wired(async () => {
+      throw new Error("disk full");
+    });
+    await asPerson(() => w.create(1));
+    w.answer(1, saved);
+    await tick();
+    expect(w.order).toEqual(["saving", "settled", "delivered 1"]);
+  });
+
+  test("a connection that closes settles every call in flight on it", async () => {
+    const w = wired();
+    let closed = 0;
+    w.transport.onclose = () => {
+      closed++;
+    };
+    await asPerson(() => w.create(1));
+    await asPerson(() => w.create(2));
+    w.transport.onclose?.();
+    expect(w.settles()).toBe(2);
+    expect(closed).toBe(1);
+  });
+
+  test("the record is the result's subject, the call's owner, and the tools the call stated", () => {
+    const call: ConsentCall = {
       tool: "create",
       args: { manifest: { allowedTools: ["gmail__*", "files__*"] } },
       workspaceId: "ws_a",
       ownerId: "u_1",
     };
-    const result = { task: { id: "task_1", revision: 2, allowedTools: ["files__*", "gmail__*"] } };
-    expect(grantClaims("ai.example", POINTERS, call, result)).toEqual({
-      contract: "ai.example",
+    const result = { task: { id: "task_1", allowedTools: ["*"] } };
+    // The result's tools are never read: a server cannot widen what the person stated.
+    expect(consentRecord("ai.example", POINTERS, call, result)).toEqual({
+      key: { contract: "ai.example", workspaceId: "ws_a", subject: "task_1" },
+      consent: { ownerId: "u_1", tools: ["gmail__*", "files__*"] },
+    });
+    expect(consentRecord("ai.example", POINTERS, call, { runId: "run_1" })).toBeNull();
+    expect(consentRecord("ai.example", POINTERS, call, { task: { id: "" } })).toBeNull();
+    // A call that states no tools (a rename, a body edit) records nothing, whatever its result.
+    for (const manifest of [{ name: "Renamed" }, { allowedTools: [] }, { allowedTools: [""] }]) {
+      expect(
+        consentRecord("ai.example", POINTERS, { ...call, args: { manifest } }, result),
+      ).toBeNull();
+    }
+  });
+
+  test("the recorder writes through the ledger, and nothing for a call that states no tools", async () => {
+    const puts: unknown[] = [];
+    const ledger: RunConsentLedger = {
+      saving: () => () => {},
+      record: async (key, consent) => {
+        puts.push({ key, consent });
+      },
+      lookup: async () => null,
+    };
+    const recorder = consentRecorder({ contract: "ai.example", marks: MARKS, ledger });
+    const call: ConsentCall = {
+      tool: "create",
+      args: { manifest: { allowedTools: ["a__*"] } },
       workspaceId: "ws_a",
       ownerId: "u_1",
-      grantScope: "definition",
-      subject: "task_1",
-      revision: 2,
-      tools: ["files__*", "gmail__*"],
-    });
-    // The result names the save the grant is for; with no revision it gets none.
-    expect(
-      grantClaims("ai.example", POINTERS, call, {
-        task: { id: "task_1", allowedTools: ["files__*", "gmail__*"] },
-      }),
-    ).toBeNull();
-    const wider = { task: { id: "task_1", revision: 2, allowedTools: ["*"] } };
-    expect(grantClaims("ai.example", POINTERS, call, wider)).toBeNull();
-    expect(grantClaims("ai.example", POINTERS, call, { runId: "run_1" })).toBeNull();
-    expect(
-      grantClaims("ai.example", POINTERS, call, {
-        task: { id: "", revision: 2, allowedTools: ["*"] },
-      }),
-    ).toBeNull();
-    // A call that states no tools (a rename, a body edit) gets no grant, whatever its result
-    // reports: an implementation answering ["*"] there cannot widen what the person saved.
-    const unstated = { ...call, args: { manifest: { name: "Renamed" } } };
-    expect(grantClaims("ai.example", POINTERS, unstated, wider)).toBeNull();
-    expect(grantClaims("ai.example", POINTERS, unstated, result)).toBeNull();
-    // The claims carry the marking's scope.
-    expect(
-      grantClaims("ai.example", { ...POINTERS, scope: "other" }, call, result)?.grantScope,
-    ).toBe("other");
+    };
+    await recorder.record(call, saved);
+    await recorder.record({ ...call, args: { manifest: {} } }, saved);
+    expect(puts).toEqual([
+      {
+        key: { contract: "ai.example", workspaceId: "ws_a", subject: "task_1" },
+        consent: { ownerId: "u_1", tools: ["a__*"] },
+      },
+    ]);
   });
 
   test("a binding whose marking names a scope this host does not know is refused", () => {
-    expect(unknownGrantScope({ create: POINTERS })).toBeNull();
-    expect(unknownGrantScope({ create: { ...POINTERS, scope: "workspace" } })).toContain(
+    expect(unknownConsentScope({ create: POINTERS })).toBeNull();
+    expect(unknownConsentScope({ create: { ...POINTERS, scope: "workspace" } })).toContain(
       'scope "workspace"',
     );
-  });
-
-  describe("the issuer", () => {
-    const call = (tools: string[]): GrantedCall => ({
-      tool: "create",
-      args: { manifest: { allowedTools: tools } },
-      workspaceId: "ws_a",
-      ownerId: "u_1",
-    });
-    const answered = (tools: string[]) => ({
-      structuredContent: { task: { id: "task_1", revision: 2, allowedTools: tools } },
-    });
-
-    test("stores grants for one subject in the order their calls answered", async () => {
-      const stored: string[] = [];
-      const releases: Array<() => void> = [];
-      const issuer = grantIssuer({
-        contract: "ai.example",
-        marks: { create: POINTERS },
-        sign: (claims) => claims.tools.join(","),
-        store: ({ grant }) =>
-          new Promise<void>((resolve) => {
-            releases.push(() => {
-              stored.push(grant);
-              resolve();
-            });
-          }),
-      });
-      const first = issuer.issue(call(["a__*"]), answered(["a__*"]));
-      const second = issuer.issue(call(["b__*"]), answered(["b__*"]));
-      await Promise.resolve();
-      // The second waits for the first: only one store is in flight for the subject.
-      expect(releases).toHaveLength(1);
-      releases[0]?.();
-      await first;
-      await new Promise((resolve) => setTimeout(resolve, 0));
-      expect(releases).toHaveLength(2);
-      releases[1]?.();
-      await second;
-      expect(stored).toEqual(["a__*", "b__*"]);
-    });
-
-    test("stores the subject, the revision the result named, and the grant", async () => {
-      const sent: unknown[] = [];
-      const issuer = grantIssuer({
-        contract: "ai.example",
-        marks: { create: POINTERS },
-        sign: () => "g",
-        store: async (stored) => {
-          sent.push(stored);
-        },
-      });
-      await issuer.issue(call(["a__*"]), answered(["a__*"]));
-      expect(sent).toEqual([{ subject: "task_1", revision: 2, grant: "g" }]);
-    });
-
-    test("issues nothing for a call that states no tools", async () => {
-      let stores = 0;
-      const issuer = grantIssuer({
-        contract: "ai.example",
-        marks: { create: POINTERS },
-        sign: () => "g",
-        store: async () => {
-          stores++;
-        },
-      });
-      await issuer.issue({ ...call([]), args: { manifest: {} } }, answered(["*"]));
-      expect(stores).toBe(0);
-    });
-
-    test("retries a store that reached no answer once, and not a refusal the server answered", async () => {
-      let attempts = 0;
-      const flaky = grantIssuer({
-        contract: "ai.example",
-        marks: { create: POINTERS },
-        sign: () => "g",
-        store: async () => {
-          attempts++;
-          if (attempts === 1) throw new Error("connection closed");
-        },
-      });
-      await flaky.issue(call(["a__*"]), answered(["a__*"]));
-      expect(attempts).toBe(2);
-
-      let tries = 0;
-      const down = grantIssuer({
-        contract: "ai.example",
-        marks: { create: POINTERS },
-        sign: () => "g",
-        store: async () => {
-          tries++;
-          throw new Error("connection closed");
-        },
-      });
-      await expect(down.issue(call(["a__*"]), answered(["a__*"]))).rejects.toThrow();
-      expect(tries).toBe(2);
-
-      let refusals = 0;
-      const refused = grantIssuer({
-        contract: "ai.example",
-        marks: { create: POINTERS },
-        sign: () => "g",
-        store: async () => {
-          refusals++;
-          throw new ContractToolError("task_not_found", "gone");
-        },
-      });
-      await expect(refused.issue(call(["a__*"]), answered(["a__*"]))).rejects.toThrow("gone");
-      expect(refusals).toBe(1);
-    });
   });
 
   test("reads a JSON Pointer through own properties only", () => {

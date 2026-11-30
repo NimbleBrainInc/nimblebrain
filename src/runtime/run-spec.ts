@@ -128,6 +128,11 @@ export interface RunInput {
    */
   allowedTools?: string[];
   /**
+   * Glob patterns the run's owner consented to; an unattended run reaches only tools that
+   * match these as well as `allowedTools`. Unattended only.
+   */
+  consentedTools?: string[];
+  /**
    * Skills, by catalog name, delivered in full ahead of the run's opening
    * message, so the run never depends on the model choosing to load them.
    * Unattended only.

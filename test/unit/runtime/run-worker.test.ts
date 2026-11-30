@@ -1,14 +1,13 @@
 import { afterEach, describe, expect, it, jest } from "bun:test";
+import type { RunConsent } from "../../../src/providers/consent/types.ts";
 import type { Claim, EnqueueRequest, WorkQueue } from "../../../src/providers/queue/types.ts";
 import { createRunAdmission } from "../../../src/runtime/admission.ts";
-import { createRunGrants, newRunGrantKey } from "../../../src/runtime/run-grant.ts";
 import {
   createRunWorker,
   DUE_INTERVAL_MS,
   RUN_ITEM_KIND,
   type RunOutcome,
   type RunWorker,
-  TASKS_CONTRACT,
   type TasksServer,
 } from "../../../src/runtime/run-worker.ts";
 import { createSpendBalances } from "../../../src/runtime/spend.ts";
@@ -98,21 +97,12 @@ function harness(
   handlers: { begin_run: Handler; end_run?: Handler },
   opts: {
     isMember?: () => Promise<boolean>;
+    consent?: (workspaceId: string, subject: string) => Promise<RunConsent | null>;
     execute?: (request: TaskRequest) => Promise<TaskResult>;
     workspaceIds?: () => Promise<string[]>;
     onWorkspaceCreated?: (listener: (workspaceId: string) => void) => () => void;
   } = {},
 ) {
-  const grants = createRunGrants(newRunGrantKey());
-  const grant = grants.sign({
-    contract: TASKS_CONTRACT,
-    workspaceId: WS,
-    ownerId: OWNER,
-    grantScope: "definition",
-    subject: TASK,
-    revision: 1,
-    tools: ["*"],
-  });
   const spend = createSpendBalances();
   const q = fakeQueue();
   const ends: Array<{ runId: string; outcome: RunOutcome }> = [];
@@ -151,7 +141,7 @@ function harness(
     queue: q.queue,
     admission: createRunAdmission({ maxConcurrentRuns: 4, maxQueuedRuns: 0 }),
     spend,
-    grants,
+    consent: opts.consent ?? (async () => ({ ownerId: OWNER, tools: ["*"] })),
     execute: opts.execute ?? (async (request) => taskResult(request.runId ?? "run")),
     limitsOf: () => ({ maxIterations: 5, maxRunDurationMs: 600_000 }),
     isMember: opts.isMember ?? (async () => true),
@@ -167,7 +157,7 @@ function harness(
     connection = {};
     for (const listener of reconnectListeners) listener();
   };
-  return { worker, grant, grants, spend, ends, dues, watches, reconnect, ...q };
+  return { worker, spend, ends, dues, watches, reconnect, ...q };
 }
 
 /** Let every pending microtask (and the fake queue's promises) run. */
@@ -216,7 +206,6 @@ describe("run worker — exclusive keys", () => {
           decision: "run",
           runId: `run-${args.ref as string}`,
           taskId: TASK,
-          grant: h.grant,
           work: { kind: "agent", prompt: "go", allowedTools: ["*"], exclusiveKey: "k" },
         }),
       },
@@ -280,7 +269,6 @@ describe("run worker — an end that is not acknowledged", () => {
         decision: "run",
         runId: "run-a",
         taskId: TASK,
-        grant: h.grant,
         work: { kind: "unknown", prompt: "go" },
       }),
       end_run: async (args) => (endDown ? transportDown(args) : { notices: [] }),
@@ -311,7 +299,6 @@ describe("run worker — an end that is not acknowledged", () => {
               decision: "run",
               runId: "run-b",
               taskId: TASK,
-              grant: h.grant,
               work: { kind: "agent", prompt: "go", allowedTools: ["*"], spendAccounts: [account] },
             };
           }
@@ -322,7 +309,6 @@ describe("run worker — an end that is not acknowledged", () => {
                 decision: "run",
                 runId: "run-a",
                 taskId: TASK,
-                grant: h.grant,
                 work: {
                   kind: "agent",
                   prompt: "go",
@@ -513,15 +499,20 @@ describe("run worker — the interval", () => {
   });
 });
 
-describe("run worker — a run its grant does not cover", () => {
-  /** Run one item answered with `answer(h)` and return its end and what the door received. */
+describe("run worker — run consent", () => {
+  /** Run one item answered with `answer` under `consent`, and return its end, the door and the lookups. */
   async function runAnswered(
-    answer: (h: ReturnType<typeof harness>) => Record<string, unknown>,
-  ): Promise<{ end: { runId: string; outcome: RunOutcome } | undefined; doors: TaskRequest[] }> {
+    answer: Record<string, unknown>,
+    opts: {
+      consent?: (workspaceId: string, subject: string) => Promise<RunConsent | null>;
+      isMember?: () => Promise<boolean>;
+    } = {},
+  ) {
     const doors: TaskRequest[] = [];
     const h = harness(
-      { begin_run: async () => answer(h) },
+      { begin_run: async () => answer },
       {
+        ...opts,
         execute: async (request) => {
           doors.push(request);
           return taskResult(request.runId ?? "run");
@@ -535,59 +526,63 @@ describe("run worker — a run its grant does not cover", () => {
     return { end: h.ends[0], doors };
   }
 
-  const signed = (h: ReturnType<typeof harness>, claims: Partial<Record<string, unknown>>) =>
-    h.grants.sign({
-      contract: TASKS_CONTRACT,
-      workspaceId: WS,
-      ownerId: OWNER,
-      grantScope: "definition",
-      subject: TASK,
-      revision: 1,
-      tools: ["files__*"],
-      ...claims,
-    } as Parameters<typeof h.grants.sign>[0]);
-
-  const run = (grant: string, work: Record<string, unknown> = {}, taskId = TASK) => ({
+  const run = (work: Record<string, unknown> = {}, taskId = TASK) => ({
     decision: "run",
     runId: "run-a",
     taskId,
-    grant,
     work: { kind: "agent", prompt: "go", allowedTools: ["files__*"], ...work },
   });
+  const consented =
+    (tools: string[], ownerId = OWNER) =>
+    async () => ({ ownerId, tools });
 
-  it("runs the work when the grant names its task and its tools, as a set", async () => {
-    const { end, doors } = await runAnswered((h) =>
-      run(signed(h, { tools: ["gmail__*", "files__*"] }), {
-        allowedTools: ["files__*", "gmail__*", "files__*"],
-      }),
-    );
-    expect(end?.outcome.stopReason).toBe("complete");
-    expect(doors[0]?.identity?.id).toBe(OWNER);
-  });
-
-  it('runs ["*"] as every tool: the door narrows nothing', async () => {
-    const { end, doors } = await runAnswered((h) =>
-      run(signed(h, { tools: ["*"] }), { allowedTools: ["*"] }),
-    );
-    expect(end?.outcome.stopReason).toBe("complete");
-    expect(doors[0]?.allowedTools).toBeUndefined();
-  });
-
-  const refusals: Array<[string, (h: ReturnType<typeof harness>) => Record<string, unknown>]> = [
-    ["another task", (h) => run(signed(h, {}), {}, "task_2")],
-    ["other tools", (h) => run(signed(h, {}), { allowedTools: ["files__*", "gmail__*"] })],
-    ["a wider tool list", (h) => run(signed(h, { tools: ["files__*"] }), { allowedTools: ["*"] })],
-    ["a scope this host does not know", (h) => run(signed(h, { grantScope: "workspace" }))],
-    ["another workspace", (h) => run(signed(h, { workspaceId: "ws-b" }))],
-    ["another contract", (h) => run(signed(h, { contract: "ai.nimblebrain.other" }))],
-    ["a forged grant", () => run("v1.forged.grant")],
-  ];
-  for (const [what, answer] of refusals) {
-    it(`refuses a grant naming ${what}: not_started, grant_invalid, and no door`, async () => {
-      const { end, doors } = await runAnswered(answer);
-      expect(end?.outcome.stopReason).toBe("not_started");
-      expect(end?.outcome.error?.code).toBe("grant_invalid");
-      expect(doors).toEqual([]);
+  it("looks the record up by the run's workspace and the answer's taskId, and acts as its owner", async () => {
+    const asked: Array<[string, string]> = [];
+    const { end, doors } = await runAnswered(run({}, "task_9"), {
+      consent: async (workspaceId, subject) => {
+        asked.push([workspaceId, subject]);
+        return { ownerId: "usr_owner", tools: ["files__*"] };
+      },
     });
-  }
+    expect(asked).toEqual([[WS, "task_9"]]);
+    expect(end?.outcome.stopReason).toBe("complete");
+    expect(doors[0]?.identity?.id).toBe("usr_owner");
+  });
+
+  it("hands the door both lists: the work's tools and the consent's", async () => {
+    const { doors } = await runAnswered(run({ allowedTools: ["files__*", "gmail__*"] }), {
+      consent: consented(["files__read"]),
+    });
+    expect(doors[0]?.allowedTools).toEqual(["files__*", "gmail__*"]);
+    expect(doors[0]?.consentedTools).toEqual(["files__read"]);
+  });
+
+  it('a ["*"] list on either side narrows nothing on that side', async () => {
+    const both = await runAnswered(run({ allowedTools: ["*"] }), { consent: consented(["*"]) });
+    expect(both.doors[0]?.allowedTools).toBeUndefined();
+    expect(both.doors[0]?.consentedTools).toBeUndefined();
+    const work = await runAnswered(run({ allowedTools: ["*"] }), { consent: consented(["a__*"]) });
+    expect(work.doors[0]?.allowedTools).toBeUndefined();
+    expect(work.doors[0]?.consentedTools).toEqual(["a__*"]);
+  });
+
+  it("no record ends the run not_started, consent_missing, and nothing reaches the door", async () => {
+    const { end, doors } = await runAnswered(run(), { consent: async () => null });
+    expect(end?.outcome.stopReason).toBe("not_started");
+    expect(end?.outcome.error).toMatchObject({ code: "consent_missing", transient: false });
+    expect(doors).toEqual([]);
+  });
+
+  it("an owner who left the workspace ends the run membership_revoked, and nothing reaches the door", async () => {
+    const { end, doors } = await runAnswered(run(), { isMember: async () => false });
+    expect(end?.outcome.stopReason).toBe("not_started");
+    expect(end?.outcome.error?.code).toBe("membership_revoked");
+    expect(doors).toEqual([]);
+  });
+
+  it("a run answer carrying a grant is outside the closed schema: work_invalid", async () => {
+    const { end, doors } = await runAnswered({ ...run(), grant: "g" });
+    expect(end?.outcome.error?.code).toBe("work_invalid");
+    expect(doors).toEqual([]);
+  });
 });

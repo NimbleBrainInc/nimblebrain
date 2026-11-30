@@ -54,6 +54,23 @@ export function isToolAllowedForRun(toolName: string, allowedTools: string[]): b
 }
 
 /**
+ * What an unattended run may reach by its lists: a tool matching a glob in `allowedTools` (the
+ * work's) and one in `consentedTools` (its owner's run consent), of each list that is present;
+ * undefined when neither is, which narrows nothing. So the work narrows what its owner
+ * consented to and never widens it, whatever either list's globs look like.
+ */
+export function runToolFilter(input: {
+  allowedTools?: string[];
+  consentedTools?: string[];
+}): ((toolName: string) => boolean) | undefined {
+  const lists = [input.allowedTools, input.consentedTools].filter(
+    (list): list is string[] => list !== undefined,
+  );
+  if (lists.length === 0) return undefined;
+  return (toolName) => lists.every((list) => isToolAllowedForRun(toolName, list));
+}
+
+/**
  * The `allowedTools` entries that match none of `toolNames`, in list order. An
  * entry naming a discovery tool always matches, since a run reaches those
  * whatever its list says.

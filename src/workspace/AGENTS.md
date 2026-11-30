@@ -38,7 +38,8 @@ No contract has an archive or restore; plugins only ever see `delete_workspace`,
   set `purgeAt`; call `delete_workspace` as `host` on every bound server whose contract makes
   it private, walled to the workspace with no owner (it crosses every owner, and is the host's
   call whoever deleted or purges); tear down the
-  connectors; delete the workspace's secrets through `CredentialStore`; `WorkspaceStore.remove`
+  connectors; delete the workspace's secrets through `CredentialStore` and its run consents
+  (`RunConsents.deleteWorkspace`); `WorkspaceStore.remove`
   (record first, then the directory). A plugin's error stops it there and leaves the
   tombstone. Every step is idempotent, so the next pass finishes whatever stopped.
 - **The reconcile** (`Runtime.purgeDeletedWorkspaces`) runs at boot and hourly, as the exclusive scheduler job `workspace.purge`, and purges

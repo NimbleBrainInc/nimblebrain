@@ -347,7 +347,7 @@ The versioned, language-neutral interface between the kernel and whatever implem
 capability it consumes: a permanent reverse-DNS name (`ai.nimblebrain.conversations`), a
 `major.minor` version, a cardinality (`singleton` or `additive`), its tools with their
 visibility (public or private), whether an unattended run may call each (`allowed` or
-`refused`) and whether its success issues a run grant (and where the host reads what it binds), JSON Schemas per tool, error codes (one JSON document per
+`refused`) and whether its success records run consent (and where the host reads what it records), JSON Schemas per tool, error codes (one JSON document per
 version, at the URL its `$id` states), the rule that every
 call carries a scope and a principal (`host` or `person`), and a conformance runner over
 MCP. The scope and principal are the **host context**, one spec shared by every contract
@@ -367,15 +367,17 @@ move between them by short-lived URLs the implementation issues: the kernel stre
 the URL `begin_upload` answers, and serves a file from the URL `resolve` answers once it finds
 the file.
 
-### Run grant *(ADR-0076, tasks contract)*
-The host's signed record that an owner, in a workspace, set up one piece of work under a
-contract, with the tools it may call, that will run as them unattended. The host issues it
-after a person's successful call to a tool its contract marks with a `grant`, over the subject
-and tools the result names, and stores it through the contract's private `store_grant`; the
-implementation returns it with each run, and the host checks it covers the run (signature,
-contract, workspace, scope, subject, tools as a set) and the owner's current membership before
-admitting the run, which acts as the grant's owner. It does not bind the run's prompt. Distinct from a personal connector's grant and from the model gateway's
-per-run grant (ADR-0063).
+### Run consent *(ADR-0076, tasks contract)*
+The host's own record that an owner, in a workspace, set up one piece of work under a
+contract, with the tools it may call, to run as them unattended: `(contract, workspace,
+subject) → { owner, tools }`, kept in the kernel's `RunConsents` provider. The host writes it
+after a person's successful call, outside any run, to a tool its contract marks with
+`consent`, from the subject the result names and the tools the arguments state, before it
+releases the answer. At run time it looks the record up by the run's subject: none ends the
+run `consent_missing`; otherwise the run acts as the record's owner, if still a member, and
+reaches only tools matching both the record and the work. It never crosses the contract and
+does not bind the run's prompt. Distinct from a personal connector's grant and from the model
+gateway's per-run grant (ADR-0063).
 
 ### Provider *(ADR-0076)*
 Infrastructure the kernel uses and no agent calls: the work queue, pub/sub, leases.

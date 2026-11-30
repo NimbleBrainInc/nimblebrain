@@ -124,7 +124,7 @@ describe("resolvePlugins", () => {
           "delete",
           "delete_workspace",
         ],
-        grants: {},
+        consents: {},
         writeTools: ["update"],
       },
     ]);
