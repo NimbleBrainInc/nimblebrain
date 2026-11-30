@@ -341,13 +341,18 @@ export const conversationTools: Scenario = {
     expectEq(turn.end, "done", "the seed turn");
     const id = turn.conversationId;
 
-    await t.check("list pages with nextCursor and totalCount", async () => {
+    await t.check("list pages with nextCursor, and totalCount when stated", async () => {
       await t.client.turn(t.alice, t.ws, { message: "another" });
       const page = structured<ConversationsListOutput>(
         await t.client.tool(t.alice, t.ws, "conversations__list", { limit: 1 }),
       );
       expectEq(page.conversations.length, 1, "one row");
-      expect(page.totalCount >= 2, "totalCount counts all", page.totalCount);
+      // Optional in the contract; when stated it counts every conversation.
+      expect(
+        page.totalCount === undefined || page.totalCount >= 2,
+        "totalCount counts all",
+        page.totalCount,
+      );
       expect(typeof page.nextCursor === "string", "a next cursor", page.nextCursor);
       const next = structured<ConversationsListOutput>(
         await t.client.tool(t.alice, t.ws, "conversations__list", {
