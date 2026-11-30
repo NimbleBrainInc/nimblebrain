@@ -2,6 +2,11 @@
  * The contract's public tools over the store: what people and agents read. Each takes its
  * input (already checked against the contract's input schema) and the call's scope, and
  * returns the contract's output. A failure throws a `ToolCallError` with a public code.
+ *
+ * No output names a host fact (the caller's workspace or owner, a bound model, whether a
+ * reply is generating): a host that shows those adds them itself. A conversation that does
+ * not read (`CorruptConversationError`) answers as absent; any other failure propagates, and
+ * the server answers it `internal_error`, never as absence.
  */
 
 import { ToolCallError } from "../../server-sdk/src/index.ts";
@@ -56,11 +61,9 @@ export interface Row {
   totalOutputTokens: number;
   lastModel: string | null;
   preview: string;
-  ownerId: string;
-  workspaceId: string;
 }
 
-function rowOf(found: Found, workspaceId: string): Row {
+function rowOf(found: Found): Row {
   const { meta, preview, messageCount } = summaryOf(found.scan);
   return {
     id: found.id,
@@ -72,8 +75,6 @@ function rowOf(found: Found, workspaceId: string): Row {
     totalOutputTokens: meta.totalOutputTokens,
     lastModel: meta.lastModel,
     preview,
-    ownerId: meta.ownerId,
-    workspaceId,
   };
 }
 
@@ -130,7 +131,7 @@ export async function rowsInScope(
   scope: Scope,
   input: Pick<ListInput, "search" | "sortBy" | "dateFrom" | "dateTo">,
 ): Promise<Row[]> {
-  let rows = (await store.list(scope)).map((f) => rowOf(f, scope.workspaceId));
+  let rows = (await store.list(scope)).map(rowOf);
   if (input.search) {
     const q = input.search.toLowerCase();
     rows = rows.filter(
@@ -151,7 +152,6 @@ export async function listTool(
   store: ConversationStore,
   scope: Scope,
   input: ListInput,
-  activeId: string | undefined,
 ): Promise<ListPage> {
   const sortBy = input.sortBy ?? "updated";
   const rows = await rowsInScope(store, scope, input);
@@ -169,13 +169,7 @@ export async function listTool(
       ? encodeCursor({ sortBy, key: sortKeyOf(last, sortBy), id: last.id })
       : null;
   return {
-    conversations: page.map((r) => ({
-      ...r,
-      preview: capPreview(r.preview),
-      // Whether a reply is generating is the host's to know. A call made inside a
-      // conversation's turn proves that one is; the host overlays the rest.
-      active: r.id === activeId,
-    })),
+    conversations: page.map((r) => ({ ...r, preview: capPreview(r.preview) })),
     nextCursor,
     totalCount,
   };
@@ -187,6 +181,11 @@ export async function listTool(
 export const DEFAULT_GET_LIMIT = 20;
 /** The compact size of the messages the default `get` returns, before older ones drop. */
 export const DEFAULT_GET_CHAR_CAP = 30_000;
+/** The compact size of the messages `expand: "full"` returns, before older ones drop. */
+export const FULL_GET_CHAR_CAP = 1_000_000;
+
+/** Whether `err` says a conversation does not read: it answers as absent. */
+const isUnreadable = (err: unknown) => err instanceof CorruptConversationError;
 
 function selectByCharCap(messages: DisplayMessage[], cap: number) {
   const kept: DisplayMessage[] = [];
@@ -202,20 +201,29 @@ function selectByCharCap(messages: DisplayMessage[], cap: number) {
   return { messages: kept, droppedOlderMessages: dropped, truncated: dropped > 0 };
 }
 
-async function project(store: ConversationStore, scope: Scope, id: string, runActive: boolean) {
-  const loaded = await store.load(scope, id).catch(() => null);
-  if (!loaded) throw notFound(id);
+/** The conversation projected, or null when it is absent or does not read. */
+async function projectOrNull(store: ConversationStore, scope: Scope, id: string) {
+  const loaded = await store.load(scope, id).catch((err: unknown) => {
+    if (isUnreadable(err)) return null;
+    throw err;
+  });
+  if (!loaded) return null;
   const lines = loaded.text.split("\n").filter(Boolean);
-  return projectConversation(loaded.header, lines.slice(1), runActive);
+  return projectConversation(loaded.header, lines.slice(1));
+}
+
+async function project(store: ConversationStore, scope: Scope, id: string) {
+  const conv = await projectOrNull(store, scope, id);
+  if (!conv) throw notFound(id);
+  return conv;
 }
 
 export async function getTool(
   store: ConversationStore,
   scope: Scope,
   input: Input<"get"> & { id: string },
-  activeId: string | undefined,
 ) {
-  const conv = await project(store, scope, input.id, input.id === activeId);
+  const conv = await project(store, scope, input.id);
   const metadata = {
     id: conv.meta.id,
     title: conv.meta.title,
@@ -224,23 +232,16 @@ export async function getTool(
     totalInputTokens: conv.meta.totalInputTokens,
     totalOutputTokens: conv.meta.totalOutputTokens,
     lastModel: conv.meta.lastModel,
-    model: conv.meta.model,
-    ownerId: conv.meta.ownerId,
-    workspaceId: scope.workspaceId,
   };
   const expand = input.expand ?? "messages";
   if (expand === "metadata") {
     return { metadata, messages: [], totalMessages: conv.messageCount };
   }
-  if (expand === "full") {
-    return { metadata, messages: conv.messages, totalMessages: conv.messageCount };
-  }
+  const full = expand === "full";
   const limit = input.limit !== undefined && input.limit >= 0 ? input.limit : DEFAULT_GET_LIMIT;
-  const windowed = limit === 0 ? [] : conv.messages.slice(-limit);
-  const { messages, droppedOlderMessages, truncated } = selectByCharCap(
-    windowed,
-    DEFAULT_GET_CHAR_CAP,
-  );
+  const windowed = full ? conv.messages : limit === 0 ? [] : conv.messages.slice(-limit);
+  const cap = full ? FULL_GET_CHAR_CAP : DEFAULT_GET_CHAR_CAP;
+  const { messages, droppedOlderMessages, truncated } = selectByCharCap(windowed, cap);
   // Small flags before the large `messages`, so a reader that slices from the end keeps them.
   return {
     metadata,
@@ -249,7 +250,9 @@ export async function getTool(
       ? {
           truncated: true,
           droppedOlderMessages,
-          truncationHint: `Returned ${messages.length} of the requested ${windowed.length} trailing messages; the older ${droppedOlderMessages} exceeded the ${DEFAULT_GET_CHAR_CAP}-char response budget. Use expand:"full" only if you genuinely need the entire transcript, or narrow the limit and request specific ranges.`,
+          truncationHint: full
+            ? `Returned the newest ${messages.length} of ${windowed.length} messages; the older ${droppedOlderMessages} exceeded the ${cap}-char response budget. Export the conversation for the whole transcript.`
+            : `Returned ${messages.length} of the requested ${windowed.length} trailing messages; the older ${droppedOlderMessages} exceeded the ${cap}-char response budget. Use expand:"full" only if you genuinely need the entire transcript, or narrow the limit.`,
         }
       : {}),
     messages,
@@ -309,37 +312,37 @@ export async function searchTool(store: ConversationStore, scope: Scope, input: 
     [];
   for (const row of await rowsInScope(store, scope, {})) {
     if (results.length >= limit) break;
-    const loaded = await store.load(scope, row.id).catch(() => null);
-    if (!loaded) continue;
-    const lines = loaded.text.split("\n").filter(Boolean);
-    const matches = snippetsOf(
-      visibleTexts(projectConversation(loaded.header, lines.slice(1), false)),
-      query,
-    );
+    const conv = await projectOrNull(store, scope, row.id);
+    if (!conv) continue;
+    const matches = snippetsOf(visibleTexts(conv), query);
     if (matches.length > 0) results.push({ id: row.id, title: row.title, matches });
   }
-  return { results, totalMatches: results.length };
+  // `totalMatches` is optional, and this search stops at `limit`, so it cannot state one.
+  return { results };
 }
 
 // ── update ─────────────────────────────────────────────────────────────────
 
-/** Retitle: append a `metadata.title` event, then answer what a reader now projects. */
+/**
+ * Retitle: append a `metadata.title` event at the call's context `now`, then answer what a
+ * reader now projects.
+ */
 export async function updateTool(
   store: ConversationStore,
   scope: Scope,
   input: Input<"update"> & { id: string },
+  now: string,
 ) {
   try {
-    await store.append(scope, input.id, [
-      { ts: new Date().toISOString(), type: "metadata.title", title: input.title },
-    ]);
+    await store.append(scope, input.id, [{ ts: now, type: "metadata.title", title: input.title }]);
   } catch (err) {
-    if (err instanceof ConversationNotFoundError || err instanceof CorruptConversationError) {
-      throw notFound(input.id);
-    }
+    if (err instanceof ConversationNotFoundError || isUnreadable(err)) throw notFound(input.id);
     throw err;
   }
-  const found = await store.find(scope, input.id).catch(() => null);
+  const found = await store.find(scope, input.id).catch((err: unknown) => {
+    if (isUnreadable(err)) return null;
+    throw err;
+  });
   if (!found) throw notFound(input.id);
   const { meta, preview, messageCount } = summaryOf(found.scan);
   return {
@@ -399,15 +402,17 @@ function foldMessages(
   for (const model of models) modelStats(byModel, model).conversations += 1;
 }
 
+/** Usage over the period that ends at the call's context `now`. */
 export async function statsTool(
   store: ConversationStore,
   scope: Scope,
   input: Input<"stats">,
-  now = new Date(),
+  nowIso: string,
 ) {
+  const now = new Date(nowIso);
   const period = input.period ?? "week";
   const since = period === "all" ? "" : new Date(now.getTime() - PERIOD_MS[period]).toISOString();
-  const until = now.toISOString();
+  const until = nowIso;
   const rows = await rowsInScope(store, scope, {
     ...(since ? { dateFrom: since } : {}),
     dateTo: until,
@@ -418,7 +423,7 @@ export async function statsTool(
   const byModel = new Map<string, ModelStats>();
   const toolCounts = new Map<string, number>();
   for (const row of rows) {
-    const conv = await project(store, scope, row.id, false).catch(() => null);
+    const conv = await projectOrNull(store, scope, row.id);
     if (!conv) continue;
     totalInputTokens += conv.meta.totalInputTokens;
     totalOutputTokens += conv.meta.totalOutputTokens;
@@ -464,7 +469,7 @@ export async function exportTool(
   scope: Scope,
   input: Input<"export"> & { id: string },
 ) {
-  const conv = await project(store, scope, input.id, false);
+  const conv = await project(store, scope, input.id);
   if (input.format === "json") return { content: JSON.stringify(conv.messages, null, 2) };
   const lines = [
     `# Conversation: ${conv.meta.title || "Untitled"}`,

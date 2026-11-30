@@ -67,7 +67,7 @@ import {
   type ContractScope,
   conversationKey,
   createContractConversations,
-  overlayListActive,
+  withRestHostFacts,
 } from "../conversation/contract-store.ts";
 import {
   CONVERSATION_ID_RE,
@@ -1641,21 +1641,7 @@ export class Runtime {
     events: EventSink,
   ): Promise<McpSource[]> {
     if (resolved) {
-      // `active` on a relayed conversations `list` is the host's fact (the run bus's).
       const overlays = new Map([
-        [
-          CONVERSATIONS_CONTRACT,
-          (tool: string, result: ToolResult) => {
-            // The relayed `list` was made in this request's scope, so its rows
-            // are that scope's conversations.
-            const ctx = getRequestContext();
-            const workspaceId = ctx?.workspaceId;
-            const ownerId = ctx?.identity?.id;
-            return overlayListActive(tool, result, (id) =>
-              workspaceId && ownerId ? this.isTurnActive({ workspaceId, ownerId }, id) : false,
-            );
-          },
-        ],
         // A person's successful `create` on the tasks contract is an automation
         // made: `automation.created`, seen here as it passes. Only a person's
         // call reaches an overlay (the kernel's own calls do not), and a run
@@ -1716,6 +1702,7 @@ export class Runtime {
       const workspacesDir = this._workspaceStore.getWorkspacesDir();
       this._conversations = createContractConversations(conversations.call, {
         logLevel: this.config.logging?.level ?? "normal",
+        fallbackModel: () => this.getDefaultModel(),
         // Identity and scope are the kernel's: the plugin creates storage for any
         // workspace the kernel stamps, so the kernel stamps only a live one.
         assertWorkspace: ({ workspaceId }) => {
@@ -1905,6 +1892,32 @@ export class Runtime {
   }
 
   /**
+   * A tool result the REST door relays, with the host's facts added when it is
+   * the conversations contract's `list` or `get` (`withRestHostFacts`): whether
+   * a turn is running, the model a conversation is bound to, and its open run's
+   * state. The contract's outputs carry none of them, and the agent-facing
+   * doors relay them as the server answered. `scope` is the request's.
+   */
+  async withRestHostFacts(
+    source: string,
+    tool: string,
+    result: ToolResult,
+    scope: ContractScope,
+  ): Promise<ToolResult> {
+    const conversations = this._conversations;
+    if (!conversations || source !== CONTRACT_SOURCE_NAMES.get(CONVERSATIONS_CONTRACT)) {
+      return result;
+    }
+    return withRestHostFacts(tool, result, {
+      isActive: (id) => this.isTurnActive(scope, id),
+      of: async (id) => {
+        const known = await conversations.hostFacts(scope, id);
+        return known ? { ...known, active: this.isTurnActive(scope, id) } : null;
+      },
+    });
+  }
+
+  /**
    * Close the conversation's last run as interrupted when it has a start, no
    * end, and no turn is running for the conversation here: the process that
    * ran it stopped mid-turn. A viewer opening the conversation calls it, so
@@ -2007,7 +2020,6 @@ export class Runtime {
       // delegating to `chat()`, so without this a detached conversation would
       // reach `_chatInner` already existing and unpinned.
       model: this.resolveRequestModelString(request.model),
-      ...(request.metadata ? { metadata: request.metadata } : {}),
       ...(request.newConversationId ? { id: request.newConversationId } : {}),
     });
 
@@ -2193,7 +2205,6 @@ export class Runtime {
       workspaceId: convWsId,
       // The conversation's model binding, fixed for its whole life.
       model: this.resolveRequestModelString(request.model),
-      ...(request.metadata ? { metadata: request.metadata } : {}),
       ...(request.newConversationId ? { id: request.newConversationId } : {}),
     });
 
@@ -2404,16 +2415,17 @@ export class Runtime {
 
   /**
    * Record a successful `create` on the files contract made inside a run: its
-   * `files://<id>` and the `filename` from the call's own output. No other
-   * tool's output is read for files.
+   * `files://<file.id>` and the `file.filename` from the call's own output
+   * (`{ file }`). No other tool's output is read for files.
    */
   private recordFileWritten(tool: string, result: ToolResult): void {
     const runId = getRequestContext()?.runId;
     if (tool !== "create" || result.isError || !runId) return;
-    const out = (result.structuredContent ?? {}) as { id?: unknown; filename?: unknown };
-    if (typeof out.id !== "string" || typeof out.filename !== "string") return;
+    const out = (result.structuredContent ?? {}) as { file?: { id?: unknown; filename?: unknown } };
+    const file = out.file;
+    if (typeof file?.id !== "string" || typeof file.filename !== "string") return;
     const written = this._filesWritten.get(runId) ?? [];
-    written.push({ uri: fileIdToUri(out.id), name: out.filename });
+    written.push({ uri: fileIdToUri(file.id), name: file.filename });
     this._filesWritten.set(runId, written);
   }
 
@@ -3461,8 +3473,7 @@ export class Runtime {
   /**
    * Resolve (owning) or create the conversation for a chat turn.
    *
-   * Enforces the ownerId privacy gate and preserves request metadata onto a
-   * resumed conversation. The disambiguation between "doesn't exist" (→ create)
+   * Enforces the ownerId privacy gate. The disambiguation between "doesn't exist" (→ create)
    * and "exists but isn't yours" (→ throw) matters: silently creating a new
    * conversation for a foreign id would mask a takeover attempt as a normal flow.
    *
@@ -3493,11 +3504,6 @@ export class Runtime {
       conversation = existing;
     } else {
       conversation = await store.create(makeCreateOpts());
-    }
-
-    // Preserve metadata on resumed conversations (don't overwrite).
-    if (request.metadata && !conversation.metadata) {
-      conversation.metadata = request.metadata;
     }
     return { conversation, resumed };
   }

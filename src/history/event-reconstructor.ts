@@ -169,7 +169,7 @@ export function reconstructMessages(
     // only the last one matters.
     let lastCompaction: HistoryCompactedEvent | undefined;
     for (const e of events) {
-      if (e.type === "history.compacted") lastCompaction = e;
+      if (e.type === "ai.nimblebrain.history.compacted") lastCompaction = e;
     }
 
     if (lastCompaction) {
@@ -180,7 +180,9 @@ export function reconstructMessages(
       // event would keep one extra turn verbatim (it also appears in the
       // summary) — a harmless over-keep, never data loss, and absorbed by
       // ensureRoleAlternation below.
-      const tail = events.filter((e) => e.type !== "history.compacted" && e.ts >= boundary);
+      const tail = events.filter(
+        (e) => e.type !== "ai.nimblebrain.history.compacted" && e.ts >= boundary,
+      );
       // Re-derive the retained operator turns from the immutable event log (NOT
       // the summary) so corrections survive compaction verbatim, and identically
       // whether the seed is freshly computed by the runtime or rebuilt here on
@@ -198,7 +200,9 @@ export function reconstructMessages(
   // No compaction (or ignored): replay all real turns. `history.compacted`
   // events carry no message of their own, so dropping them is a no-op for the
   // un-compacted log and the correct verbatim view when compaction is ignored.
-  const messages = buildMessagesFromEvents(events.filter((e) => e.type !== "history.compacted"));
+  const messages = buildMessagesFromEvents(
+    events.filter((e) => e.type !== "ai.nimblebrain.history.compacted"),
+  );
   return ensureRoleAlternation(messages);
 }
 
@@ -312,7 +316,7 @@ export function extractOperatorTurns(
 export function collectSuppressedSkillNames(events: readonly ConversationEvent[]): Set<string> {
   const state = new Map<string, boolean>();
   for (const e of events) {
-    if (e.type !== "skill.suppression") continue;
+    if (e.type !== "ai.nimblebrain.skill.suppression") continue;
     state.set(e.skillName, e.suppressed);
   }
   const names = new Set<string>();
@@ -338,11 +342,15 @@ export function collectSuppressedSkillNames(events: readonly ConversationEvent[]
 export function collectDeliveredSkillNames(events: readonly ConversationEvent[]): Set<string> {
   let boundary: string | undefined;
   for (const e of events) {
-    if (e.type === "history.compacted") boundary = e.compactedThroughTs;
+    if (e.type === "ai.nimblebrain.history.compacted") boundary = e.compactedThroughTs;
   }
   const names = new Set<string>();
   for (const e of events) {
-    if (e.type !== "connector.skill.injected" && e.type !== "skill.activated") continue;
+    if (
+      e.type !== "ai.nimblebrain.connector.skill.injected" &&
+      e.type !== "ai.nimblebrain.skill.activated"
+    )
+      continue;
     if (boundary !== undefined && e.ts < boundary) continue;
     names.add(e.skillName);
   }
@@ -388,9 +396,9 @@ function accumulateRunEvent(inner: ConversationEvent, runId: string, acc: RunCol
     if (inner.input !== undefined) {
       acc.toolInputs.set(inner.id, inner.input);
     }
-  } else if (inner.type === "connector.skill.injected") {
+  } else if (inner.type === "ai.nimblebrain.connector.skill.injected") {
     acc.connectorSkills.push({ event: inner, afterResponses: acc.llmResponses.length });
-  } else if (inner.type === "skill.activated" && inner.runId === runId) {
+  } else if (inner.type === "ai.nimblebrain.skill.activated" && inner.runId === runId) {
     acc.skillActivations.set(inner.toolCallId, inner);
   }
   // tool.progress and other events are skipped for reconstruction

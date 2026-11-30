@@ -65,7 +65,7 @@ import {
   type ToolResult,
 } from "../engine/types.ts";
 import { humanSize } from "../files/human-size.ts";
-import { FILE_URI_SCHEME } from "../files/uri.ts";
+import { FILE_URI_SCHEME, FILE_URI_TEMPLATE } from "../files/uri.ts";
 import type { TokenGrant, UserIdentity } from "../identity/provider.ts";
 import { log } from "../observability/log.ts";
 import {
@@ -506,7 +506,10 @@ function createHandlers(
   // ── resources/templates/list ──────────────────────────────────────
   //
   // The same wall, the same one-source scoping and the same single-response
-  // workspace-wide listing as `resources/list`.
+  // workspace-wide listing as `resources/list`. A scoped listing is that
+  // server's own, passed through. `files://{id}` is the host's to advertise, as
+  // `files://` is its to read (CONTRACT.md §10.4): it heads the door's own
+  // listing while files are on.
   const listResourceTemplates = async (
     request: ListResourceTemplatesRequest,
   ): Promise<ListResourceTemplatesResult> => {
@@ -528,7 +531,7 @@ function createHandlers(
     } catch {
       return empty;
     }
-    const resourceTemplates: ListResourceTemplatesResult["resourceTemplates"] = [];
+    const resourceTemplates = hostTemplates(runtime);
     for (const src of wsRegistry.getSources()) {
       const client = mcpClientOf(src);
       if (!client) continue;
@@ -949,6 +952,11 @@ function createServer(
   );
   server.setRequestHandler("resources/read", (request) => handlers.readResource(request));
   return server;
+}
+
+/** The templates the host itself advertises at the door: `files://{id}` while files are on. */
+function hostTemplates(runtime: Runtime): ListResourceTemplatesResult["resourceTemplates"] {
+  return runtime.getFiles() ? [{ ...FILE_URI_TEMPLATE }] : [];
 }
 
 // ── /mcp CallTool + resource dispatch helpers ──────────────────────────────

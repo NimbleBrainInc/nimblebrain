@@ -17,6 +17,11 @@
  * - **`seq` is position.** An event's `seq` is its place among the file's event lines
  *   (lines after line 1 that are objects with a string `ts` and `type`), from 1. Lines are
  *   only appended, so a `seq` never changes. A torn line is not an event and has no `seq`.
+ * - **An id is unique within its workspace.** `create` refuses an id any owner's partition
+ *   of the workspace holds, though every read still opens only the caller's own partition.
+ * - **A read that fails is an error, never absence.** Only a file or directory that does not
+ *   exist (ENOENT) reads as absent; any other failure throws, and the server answers it
+ *   `internal_error`.
  * - **Writes to one conversation are serialized in this process.** One process owns a data
  *   directory; two processes writing one directory are not serialized against each other.
  */
@@ -29,10 +34,12 @@ import {
   readFile,
   rm,
   rmdir,
+  stat,
   unlink,
   writeFile,
 } from "node:fs/promises";
 import { join, resolve } from "node:path";
+import { CONTRACT } from "./contract.ts";
 import type { ConversationHeader } from "./display.ts";
 import { CorruptConversationError, isStoredEvent, type Scan, scanFile } from "./scan.ts";
 
@@ -42,8 +49,21 @@ export interface Scope {
   ownerId: string;
 }
 
-export const CONVERSATION_ID_RE = /^conv_[0-9a-f]{16}$/;
-const FILE_RE = /^(conv_[0-9a-f]{16})\.jsonl$/;
+/** The conversation id grammar, read from the contract document (`$defs/conversation_id`). */
+export const CONVERSATION_ID_RE = new RegExp(String(CONTRACT.$defs.conversation_id?.pattern));
+const FILE_SUFFIX = ".jsonl";
+
+/** The conversation id a file name holds, or undefined when it holds none. */
+function idOfFile(name: string): string | undefined {
+  if (!name.endsWith(FILE_SUFFIX)) return undefined;
+  const id = name.slice(0, -FILE_SUFFIX.length);
+  return CONVERSATION_ID_RE.test(id) ? id : undefined;
+}
+
+/** Whether an error is the filesystem saying a path does not exist. */
+export function isMissing(err: unknown): boolean {
+  return (err as NodeJS.ErrnoException | null)?.code === "ENOENT";
+}
 
 /**
  * Whether `value` can be one path segment: not empty, not `.` or `..`, no separator or NUL.
@@ -66,10 +86,6 @@ export interface CreatedConversation {
   updatedAt: string;
   title: null;
   lastModel: null;
-  ownerId: string;
-  workspaceId: string;
-  model: string;
-  metadata?: Record<string, unknown>;
 }
 
 export class ConversationExistsError extends Error {}
@@ -130,11 +146,23 @@ async function endsWithNewline(path: string): Promise<boolean> {
   }
 }
 
+/** A directory's entries; none when it does not exist. Any other failure throws. */
 async function readdirOrEmpty(dir: string): Promise<string[]> {
   try {
     return await readdir(dir);
-  } catch {
-    return [];
+  } catch (err) {
+    if (isMissing(err)) return [];
+    throw err;
+  }
+}
+
+/** A file's text, or null when it does not exist. Any other failure throws. */
+async function readOrNull(path: string): Promise<string | null> {
+  try {
+    return await readFile(path, "utf-8");
+  } catch (err) {
+    if (isMissing(err)) return null;
+    throw err;
   }
 }
 
@@ -205,7 +233,7 @@ export function createStore(dataDir: string) {
   async function list(scope: Scope): Promise<Found[]> {
     const out: Found[] = [];
     for (const name of await readdirOrEmpty(ownerDir(scope))) {
-      const id = FILE_RE.exec(name)?.[1];
+      const id = idOfFile(name);
       if (!id) continue;
       try {
         const found = await find(scope, id);
@@ -217,30 +245,51 @@ export function createStore(dataDir: string) {
     return out;
   }
 
+  /** Whether any owner's partition of the workspace holds `id`. */
+  async function heldInWorkspace(workspaceId: string, id: string): Promise<boolean> {
+    for (const owner of await readdirOrEmpty(conversationsDir(workspaceId))) {
+      try {
+        await stat(join(conversationsDir(workspaceId), owner, `${id}${FILE_SUFFIX}`));
+        return true;
+      } catch (err) {
+        if (!isMissing(err) && (err as NodeJS.ErrnoException).code !== "ENOTDIR") throw err;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Create a conversation at `now` (the call's context clock). An id is unique within its
+   * workspace, so a named one any owner holds there is refused; creates of one id in one
+   * workspace are serialized, so two never both pass the check.
+   */
   async function create(
     scope: Scope,
-    input: { id?: string; model: string; metadata?: Record<string, unknown> },
+    input: { id?: string },
+    now: string,
   ): Promise<CreatedConversation> {
     const id = input.id ?? `conv_${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`;
     const path = fileOf(scope, id);
-    return serialized(path, async () => {
-      // The host stamped this workspace, so it exists: its storage is made on first use.
-      await mkdir(ownerDir(scope), { recursive: true });
-      const now = new Date().toISOString();
-      const header = {
-        id,
-        createdAt: now,
-        updatedAt: now,
-        title: null,
-        lastModel: null,
-        ownerId: scope.ownerId,
-        model: input.model,
-        ...(input.metadata ? { metadata: input.metadata } : {}),
-      };
-      await writeNew(path, `${JSON.stringify(header)}\n`, id);
-      scans.delete(path);
-      return { ...header, workspaceId: scope.workspaceId };
-    });
+    return serialized(`create:${JSON.stringify([scope.workspaceId, id])}`, () =>
+      serialized(path, async () => {
+        if (await heldInWorkspace(scope.workspaceId, id)) {
+          throw new ConversationExistsError(`conversation ${id} already exists`);
+        }
+        // The host stamped this workspace, so it exists: its storage is made on first use.
+        await mkdir(ownerDir(scope), { recursive: true });
+        const header = {
+          id,
+          createdAt: now,
+          updatedAt: now,
+          title: null,
+          lastModel: null,
+          ownerId: scope.ownerId,
+        };
+        await writeNew(path, `${JSON.stringify(header)}\n`, id);
+        scans.delete(path);
+        return { id, createdAt: now, updatedAt: now, title: null, lastModel: null };
+      }),
+    );
   }
 
   /** Append events in order, all in one write; returns the last one's `seq`. */
@@ -266,13 +315,8 @@ export function createStore(dataDir: string) {
   async function events(scope: Scope, id: string): Promise<StoredEvent[] | null> {
     const found = await find(scope, id);
     if (!found) return null;
-    let text: string;
-    try {
-      text = await readFile(found.path, "utf-8");
-    } catch {
-      return null;
-    }
-    return eventsOfText(text);
+    const text = await readOrNull(found.path);
+    return text === null ? null : eventsOfText(text);
   }
 
   /** A conversation's header and raw text, for the public reads; null when not there. */
@@ -282,13 +326,8 @@ export function createStore(dataDir: string) {
   ): Promise<{ found: Found; header: ConversationHeader; text: string } | null> {
     const found = await find(scope, id);
     if (!found) return null;
-    let text: string;
-    try {
-      text = await readFile(found.path, "utf-8");
-    } catch {
-      return null;
-    }
-    return { found, header: found.scan.header, text };
+    const text = await readOrNull(found.path);
+    return text === null ? null : { found, header: found.scan.header, text };
   }
 
   async function remove(scope: Scope, id: string): Promise<boolean> {
@@ -321,7 +360,7 @@ export function createStore(dataDir: string) {
     for (const ownerId of await readdirOrEmpty(convDir)) {
       const dir = join(convDir, ownerId);
       for (const name of await readdirOrEmpty(dir)) {
-        const id = FILE_RE.exec(name)?.[1];
+        const id = idOfFile(name);
         if (!id) continue;
         const path = join(dir, name);
         const gone = await serialized(path, async () => {

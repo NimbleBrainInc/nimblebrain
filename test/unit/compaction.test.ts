@@ -311,7 +311,7 @@ describe("compactConversationMessages", () => {
       onEvent: (e) => events.push(e),
     });
     expect(events).toHaveLength(1);
-    expect(events[0]!.type).toBe("history.compacted");
+    expect(events[0]!.type).toBe("ai.nimblebrain.history.compacted");
     expect(events[0]!.summary).toBe("SUMMARY");
     expect(events[0]!.ts).toBe(ts(99));
     // returns a NEW array: summary seed (2 msgs) + the kept tail
@@ -370,7 +370,7 @@ describe("reconstructMessages — history.compacted", () => {
       // appended AFTER the turns it summarizes; boundary = ts(4) (the kept turn)
       {
         ts: ts(9),
-        type: "history.compacted",
+        type: "ai.nimblebrain.history.compacted",
         summary: "the user did two old things",
         compactedThroughTs: ts(4),
         summarizedMessageCount: 2,
@@ -399,7 +399,7 @@ describe("reconstructMessages — history.compacted", () => {
       { ts: ts(2), type: "user.message", content: [{ type: "text", text: "middle" }] },
       {
         ts: ts(3),
-        type: "history.compacted",
+        type: "ai.nimblebrain.history.compacted",
         summary: "first summary",
         compactedThroughTs: ts(2),
         summarizedMessageCount: 1,
@@ -407,7 +407,7 @@ describe("reconstructMessages — history.compacted", () => {
       { ts: ts(4), type: "user.message", content: [{ type: "text", text: "recent" }] },
       {
         ts: ts(5),
-        type: "history.compacted",
+        type: "ai.nimblebrain.history.compacted",
         summary: "second summary subsumes first",
         compactedThroughTs: ts(4),
         summarizedMessageCount: 2,
@@ -460,7 +460,7 @@ describe("reconstructMessages — history.compacted", () => {
       { ts: ts(4), type: "user.message", content: [{ type: "text", text: "kept turn" }] },
       {
         ts: ts(9),
-        type: "history.compacted",
+        type: "ai.nimblebrain.history.compacted",
         summary: "the user did two old things",
         compactedThroughTs: ts(4),
         summarizedMessageCount: 2,
@@ -646,7 +646,7 @@ describe("reconstructMessages — operator corrections survive REPEATED compacti
       });
       events.push({
         ts: ts(round * 10 + 1),
-        type: "history.compacted",
+        type: "ai.nimblebrain.history.compacted",
         summary: `summary after round ${round}`,
         compactedThroughTs: ts(round * 10), // boundary always past the ts(0) correction
         summarizedMessageCount: round + 1,

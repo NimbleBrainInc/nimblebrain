@@ -686,7 +686,7 @@
       "additionalProperties": false
     },
     "files": {
-      "description": "Limits the runtime applies when it takes files in (chat attachments and uploads) and when it puts an attachment's text in a prompt. Files are on while a plugin implements ai.nimblebrain.files (plugins.files: false turns them off).",
+      "description": "Limits and the type allowlist the runtime applies when it takes files in (chat attachments and uploads) and serves them, and when it puts an attachment's text in a prompt. Files are on while a plugin implements ai.nimblebrain.files (plugins.files: false turns them off).",
       "type": "object",
       "properties": {
         "maxFileSize": {
@@ -708,6 +708,15 @@
           "type": "number",
           "description": "The most bytes of an attachment's text the runtime asks the files plugin's read for and puts in a prompt, at most 1048576. Default: 204800 (200 KB).",
           "default": 204800
+        },
+        "allowedTypes": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9!#$&^_.+-]+/[A-Za-z0-9!#$&^_.+-]+$"
+          },
+          "uniqueItems": true,
+          "description": "The runtime's own type allowlist, as bare MIME types (no parameters), compared case-insensitively: the types its intake takes in (chat attachments and uploads; any other is refused before the files plugin is called) and the types its download door serves as themselves (any other is served as application/octet-stream). The files plugin keeps its own list of the types it accepts. Default: the text, data, document, image, font and archive types NimbleBrain ships with (see the docs)."
         }
       },
       "additionalProperties": false

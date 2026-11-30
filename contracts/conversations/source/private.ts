@@ -1,6 +1,7 @@
 /**
- * The private tools' schemas: the TypeBox authoring source for the `$defs`
- * entries of every tool `contract.ts` marks private.
+ * The private tools' schemas, and the schemas they share: the TypeBox authoring source for
+ * the `$defs` entries of every tool `contract.ts` marks private, the conversation id grammar
+ * (`conversation_id`) and the event vocabulary (`events.ts`).
  *
  * The emitted document (`schemas/contracts/conversations/v1/contract.json`) is
  * the published contract; this file is where those schemas are written.
@@ -8,60 +9,102 @@
  * committed document differs. Nothing at runtime imports this file. The public
  * tools are authored beside it, in `public.ts`.
  *
- * Scope (workspace and owner) and principal are never arguments: they are
+ * Scope (workspace and owner), principal and clock are never arguments: they are
  * carried by the call's authenticated context (CONTRACT.md, "Scope and
  * principal").
  */
 
 import { type TSchema, Type } from "@sinclair/typebox";
+import { EVENT_VOCABULARY } from "./events.ts";
 
 const Nullable = <T extends TSchema>(t: T) => Type.Union([t, Type.Null()]);
 
-export const ConversationId = Type.String({ pattern: "^conv_[0-9a-f]{16}$" });
+/** A pointer to a schema the document shares. */
+const Shared = (name: string) => Type.Unsafe({ $ref: `#/$defs/${name}` });
+
+/**
+ * The grammar of a conversation id. A reader (a host, a runner) reads the pattern from the
+ * document instead of restating it.
+ */
+export const ConversationId = Type.String({
+  pattern: "^conv_[0-9a-f]{16}$",
+  description:
+    "A conversation id: conv_ and 16 lowercase hexadecimal digits. Unique within a workspace, across its owners. The implementation mints one when create names none; the host MAY name one it minted itself.",
+});
 
 /** An event as stored: a timestamp, a type, and the fields its type defines. */
 export const StoredEvent = Type.Object(
-  { ts: Type.String(), type: Type.String() },
-  { additionalProperties: true },
+  {
+    ts: Type.String({
+      description:
+        "When the event happened: an RFC 3339 instant in UTC, on the writer's clock. Ordering never comes from it; seq orders events.",
+    }),
+    type: Type.String({
+      description:
+        "What happened. A type the vocabulary names (an event_<type> entry, dots as underscores) has the fields that entry lists; any other type is the writer's own and readers ignore it. Vocabulary types are unprefixed <noun>.<verb>, and a minor only ever adds such names, so every unprefixed name is reserved to the vocabulary. A writer's own types MUST carry a reverse-DNS prefix under a domain it controls (<reverse-dns>.<name>, such as com.example.note.pinned), which the vocabulary never takes; a writer MUST NOT store an unprefixed type the vocabulary does not name. append_events does not check this: an unknown unprefixed type may be a later minor's.",
+    }),
+  },
+  {
+    additionalProperties: true,
+    description:
+      "A stored event. append_events checks only this shape; events returns each event as written, except that object keys MAY be reordered.",
+  },
 );
 
 /** A conversation as `create` answers it. */
 export const CreatedConversation = Type.Object({
-  id: Type.String(),
-  createdAt: Type.String(),
-  updatedAt: Type.String(),
-  title: Nullable(Type.String()),
-  lastModel: Nullable(Type.String()),
-  ownerId: Type.String(),
-  workspaceId: Type.String(),
-  model: Type.String(),
-  metadata: Type.Optional(Type.Record(Type.String(), Type.Unknown())),
+  id: Shared("conversation_id"),
+  createdAt: Type.String({ description: "The create call's context now." }),
+  updatedAt: Type.String({ description: "Equal to createdAt: nothing has happened yet." }),
+  title: Nullable(Type.String({ description: "Always null: no metadata.title event yet." })),
+  lastModel: Nullable(Type.String({ description: "Always null: no llm.response event yet." })),
 });
+
+/** The most events one `events` page answers, whatever its size bound allows. */
+const EVENTS_LIMIT_MAX = 5000;
+/** The page `events` answers when `limit` is omitted. */
+const EVENTS_LIMIT_DEFAULT = 1000;
 
 /** Every private tool: name → input and output schema. */
 export const PRIVATE_SCHEMAS = {
   create: {
     input: Type.Object({
-      id: Type.Optional(ConversationId),
-      model: Type.String({ minLength: 1 }),
-      metadata: Type.Optional(Type.Record(Type.String(), Type.Unknown())),
+      id: Type.Optional(Shared("conversation_id")),
     }),
     output: Type.Object({ conversation: CreatedConversation }),
   },
   events: {
     input: Type.Object({
       id: Type.String(),
-      afterSeq: Type.Optional(Type.Integer({ minimum: 0 })),
-      throughSeq: Type.Optional(Type.Integer({ minimum: 0 })),
-      limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 5000 })),
+      afterSeq: Type.Optional(
+        Type.Integer({ minimum: 0, description: "Answer events after this seq. Default: 0." }),
+      ),
+      throughSeq: Type.Optional(
+        Type.Integer({
+          minimum: 0,
+          description: "Answer no event after this seq: the snapshot bound a reader holds.",
+        }),
+      ),
+      limit: Type.Optional(
+        Type.Integer({
+          minimum: 1,
+          maximum: EVENTS_LIMIT_MAX,
+          description: `The most events to answer. Default: ${EVENTS_LIMIT_DEFAULT}. The implementation MAY answer fewer to bound a page's size, and never answers none while an event after afterSeq (and through throughSeq) exists.`,
+        }),
+      ),
     }),
     output: Type.Object({
-      events: Type.Array(Type.Object({ seq: Type.Integer(), event: StoredEvent })),
-      lastSeq: Type.Integer(),
+      events: Type.Array(Type.Object({ seq: Type.Integer(), event: Shared("event") }), {
+        description:
+          "Events in seq order, consecutive from afterSeq + 1. Empty only when none exists after afterSeq (and through throughSeq), or the conversation is not in scope.",
+      }),
+      lastSeq: Type.Integer({
+        description: "The conversation's last seq now, whatever the page holds; 0 when none.",
+      }),
     }),
   },
   append_events: {
-    input: Type.Object({ id: Type.String(), events: Type.Array(StoredEvent) }),
+    input: Type.Object({ id: Type.String(), events: Type.Array(Shared("event")) }),
     output: Type.Object({ lastSeq: Type.Integer() }),
   },
   delete: {
@@ -76,17 +119,11 @@ export const PRIVATE_SCHEMAS = {
   },
 } as const satisfies Record<string, { input: TSchema; output: TSchema }>;
 
-export type PrivateToolName = keyof typeof PRIVATE_SCHEMAS;
-
-/** One-line descriptions a server publishes for its private tools in `tools/list`. */
-export const PRIVATE_DESCRIPTIONS: Record<PrivateToolName, string> = {
-  create: "Create a conversation in the caller's scope. Refuses a taken id (conversation_exists).",
-  events:
-    "One page of events in seq order, after `afterSeq` and up to `throughSeq` (the snapshot " +
-    "bound; every page returns the conversation's last seq as `lastSeq`).",
-  append_events: "Append events in order, all or none; returns the last one's seq.",
-  delete: "Delete a conversation and its events.",
-  delete_workspace:
-    "Purge every owner's conversations in the caller's workspace, and any storage held for " +
-    "it (the scope's owner is ignored). Idempotent. Returns what it removed.",
+/** The schemas tools share, emitted as `$defs` entries under these names. */
+export const SHARED: Record<string, TSchema> = {
+  conversation_id: ConversationId,
+  event: StoredEvent,
+  ...EVENT_VOCABULARY,
 };
+
+export type PrivateToolName = keyof typeof PRIVATE_SCHEMAS;

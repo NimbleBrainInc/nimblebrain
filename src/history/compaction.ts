@@ -586,7 +586,7 @@ export async function compactConversationMessages(
     if (!outcome) return messages;
     opts.onEvent({
       ts: opts.now,
-      type: "history.compacted",
+      type: "ai.nimblebrain.history.compacted",
       summary: outcome.summary,
       compactedThroughTs: outcome.compactedThroughTs,
       summarizedMessageCount: outcome.summarizedMessageCount,

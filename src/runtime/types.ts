@@ -299,6 +299,8 @@ export interface RuntimeConfig {
     maxTotalSize?: number;
     maxFilesPerMessage?: number;
     maxExtractedTextSize?: number;
+    /** The host's type allowlist (bare types): what its intake takes in and its door serves as itself. */
+    allowedTypes?: string[];
   };
 }
 
@@ -356,8 +358,6 @@ export interface ChatRequest {
   contentParts?: ContentPart[];
   /** File references for conversation metadata (stored alongside the message). */
   fileRefs?: FileReference[];
-  /** Arbitrary metadata stored in the conversation's JSONL first line. Pass-through, no validation. */
-  metadata?: Record<string, unknown>;
   /**
    * Set by a client when this message answers a plugin request card: stored
    * with the message so a client shows it as that answer. The model reads only

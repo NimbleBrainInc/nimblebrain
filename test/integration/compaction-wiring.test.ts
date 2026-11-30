@@ -139,13 +139,15 @@ describe("history compaction — wired path", () => {
         `Follow up number ${i} with some additional content to grow the history.`,
         convId,
       );
-      compacted = (await readEvents(convId)).some((e) => e.type === "history.compacted");
+      compacted = (await readEvents(convId)).some(
+        (e) => e.type === "ai.nimblebrain.history.compacted",
+      );
     }
 
     const events = await readEvents(convId);
 
     // (a) The wired path actually persisted a compaction event.
-    expect(events.some((e) => e.type === "history.compacted")).toBe(true);
+    expect(events.some((e) => e.type === "ai.nimblebrain.history.compacted")).toBe(true);
 
     // (a.2) The summarizer's usage is persisted as an aux.usage event, so the
     // fold's cost is visible to the usage aggregator (not undercounted).

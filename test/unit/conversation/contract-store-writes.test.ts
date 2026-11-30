@@ -88,7 +88,8 @@ describe("contract store writes", () => {
 });
 
 describe("a conversation id is keyed by its scope", () => {
-  // An id is unique only within its scope, so two scopes may each hold one.
+  // An id is unique within its workspace, so two workspaces may each hold one; the
+  // kernel's state is keyed by the scope a call is made in all the same.
   const A: ContractScope = { workspaceId: "ws_aaaaaaaaaaaaaaaa", ownerId: "usr_a" };
   const B: ContractScope = { workspaceId: "ws_bbbbbbbbbbbbbbbb", ownerId: "usr_a" };
   const C: ContractScope = { workspaceId: "ws_aaaaaaaaaaaaaaaa", ownerId: "usr_c" };
@@ -118,22 +119,28 @@ describe("a conversation id is keyed by its scope", () => {
     expect(sent).toContainEqual({ scope: C, texts: ["from c"] });
   });
 
-  test("two scopes appending to one id each land in their own scope", async () => {
+  test("two workspaces appending to one id each land in their own; one workspace holds it once", async () => {
     const dir = mkdtempSync(join(tmpdir(), "contract-store-scopes-"));
     dirs.push(dir);
     const conversations = inProcessConversations(dir);
-    const scopes = [A, B, C];
+    const scopes = [A, B];
     const stores = scopes.map((scope) => conversations.forScope(scope));
     for (const [i, store] of stores.entries()) {
       await store.create({ id: CONV.id, model: "m", ownerId: scopes[i]!.ownerId });
     }
+    // Another owner in A's workspace cannot take the id.
+    const taken = await conversations
+      .forScope(C)
+      .create({ id: CONV.id, model: "m", ownerId: C.ownerId })
+      .catch((err: unknown) => err);
+    expect((taken as { code?: string }).code).toBe("conversation_exists");
 
     await Promise.all(stores.map((store, i) => store.append(CONV, userMessage(`message ${i}`))));
 
     for (const [i, store] of stores.entries()) {
-      const texts = (await store.readEvents(CONV.id)).map(
-        (e) => (e as { content?: Array<{ text: string }> }).content?.[0]?.text,
-      );
+      const texts = (await store.readEvents(CONV.id))
+        .filter((e) => e.type === "user.message")
+        .map((e) => (e as { content?: Array<{ text: string }> }).content?.[0]?.text);
       expect(texts).toEqual([`message ${i}`]);
     }
   });
@@ -148,10 +155,10 @@ describe("settling a workspace for its purge", () => {
       if (tool === "create") {
         await answer.promise;
         calls.push("create answered");
-        return {
-          conversation: { id: CONV.id, createdAt: "", updatedAt: "", model: "m", ownerId: "u_1" },
-        };
+        return { conversation: { id: CONV.id, createdAt: "", updatedAt: "" } };
       }
+      // The binding the kernel keeps as the conversation's first event.
+      if (tool === "append_events") return { lastSeq: 1 };
       throw new Error(`unexpected ${tool}`);
     };
     const conversations = createContractConversations(call, { assertWorkspace: () => {} });
@@ -165,6 +172,6 @@ describe("settling a workspace for its purge", () => {
     answer.resolve();
     await created;
     await settling;
-    expect(calls).toEqual(["create", "create answered"]);
+    expect(calls).toEqual(["create", "create answered", "append_events"]);
   });
 });

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { type Since, SOURCE_FILTERS, sinceToIso } from "./format";
-import { type FileKind, ROOT, type SortField, type SortOrder } from "./types";
+import { type FileKind, ROOT, type SortField, type SortOrder, wireFolderId } from "./types";
 
 const SEARCH_DEBOUNCE_MS = 250;
 
@@ -112,7 +112,7 @@ function buildParams(s: {
   searching: boolean;
 }): Record<string, unknown> {
   const p: Record<string, unknown> = { sort: s.sort, order: s.order };
-  if (!s.searching) p.folderId = s.folderId;
+  if (!s.searching) p.folderId = wireFolderId(s.folderId);
   else if (s.folderId !== ROOT && s.scoped)
     Object.assign(p, { folderId: s.folderId, recursive: true });
   if (s.query) p.query = s.query;

@@ -813,6 +813,7 @@ Files are on exactly when an enabled plugin implements the files contract (`ai.n
 
 - **The runtime owns the doors.** A chat attachment, an upload (`POST /v1/workspaces/<wsId>/resources`, which app file pickers use too) and every body the runtime serves (`GET /v1/workspaces/<wsId>/files/<id>`, `resources/read` of a `files://` URI, an image or PDF in a prompt, a connector's host-resources read) go through it. It checks a request's count, sizes and types before storing anything, and spools a multipart body to `<workDir>/tmp/intake/` while it is checked; the spool is removed when the request ends. A chat message's files are stored all or none.
 - **Bytes move by short-lived URLs** the plugin issues, never through agents or the browser. The runtime fetches them only from the plugin's own server origin, the origins listed in `transferOrigins`, and loopback for a plugin it starts; it follows no redirect, and refuses a host name that resolves to a loopback, link-local, unspecified or multicast address. A listed origin is allowed at the scheme it is listed with, `http` or `https`: the listing is the operator's decision, and so is its TLS.
+- **If the plugin ends an upload** before it completes (a restart drops the uploads it holds open), the runtime takes that file in once more from its spool, so a person's upload survives a plugin restart.
 - **Turn files off** with `"plugins": { "files": false }`. No `files__*` tools or Files page appear, an attachment or upload is refused, and every file route answers `404` with `"error": "files_disabled"`. Chat, tasks, apps and the `/mcp` endpoint work as before.
 - **Files stored by a runtime before this plugin kept them** sit under `<workDir>/workspaces/<wsId>/files/` and are not read; a link to one shows as unavailable. To keep a file, upload it again in its workspace.
 
@@ -832,7 +833,7 @@ A `required` catalog's items are installed into every workspace, one created lat
 
 ## files
 
-Limits the runtime applies when it takes files in, and the text it puts in a prompt. They apply while files are on ([Files and attachments](#files-and-attachments)).
+Limits and the type allowlist the runtime applies when it takes files in and serves them, and the text it puts in a prompt. They apply while files are on ([Files and attachments](#files-and-attachments)).
 
 ```json
 {
@@ -851,6 +852,11 @@ Limits the runtime applies when it takes files in, and the text it puts in a pro
 | `maxTotalSize` | `integer` (bytes) | 100 MB | Maximum total size of all files per message. |
 | `maxFilesPerMessage` | `integer` | 10 | Maximum number of files per chat message. |
 | `maxExtractedTextSize` | `integer` (bytes) | 200 KB | The most text of one attachment the runtime asks the files plugin for and puts in the prompt, at most 1 MB. The plugin bounds its own extraction work. |
+| `allowedTypes` | `string[]` | the types below | The runtime's own type allowlist, as bare MIME types (`text/plain`, never `text/plain; charset=utf-8`), compared without case. An attachment or upload of any other type is refused before the files plugin is asked, and the download door serves any other stored type as `application/octet-stream`. |
+
+The default `allowedTypes` is `text/plain`, `text/csv`, `text/markdown`, `text/html`, `text/xml`, `text/yaml`, `application/json`, `application/xml`, `application/yaml`, the Word (`.docx`) and Excel (`.xlsx`) types, `application/pdf`, `image/png`, `image/jpeg`, `image/gif`, `image/webp`, `image/svg+xml`, `application/zip`, `application/gzip`, `font/ttf`, `font/otf`, `font/woff`, `font/woff2` and `application/octet-stream`. A file with no type is taken in as `application/octet-stream`, and the plugin records a text type from its extension when it knows one.
+
+The files plugin keeps its own list of the types it accepts, so widening `allowedTypes` past it only moves the refusal to the plugin. An HTML or SVG file is always served under a sandboxing `Content-Security-Policy`, and the chat offers it as a download, never rendered.
 
 An upload to the workspace file store (the Files app, or an app's file picker) is not a chat message: `maxFilesPerMessage` does not apply to it. It takes up to 100 files at a time, each within `maxFileSize` and all together within `maxTotalSize`. The chat composer shows the per-message limits before you send.
 

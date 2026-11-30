@@ -1,11 +1,13 @@
 /**
  * What the host itself decides about a file's type: whether its type is on the
- * files contract's allowlist (`contracts/files/CONTRACT.md` §7), which the
- * intake checks before it opens any upload, and whether a body is text, which
- * the doors that answer `resources/read` use to send `text` or `blob`.
+ * host's own allowlist, which the intake checks before it opens any upload and
+ * the download door serves a type as itself by, and whether a body is text,
+ * which the doors that answer `resources/read` use to send `text` or `blob`.
  *
- * Every other type rule (the type a file records, its kind, which types hold
- * extractable text) is the implementation's.
+ * The allowlist is host configuration (`files.allowedTypes`). The files
+ * contract leaves type policy to each side (`contracts/files/CONTRACT.md` §5):
+ * every other type rule (the type a file records, its kind, which types the
+ * implementation accepts, which hold extractable text) is the implementation's.
  */
 
 /** A type with its parameters (`;charset=…`) stripped, surrounding space trimmed, case-folded. */
@@ -13,8 +15,8 @@ export function bareType(mimeType: string): string {
   return mimeType.split(";", 1)[0]?.trim().toLowerCase() ?? "";
 }
 
-/** The files contract 1.0's allowlist, compared as {@link bareType} (CONTRACT.md §7). */
-export const FILE_TYPE_ALLOWLIST: ReadonlySet<string> = new Set([
+/** The host's allowlist when the operator names none, as bare types. */
+export const DEFAULT_ALLOWED_TYPES: readonly string[] = [
   "text/plain",
   "text/csv",
   "text/markdown",
@@ -39,11 +41,12 @@ export const FILE_TYPE_ALLOWLIST: ReadonlySet<string> = new Set([
   "font/woff",
   "font/woff2",
   "application/octet-stream",
-]);
+];
 
-/** Whether `mimeType` is on the allowlist. */
-export function isAllowedType(mimeType: string): boolean {
-  return FILE_TYPE_ALLOWLIST.has(bareType(mimeType));
+/** Whether `mimeType`'s bare type is on `allowed` (compared as {@link bareType} on both sides). */
+export function isAllowedType(mimeType: string, allowed: readonly string[]): boolean {
+  const bare = bareType(mimeType);
+  return allowed.some((type) => bareType(type) === bare);
 }
 
 /** The type the host sends for a body whose sender named none. */
@@ -79,7 +82,7 @@ export const REHYDRATABLE_IMAGE_TYPES: ReadonlySet<string> = new Set([
   "image/webp",
 ]);
 
-/** Every image type on the allowlist. */
+/** Every image type the host knows. */
 export const IMAGE_TYPES: ReadonlySet<string> = new Set([
   ...REHYDRATABLE_IMAGE_TYPES,
   "image/svg+xml",

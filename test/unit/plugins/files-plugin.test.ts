@@ -13,7 +13,7 @@ import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { cutText, extractText } from "../../../packages/files/src/extract.ts";
-import { fileKind, recordedType } from "../../../packages/files/src/mime.ts";
+import { fileKind, isAllowed, recordedType } from "../../../packages/files/src/mime.ts";
 import { COMPLETION_GRACE_MS, sweepUploads } from "../../../packages/files/src/private.ts";
 import { callTool, envOf } from "../../../packages/files/src/server.ts";
 import { Store } from "../../../packages/files/src/store.ts";
@@ -44,9 +44,19 @@ type Result = {
   content: Array<{ type: string; text?: string }>;
 };
 
+let quota: number | undefined;
 const env = () =>
-  envOf({ store, transfers, now: () => clock, uploadTtlMs: 60_000, downloadTtlMs: 30_000 });
-const host = { principal: "host" as const, workspaceId: WS, ownerId: OWNER };
+  envOf({
+    store,
+    transfers,
+    now: () => clock,
+    uploadTtlMs: 60_000,
+    downloadTtlMs: 30_000,
+    ...(quota === undefined ? {} : { ownerQuotaBytes: quota }),
+  });
+/** The host context's `now`: what every record is stamped with, apart from the transfer clock. */
+const NOW = "2031-02-01T12:00:00.000Z";
+const host = { principal: "host" as const, workspaceId: WS, ownerId: OWNER, now: NOW };
 const person = { ...host, principal: "person" as const };
 
 async function call(tool: string, args: Record<string, unknown>, ctx: object = host) {
@@ -56,6 +66,10 @@ async function ok(tool: string, args: Record<string, unknown>, ctx: object = hos
   const r = await call(tool, args, ctx);
   if (r.isError) throw new Error(`${tool}: ${r.content[0]?.text}`);
   return r.structuredContent as Answer;
+}
+/** `create`'s record: it answers `{ file }`. */
+async function created(args: Record<string, unknown>, ctx: object = host) {
+  return (await ok("create", args, ctx)).file as Answer;
 }
 const code = (r: Result) => JSON.parse(r.content[0]?.text ?? "{}").code as string;
 
@@ -67,6 +81,7 @@ function fresh(): void {
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), "files-plugin-"));
   clock = T0;
+  quota = undefined;
   fresh();
 });
 
@@ -91,7 +106,7 @@ async function uploaded(body: string, meta: Record<string, unknown> = {}) {
 
 describe("the store's commit point", () => {
   test("a body written without its commit is removed when the workspace loads", async () => {
-    const made = await ok("create", {
+    const made = await created({
       manifest: { filename: "a.txt", mimeType: "text/plain" },
       body: "kept",
       encoding: "text",
@@ -107,7 +122,7 @@ describe("the store's commit point", () => {
   });
 
   test("a delete that crashed after its commit leaves no body behind on load", async () => {
-    const made = await ok("create", {
+    const made = await created({
       manifest: { filename: "a.txt", mimeType: "text/plain" },
       body: "gone",
       encoding: "text",
@@ -127,7 +142,7 @@ describe("the store's commit point", () => {
     const r = await call("create_folder", { manifest: { name: "a" } }, person);
     expect(code(r)).toBe("conflict");
     fresh();
-    expect((await ok("list", { folderId: "root" }, person)).folders).toHaveLength(1);
+    expect((await ok("list", { folderId: null }, person)).folders).toHaveLength(1);
   });
 
   test("a restart removes every upload's body; an open upload is gone and begins again", async () => {
@@ -219,7 +234,7 @@ describe("the store's durable order", () => {
   });
 
   test("a delete makes the state durable before it unlinks the body", async () => {
-    const made = await ok("create", {
+    const made = await created({
       manifest: { filename: "a.txt", mimeType: "text/plain" },
       body: "gone",
       encoding: "text",
@@ -236,7 +251,7 @@ describe("the store's durable order", () => {
     let id = "";
     const ops = await fsOps(async () => {
       id = (
-        await ok("create", {
+        await created({
           manifest: { filename: "a.txt", mimeType: "text/plain" },
           body: "new",
           encoding: "text",
@@ -464,8 +479,7 @@ describe("upload windows, on the plugin's clock", () => {
   });
 
   test("a download URL stops at its expiry, and after its file is deleted", async () => {
-    const made = await ok(
-      "create",
+    const made = await created(
       { manifest: { filename: "d.txt", mimeType: "text/plain" }, body: "body", encoding: "text" },
       person,
     );
@@ -493,8 +507,7 @@ describe("the transfer handler", () => {
   });
 
   test("answers a query string, a wrong secret and an unknown id alike: 404", async () => {
-    const made = await ok(
-      "create",
+    const made = await created(
       { manifest: { filename: "q.txt", mimeType: "text/plain" }, body: "q", encoding: "text" },
       person,
     );
@@ -509,8 +522,7 @@ describe("the transfer handler", () => {
   });
 
   test("accepts only the token as issued, not another spelling of its secret", async () => {
-    const made = await ok(
-      "create",
+    const made = await created(
       { manifest: { filename: "s.txt", mimeType: "text/plain" }, body: "s", encoding: "text" },
       person,
     );
@@ -534,16 +546,23 @@ describe("the transfer handler", () => {
 });
 
 describe("extraction", () => {
+  /** A body on disk, where extraction reads it. */
+  const bodyAt = (data: Buffer) => {
+    const path = join(dir, `body-${Math.random().toString(36).slice(2)}`);
+    writeFileSync(path, data);
+    return path;
+  };
+
   test("a DOCX reads as Markdown and an XLSX's first sheet as CSV", async () => {
-    const docx = await extractText(docxWithParagraphs(3), DOCX_MIME);
+    const docx = await extractText(bodyAt(docxWithParagraphs(3)), DOCX_MIME);
     expect(docx?.text.length).toBeGreaterThan(0);
-    const xlsx = await extractText(xlsxWithRows(3), XLSX_MIME);
+    const xlsx = await extractText(bodyAt(xlsxWithRows(3)), XLSX_MIME);
     expect(xlsx?.text.split("\n")).toHaveLength(3);
   });
 
   test("an OOXML body past its budget is refused before parsing", async () => {
     const bomb = buildZip({ "word/document.xml": "<w:p/>".repeat(2_000_000) });
-    expect(await extractText(bomb, DOCX_MIME)).toBeNull();
+    expect(await extractText(bodyAt(bomb), DOCX_MIME)).toBeNull();
   });
 
   test("text is cut at a character boundary", () => {
@@ -551,11 +570,113 @@ describe("extraction", () => {
     expect(cutText("aé✓", 6)).toEqual({ text: "aé✓", truncated: false });
   });
 
-  test("types follow the contract's tables", () => {
-    expect(recordedType("a.typ", "application/octet-stream")).toBe("text/plain");
-    expect(recordedType("Makefile", "")).toBe("application/octet-stream");
+  // The type rules are this plugin's own (CONTRACT.md §5): the contract states only that a
+  // specific type is recorded as given.
+  test("a generic type records the extension's text type; a specific one is kept as given", () => {
+    expect(recordedType("a.TYP", "")).toBe("text/plain");
+    expect(recordedType(".env", "application/octet-stream; charset=x")).toBe("text/plain");
+    expect(recordedType("data.YAML", "application/octet-stream")).toBe("application/yaml");
+    expect(recordedType("Makefile", undefined)).toBe("application/octet-stream");
+    expect(recordedType("a.", "")).toBe("application/octet-stream");
+    expect(recordedType("a.bin", "")).toBe("application/octet-stream");
+    expect(recordedType("a.md", " Text/CSV; charset=utf-8 ")).toBe("Text/CSV; charset=utf-8");
+  });
+
+  test("each accepted type has its kind, and every other type is refused", () => {
     expect(fileKind("IMAGE/PNG; x=1")).toBe("image");
+    expect(fileKind("text/csv")).toBe("data");
+    expect(fileKind("application/pdf")).toBe("document");
+    expect(fileKind("font/woff2")).toBe("font");
+    expect(fileKind("application/zip")).toBe("other");
     expect(fileKind("application/x-unknown")).toBe("other");
+    expect(isAllowed("Text/Markdown; charset=utf-8")).toBe(true);
+    expect(isAllowed("video/mp4")).toBe(false);
+  });
+});
+
+describe("the clock and the quota", () => {
+  test("records take the context's now; URLs expire on the transfer clock", async () => {
+    const made = await created({
+      manifest: { filename: "c.txt", mimeType: "text/plain", folder: "At" },
+      body: "c",
+      encoding: "text",
+    });
+    expect(made.createdAt).toBe(NOW);
+    const begun = await uploaded("up");
+    expect(Date.parse(begun.expiresAt)).toBe(T0 + 60_000);
+    const later = { ...host, now: "2031-02-02T00:00:00.000Z" };
+    const done = await ok("complete_upload", { version: "1.0", uploadId: begun.uploadId }, later);
+    expect(done.file.createdAt).toBe(later.now);
+    const { now: _now, ...noNow } = host;
+    expect(code(await call("list", {}, { ...noNow, principal: "person" }))).toBe("scope_missing");
+    expect(code(await call("resolve", { version: "1.0", uris: ["files://x"] }, noNow))).toBe(
+      "scope_missing",
+    );
+  });
+
+  test("the quota is per owner; complete_upload judges it again, and the upload stays open", async () => {
+    quota = 10;
+    const first = await uploaded("123456");
+    const second = await uploaded("7890");
+    await created({
+      manifest: { filename: "a.txt", mimeType: "text/plain" },
+      body: "12",
+      encoding: "text",
+    });
+    await ok("complete_upload", { version: "1.0", uploadId: first.uploadId });
+    // 8 of 10 bytes held: the second upload's 4 no longer fit.
+    const over = await call("complete_upload", { version: "1.0", uploadId: second.uploadId });
+    expect(code(over)).toBe("quota_exceeded");
+    expect(
+      code(
+        await call("begin_upload", {
+          version: "1.0",
+          filename: "b.txt",
+          mimeType: "text/plain",
+          size: 3,
+          source: "app",
+        }),
+      ),
+    ).toBe("quota_exceeded");
+    const other = { ...person, ownerId: "usr_other" };
+    await created(
+      {
+        manifest: { filename: "o.txt", mimeType: "text/plain" },
+        body: "0123456789",
+        encoding: "text",
+      },
+      other,
+    );
+    const listed = await ok("list", {}, person);
+    await ok("delete", { id: listed.files.find((f: Answer) => f.filename === "a.txt").id }, person);
+    // Room made: the open upload completes.
+    await ok("complete_upload", { version: "1.0", uploadId: second.uploadId });
+  });
+
+  test("a folder moved so that something in it passes 32 deep is invalid_input", async () => {
+    const deep = await created({
+      manifest: {
+        filename: "d.txt",
+        mimeType: "text/plain",
+        folder: Array.from({ length: 31 }, (_, i) => `l${i + 1}`).join("/"),
+      },
+      body: "d",
+      encoding: "text",
+    });
+    const at31 = deep.folderId as string;
+    const leaf = await ok("create_folder", { manifest: { name: "l32", parentId: at31 } }, person);
+    expect(
+      code(await call("create_folder", { manifest: { name: "l33", parentId: leaf.id } }, person)),
+    ).toBe("invalid_input");
+    const pair = await ok("create_folder", { manifest: { name: "Pair" } }, person);
+    await ok("create_folder", { manifest: { name: "In", parentId: pair.id } }, person);
+    expect(
+      code(await call("update_folder", { id: pair.id, manifest: { parentId: leaf.id } }, person)),
+    ).toBe("invalid_input");
+    const crumbs = (await ok("list", { folderId: at31 }, person)).breadcrumb as Answer[];
+    const at30 = crumbs[crumbs.length - 2]?.id as string;
+    const moved = await ok("update_folder", { id: pair.id, manifest: { parentId: at30 } }, person);
+    expect(moved.path.split("/")).toHaveLength(31);
   });
 });
 

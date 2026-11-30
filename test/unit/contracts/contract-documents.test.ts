@@ -6,17 +6,9 @@ import { type TSchema, Type } from "@sinclair/typebox";
 import Ajv2020 from "ajv/dist/2020.js";
 import addFormats from "ajv-formats";
 import ts from "typescript";
-import { ALLOWED_MIME_TYPES, FILE_KINDS } from "../../../contracts/files/source/public.ts";
 import type { ContractSource } from "../../../contracts/scripts/contract-source.ts";
 import { emit } from "../../../contracts/scripts/emit-contracts.ts";
 import { emitTypes, tsType, typeName } from "../../../contracts/scripts/emit-types.ts";
-import {
-  ALLOWED_TYPES as PLUGIN_ALLOWED_TYPES,
-  EXTENSION_MIME as PLUGIN_EXTENSION_MIME,
-  fileKind as pluginFileKind,
-  recordedType as pluginRecordedType,
-} from "../../../packages/files/src/mime.ts";
-import { FILE_TYPE_ALLOWLIST } from "../../../src/files/mime.ts";
 
 const ROOT = resolve(import.meta.dir, "../../..");
 
@@ -51,6 +43,8 @@ const DOCUMENTS = {
 };
 
 const SHARED_DEFS = ["notice", "occurrence", "run_outcome", "work_spec"];
+/** Every schema a document shares: the tasks contract's, and the conversations contract's id grammar and event. */
+const SHARED_REFS = [...SHARED_DEFS, "conversation_id", "event"];
 
 function compiler() {
   const ajv = new Ajv2020({ strict: false });
@@ -86,12 +80,12 @@ describe.each(Object.entries(DOCUMENTS))("the %s contract document", (_name, doc
         if (entry.visibility === "public") expect(refsOf(schema)).toEqual([]);
         for (const ref of refsOf(schema)) {
           const name = ref.replace("#/$defs/", "");
-          expect(SHARED_DEFS).toContain(name);
+          expect(SHARED_REFS).toContain(name);
           expect(doc.$defs[name]).toBeDefined();
         }
       }
     }
-    for (const name of SHARED_DEFS) {
+    for (const name of SHARED_REFS) {
       if (doc.$defs[name]) expect(refsOf(doc.$defs[name])).toEqual([]);
     }
   });
@@ -549,9 +543,12 @@ describe("the files contract document", () => {
     size: 1024,
     tags: [],
     source: "chat",
+    kind: "document",
     conversationId: null,
+    runId: null,
     createdAt: "2026-01-01T09:00:00.000Z",
     description: null,
+    folderId: null,
   };
   const uri = `files://${file.id}`;
 
@@ -664,15 +661,91 @@ describe("the files contract document", () => {
     expect(output({ ...answer, path: "/var/files/x" })).toBe(false);
   });
 
-  test("complete_upload takes the upload id and answers the URI and the record", () => {
+  test("complete_upload takes the upload id and answers the record, as create does", () => {
     const input = schema("complete_upload_input");
     expect(input({ version: "1.0", uploadId: "up_1" })).toBe(true);
     expect(input({ version: "1.0" })).toBe(false);
     expect(input({ version: "1.0", uploadId: "up_1", size: 1 })).toBe(false);
     const output = schema("complete_upload_output");
-    expect(output({ uri, file })).toBe(true);
-    expect(output({ uri: "files://ws_1/x", file })).toBe(false);
-    expect(output({ uri, file, url: "https://store.example/x" })).toBe(false);
+    expect(output({ file })).toBe(true);
+    expect(output({ uri, file })).toBe(false);
+    expect(output({ file, url: "https://store.example/x" })).toBe(false);
+    expect(schema("create_output")({ file })).toBe(true);
+    const shape = (key: string) => {
+      const def = doc.$defs[key] as { properties: Record<string, unknown>; required: string[] };
+      return { properties: Object.keys(def.properties), required: def.required };
+    };
+    expect(shape("create_output")).toEqual(shape("complete_upload_output"));
+    expect(doc.$defs.create_output?.properties).toEqual(
+      doc.$defs.complete_upload_output?.properties,
+    );
+  });
+
+  test("a file record states every field, null when it has nothing to say", () => {
+    const record = doc.$defs.info_output as {
+      properties: Record<string, unknown>;
+      required: string[];
+    };
+    expect([...record.required].sort()).toEqual(Object.keys(record.properties).sort());
+    expect(Object.keys(record.properties)).not.toContain("ownerId");
+    expect(Object.keys(record.properties)).not.toContain("workspaceId");
+    for (const field of Object.keys(file)) {
+      const { [field]: _gone, ...without } = file as Record<string, unknown>;
+      expect(schema("info_output")(without), field).toBe(false);
+    }
+    for (const field of ["conversationId", "runId", "description", "folderId"]) {
+      expect(schema("info_output")({ ...file, [field]: null }), field).toBe(true);
+    }
+  });
+
+  test("a record carries its kind as an open string", () => {
+    expect(schema("info_output")({ ...file, kind: "spreadsheet" })).toBe(true);
+    expect(schema("info_output")({ ...file, kind: 1 })).toBe(false);
+    const kind = doc.$defs.info_output?.properties as Record<string, { description?: string }>;
+    for (const value of ["image", "font", "data", "document", "other"]) {
+      expect(kind.kind?.description).toContain(value);
+    }
+  });
+
+  test("the top level is null in inputs and outputs, never an id", () => {
+    expect(schema("move_input")({ ids: [file.id], folderId: null })).toBe(true);
+    expect(schema("list_input")({ folderId: null })).toBe(true);
+    expect(schema("create_folder_input")({ manifest: { name: "A", parentId: null } })).toBe(true);
+    expect(schema("update_folder_input")({ id: "fd_1", manifest: { parentId: null } })).toBe(true);
+    expect(schema("info_output")({ ...file, folderId: null })).toBe(true);
+    expect(JSON.stringify(doc)).not.toContain("root");
+  });
+
+  test("filenames, descriptions, tags and folder names are bounded", () => {
+    const create = schema("create_input");
+    const make = (manifest: Record<string, unknown>) =>
+      create({ manifest: { filename: "a.txt", mimeType: "text/plain", ...manifest }, body: "" });
+    expect(make({ filename: "a".repeat(255) })).toBe(true);
+    expect(make({ filename: "a".repeat(256) })).toBe(false);
+    expect(make({ filename: "" })).toBe(false);
+    expect(make({ filename: "a\nb.txt" })).toBe(false);
+    expect(make({ filename: "a\u007fb.txt" })).toBe(false);
+    expect(make({ filename: "a\u0000b.txt" })).toBe(false);
+    expect(make({ filename: "résumé ✓.txt" })).toBe(true);
+    expect(make({ description: "d".repeat(2000) })).toBe(true);
+    expect(make({ description: "d".repeat(2001) })).toBe(false);
+    expect(make({ tags: Array.from({ length: 50 }, (_, i) => `t${i}`) })).toBe(true);
+    expect(make({ tags: Array.from({ length: 51 }, (_, i) => `t${i}`) })).toBe(false);
+    expect(make({ tags: ["t".repeat(64)] })).toBe(true);
+    expect(make({ tags: ["t".repeat(65)] })).toBe(false);
+    const begin = schema("begin_upload_input");
+    const call = { version: "1.0", filename: "a.bin", mimeType: "x/y", size: 1, source: "app" };
+    expect(begin({ ...call, filename: "a\tb" })).toBe(false);
+    expect(begin({ ...call, filename: "a".repeat(256) })).toBe(false);
+    expect(begin({ ...call, description: "d".repeat(2001) })).toBe(false);
+    expect(begin({ ...call, tags: Array.from({ length: 51 }, (_, i) => `t${i}`) })).toBe(false);
+    const tag = schema("tag_input");
+    expect(tag({ id: file.id, add: ["t".repeat(65)] })).toBe(false);
+    expect(tag({ id: file.id, add: Array.from({ length: 51 }, (_, i) => `t${i}`) })).toBe(false);
+    const folder = schema("create_folder_input");
+    expect(folder({ manifest: { name: "a\rb" } })).toBe(false);
+    expect(folder({ manifest: { name: "a/b" } })).toBe(false);
+    expect(JSON.stringify(doc.$defs.create_input)).toContain("At most 32 names");
   });
 
   test("resolve answers each URI found, with a download URL, or absent", () => {
@@ -718,15 +791,17 @@ describe("the files contract document", () => {
     }
   });
 
-  test("list pages by an opaque cursor, with total and facets", () => {
+  test("list pages by an opaque cursor, with total and facets optional", () => {
     const input = doc.$defs.list_input?.properties as Record<string, unknown>;
     expect(input.cursor).toBeDefined();
     expect(input.offset).toBeUndefined();
     expect(schema("list_input")({ cursor: "opaque", limit: 50 })).toBe(true);
     expect(schema("list_input")({ cursor: "" })).toBe(false);
     expect(doc.$defs.list_output?.required).toEqual(
-      expect.arrayContaining(["files", "total", "facets", "nextCursor"]),
+      expect.arrayContaining(["files", "folders", "breadcrumb", "nextCursor"]),
     );
+    expect(doc.$defs.list_output?.required).not.toContain("total");
+    expect(doc.$defs.list_output?.required).not.toContain("facets");
     const zero = { image: 0, document: 0, data: 0, font: 0, other: 0 };
     const page = {
       files: [],
@@ -738,6 +813,8 @@ describe("the files contract document", () => {
     expect(schema("list_output")({ ...page, nextCursor: null })).toBe(true);
     expect(schema("list_output")({ ...page, nextCursor: "c" })).toBe(true);
     expect(schema("list_output")(page)).toBe(false);
+    const { total: _total, facets: _facets, ...uncounted } = page;
+    expect(schema("list_output")({ ...uncounted, nextCursor: null })).toBe(true);
   });
 
   test("search takes an integer limit from 1 to 200", () => {
@@ -778,22 +855,22 @@ describe("the files contract document", () => {
     expect(output(paged)).toBe(true);
   });
 
-  test("create keeps today's input shape, and lists the allowlist in its type", () => {
+  test("create keeps today's input shape, and names no type policy", () => {
     const create = schema("create_input");
     const manifest = { filename: "notes.md", mimeType: "text/markdown", folder: "Reports/Q3" };
     expect(create({ manifest, body: "# Notes", encoding: "text" })).toBe(true);
     expect(create({ manifest, body: "aGk=" })).toBe(true);
     expect(create({ manifest, body: "x", encoding: "hex" })).toBe(false);
     expect(create({ manifest: { filename: "a" }, body: "x" })).toBe(false);
-    const allowlist = JSON.stringify(doc.$defs.create_input);
+    // Which types an implementation accepts is its configuration (CONTRACT.md §5).
+    const text = JSON.stringify(doc);
     for (const type of ["text/markdown", "application/pdf", "image/svg+xml", "font/woff2"]) {
-      expect(allowlist).toContain(type);
+      expect(text).not.toContain(type);
     }
   });
 
   test("a folder id is the implementation's, by grammar", () => {
     const move = schema("move_input");
-    expect(move({ ids: [file.id], folderId: "root" })).toBe(true);
     expect(move({ ids: [file.id], folderId: "fd_0123456789abcdef01234567" })).toBe(true);
     expect(move({ ids: [file.id], folderId: "folder-1" })).toBe(true);
     expect(move({ ids: [file.id], folderId: "../up" })).toBe(false);
@@ -839,72 +916,16 @@ describe("the files contract document", () => {
   });
 });
 
-describe("the files contract's type tables", () => {
+describe("the files contract's type policy", () => {
   const spec = readFileSync(resolve(ROOT, "contracts/files/CONTRACT.md"), "utf-8");
-  const types = spec.slice(spec.indexOf("**Types.**"), spec.indexOf("**Outputs.**"));
-  /** Each `| `key` | `a`, `b` |` row of the section, as [key, values]. */
-  const rows = (keys: readonly string[]) =>
-    [...types.matchAll(/^\s*\| `([^`]+)` \| (.+) \|$/gm)]
-      .filter((m) => keys.includes(m[1] ?? ""))
-      .map((m) => [m[1] ?? "", [...(m[2] ?? "").matchAll(/`([^`]+)`/g)].map((v) => v[1])] as const);
 
-  const extensionTable = () => {
-    const table: Record<string, string> = {};
-    for (const [type, exts] of rows([...new Set(Object.values(PLUGIN_EXTENSION_MIME))])) {
-      for (const ext of exts) if (ext) table[ext] = type;
-    }
-    return table;
-  };
-  const kindTable = () => {
-    const table = new Map<string, string>();
-    for (const [kind, mimes] of rows(FILE_KINDS)) {
-      for (const mime of mimes) if (mime) table.set(mime, kind);
-    }
-    return table;
-  };
-
-  // The type rules are the implementation's: the files plugin is held to the tables.
-  const implementations = [
-    {
-      name: "the files plugin",
-      extensions: PLUGIN_EXTENSION_MIME,
-      recorded: pluginRecordedType,
-      kind: pluginFileKind,
-    },
-  ];
-
-  for (const impl of implementations) {
-    test(`the extension table is ${impl.name}'s extension map`, () => {
-      expect(extensionTable()).toEqual(impl.extensions);
-    });
-
-    test(`the recorded type follows the stated rules in ${impl.name}`, () => {
-      const recorded = (name: string, type: string | undefined) => impl.recorded(name, type);
-      expect(recorded("a.TYP", "")).toBe("text/plain");
-      expect(recorded(".env", "application/octet-stream; charset=x")).toBe("text/plain");
-      expect(recorded("Makefile", undefined)).toBe("application/octet-stream");
-      expect(recorded("a.", "")).toBe("application/octet-stream");
-      expect(recorded("a.bin", "")).toBe("application/octet-stream");
-      expect(recorded("a.md", " Text/CSV; charset=utf-8 ")).toBe("Text/CSV; charset=utf-8");
-    });
-
-    test(`the kind table classifies every allowlisted type as ${impl.name} does`, () => {
-      const table = kindTable();
-      expect([...table.keys()].sort()).toEqual([...ALLOWED_MIME_TYPES].sort());
-      for (const [mime, kind] of table) {
-        expect<string>(impl.kind(mime)).toBe(kind);
-        expect<string>(impl.kind(`${mime.toUpperCase()}; charset=utf-8`)).toBe(kind);
-      }
-    });
-  }
-
-  test("the files plugin's allowlist is the document's", () => {
-    expect([...PLUGIN_ALLOWED_TYPES].sort()).toEqual([...ALLOWED_MIME_TYPES].sort());
-  });
-
-  // The host checks the allowlist itself before it opens any upload (§7, §10.2).
-  test("the allowlist the host's intake checks is the document's", () => {
-    expect([...FILE_TYPE_ALLOWLIST].sort()).toEqual([...ALLOWED_MIME_TYPES].sort());
+  // Which types an implementation accepts, how it infers one and which kind a type has are
+  // its own (CONTRACT.md §5): the spec states the rules and no table of types.
+  test("the spec states no type table", () => {
+    expect(spec).not.toMatch(/^\s*\| `[a-z]+\/[a-z0-9.+-]+` \|/m);
+    expect(spec).not.toMatch(/^\s*\| `(image|font|data|document|other)` \|/m);
+    expect(spec).not.toContain("`font/woff2`");
+    expect(spec).toContain("Which types it accepts is its configuration");
   });
 });
 

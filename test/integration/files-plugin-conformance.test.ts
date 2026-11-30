@@ -35,10 +35,23 @@ const HOST_META_KEY = "ai.nimblebrain/host";
 const SCREEN_URI = "ui://files/browser";
 
 /** Every case of the full run that can pass without waiting 300 s. */
-const FULL_PASSES = 78;
+const FULL_PASSES = 86;
 const WAITS_FOR_GRACE = "complete_upload past the 300 s window is upload_not_found";
 const PUBLIC_ONLY_EXPECTED_FAILURE = "no private tool is listed";
-const SHORT_TTLS = ["--upload-ttl", "3", "--download-ttl", "3"];
+/** The plugin's per-owner quota for these runs, told to the runner so its quota case runs. */
+const QUOTA = 16 * 1024 * 1024;
+/** A type the plugin refuses, told to the runner so its type_not_allowed cases run. */
+const REFUSED_TYPE = "video/mp4";
+const SERVER_ARGS = [
+  "--upload-ttl",
+  "3",
+  "--download-ttl",
+  "3",
+  "--owner-quota-bytes",
+  String(QUOTA),
+];
+/** What the runner is told of the plugin's configuration. */
+const CONFIG = { refusedType: REFUSED_TYPE, quotaBytes: QUOTA };
 
 let dataDir: string;
 let proc: Subprocess<"ignore", "pipe", "pipe">;
@@ -150,7 +163,7 @@ function serve(dir: string, extra: string[], token: string | undefined) {
 
 beforeAll(async () => {
   dataDir = mkdtempSync(join(tmpdir(), "files-plugin-"));
-  proc = serve(dataDir, SHORT_TTLS, TOKEN);
+  proc = serve(dataDir, SERVER_ARGS, TOKEN);
   url = await readListening(proc);
 }, 30_000);
 
@@ -168,7 +181,14 @@ function expectFull(results: CaseResult[]): void {
     "every private tool answers a person with forbidden, before input and scope",
     "an upload end to end: begin_upload, PUT, complete_upload, resolve, GET",
     "complete_upload succeeds within 300 s past expiresAt for a PUT begun in time",
-    "a single Range is answered 206 with Content-Range and that range's length",
+    "a Range bytes=a-b is answered 206 with Content-Range and that range's length",
+    "a call without now is scope_missing and writes nothing",
+    "createdAt is the now of the call that made the file or folder",
+    "create and complete_upload answer { file } alike, the record info answers",
+    "a folder is at most 32 deep: a deeper path or placement is invalid_input",
+    "quota_exceeded when one owner's files would pass the implementation's quota",
+    "create of a type the implementation refuses is type_not_allowed",
+    "a PUT after completion changes nothing: the body is the one measured",
     "resolve called as host with a runId in the context succeeds",
     "delete_workspace purges every owner's files, folders and uploads, idempotently",
     "no public output or error carries a transfer URL or a body",
@@ -184,9 +204,10 @@ describe("files plugin: the whole contract", () => {
       expectFull(
         await runConformance({
           command: "bun",
-          args: ["--no-env-file", BIN, "--data-dir", dir, ...SHORT_TTLS],
+          args: ["--no-env-file", BIN, "--data-dir", dir, ...SERVER_ARGS],
           workspace: "ws_a1a1a1a1a1a1a1a1",
           owner: OWNER,
+          ...CONFIG,
         }),
       );
     } finally {
@@ -202,6 +223,7 @@ describe("files plugin: the whole contract", () => {
         carriage: "meta",
         workspace: "ws_b2b2b2b2b2b2b2b2",
         owner: OWNER,
+        ...CONFIG,
       }),
     );
   }, 180_000);
@@ -218,6 +240,7 @@ describe("files plugin: an upload grant that requires a returned header", () => 
           carriage: "meta",
           workspace: "ws_e5e5e5e5e5e5e5e5",
           owner: OWNER,
+          ...CONFIG,
         }),
       );
     } finally {
@@ -327,7 +350,12 @@ describe("files plugin: the stdio transfer listener", () => {
     );
     try {
       const _meta = {
-        "ai.nimblebrain/context": { principal: "host", workspaceId: "ws_d4", ownerId: OWNER },
+        "ai.nimblebrain/context": {
+          principal: "host",
+          workspaceId: "ws_d4",
+          ownerId: OWNER,
+          now: new Date().toISOString(),
+        },
       };
       const begun = await client.callTool({
         name: "begin_upload",

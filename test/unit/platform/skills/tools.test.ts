@@ -875,7 +875,7 @@ describe("skills__loading_log", () => {
     runtime.store().setActiveConversation(conv.id);
 
     runtime.store().appendEvent(conv.id, {
-      type: "connector.skill.injected",
+      type: "ai.nimblebrain.connector.skill.injected",
       ts: "2026-01-01T00:00:00.000Z",
       toolName: "gmail__send",
       skillName: "gmail-usage",
@@ -883,7 +883,7 @@ describe("skills__loading_log", () => {
       scope: "connector",
     });
     runtime.store().appendEvent(conv.id, {
-      type: "skill.activated",
+      type: "ai.nimblebrain.skill.activated",
       ts: "2026-01-01T00:01:00.000Z",
       runId: "r1",
       toolCallId: "tc-1",
@@ -1016,7 +1016,7 @@ describe("skills__loading_log", () => {
       ownerId: SEED_OWNER_ID,
     });
     otherStore.appendEvent(convOther.id, {
-      type: "skill.activated",
+      type: "ai.nimblebrain.skill.activated",
       ts: "2026-03-01T00:00:00.000Z",
       runId: "r-other",
       toolCallId: "tc-other",
