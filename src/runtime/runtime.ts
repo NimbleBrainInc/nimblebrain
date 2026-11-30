@@ -1751,6 +1751,7 @@ export class Runtime {
         onResourceUpdated: (listener) => tasks.source.subscribeResourceUpdated(listener),
         onReconnected: (listener) => tasks.onReconnected(listener),
       },
+      scheduler: this.getScheduler(),
       queue: this.getWorkQueue(),
       admission: this.getRunAdmission(),
       spend: this.getSpendBalances(),

@@ -18,6 +18,7 @@ import { DEV_IDENTITY } from "../../src/identity/providers/dev.ts";
 import { type BoundServer, restartDelayMs } from "../../src/plugins/bound-servers.ts";
 import { DUE_INTERVAL_MS, TASKS_CONTRACT } from "../../src/runtime/run-worker.ts";
 import { Runtime } from "../../src/runtime/runtime.ts";
+import { MIN_RUN_GAP_MS } from "../../src/scheduling/types.ts";
 import { devProvider } from "../helpers/dev-provider.ts";
 import { createEchoModel } from "../helpers/echo-model.ts";
 import { answer, callTasks, waitForRun } from "../helpers/tasks-plugin.ts";
@@ -123,8 +124,9 @@ describe("a bound server that exits", () => {
   test("waits longer before each restart when it exits again at once", async () => {
     const server = tasksServer(runtime);
     // A reconnect wakes the worker, whose calls would start a dead server themselves;
-    // let them settle, so only the supervisor brings it back.
-    const settled = () => Bun.sleep(300);
+    // let them settle, so only the supervisor brings it back. The scheduler runs a
+    // woken workspace no sooner than its floor after its last run.
+    const settled = () => Bun.sleep(MIN_RUN_GAP_MS + 300);
     // The test above was this connection's first exit; this one is the second in a row.
     await settled();
     const second = await killAndWaitForReconnect(server);

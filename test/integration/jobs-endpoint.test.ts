@@ -46,7 +46,7 @@ describe("GET /jobs", () => {
     expect(res.status).toBe(200);
     const body = (await res.json()) as JobsResponse;
     const names = new Set(body.jobs.map((j) => j.name));
-    for (const name of ["workspace.purge", "connectors.health"]) {
+    for (const name of ["workspace.purge", "connectors.health", "work.claim"]) {
       expect(names.has(name)).toBe(true);
     }
     const purge = body.jobs.find((j) => j.name === "workspace.purge");
