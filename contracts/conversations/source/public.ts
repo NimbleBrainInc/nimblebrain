@@ -51,10 +51,16 @@ export const ConversationsListInput = Type.Object({
   cursor: Type.Optional(
     Type.String({ description: "Opaque pagination cursor from a previous response." }),
   ),
-  search: Type.Optional(Type.String({ description: "Substring match on title and preview." })),
+  search: Type.Optional(
+    Type.String({
+      description:
+        "Only conversations whose title or preview match, by the implementation's text matching. It SHOULD include a case-insensitive substring match.",
+    }),
+  ),
   sortBy: Type.Optional(
     StringEnum(["created", "updated"] as const, {
-      description: 'Sort field. Default: "updated".',
+      description:
+        'Sort field, newest first, ties broken by id. Default: "updated" (last activity). A conversation whose activity changes between pages MAY move under "updated": it can be repeated or skipped.',
     }),
   ),
   dateFrom: Type.Optional(
@@ -88,7 +94,7 @@ export const ConversationsGetInput = Type.Object({
   expand: Type.Optional(
     StringEnum(["metadata", "messages", "full"] as const, {
       description:
-        'How much of the conversation to return. "metadata" returns just metadata (no messages). "messages" (default) returns metadata + the most recent `limit` messages, capped by a content-size guard. "full" returns every message — use only when you genuinely need the entire transcript; long conversations can run hundreds of thousands of tokens.',
+        'How much of the conversation to return. "metadata" returns just metadata (no messages). "messages" (default) returns metadata and the most recent `limit` messages, under the implementation\'s size bound. "full" returns every message under a larger size bound; either bound keeps the newest messages and drops older ones, and says so (`truncated`).',
     }),
   ),
   limit: Type.Optional(
@@ -105,7 +111,7 @@ export const ConversationsSearchInput = Type.Object(
   {
     query: Type.String({
       description:
-        "Search query. Case-insensitive substring match on the title and the text of messages a person sees; tool calls, tool output, reasoning and usage are not searched.",
+        "Search query, matched by the implementation's text matching against the title and the text of messages a person sees. It SHOULD include a case-insensitive substring match. Tool calls, tool output, reasoning and usage are not searched.",
     }),
     limit: Type.Optional(
       Type.Integer({
@@ -157,15 +163,25 @@ export type ConversationsExportInput = Static<typeof ConversationsExportInput>;
 
 const NullableString = Type.Union([Type.String(), Type.Null()]);
 
-/** A conversation as its header and events project it: the row `list` and `update` describe. */
+/** A conversation as its events project it: the row `list` and `update` describe. */
 const ConversationSummaryFields = {
   id: Type.String(),
-  createdAt: Type.String(),
-  updatedAt: Type.String(),
-  messageCount: Type.Number(),
-  totalInputTokens: Type.Number(),
-  totalOutputTokens: Type.Number(),
-  lastModel: NullableString,
+  createdAt: Type.String({ description: "When create stored it: its context now." }),
+  updatedAt: Type.String({
+    description: "Its last activity: the ts of its last event, or createdAt when it has none.",
+  }),
+  messageCount: Type.Number({
+    description: "User messages plus runs that have at least one llm.response.",
+  }),
+  totalInputTokens: Type.Number({
+    description: "Input tokens of every llm.response and aux.usage event.",
+  }),
+  totalOutputTokens: Type.Number({
+    description: "Output tokens of every llm.response and aux.usage event.",
+  }),
+  lastModel: Type.Union([Type.String(), Type.Null()], {
+    description: "The model of the last llm.response event; null when there is none.",
+  }),
   preview: Type.String({
     description: "The conversation's first user message, capped for the response.",
   }),
@@ -182,13 +198,6 @@ export type ConversationsUpdateOutput = Static<typeof ConversationsUpdateOutput>
 export const ConversationListEntry = Type.Object({
   ...ConversationSummaryFields,
   title: NullableString,
-  ownerId: Type.Union([Type.String(), Type.Null()], {
-    description: "The conversation's owner; null when its header names none.",
-  }),
-  workspaceId: Type.String({
-    description: "The workspace whose directory holds the conversation.",
-  }),
-  active: Type.Boolean({ description: "Whether a reply is generating for it right now." }),
 });
 export type ConversationListEntry = Static<typeof ConversationListEntry>;
 
@@ -198,7 +207,12 @@ export const ConversationsListOutput = Type.Object({
   nextCursor: Type.Union([Type.String(), Type.Null()], {
     description: "Pass as `cursor` for the next page; null on the last page.",
   }),
-  totalCount: Type.Number(),
+  totalCount: Type.Optional(
+    Type.Number({
+      description:
+        "The number of conversations that match the filters, on every page. The implementation MAY omit it.",
+    }),
+  ),
 });
 export type ConversationsListOutput = Static<typeof ConversationsListOutput>;
 
@@ -224,10 +238,7 @@ export type DisplayToolResult = Static<typeof DisplayToolResult>;
 
 export const DisplayToolCall = Type.Object({
   id: Type.String(),
-  name: Type.String({ description: 'Full tool name (may include "server__tool" prefix).' }),
-  appName: Type.Optional(
-    Type.String({ description: 'Server prefix from the name (before "__"), if any.' }),
-  ),
+  name: Type.String({ description: "The tool's name as the run called it." }),
   status: StringEnum(["done", "error"] as const, {
     description: "Terminal status — tool calls from history are never mid-flight.",
   }),
@@ -309,7 +320,10 @@ export const DisplayMessage = Type.Object({
   blocks: Type.Array(DisplayBlock, {
     description: "Ordered content blocks — the primary structure for rendering.",
   }),
-  timestamp: Type.String(),
+  timestamp: Type.String({
+    description:
+      "A user message's: its event's ts. An assistant message's: its run's run.done or run.error ts, the ts of the event that interrupted it, or, while the run is open, its run.start's ts.",
+  }),
   userId: Type.Optional(Type.String()),
   toolCalls: Type.Optional(
     Type.Array(DisplayToolCall, { description: "All tool calls flattened out of blocks." }),
@@ -319,18 +333,12 @@ export const DisplayMessage = Type.Object({
   files: Type.Optional(Type.Array(DisplayFile)),
   /** On a user message: the plugin request card it answers, so a client shows it as that answer. */
   pluginRequestAnswer: Type.Optional(PluginRequestAnswer),
-  /**
-   * Non-"complete" run terminations bubble up here: a `run.done` stopReason
-   * verbatim ("max_iterations", "cancelled", …), "error" for a `run.error`,
-   * "interrupted" for a run with no terminal event.
-   */
-  stopReason: Type.Optional(Type.String()),
-  /**
-   * True when this assistant turn has no terminal event yet (no run.done /
-   * run.error) and a run is live for the conversation: a partial snapshot
-   * rather than a finished turn.
-   */
-  pending: Type.Optional(Type.Boolean()),
+  stopReason: Type.Optional(
+    Type.String({
+      description:
+        'On an assistant message, why its run ended without completing: a run.done stopReason other than "complete", verbatim; "error" for run.error; "interrupted" for a run a later user.message or run.start ended with no terminal event between. Absent on a completed run and on an open one (the last run, with no terminal event): whether an open run is still generating is the host\'s to know, not the implementation\'s.',
+    }),
+  ),
   /**
    * Skills the runtime composed into this turn's prompt (the `skills.loaded`
    * event for the run) — the Context Ledger's durable source. Absent when the
@@ -349,26 +357,26 @@ export const ConversationMetadata = Type.Object({
   totalInputTokens: Type.Number(),
   totalOutputTokens: Type.Number(),
   lastModel: NullableString,
-  model: Type.String({ description: "The model the conversation is bound to." }),
-  ownerId: Type.Optional(Type.String()),
-  workspaceId: Type.String({
-    description: "The workspace the conversation is sealed to: the one it is stored under.",
-  }),
 });
 export type ConversationMetadata = Static<typeof ConversationMetadata>;
 
 /**
- * What `conversations__get` returns. `expand: "metadata"` sends no messages and
- * `expand: "full"` the whole transcript; the default sends the most recent
- * messages under a character budget, and says so when it dropped older ones.
+ * What `conversations__get` returns. `expand: "metadata"` sends no messages; `"messages"` the
+ * most recent `limit` under a size bound; `"full"` every message under a larger one. Either
+ * bound drops older messages first and says so.
  */
 export const ConversationsGetOutput = Type.Object({
   metadata: ConversationMetadata,
-  totalMessages: Type.Number(),
+  totalMessages: Type.Number({ description: "Every message the conversation projects to." }),
   truncated: Type.Optional(
-    Type.Boolean({ description: "Present, and true, when older messages were dropped." }),
+    Type.Boolean({
+      description:
+        "Present, and true, when the size bound dropped older messages from what expand and limit asked for.",
+    }),
   ),
-  droppedOlderMessages: Type.Optional(Type.Number()),
+  droppedOlderMessages: Type.Optional(
+    Type.Number({ description: "How many older messages the size bound dropped." }),
+  ),
   truncationHint: Type.Optional(Type.String()),
   messages: Type.Array(DisplayMessage),
 });
@@ -388,8 +396,15 @@ export type ConversationSearchResult = Static<typeof ConversationSearchResult>;
 
 /** What `conversations__search` returns. */
 export const ConversationsSearchOutput = Type.Object({
-  results: Type.Array(ConversationSearchResult),
-  totalMatches: Type.Number(),
+  results: Type.Array(ConversationSearchResult, {
+    description: "Matching conversations, most recently active first, at most limit.",
+  }),
+  totalMatches: Type.Optional(
+    Type.Number({
+      description:
+        "The number of conversations that match, which MAY exceed results when limit cut them. The implementation MAY omit it.",
+    }),
+  ),
 });
 export type ConversationsSearchOutput = Static<typeof ConversationsSearchOutput>;
 
@@ -404,10 +419,15 @@ export type ConversationModelStats = Static<typeof ConversationModelStats>;
 /** What `conversations__stats` returns: token usage for the period in the current workspace. */
 export const ConversationsStatsOutput = Type.Object({
   period: Type.Object({
-    since: Type.String({ description: 'ISO 8601 lower bound; "" for period "all".' }),
-    until: Type.String(),
+    since: Type.String({
+      description:
+        'The period\'s lower bound: until less 1, 7 or 30 days for "day", "week" and "month"; "" for "all".',
+    }),
+    until: Type.String({ description: "The call's context now." }),
   }),
-  totalConversations: Type.Number(),
+  totalConversations: Type.Number({
+    description: "Conversations created in the period; the totals below are theirs.",
+  }),
   totalInputTokens: Type.Number(),
   totalOutputTokens: Type.Number(),
   byModel: Type.Record(Type.String(), ConversationModelStats, {

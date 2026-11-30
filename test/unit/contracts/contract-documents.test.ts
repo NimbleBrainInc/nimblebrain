@@ -51,6 +51,8 @@ const DOCUMENTS = {
 };
 
 const SHARED_DEFS = ["notice", "occurrence", "run_outcome", "work_spec"];
+/** Every schema a document shares: the tasks contract's, and the conversations contract's id grammar and event. */
+const SHARED_REFS = [...SHARED_DEFS, "conversation_id", "event"];
 
 function compiler() {
   const ajv = new Ajv2020({ strict: false });
@@ -86,12 +88,12 @@ describe.each(Object.entries(DOCUMENTS))("the %s contract document", (_name, doc
         if (entry.visibility === "public") expect(refsOf(schema)).toEqual([]);
         for (const ref of refsOf(schema)) {
           const name = ref.replace("#/$defs/", "");
-          expect(SHARED_DEFS).toContain(name);
+          expect(SHARED_REFS).toContain(name);
           expect(doc.$defs[name]).toBeDefined();
         }
       }
     }
-    for (const name of SHARED_DEFS) {
+    for (const name of SHARED_REFS) {
       if (doc.$defs[name]) expect(refsOf(doc.$defs[name])).toEqual([]);
     }
   });

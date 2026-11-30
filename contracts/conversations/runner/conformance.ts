@@ -34,7 +34,9 @@
  *                                      that need a second scope skip. --public-only only.
  *                             meta     the host context on each call,
  *                                      params._meta["ai.nimblebrain/context"] =
- *                                      { principal, workspaceId?, ownerId?, conversationId? }
+ *                                      { principal, workspaceId?, ownerId?, conversationId?,
+ *                                        now, unattended? }, now the runner's clock
+ *                                      unless a case states one
  *   --workspace <id>        the scope's workspace (required unless carriage is none)
  *   --owner <id>            the scope's owner (required unless carriage is none)
  *   --protocol-version <v>  pin this MCP revision instead of negotiating
@@ -100,6 +102,8 @@ const UI_URI = "ui://conversations/browser";
 const MCP_APP_MIME = "text/html;profile=mcp-app";
 const MODEL = "anthropic:claude-sonnet-5-5";
 const ABSENT_ID = "conv_0000000000000000";
+/** Every output key that would be a host fact (CONTRACT.md §4, Messages). */
+const HOST_FACT_KEYS = ["active", "pending", "ownerId", "workspaceId", "model", "appName"];
 
 interface SchemaRef {
   $ref: string;
@@ -133,6 +137,12 @@ export const PRIVATE_TOOLS: readonly string[] = toolsOf("private");
 
 const PRIVATE_CODES = new Set(CONTRACT.errors.private.map((e) => e.code));
 
+/** The conversation id grammar, read from the document. */
+export const CONVERSATION_ID = new RegExp(String(CONTRACT.$defs.conversation_id?.pattern));
+
+/** The event vocabulary's `$defs` key for a type: `user.message` is `event_user_message`. */
+export const eventDefKey = (type: string) => `event_${type.replaceAll(".", "_")}`;
+
 /** Resolve a `$ref` local to the document (`#/<json pointer>`). */
 function resolveRef(ref: string): Record<string, unknown> {
   if (!ref.startsWith("#/")) throw new Error(`unsupported $ref ${ref}`);
@@ -151,17 +161,47 @@ function refOf(tool: string, kind: "input" | "output"): string {
   return entry[kind].$ref;
 }
 
+/** Every `$ref` value in a JSON value. */
+function refsIn(value: unknown): string[] {
+  if (Array.isArray(value)) return value.flatMap(refsIn);
+  if (value === null || typeof value !== "object") return [];
+  return Object.entries(value).flatMap(([k, v]) =>
+    k === "$ref" && typeof v === "string" ? [v] : refsIn(v),
+  );
+}
+
 /**
- * A tool's input or output schema: the `$defs` entry its `$ref` names, which is the schema
- * exactly as it travels in tools/list.
+ * A tool's input or output schema exactly as it travels in tools/list: the `$defs` entry its
+ * `$ref` names, with the shared schemas it refers to (`#/$defs/<name>`) bundled beside it under
+ * the same keys, so the same pointers resolve in the listed schema.
  */
 export function contractSchema(tool: string, kind: "input" | "output"): Record<string, unknown> {
-  return resolveRef(refOf(tool, kind));
+  const schema = resolveRef(refOf(tool, kind));
+  const names = [...new Set(refsIn(schema))].map((r) => r.replace("#/$defs/", ""));
+  if (names.length === 0) return schema;
+  return { ...schema, $defs: Object.fromEntries(names.map((n) => [n, CONTRACT.$defs[n]])) };
 }
 
 // The whole document goes to Ajv, so an output is validated through the tool's own `$ref`.
 const ajv = new Ajv2020({ strict: false, allErrors: true });
 ajv.addSchema(CONTRACT);
+/**
+ * Throw unless an event matches its vocabulary entry. An event whose type the vocabulary does
+ * not name is the writer's own and matches any shape but `$defs/event`.
+ */
+export function validateEvent(event: unknown): void {
+  const key =
+    event && typeof event === "object" && typeof (event as { type?: unknown }).type === "string"
+      ? eventDefKey((event as { type: string }).type)
+      : "event";
+  const def = Object.hasOwn(CONTRACT.$defs, key) ? key : "event";
+  const validate = ajv.getSchema(`${CONTRACT.$id}#/$defs/${def}`);
+  if (!validate) throw new Error(`$defs/${def} does not resolve in the contract`);
+  if (!validate(event)) {
+    throw new Error(`event fails $defs/${def}: ${ajv.errorsText(validate.errors)}`);
+  }
+}
+
 function validateOutput(tool: string, value: unknown): void {
   const validate = ajv.getSchema(new URL(refOf(tool, "output"), CONTRACT.$id).href);
   if (!validate) throw new Error(`${tool} output schema does not resolve in the contract`);
@@ -197,6 +237,11 @@ interface Context {
   owner?: string;
   conversation?: string;
   principal?: Principal;
+  /** The host clock this connection's calls state; the runner's own clock when absent. */
+  now?: string;
+  /** Leave `now` out, to check that a call without it reads and writes nothing. */
+  noNow?: boolean;
+  unattended?: boolean;
 }
 
 interface CallResult {
@@ -231,6 +276,8 @@ function contextMeta(carriage: Carriage, ctx: Context): Record<string, unknown> 
       ...(ctx.owner ? { ownerId: ctx.owner } : {}),
       ...(ctx.conversation ? { conversationId: ctx.conversation } : {}),
       ...(ctx.principal ? { principal: ctx.principal } : {}),
+      ...(ctx.noNow ? {} : { now: ctx.now ?? new Date().toISOString() }),
+      ...(ctx.unattended ? { unattended: true } : {}),
     },
   };
 }
@@ -239,7 +286,8 @@ async function connect(opts: RunnerOptions, ctx: Context): Promise<Conn> {
   const carriage = opts.carriage ?? "none";
   const prefix = opts.toolPrefix ?? "";
   const headers = opts.headers ?? {};
-  const meta = contextMeta(carriage, ctx);
+  // The clock is read per call, as a host reads it as it sends each request.
+  const meta = () => contextMeta(carriage, ctx);
   const client = new Client(
     { name: "conversations-contract-conformance", version: "1.0.0" },
     {
@@ -257,12 +305,14 @@ async function connect(opts: RunnerOptions, ctx: Context): Promise<Conn> {
   );
   return {
     client,
-    call: async (tool, args) =>
-      (await client.callTool({
+    call: async (tool, args) => {
+      const m = meta();
+      return (await client.callTool({
         name: `${prefix}${tool}`,
         arguments: args,
-        ...(meta ? { _meta: meta } : {}),
-      })) as CallResult,
+        ...(m ? { _meta: m } : {}),
+      })) as CallResult;
+    },
     listTools: async () =>
       ((await client.listTools()).tools as ListedTool[])
         .filter((t) => t.name.startsWith(prefix))
@@ -283,6 +333,12 @@ async function okCall(
   validateOutput(tool, r.structuredContent);
   return r.structuredContent;
 }
+/** Throw when an output names a host fact (CONTRACT.md §4, Messages): none of them is the implementation's. */
+export function expectNoHostFacts(value: Record<string, unknown>, what: string): void {
+  const found = HOST_FACT_KEYS.filter((k) => Object.hasOwn(value, k));
+  assert(found.length === 0, `${what} carries host facts: ${found.join(", ")}`);
+}
+
 function errorBody(r: CallResult): { code?: string; error?: string } {
   assert(r.isError === true, `expected isError, got ${JSON.stringify(r).slice(0, 200)}`);
   return JSON.parse(r.content?.[0]?.text ?? "{}") as { code?: string; error?: string };
@@ -424,30 +480,23 @@ interface FullCtx {
 }
 
 const createdId = async (conn: Conn): Promise<string> =>
-  String(((await okCall(conn, "create", { model: MODEL })).conversation as { id: string }).id);
+  String(((await okCall(conn, "create", {})).conversation as { id: string }).id);
 
 async function fullBasics(c: FullCtx): Promise<void> {
-  const { h, host, opts } = c;
+  const { h, host } = c;
   await h.run("tools/list as host matches the contract schemas", async () =>
     checkToolList(await host.listTools(), [...PUBLIC_TOOLS, ...PRIVATE_TOOLS]),
   );
   await h.run("create in scope", async () => {
-    const out = await okCall(host, "create", { model: MODEL, metadata: { source: "conformance" } });
+    const out = await okCall(host, "create", {});
     const conv = out.conversation as Record<string, unknown>;
-    assert(/^conv_[0-9a-f]{16}$/.test(String(conv.id)), `id ${String(conv.id)}`);
-    eq(
-      [conv.ownerId, conv.workspaceId, conv.model, conv.title],
-      [opts.owner, opts.workspace, MODEL, null],
-      "fields",
-    );
+    assert(CONVERSATION_ID.test(String(conv.id)), `id ${String(conv.id)}`);
+    eq([conv.title, conv.lastModel], [null, null], "fields");
+    expectNoHostFacts(conv, "created conversation");
     c.id = String(conv.id);
   });
   await h.run("create with a taken id is conversation_exists", async () => {
-    eq(
-      privateCode(await host.call("create", { id: c.id, model: MODEL })),
-      "conversation_exists",
-      "code",
-    );
+    eq(privateCode(await host.call("create", { id: c.id })), "conversation_exists", "code");
   });
   await h.run(
     "append numbers events 1..n per conversation, gapless, batches never split",
@@ -532,28 +581,30 @@ async function fullForbidden(c: FullCtx): Promise<void> {
   await h.run(
     "every private tool answers a person with forbidden and changes nothing",
     async () => {
-      const before = (await okCall(host, "list", { limit: 1 })).totalCount;
-      expectForbidden(await person.call("create", { model: MODEL }), "create");
+      const count = async () =>
+        ((await okCall(host, "list", { limit: 200 })).conversations as unknown[]).length;
+      const before = await count();
+      expectForbidden(await person.call("create", {}), "create");
       expectForbidden(await person.call("events", { id: c.id }), "events");
       const append = { id: c.id, events: turn("intruder", "no", 100, "run_x") };
       expectForbidden(await person.call("append_events", append), "append_events");
       expectForbidden(await person.call("delete", { id: c.id }), "delete");
-      eq((await okCall(host, "list", { limit: 1 })).totalCount, before, "conversation count");
+      eq(await count(), before, "conversation count");
       eq((await okCall(host, "events", { id: c.id, afterSeq: 8 })).lastSeq, 8, "lastSeq");
       await okCall(host, "get", { id: c.id, expand: "metadata" });
     },
   );
   await h.run("a call that names no principal is not host", () =>
     withConn(opts, scope, async (anon) => {
-      expectForbidden(await anon.call("create", { model: MODEL }), "create");
+      expectForbidden(await anon.call("create", {}), "create");
       expectForbidden(await anon.call("events", { id: c.id }), "events");
     }),
   );
   await h.run("forbidden comes before the input and the scope", async () => {
-    expectForbidden(await person.call("create", {}), "create with invalid input");
+    expectForbidden(await person.call("create", { id: 42 }), "create with invalid input");
     expectForbidden(await person.call("events", { id: 42 }), "events with invalid input");
     await withConn(opts, { owner: opts.owner, principal: "person" }, async (unscoped) => {
-      expectForbidden(await unscoped.call("create", { model: MODEL }), "create with no workspace");
+      expectForbidden(await unscoped.call("create", {}), "create with no workspace");
     });
   });
   const name = "delete_workspace answers a person with forbidden and deletes nothing";
@@ -564,7 +615,7 @@ async function fullForbidden(c: FullCtx): Promise<void> {
   await h.run(name, async () => {
     const scratch = { workspace: opts.scratchWorkspace, owner: opts.owner };
     await withConn(opts, { ...scratch, principal: "host" }, async (scratchHost) => {
-      const made = (await okCall(scratchHost, "create", { model: MODEL })).conversation as {
+      const made = (await okCall(scratchHost, "create", {})).conversation as {
         id: string;
       };
       try {
@@ -716,6 +767,319 @@ async function fullDeleteWorkspace(c: FullCtx): Promise<void> {
   });
 }
 
+/** A fresh id in the document's grammar, for cases that name one. */
+function freshId(): string {
+  const hex = [...crypto.getRandomValues(new Uint8Array(8))]
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+  return `conv_${hex}`;
+}
+
+type Message = Record<string, unknown> & { role?: string; blocks?: unknown[] };
+
+async function messagesOf(conn: Conn, id: string): Promise<Message[]> {
+  return (await okCall(conn, "get", { id, expand: "full" })).messages as Message[];
+}
+
+/** The vocabulary, what the implementation writes, and events read back as written. */
+async function fullVocabulary(c: FullCtx): Promise<void> {
+  const { h, host, opts } = c;
+  await h.run("every vocabulary entry the document names is an open object", async () => {
+    const keys = Object.keys(CONTRACT.$defs).filter((k) => k.startsWith("event_"));
+    assert(keys.length > 0, "no event_<type> entries");
+    for (const k of keys) {
+      const def = CONTRACT.$defs[k] as { additionalProperties?: unknown };
+      assert(def.additionalProperties !== false, `${k} is closed`);
+    }
+  });
+  await h.run("events come back as written, each matching its vocabulary entry", async () => {
+    const id = await createdId(host);
+    const written = [
+      ...turn("vocabulary", "checked", 0, "run_v"),
+      { ts: ts(5), type: "conformance.own_type", payload: { kept: true } },
+    ];
+    for (const e of written) validateEvent(e);
+    await okCall(host, "append_events", { id, events: written });
+    const read = (await okCall(host, "events", { id })).events as Array<{ event: unknown }>;
+    eq(
+      read.map((r) => r.event),
+      written,
+      "events",
+    );
+    await okCall(host, "delete", { id });
+  });
+  await h.run("update writes a metadata.title that matches its entry, at the context's now", () =>
+    withConn(
+      opts,
+      { workspace: opts.workspace, owner: opts.owner, principal: "person", now: ts(500) },
+      async (at) => {
+        const id = await createdId(host);
+        try {
+          await okCall(host, "append_events", { id, events: turn("t", "r", 0, "run_t") });
+          const out = await okCall(at, "update", { id, title: "At now" });
+          eq(out.updatedAt, ts(500), "updatedAt");
+          const page = await okCall(host, "events", { id, afterSeq: 4 });
+          const event = (page.events as Array<{ event: Record<string, unknown> }>)[0]?.event;
+          assert(event, "no event written");
+          validateEvent(event);
+          eq([event.type, event.ts, event.title], ["metadata.title", ts(500), "At now"], "event");
+        } finally {
+          await host.call("delete", { id });
+        }
+      },
+    ),
+  );
+}
+
+/** The clock rule: instants are the context's `now`, and a call without one does nothing. */
+async function fullClock(c: FullCtx): Promise<void> {
+  const { h, opts } = c;
+  const scope = { workspace: opts.workspace, owner: opts.owner };
+  const NOW = "2031-02-03T04:05:06.000Z";
+  await h.run("create records createdAt at the context's now", () =>
+    withConn(opts, { ...scope, principal: "host", now: NOW }, async (at) => {
+      const conv = (await okCall(at, "create", {})).conversation as Record<string, unknown>;
+      eq([conv.createdAt, conv.updatedAt], [NOW, NOW], "instants");
+      await at.call("delete", { id: conv.id });
+    }),
+  );
+  await h.run("stats computes its period on the context's now", () =>
+    withConn(opts, { ...scope, principal: "person", now: NOW }, async (at) => {
+      const week = (await okCall(at, "stats", { period: "week" })).period;
+      eq(week, { since: "2031-01-27T04:05:06.000Z", until: NOW }, "week");
+      const day = (await okCall(at, "stats", { period: "day" })).period;
+      eq(day, { since: "2031-02-02T04:05:06.000Z", until: NOW }, "day");
+    }),
+  );
+  await h.run("a call without now reads and writes nothing (scope_missing)", () =>
+    withConn(opts, { ...scope, principal: "host", noNow: true }, async (bare) => {
+      eq(privateCode(await bare.call("create", {})), "scope_missing", "create");
+      eq(privateCode(await bare.call("events", { id: c.id })), "scope_missing", "events");
+      expectPublicError(await bare.call("list", {}), "scope_missing");
+      expectPublicError(await bare.call("get", { id: c.id }), "scope_missing");
+    }),
+  );
+}
+
+/** `update` is refused unattended; ids are unique per workspace. */
+async function fullMarkings(c: FullCtx, other: Conn): Promise<void> {
+  const { h, host, opts } = c;
+  await h.run("update is refused unattended and changes nothing; reads are allowed", () =>
+    withConn(
+      opts,
+      { workspace: opts.workspace, owner: opts.owner, principal: "person", unattended: true },
+      async (run) => {
+        const before = (
+          (await okCall(host, "get", { id: c.id, expand: "metadata" })).metadata as {
+            title: unknown;
+          }
+        ).title;
+        expectPublicError(
+          await run.call("update", { id: c.id, title: "From a run" }),
+          "unattended_refused",
+        );
+        const after = (await okCall(run, "get", { id: c.id, expand: "metadata" })).metadata as {
+          title: unknown;
+        };
+        eq(after.title, before, "title");
+        await okCall(run, "list", { limit: 1 });
+        await okCall(run, "search", { query: c.fixtureText });
+        await okCall(run, "stats", {});
+        await okCall(run, "export", { id: c.id, format: "json" });
+      },
+    ),
+  );
+  await h.run("an id is unique within its workspace, across owners", async () => {
+    const id = freshId();
+    await okCall(host, "create", { id });
+    try {
+      eq(privateCode(await other.call("create", { id })), "conversation_exists", "other owner");
+      expectPublicError(await other.call("get", { id }), "conversation_not_found");
+      eq((await okCall(other, "delete", { id })).deleted, false, "other owner delete");
+      await okCall(host, "get", { id, expand: "metadata" });
+    } finally {
+      await host.call("delete", { id });
+    }
+  });
+}
+
+/** Projections: unknown types ignored, open and interrupted runs, no host facts, bounds. */
+async function fullProjections(c: FullCtx): Promise<void> {
+  const { h, host } = c;
+  await h.run("an event type outside the vocabulary is ignored by every projection", async () => {
+    const id = await createdId(host);
+    try {
+      await okCall(host, "append_events", { id, events: turn("plain", "reply", 0, "run_u") });
+      const row = async () =>
+        (
+          (await okCall(host, "list", { limit: 200 })).conversations as Array<
+            Record<string, unknown>
+          >
+        ).find((r) => r.id === id);
+      const before = { messages: await messagesOf(host, id), row: await row() };
+      const unknown = {
+        ts: ts(9),
+        type: "conformance.unknown",
+        content: [{ type: "text", text: "never shown" }],
+        runId: "run_u",
+        usage: { inputTokens: 999, outputTokens: 999 },
+        title: "never a title",
+      };
+      eq((await okCall(host, "append_events", { id, events: [unknown] })).lastSeq, 5, "seq");
+      eq(await messagesOf(host, id), before.messages, "messages");
+      const after = await row();
+      assert(after && before.row, "not listed");
+      for (const k of [
+        "title",
+        "messageCount",
+        "totalInputTokens",
+        "totalOutputTokens",
+        "preview",
+      ]) {
+        eq(after[k], before.row[k], k);
+      }
+      const md = String((await okCall(host, "export", { id, format: "markdown" })).content);
+      assert(!md.includes("never shown"), "unknown event rendered");
+    } finally {
+      await host.call("delete", { id });
+    }
+  });
+  await h.run("a trailing run with no terminal event is open, not interrupted", async () => {
+    const id = await createdId(host);
+    try {
+      const start = ts(21);
+      await okCall(host, "append_events", {
+        id,
+        events: [
+          { ts: ts(20), type: "user.message", content: [{ type: "text", text: "still going" }] },
+          { ts: start, type: "run.start", runId: "run_open", model: MODEL },
+          {
+            ts: ts(22),
+            type: "llm.response",
+            runId: "run_open",
+            model: MODEL,
+            content: [{ type: "text", text: "partial" }],
+            usage: { inputTokens: 1, outputTokens: 1 },
+          },
+        ],
+      });
+      const open = (await messagesOf(host, id)).at(-1);
+      assert(open?.role === "assistant", "no assistant message for the open run");
+      assert(!Object.hasOwn(open, "stopReason"), `stopReason ${String(open.stopReason)}`);
+      assert(!Object.hasOwn(open, "pending"), "pending is the host's");
+      eq(open.timestamp, start, "an open run's timestamp is its run.start's");
+      await okCall(host, "append_events", {
+        id,
+        events: [{ ts: ts(30), type: "user.message", content: [{ type: "text", text: "next" }] }],
+      });
+      const cut = (await messagesOf(host, id)).at(-2);
+      eq(cut?.stopReason, "interrupted", "a run a later turn cut off");
+      eq(cut?.timestamp, ts(30), "an interrupted run's timestamp");
+    } finally {
+      await host.call("delete", { id });
+    }
+  });
+  await h.run("no output carries a host fact", async () => {
+    const id = await createdId(host);
+    try {
+      await okCall(host, "append_events", {
+        id,
+        events: [
+          { ts: ts(0), type: "user.message", content: [{ type: "text", text: "use a tool" }] },
+          { ts: ts(1), type: "run.start", runId: "run_f", model: MODEL },
+          {
+            ts: ts(2),
+            type: "llm.response",
+            runId: "run_f",
+            model: MODEL,
+            content: [{ type: "tool-call", toolCallId: "tc1", toolName: "app__do", input: {} }],
+            usage: { inputTokens: 1, outputTokens: 1 },
+          },
+          {
+            ts: ts(3),
+            type: "tool.done",
+            runId: "run_f",
+            id: "tc1",
+            ok: true,
+            ms: 1,
+            output: "ok",
+          },
+        ],
+      });
+      const rows = (await okCall(host, "list", { limit: 200 })).conversations as Array<
+        Record<string, unknown>
+      >;
+      for (const r of rows) expectNoHostFacts(r, "list row");
+      const got = await okCall(host, "get", { id, expand: "full" });
+      expectNoHostFacts(got.metadata as Record<string, unknown>, "get metadata");
+      for (const m of got.messages as Message[]) {
+        expectNoHostFacts(m, "message");
+        for (const tc of (m.toolCalls as Array<Record<string, unknown>> | undefined) ?? []) {
+          expectNoHostFacts(tc, "tool call");
+        }
+      }
+      expectNoHostFacts(await okCall(host, "update", { id, title: "Facts" }), "update");
+    } finally {
+      await host.call("delete", { id });
+    }
+  });
+  await h.run(
+    "events pages are never empty while events remain, and bound their size",
+    async () => {
+      const id = await createdId(host);
+      try {
+        const big = "x".repeat(256 * 1024);
+        const events = Array.from({ length: 6 }, (_, i) => ({
+          ts: ts(i),
+          type: "conformance.bulk",
+          payload: big,
+        }));
+        await okCall(host, "append_events", { id, events });
+        const seen: number[] = [];
+        let afterSeq = 0;
+        for (let i = 0; i < 20 && afterSeq < 6; i++) {
+          const page = await okCall(host, "events", { id, afterSeq, limit: 5000 });
+          const seqs = (page.events as Array<{ seq: number }>).map((e) => e.seq);
+          assert(seqs.length > 0, `an empty page after seq ${afterSeq} of 6`);
+          seen.push(...seqs);
+          afterSeq = seqs.at(-1) as number;
+        }
+        eq(seen, [1, 2, 3, 4, 5, 6], "seqs");
+        eq((await okCall(host, "events", { id, afterSeq: 6 })).events, [], "past the end");
+      } finally {
+        await host.call("delete", { id });
+      }
+    },
+  );
+  await h.run(
+    "get says when a size bound dropped messages; totals count what matches",
+    async () => {
+      for (const expand of ["full", "messages"]) {
+        const out = await okCall(host, "get", { id: c.id, expand });
+        const dropped = (out.droppedOlderMessages as number | undefined) ?? 0;
+        eq(out.truncated === true, dropped > 0, `${expand} truncated`);
+        if (expand === "full") {
+          eq((out.messages as unknown[]).length + dropped, out.totalMessages, "full count");
+        }
+      }
+      const page = await okCall(host, "list", { limit: 1 });
+      if (page.totalCount !== undefined) {
+        assert(
+          (page.totalCount as number) >= (page.conversations as unknown[]).length,
+          "totalCount",
+        );
+      }
+      const found = await okCall(host, "search", { query: c.fixtureText, limit: 1 });
+      if (found.totalMatches !== undefined) {
+        assert(
+          (found.totalMatches as number) >= (found.results as unknown[]).length,
+          "totalMatches",
+        );
+      }
+    },
+  );
+}
+
 /** Runs the cases only the whole contract can state; returns the conversation it seeded. */
 async function fullSuite(h: Harness, opts: RunnerOptions): Promise<string | undefined> {
   const workspace = opts.workspace as string;
@@ -733,6 +1097,10 @@ async function fullSuite(h: Harness, opts: RunnerOptions): Promise<string | unde
     await fullBasics(c);
     await fullForbidden(c);
     await fullWalls(c, other, elsewhere);
+    await fullVocabulary(c);
+    await fullClock(c);
+    await fullMarkings(c, other);
+    await fullProjections(c);
     await fullLifecycle(c);
     await fullDeleteWorkspace(c);
   } finally {
@@ -854,11 +1222,11 @@ async function publicScopeCases(h: Harness, opts: RunnerOptions, fixture: string
 }
 
 async function publicData(h: Harness, conn: Conn, fixture: string, text: string): Promise<void> {
-  await h.run("list shows the conversation, not active", async () => {
+  await h.run("list shows the conversation, with no host fact", async () => {
     const out = await okCall(conn, "list", { limit: 200 });
     const row = (out.conversations as Array<Record<string, unknown>>).find((x) => x.id === fixture);
     assert(row, "not listed");
-    eq(row.active, false, "active");
+    expectNoHostFacts(row, "list row");
   });
   await h.run("get returns its messages", async () => {
     const full = await okCall(conn, "get", { id: fixture, expand: "full" });
