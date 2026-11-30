@@ -312,7 +312,9 @@ describe("the REST and app-bridge upload", () => {
 describe("the browser download door", () => {
   it("serves the body under the host's own headers, and a single Range", async () => {
     const file = await seedPluginFile(runtime, WS, OWNER.id, {
-      filename: 'a "quoted"\r\nname.html',
+      // A filename holds no control character (CONTRACT.md §4); quotes and separators remain,
+      // and the door sanitises those.
+      filename: 'a "quoted"/\\name.html',
       mimeType: "text/html",
       body: "0123456789",
     });
@@ -373,6 +375,22 @@ describe("resources/read of files:// at the MCP door", () => {
       await elsewhere.close();
     }
   });
+
+  it("advertises files://{id} itself; the plugin's own listing has none", async () => {
+    const client = await mcpClient();
+    try {
+      const unscoped = (await client.listResourceTemplates()).resourceTemplates;
+      expect(unscoped.filter((t) => t.uriTemplate === "files://{id}")).toHaveLength(1);
+      const scoped = (
+        await client.listResourceTemplates({
+          _meta: { [RESOURCE_SOURCE_META_KEY]: "files" },
+        })
+      ).resourceTemplates;
+      expect(scoped.map((t) => t.uriTemplate)).toEqual([]);
+    } finally {
+      await client.close();
+    }
+  });
 });
 
 /** A `resources/read` of a file as the chat's resource-link view sends it. */
@@ -430,9 +448,9 @@ describe("files__create", () => {
     await runtime.chat({ identity: OWNER, workspaceId: WS, message: "please write a file" });
     // The tool result's value is the text the tool answered, itself JSON.
     const value = JSON.parse(toolResults.get("files__create") ?? '""') as string;
-    const created = JSON.parse(value || "{}") as { id?: string };
-    expect(created.id).toBeString();
-    const info = answer<{ source: string }>(await callFiles("info", { id: created.id }));
+    const created = JSON.parse(value || "{}") as { file?: { id?: string } };
+    expect(created.file?.id).toBeString();
+    const info = answer<{ source: string }>(await callFiles("info", { id: created.file?.id }));
     expect(info.source).toBe("agent");
   }, 30_000);
 
@@ -588,7 +606,7 @@ describe("the door", () => {
         },
       });
       expect(made.isError).toBeFalsy();
-      const id = (made.structuredContent as { id: string }).id;
+      const id = (made.structuredContent as { file: { id: string } }).file.id;
       const served = await rest(`/v1/workspaces/${WS}/files/${id}`);
       expect((await served.arrayBuffer()).byteLength).toBe(bytes.byteLength);
     } finally {

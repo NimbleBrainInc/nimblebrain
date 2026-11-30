@@ -17,6 +17,7 @@ import { CONVERSATION_ID_RE } from "../conversation/types.ts";
 import type { FilesHost, OwnerScope } from "../files/host.ts";
 import {
   attachmentParts,
+  type FileChecks,
   fileRefusal,
   type IntakeBody,
   IntakeError,
@@ -139,7 +140,7 @@ export async function takeInTurnAttachments(
   ];
   if (errors.length === 0) {
     for (const body of bodies) {
-      const why = fileRefusal(body, config.maxFileSize);
+      const why = fileRefusal(body, config);
       if (why) errors.push(why);
     }
   }
@@ -239,13 +240,13 @@ async function takeInEach(
   scope: OwnerScope,
   bodies: readonly IntakeBody[],
   meta: IntakeMeta,
-  maxFileSize: number,
+  checks: FileChecks,
 ): Promise<{ files: FileRecord[]; errors: string[]; unavailable: boolean }> {
   const files: FileRecord[] = [];
   const errors: string[] = [];
   let unavailable = false;
   for (const body of bodies) {
-    const why = fileRefusal(body, maxFileSize);
+    const why = fileRefusal(body, checks);
     if (why) {
       errors.push(why);
       continue;
@@ -308,7 +309,7 @@ export async function handleUpload(
         tags: meta.tags,
         ...(meta.description ? { description: meta.description } : {}),
       },
-      config.maxFileSize,
+      config,
     );
     if (files.length === 0) {
       return unavailable
@@ -336,7 +337,13 @@ export async function handleFileDownload(
     ownerId: runtime.resolveRequestUserId(opts.identity),
   };
   try {
-    return await serveFileDownload(host, scope, opts.fileId, request.headers.get("range"));
+    return await serveFileDownload(
+      host,
+      scope,
+      opts.fileId,
+      request.headers.get("range"),
+      runtime.getFilesConfig().allowedTypes,
+    );
   } catch (err) {
     log.warn("[files] resolving a download failed", {
       fileId: opts.fileId,

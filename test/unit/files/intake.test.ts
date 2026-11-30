@@ -15,6 +15,7 @@ import {
   takeInFile,
   takeInTurn,
 } from "../../../src/files/intake.ts";
+import { DEFAULT_ALLOWED_TYPES } from "../../../src/files/mime.ts";
 import { ContractToolError } from "../../../src/plugins/bound-servers.ts";
 import { createFakeFilesHost } from "../../helpers/fake-files-host.ts";
 
@@ -42,11 +43,21 @@ describe("checks before any upload opens", () => {
     expect(requestRefusals([body("a", "1")], limits)).toEqual([]);
   });
 
-  test("size and the allowlist refuse one file by name; no type is octet-stream", () => {
-    expect(fileRefusal(body("big.txt", "12345678901"), 10)).toContain('"big.txt"');
-    expect(fileRefusal(body("a.js", "x", "text/javascript"), 10)).toContain("disallowed type");
-    expect(fileRefusal(body("a.typ", "x", ""), 10)).toBeNull();
-    expect(fileRefusal(body("a.md", "x", "Text/Markdown; charset=utf-8"), 10)).toBeNull();
+  const checks = { maxFileSize: 10, allowedTypes: DEFAULT_ALLOWED_TYPES };
+
+  test("size and the host's allowlist refuse one file by name; no type is octet-stream", () => {
+    expect(fileRefusal(body("big.txt", "12345678901"), checks)).toContain('"big.txt"');
+    expect(fileRefusal(body("a.js", "x", "text/javascript"), checks)).toContain("disallowed type");
+    expect(fileRefusal(body("a.typ", "x", ""), checks)).toBeNull();
+    expect(fileRefusal(body("a.md", "x", "Text/Markdown; charset=utf-8"), checks)).toBeNull();
+  });
+
+  test("the allowlist is the host's configuration, compared bare and case-insensitively", () => {
+    const only = { maxFileSize: 10, allowedTypes: ["Text/Plain", "video/mp4"] };
+    expect(fileRefusal(body("a.mp4", "x", "video/mp4"), only)).toBeNull();
+    expect(fileRefusal(body("a.txt", "x", "text/plain; charset=utf-8"), only)).toBeNull();
+    expect(fileRefusal(body("a.md", "x", "text/markdown"), only)).toContain("disallowed type");
+    expect(fileRefusal(body("a.bin", "x", ""), only)).toContain("application/octet-stream");
   });
 });
 
@@ -96,6 +107,55 @@ describe("takeInFile", () => {
     expect((err as IntakeError).unavailable).toBe(true);
   });
 
+  test("an upload the plugin ended is begun once more, from the same body", async () => {
+    const files = createFakeFilesHost();
+    const complete = files.completeUpload;
+    let restarted = false;
+    files.completeUpload = async (scope, id) => {
+      if (!restarted) {
+        restarted = true;
+        files.endUploads();
+      }
+      return complete(scope, id);
+    };
+    const record = await takeInFile(files, SCOPE, body("a.txt", "again"), { source: "app" });
+    expect(files.calls.map((c) => c.tool)).toEqual([
+      "begin_upload",
+      "complete_upload",
+      "begin_upload",
+      "complete_upload",
+    ]);
+    const [got] = await files.resolve(SCOPE, [`files://${record.id}`]);
+    expect(got?.found).toBe(true);
+    if (!got?.found) return;
+    const answer = await files.transfer.download(got.download.url, { size: record.size });
+    expect(await new Response(answer.body).text()).toBe("again");
+  });
+
+  test("an upload ended twice fails the body, and is begun no third time", async () => {
+    const files = createFakeFilesHost();
+    files.completeUpload = async () => {
+      throw new ContractToolError("upload_not_found", "ended");
+    };
+    const err = await takeInFile(files, SCOPE, body("a.txt", "x"), { source: "app" }).catch(
+      (e: unknown) => e,
+    );
+    expect(err).toBeInstanceOf(IntakeError);
+    expect(files.calls.filter((c) => c.tool === "begin_upload")).toHaveLength(2);
+  });
+
+  test("another refusal from complete_upload is never retried", async () => {
+    const files = createFakeFilesHost();
+    files.completeUpload = async () => {
+      throw new ContractToolError("quota_exceeded", "full");
+    };
+    const err = await takeInFile(files, SCOPE, body("a.txt", "x"), { source: "app" }).catch(
+      (e: unknown) => e,
+    );
+    expect((err as IntakeError).message).toContain("does not fit");
+    expect(files.calls.filter((c) => c.tool === "begin_upload")).toHaveLength(1);
+  });
+
   test("the plugin's refusal is not unavailable", async () => {
     const files = createFakeFilesHost();
     files.beginUpload = async () => {
@@ -134,6 +194,26 @@ describe("takeInTurn", () => {
       takeInTurn(files, SCOPE, [body("a.txt", "a"), body("b.txt", "b")]),
     ).rejects.toThrow(IntakeError);
     expect(files.calls.some((c) => c.tool === "complete_upload")).toBe(false);
+  });
+
+  test("a turn's upload the plugin ended is begun once more, and the turn completes", async () => {
+    const files = createFakeFilesHost();
+    const complete = files.completeUpload;
+    let n = 0;
+    files.completeUpload = async (scope, id) => {
+      if (++n === 2) files.endUploads();
+      return complete(scope, id);
+    };
+    const records = await takeInTurn(files, SCOPE, [body("a.txt", "a"), body("b.txt", "b")]);
+    expect(records.map((r) => r.filename)).toEqual(["a.txt", "b.txt"]);
+    expect(files.calls.map((c) => c.tool)).toEqual([
+      "begin_upload",
+      "begin_upload",
+      "complete_upload",
+      "complete_upload",
+      "begin_upload",
+      "complete_upload",
+    ]);
   });
 
   test("a failed complete deletes, as host walled to the uploader, every file already completed", async () => {

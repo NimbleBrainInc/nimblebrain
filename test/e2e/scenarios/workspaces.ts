@@ -87,13 +87,13 @@ export const workspacesLifecycle: Scenario = {
     });
 
     // Data in the workspace, to find again after a restore.
-    const file = structured<{ id: string }>(
+    const file = structured<{ file: { id: string } }>(
       await t.client.tool(t.alice, ws, "files__create", {
         manifest: { filename: "keep.txt", mimeType: "text/plain" },
         body: "kept through a delete",
         encoding: "text",
       }),
-    );
+    ).file;
     const turn = await t.client.turn(t.alice, ws, { message: "remember me" });
     const task = structured<{ task?: { id: string } }>(
       await t.client.tool(t.alice, ws, "tasks__create", {

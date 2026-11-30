@@ -23,8 +23,8 @@
 import { Type } from "@sinclair/typebox";
 import {
   DescriptionField,
-  FileRecord,
   FilenameField,
+  FileRecord,
   FolderPathField,
   ID_PATTERN,
   StringEnum,
