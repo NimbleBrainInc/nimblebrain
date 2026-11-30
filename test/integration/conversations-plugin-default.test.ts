@@ -14,8 +14,12 @@
  * - The screen is the plugin's: the door lists and serves
  *   `ui://conversations/browser`, and the shell's sidebar placement is the one
  *   the server declares in its handshake.
- * - `list` rows read through the door carry `active` from the host: true for a
- *   conversation with a turn generating, false for the rest.
+ * - Host facts are the kernel's REST answer's: `list` rows read at the REST door
+ *   carry `active` (true for a conversation with a turn generating) and a `get`
+ *   carries the model the kernel bound; the agent-facing door relays the
+ *   contract's outputs, which carry neither.
+ * - Every event the kernel stores matches its entry in the contract's event
+ *   vocabulary.
  * - The principal comes from the call path: an agent's call, a door call and an
  *   app-bridge call that each claim `principal: "host"` present `person`, and a
  *   call on the source's own MCP client outside the kernel's contract client is
@@ -24,7 +28,7 @@
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { LanguageModelV4CallOptions } from "@ai-sdk/provider";
@@ -32,6 +36,7 @@ import { type Client, StreamableHTTPClientTransport } from "@modelcontextprotoco
 import {
   type CaseResult,
   runConformance,
+  validateEvent,
 } from "../../contracts/conversations/runner/conformance.ts";
 import { RESOURCE_SOURCE_META_KEY } from "../../src/api/mcp-server.ts";
 import { type ServerHandle, startServer } from "../../src/api/server.ts";
@@ -353,8 +358,25 @@ describe("the screen is the plugin's", () => {
   });
 });
 
-describe("list rows carry active from the host", () => {
-  it("a conversation with a turn generating lists active, the others do not", async () => {
+/** A conversations tool called at the REST door the web shell and its apps use. */
+async function restCall(tool: string, args: Record<string, unknown>) {
+  const res = await fetch(
+    `http://localhost:${handle.port}/v1/workspaces/${TEST_WORKSPACE_ID}/tools/call`,
+    {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ server: "conversations", tool, arguments: args }),
+    },
+  );
+  expect(res.status).toBe(200);
+  return (await res.json()) as {
+    structuredContent: Record<string, unknown>;
+    content: Array<{ text?: string }>;
+  };
+}
+
+describe("host facts are the kernel's REST answer's", () => {
+  it("REST list rows carry active; the agent-facing door's rows carry none", async () => {
     const { conversationId: heldId } = await runtime.startTurn({
       identity: DEV_IDENTITY,
       workspaceId: TEST_WORKSPACE_ID,
@@ -362,12 +384,12 @@ describe("list rows carry active from the host", () => {
     });
     const client = await mcpClient();
     const rows = async () => {
-      const listed = await client.callTool({ name: "conversations__list", arguments: {} });
+      const listed = await restCall("list", {});
       const page = listed.structuredContent as {
         conversations: Array<{ id: string; active: boolean }>;
       };
-      // The text a model reads says the same as the rows.
-      expect(JSON.parse(firstText(listed))).toEqual(page);
+      // The text says the same as the rows.
+      expect(JSON.parse(listed.content[0]?.text ?? "")).toEqual(page);
       return new Map(page.conversations.map((r) => [r.id, r.active]));
     };
     try {
@@ -375,12 +397,61 @@ describe("list rows carry active from the host", () => {
       const during = await rows();
       expect(during.get(heldId)).toBe(true);
       expect(during.get(conversationId)).toBe(false);
+      const atDoor = await client.callTool({ name: "conversations__list", arguments: {} });
+      for (const row of (atDoor.structuredContent as { conversations: object[] }).conversations) {
+        expect(Object.hasOwn(row, "active")).toBe(false);
+      }
       releaseHold();
       for (let i = 0; i < 100 && runtime.isTurnActive(SCOPE, heldId); i++) await Bun.sleep(20);
       expect((await rows()).get(heldId)).toBe(false);
     } finally {
       releaseHold();
       await client.close();
+    }
+  });
+
+  it("a REST get carries the model the kernel bound; the door's carries none", async () => {
+    const got = await restCall("get", { id: conversationId, expand: "metadata" });
+    const metadata = got.structuredContent.metadata as { model?: string };
+    const found = await runtime.findConversation(TEST_WORKSPACE_ID, conversationId, {
+      userId: DEV_IDENTITY.id,
+    });
+    expect(metadata.model).toBe(found?.model);
+    expect(typeof metadata.model).toBe("string");
+    const client = await mcpClient();
+    try {
+      const atDoor = await client.callTool({
+        name: "conversations__get",
+        arguments: { id: conversationId, expand: "metadata" },
+      });
+      const doorMeta = (atDoor.structuredContent as { metadata: object }).metadata;
+      expect(Object.hasOwn(doorMeta, "model")).toBe(false);
+    } finally {
+      await client.close();
+    }
+  });
+
+  it("every event the kernel stored matches its entry in the event vocabulary", async () => {
+    await runtime.workspaceConversationStore(TEST_WORKSPACE_ID, DEV_IDENTITY.id).flush();
+    const dir = join(
+      PLUGIN_DATA,
+      "workspaces",
+      TEST_WORKSPACE_ID,
+      "conversations",
+      DEV_IDENTITY.id,
+    );
+    const types = new Set<string>();
+    for (const name of readdirSync(dir)) {
+      const lines = readFileSync(join(dir, name), "utf-8").trim().split("\n").slice(1);
+      for (const line of lines) {
+        const event = JSON.parse(line) as { type: string };
+        validateEvent(event);
+        types.add(event.type);
+      }
+    }
+    // The turns here run tools, so the vocabulary's run and tool types are among them.
+    for (const t of ["user.message", "run.start", "llm.response", "tool.done", "run.done"]) {
+      expect(types).toContain(t);
     }
   });
 });

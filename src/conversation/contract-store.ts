@@ -34,6 +34,14 @@
  *   a gap its writer believes was filled. A completed read of the conversation
  *   (`load`, `readEvents`, `history`), which shows what was stored, opens it
  *   again.
+ * - **The kernel keeps each conversation's model.** The contract takes none:
+ *   `create` writes the binding as the conversation's first event
+ *   (`model.bound`, the kernel's own type, outside the contract's vocabulary),
+ *   and `load` reads it back from `seq` 1.
+ * - **Host facts are the kernel's to add.** The contract's outputs name no
+ *   owner, workspace, bound model or liveness; the REST door adds `active`
+ *   to a relayed `list` and `model` and `pending` to a relayed `get`
+ *   ({@link withRestHostFacts}).
  * - **A conversation the server cannot read is `ConversationCorruptedError`.**
  *   The contract's `conversation_corrupted` answers a private tool; the public
  *   `get` answers such a conversation as absent, so a miss on `get` asks
@@ -56,6 +64,7 @@ import type {
   ConversationSummary,
   CreateConversationOptions,
   ListOptions,
+  ModelBoundEvent,
   RunDoneEvent,
   StoredMessage,
 } from "./types.ts";
@@ -71,8 +80,9 @@ export interface ContractScope {
 
 /**
  * The key of a conversation's per-conversation state: its scope and its id. A
- * conversation id is unique only within its scope (CONTRACT.md §2), so a map,
- * queue, lock or bus holding state for one conversation is keyed by all three,
+ * conversation id is unique within its workspace (CONTRACT.md §4), but every
+ * call is walled to one owner too, so a map, queue, lock or bus holding state
+ * for one conversation is keyed by the scope a call is made in and the id,
  * never by the id alone.
  */
 export function conversationKey(scope: ContractScope, conversationId: string): string {
@@ -90,30 +100,76 @@ export type ContractCall = (
   scope: ContractScope,
 ) => Promise<Record<string, unknown>>;
 
+/** What the host knows of one conversation and the contract does not say. */
+export interface ConversationHostFacts {
+  /** The model the kernel bound the conversation to. */
+  model: string;
+  /** The `ts` of its open trailing run's `run.start`, or null when no run is open. */
+  openRunStart: string | null;
+  /** Whether a turn is running for it now. */
+  active: boolean;
+}
+
 /**
- * A relayed public `list` result with each row's `active` set by the host.
- * Whether a reply is generating is the host's to know: an implementation
- * reports what it can and the host overlays the true value (CONTRACT.md §5) on
- * every `list` it relays, to agents, the door and apps alike. The text content
- * is rendered again from the overlaid rows, so a model reads what a view shows.
+ * A relayed public `list` or `get` result with the host's facts added, for the
+ * kernel's own REST door (the web shell and the apps it hosts). The contract's
+ * outputs carry no host fact (CONTRACT.md §4), so the kernel adds them in its
+ * own answer: each `list` row's `active`; and `get`'s `metadata.model` and,
+ * on the open trailing run's message, `pending` while a turn runs for it or
+ * `stopReason: "interrupted"` when none does (its writer stopped). The open
+ * run's message is the last assistant message stamped with its `run.start`'s
+ * `ts` (CONTRACT.md §4, Messages). The text content is rendered again from the
+ * result, so it reads as the structured one does. Any other result is returned
+ * unchanged.
  */
-export function overlayListActive(
+export async function withRestHostFacts(
   toolName: string,
   result: ToolResult,
-  isActive: (conversationId: string) => boolean,
-): ToolResult {
-  const page = result.structuredContent;
-  if (toolName !== "list" || result.isError || !Array.isArray(page?.conversations)) return result;
-  const conversations = page.conversations.map((row: unknown) => {
-    const id = (row as { id?: unknown } | null)?.id;
-    return typeof id === "string" ? { ...(row as object), active: isActive(id) } : row;
-  });
-  const overlaid = { ...page, conversations };
+  facts: {
+    isActive: (conversationId: string) => boolean;
+    of: (conversationId: string) => Promise<ConversationHostFacts | null>;
+  },
+): Promise<ToolResult> {
+  const out = result.structuredContent;
+  if (result.isError || !out) return result;
+  let added: Record<string, unknown> | null = null;
+  if (toolName === "list" && Array.isArray(out.conversations)) {
+    const conversations = out.conversations.map((row: unknown) => {
+      const id = (row as { id?: unknown } | null)?.id;
+      return typeof id === "string" ? { ...(row as object), active: facts.isActive(id) } : row;
+    });
+    added = { ...out, conversations };
+  } else if (toolName === "get" && out.metadata && typeof out.metadata === "object") {
+    const id = (out.metadata as { id?: unknown }).id;
+    const known = typeof id === "string" ? await facts.of(id) : null;
+    if (known) added = withGetFacts(out, known);
+  }
+  if (!added) return result;
   return {
     ...result,
-    structuredContent: overlaid,
-    content: [{ type: "text", text: JSON.stringify(overlaid, null, 2) }],
+    structuredContent: added,
+    content: [{ type: "text", text: JSON.stringify(added, null, 2) }],
   };
+}
+
+function withGetFacts(
+  out: Record<string, unknown>,
+  facts: ConversationHostFacts,
+): Record<string, unknown> {
+  const metadata = { ...(out.metadata as object), model: facts.model };
+  const messages = Array.isArray(out.messages) ? [...out.messages] : [];
+  const last = messages[messages.length - 1] as Record<string, unknown> | undefined;
+  if (
+    facts.openRunStart !== null &&
+    last?.role === "assistant" &&
+    last.timestamp === facts.openRunStart &&
+    last.stopReason === undefined
+  ) {
+    messages[messages.length - 1] = facts.active
+      ? { ...last, pending: true }
+      : { ...last, stopReason: "interrupted" };
+  }
+  return { ...out, metadata, ...(Array.isArray(out.messages) ? { messages } : {}) };
 }
 
 /** The largest page `events` serves. */
@@ -126,17 +182,25 @@ function codeOf(err: unknown): string | undefined {
   return typeof code === "string" ? code : undefined;
 }
 
-/** A row of the contract's `get` metadata, as the runtime's {@link Conversation}. */
-function conversationOf(m: Record<string, unknown>): Conversation {
+/**
+ * The contract's `get` metadata (or `create`'s conversation) as the runtime's
+ * {@link Conversation}: the call was walled to `scope`, so its owner and
+ * workspace are the scope's, and its model is the kernel's binding.
+ */
+function conversationOf(
+  m: Record<string, unknown>,
+  scope: ContractScope,
+  model: string,
+): Conversation {
   return {
     id: String(m.id),
     createdAt: String(m.createdAt),
     updatedAt: String(m.updatedAt),
     title: typeof m.title === "string" ? m.title : null,
-    model: String(m.model),
+    model,
     lastModel: typeof m.lastModel === "string" ? m.lastModel : null,
-    ownerId: String(m.ownerId),
-    ...(typeof m.workspaceId === "string" ? { workspaceId: m.workspaceId } : {}),
+    ownerId: scope.ownerId,
+    workspaceId: scope.workspaceId,
   };
 }
 
@@ -161,7 +225,7 @@ function summaryOf(r: Record<string, unknown>, scope: ContractScope): Conversati
     preview: String(r.preview ?? ""),
     totalInputTokens: Number(r.totalInputTokens ?? 0),
     totalOutputTokens: Number(r.totalOutputTokens ?? 0),
-    ownerId: typeof r.ownerId === "string" ? r.ownerId : scope.ownerId,
+    ownerId: scope.ownerId,
     workspaceId: scope.workspaceId,
   };
 }
@@ -189,6 +253,11 @@ export interface ContractConversationsOptions {
   assertWorkspace: (scope: ContractScope) => void;
   /** Logging verbosity: "debug" persists full request data, as the filesystem store does. */
   logLevel?: "normal" | "debug";
+  /**
+   * The model of a conversation with no binding event (one whose binding
+   * append failed after `create`) that never ran a model either.
+   */
+  fallbackModel?: () => string;
 }
 
 export interface ContractConversations {
@@ -196,6 +265,11 @@ export interface ContractConversations {
   forScope(scope: ContractScope, onMutate?: () => void): ConversationEventStore;
   /** Whether `id` is one of the scope's conversations. */
   has(scope: ContractScope, id: string): Promise<boolean>;
+  /** The host's facts of one of the scope's conversations, but liveness; null when absent. */
+  hostFacts(
+    scope: ContractScope,
+    id: string,
+  ): Promise<Omit<ConversationHostFacts, "active"> | null>;
   /**
    * Settle what this process still sends for a workspace: the creates already
    * past the workspace check, and every queued write. A purge calls it before
@@ -207,22 +281,39 @@ export interface ContractConversations {
   flush(): Promise<void>;
 }
 
+/** An open run: its id and its `run.start`'s `ts`. */
+interface OpenRun {
+  runId: string;
+  startTs: string;
+}
+
 /**
  * Walk one page of events back from its end, recording the runs that ended.
- * Answers the last run's id when it is open, null when it ended or a user
- * message follows it, and undefined when the page holds no boundary.
+ * Answers the last run when it is open, null when it ended or a user message
+ * follows it, and undefined when the page holds no boundary.
  */
 function lastRunIn(
   rows: Array<{ event: ConversationEvent }>,
   ended: Set<string>,
-): string | null | undefined {
+): OpenRun | null | undefined {
   for (let i = rows.length - 1; i >= 0; i--) {
     const e = rows[i]?.event;
     if (e?.type === "run.done" || e?.type === "run.error") ended.add(e.runId);
-    else if (e?.type === "run.start") return ended.has(e.runId) ? null : e.runId;
-    else if (e?.type === "user.message") return null;
+    else if (e?.type === "run.start") {
+      return ended.has(e.runId) ? null : { runId: e.runId, startTs: e.ts };
+    } else if (e?.type === "user.message") return null;
   }
   return undefined;
+}
+
+/** The binding a conversation's first event records, or null when it records none. */
+function bindingOf(page: Record<string, unknown>): string | null {
+  const first = (page.events as Array<{ seq: number; event: ConversationEvent }> | undefined)?.[0];
+  return first?.seq === 1 &&
+    first.event.type === "model.bound" &&
+    typeof first.event.model === "string"
+    ? first.event.model
+    : null;
 }
 
 export function createContractConversations(
@@ -324,12 +415,28 @@ export function createContractConversations(
       });
   }
 
+  /**
+   * The model a conversation is bound to: its `model.bound` event, else the
+   * last model it ran on, else the instance's fallback.
+   */
+  async function boundModel(
+    scope: ContractScope,
+    id: string,
+    lastModel: string | null,
+  ): Promise<string> {
+    const head = await call("events", { id, limit: 1 }, scope);
+    return bindingOf(head) ?? lastModel ?? opts.fallbackModel?.() ?? "";
+  }
+
   async function load(scope: ContractScope, id: string): Promise<Conversation | null> {
     await settled(scope, id);
     try {
       const out = await call("get", { id, expand: "metadata" }, scope);
+      const meta = out.metadata as Record<string, unknown>;
+      const lastModel = typeof meta.lastModel === "string" ? meta.lastModel : null;
+      const model = await boundModel(scope, id, lastModel);
       reconciled(scope, id);
-      return conversationOf(out.metadata as Record<string, unknown>);
+      return conversationOf(meta, scope, model);
     } catch (err) {
       if (codeOf(err) !== "conversation_not_found") throw err;
       // The public `get` answers a corrupted conversation as absent; `events`
@@ -368,7 +475,7 @@ export function createContractConversations(
    * from the tail: pages back from the last event to the last run boundary. A
    * user message after the last run means no run is open.
    */
-  async function openTrailingRun(scope: ContractScope, id: string): Promise<string | null> {
+  async function openTrailingRun(scope: ContractScope, id: string): Promise<OpenRun | null> {
     await settled(scope, id);
     const head = await call("events", { id, limit: 1 }, scope);
     let throughSeq = Number(head.lastSeq ?? 0);
@@ -406,24 +513,25 @@ export function createContractConversations(
         // The plugin trusts the workspace the host stamps, so the host stamps
         // only a live one: a deleted workspace gets no conversation.
         assertWorkspace(scope);
-        const sent = call(
-          "create",
-          {
-            model: options.model,
-            ...(options.id ? { id: options.id } : {}),
-            ...(options.metadata ? { metadata: options.metadata } : {}),
+        // The contract takes no model: the kernel keeps the binding as the
+        // conversation's first event, written before anything else can queue.
+        const sent = call("create", options.id ? { id: options.id } : {}, scope).then(
+          async (out) => {
+            const created = out.conversation as Record<string, unknown>;
+            const bound: ModelBoundEvent = {
+              ts: String(created.createdAt),
+              type: "model.bound",
+              model: options.model,
+            };
+            await enqueue(scope, String(created.id), [bound]);
+            return created;
           },
-          scope,
         );
         const entry = { workspaceId: scope.workspaceId, done: sent.catch(() => {}) };
         creating.add(entry);
-        const out = await sent.finally(() => creating.delete(entry));
+        const created = await sent.finally(() => creating.delete(entry));
         onMutate?.();
-        const created = out.conversation as Record<string, unknown>;
-        return {
-          ...conversationOf(created),
-          ...(options.metadata ? { metadata: options.metadata } : {}),
-        };
+        return conversationOf(created, scope, options.model);
       },
 
       async load(id: string, access?: ConversationAccessContext) {
@@ -440,12 +548,12 @@ export function createContractConversations(
       readEvents: (id) => readEvents(scope, id),
 
       async closeInterruptedRun(id, idle) {
-        const runId = await openTrailingRun(scope, id);
-        if (!runId || idle?.() === false) return false;
+        const open = await openTrailingRun(scope, id);
+        if (!open || idle?.() === false) return false;
         const end: RunDoneEvent = {
           ts: new Date().toISOString(),
           type: "run.done",
-          runId,
+          runId: open.runId,
           stopReason: "interrupted",
           totalMs: 0,
         };
@@ -464,7 +572,7 @@ export function createContractConversations(
         return {
           conversations: rows.map((r) => summaryOf(r, scope)),
           nextCursor: (out.nextCursor as string | null) ?? null,
-          totalCount: Number(out.totalCount ?? rows.length),
+          ...(typeof out.totalCount === "number" ? { totalCount: out.totalCount } : {}),
         };
       },
 
@@ -501,6 +609,12 @@ export function createContractConversations(
   return {
     forScope,
     has: async (scope, id) => (await load(scope, id)) !== null,
+    async hostFacts(scope, id) {
+      const conversation = await load(scope, id);
+      if (!conversation) return null;
+      const open = await openTrailingRun(scope, id);
+      return { model: conversation.model, openRunStart: open?.startTs ?? null };
+    },
     async settle(workspaceId) {
       await Promise.all(
         [...creating].filter((c) => c.workspaceId === workspaceId).map((c) => c.done),

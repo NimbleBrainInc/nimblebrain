@@ -1090,6 +1090,18 @@ export async function handleToolCall(
   // Emit bridge.tool.done after execution (durable event sink)
   emitBridgeToolDone(eventSink, toolName, callId, !result.isError, ms, identity, eventWorkspaceId);
 
+  // The host's facts (whether a turn is running, a conversation's bound model)
+  // are the kernel's to add in its own REST answer; the contract's outputs
+  // carry none.
+  if (identitySource && identity?.id) {
+    result = await runtime.withRestHostFacts(
+      server,
+      splitInnerToolName(toolName).bareToolName,
+      result,
+      { workspaceId, ownerId: identity.id },
+    );
+  }
+
   // No refresh signal goes out from here. This is the MCP App Bridge proxy,
   // whose traffic is mostly reads; a view learns of a write only when the app's
   // server announces it (`src/tools/server-notifications.ts`).
@@ -1628,7 +1640,6 @@ async function parseChatBody(
     ...(parsed.conversationId !== undefined ? { conversationId: parsed.conversationId } : {}),
     ...(parsed.model !== undefined ? { model: parsed.model } : {}),
     ...(parsed.appContext !== undefined ? { appContext: parsed.appContext } : {}),
-    ...(parsed.metadata !== undefined ? { metadata: parsed.metadata } : {}),
     ...(parsed.allowedTools !== undefined ? { allowedTools: parsed.allowedTools } : {}),
     ...(parsed.pluginRequestAnswer !== undefined
       ? { pluginRequestAnswer: parsed.pluginRequestAnswer }

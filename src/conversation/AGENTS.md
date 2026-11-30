@@ -19,8 +19,8 @@ bound to `ai.nimblebrain.conversations` (ADR-0076): by default the built-in plug
 - **`events.ts` is what a turn stores**: one function maps an engine event to its stored event
   (`conversationEventOf`), one a stored message (`messageEvents`).
 - **Per-conversation state is keyed by scope and id, never the id alone** (`conversationKey`
-  in `contract-store.ts`): a conversation id is unique only within its workspace and owner
-  (CONTRACT.md §2). The write queues, the turn lock, the run bus and the SSE viewers of a turn
+  in `contract-store.ts`): an id is unique within its workspace (CONTRACT.md §4), and every
+  call is walled to one owner too. The write queues, the turn lock, the run bus and the SSE viewers of a turn
   all use it, so a batch is sent only under the scope it was written in and a turn's state is
   never shared with the same id in another scope.
 - **Writes are queued per conversation and sent in batches**, in order; a read of a
@@ -35,9 +35,20 @@ bound to `ai.nimblebrain.conversations` (ADR-0076): by default the built-in plug
   conversation_corrupted` on every route). The private tools answer `conversation_corrupted`;
   the public `get` answers such a conversation as absent, so a miss on `get` asks `events`,
   which tells the two apart.
-- **`active` on a relayed `list` is the host's fact.** The plugin reports what it can know; the
-  bound source overlays every row's `active` from the run bus (`overlayListActive`) on every
-  `list` it relays, to agents, the door and apps.
+- **The kernel keeps each conversation's model.** The contract takes no model: the adapter's
+  `create` writes the binding as the conversation's first event, `model.bound` (the kernel's
+  own type, outside the contract's event vocabulary, so every projection ignores it), and
+  `load` reads it back from `seq` 1. A conversation without one runs on its `lastModel`, else
+  the instance default (`fallbackModel`).
+- **Host facts are added at the REST door, never relayed as the plugin's.** The contract's
+  outputs name no owner, workspace, bound model or liveness. `handleToolCall` passes a
+  conversations `list` or `get` through `Runtime.withRestHostFacts` (`withRestHostFacts` in
+  `contract-store.ts`): `active` on each row from the run bus; on `get`, `metadata.model` and,
+  on the open trailing run's message (the last assistant message stamped with its
+  `run.start`'s `ts`), `pending: true` while a turn runs or `stopReason: "interrupted"` when
+  none does. Agents and the `/mcp` door read the contract's outputs as the server answered.
+- **The id grammar is the document's.** `CONVERSATION_ID_RE` (`types.ts`) is read from
+  `$defs/conversation_id` of the contract document; every door that checks an id uses it.
 - **A turn whose process died is closed as interrupted.** Run liveness is the host's, so the
   kernel closes it: a conversation's last run with a start and no end gets `run.done`
   stopReason `interrupted` (`closeInterruptedRun`) when its event stream is subscribed with
