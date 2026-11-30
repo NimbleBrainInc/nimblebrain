@@ -131,8 +131,10 @@ const TASK_CREATED_TIMEOUT_MS = 60_000;
 const LISTEN_RETRY_BASE_MS = 1_000;
 /** Ceiling on the listen retry delay. */
 const LISTEN_RETRY_MAX_MS = 60_000;
-/** Ceiling on a `resources/templates/list` read made while a prompt is assembled. */
+/** Ceiling on the full paginated `resources/templates/list` read during prompt assembly. */
 const RESOURCE_TEMPLATES_TIMEOUT_MS = 5_000;
+/** Delay before retrying a failed template listing on a normal lookup. */
+const RESOURCE_TEMPLATES_RETRY_MS = 30_000;
 
 /**
  * The `_meta` key on a resource template naming the view that shows its records: the
@@ -147,6 +149,50 @@ export interface ResourceTemplateInfo {
   title?: string;
   /** The `ui://` URI of the view that shows this template's records, when the server names one. */
   view?: string;
+}
+
+type ListedResourceTemplate = Awaited<
+  ReturnType<Client["listResourceTemplates"]>
+>["resourceTemplates"][number];
+
+function resourceTemplateInfo(t: ListedResourceTemplate): ResourceTemplateInfo {
+  const view = t._meta?.[TEMPLATE_VIEW_META];
+  return {
+    uriTemplate: t.uriTemplate,
+    name: t.name,
+    ...(typeof t.title === "string" ? { title: t.title } : {}),
+    ...(typeof view === "string" && view.length > 0 ? { view } : {}),
+  };
+}
+
+function nextResourceTemplateCursor(
+  cursor: string | undefined,
+  seen: Set<string>,
+): string | undefined {
+  if (!cursor) return undefined;
+  if (seen.has(cursor)) throw new Error("resource template cursor repeated");
+  seen.add(cursor);
+  return cursor;
+}
+
+/** Read a complete listing under one deadline; a partial page set is never cached. */
+async function readResourceTemplatePages(client: Client): Promise<ResourceTemplateInfo[]> {
+  const list: ResourceTemplateInfo[] = [];
+  const seenCursors = new Set<string>();
+  const deadline = Date.now() + RESOURCE_TEMPLATES_TIMEOUT_MS;
+  let cursor: string | undefined;
+  do {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) throw new Error("resource template listing timed out");
+    const res = await client.listResourceTemplates(cursor ? { cursor } : undefined, {
+      timeout: remaining,
+    });
+    for (const t of res.resourceTemplates) {
+      list.push(resourceTemplateInfo(t));
+    }
+    cursor = nextResourceTemplateCursor(res.nextCursor, seenCursors);
+  } while (cursor);
+  return list;
 }
 
 /**
@@ -601,11 +647,12 @@ export class McpSource implements ToolSource {
   private _serverTitle: string | undefined;
   /**
    * The server's `resources/templates/list`, fetched on first ask after each
-   * connect and kept until the next one. Null means not fetched on this
-   * connection. Survives `stop()`, so an idle-closed source still reports
+   * connect and kept until the next one. Null means no successful answer on
+   * this connection. Survives `stop()`, so an idle-closed source still reports
    * what it published while it was up.
    */
   private resourceTemplatesMemo: ResourceTemplateInfo[] | null = null;
+  private resourceTemplatesRetryAt = 0;
   /**
    * For `inProcess` mode only — the linked-pair MCP server that this source
    * speaks to. Owned by McpSource (constructed in `start()` via
@@ -834,6 +881,7 @@ export class McpSource implements ToolSource {
     this._instructions = typeof instructions === "string" ? instructions : undefined;
     // A fresh connection may publish a different template set; re-read lazily.
     this.resourceTemplatesMemo = null;
+    this.resourceTemplatesRetryAt = 0;
 
     // Capture the server's reported version (serverInfo.version, from the same
     // initialize response). The server is untrusted — a Composio gateway or a
@@ -994,6 +1042,7 @@ export class McpSource implements ToolSource {
       this.emitToolsChanged();
       this.resubscribeResources();
       this.resourceTemplatesMemo = null;
+      this.resourceTemplatesRetryAt = 0;
     } catch (retryErr) {
       await this.cleanupOnStartFailure();
       throw retryErr;
@@ -1901,44 +1950,44 @@ export class McpSource implements ToolSource {
 
   /**
    * The resource templates this server advertises (`resources/templates/list`,
-   * first page), memoized per connection. Empty when the server declares no
+   * all pages), memoized per connection. Empty when the server declares no
    * `resources` capability, does not answer the method, or is not connected and
-   * has never answered. The prompt reads this on every assembly, so a failure is
-   * memoized as empty rather than retried each turn, and the request carries a
-   * short timeout so a slow server cannot stall a turn.
+   * has never answered. A transient failure is retried after a short window;
+   * MethodNotFound is cached as empty for normal lookups until reconnect. A
+   * shared deadline bounds the listing so a slow server cannot stall a turn.
    *
    * `fresh` asks the server again. A server redeployed behind a stateless HTTP
    * transport keeps its connection, so the memo can outlive the templates it
    * holds; a caller about to refuse a URI asks before it does. A fresh read that
-   * fails keeps the memo.
+   * fails transiently keeps the memo; MethodNotFound replaces it with empty.
    */
   async resourceTemplates(opts: { fresh?: boolean } = {}): Promise<ResourceTemplateInfo[]> {
     if (!opts.fresh && this.resourceTemplatesMemo) return this.resourceTemplatesMemo;
+    if (!opts.fresh && Date.now() < this.resourceTemplatesRetryAt) return [];
     const client = this.client;
     if (!client?.getServerCapabilities()?.resources) return [];
-    let list: ResourceTemplateInfo[] | null = null;
     try {
-      const res = await client.listResourceTemplates(undefined, {
-        timeout: RESOURCE_TEMPLATES_TIMEOUT_MS,
-      });
-      list = res.resourceTemplates.map((t) => {
-        const view = t._meta?.[TEMPLATE_VIEW_META];
-        return {
-          uriTemplate: t.uriTemplate,
-          name: t.name,
-          ...(typeof t.title === "string" ? { title: t.title } : {}),
-          ...(typeof view === "string" && view.length > 0 ? { view } : {}),
-        };
-      });
+      const list = await readResourceTemplatePages(client);
+      if (this.client === client) {
+        this.resourceTemplatesMemo = list;
+        this.resourceTemplatesRetryAt = 0;
+      }
+      return list;
     } catch (err) {
+      if (this.client === client) {
+        if ((err as { code?: unknown })?.code === -32601) {
+          this.resourceTemplatesMemo = [];
+          this.resourceTemplatesRetryAt = 0;
+        } else {
+          this.resourceTemplatesRetryAt = Date.now() + RESOURCE_TEMPLATES_RETRY_MS;
+        }
+      }
       log.debug(
         "mcp",
         `resource-templates source=${this.name} error=${err instanceof Error ? err.message : String(err)}`,
       );
+      return this.resourceTemplatesMemo ?? [];
     }
-    const answer = list ?? this.resourceTemplatesMemo ?? [];
-    if (this.client === client) this.resourceTemplatesMemo = answer;
-    return answer;
   }
 
   /** Sanitized `serverInfo.version` from the MCP `initialize` response.
