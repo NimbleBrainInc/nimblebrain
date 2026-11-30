@@ -10,6 +10,20 @@ Scope: `src/scheduling/`, the kernel scheduler: the one owner of time in a runti
 - **The job name is a fixed, dotted identifier** (`connectors.health`, `workspace.purge`): the metric label and, with Leases, the lease name. Never build one from data.
 - **Tests run on the fake clock** (`createFakeClock`, `fake-clock.ts`): pass it as `createScheduler({ clock, random })` and drive time with `advance` and `jump`. Never sleep real time in a test of a job's timing.
 
+## The jobs
+
+Every job the runtime registers. A new job adds its row here in the PR that registers it. `nextAt` is the job's own pacing; "every" is the backstop.
+
+| Job | Owner (registers it) | Cadence | Exclusive / keyed | Talks to |
+|---|---|---|---|---|
+| `connectors.health` | `HealthMonitor.schedule` (`src/tools/health-monitor.ts`), from `startServer` | every 30 s, no jitter | neither | every MCP connector source's transport; restarts the dead |
+| `gateway.providers` | `watchGatewayProviders` (`src/runtime/model-gateway-providers.ts`), with a model gateway only | at boot, then each minute; backoff 2 s to 5 min through `nextAt` | neither | the model gateway's `/providers` |
+| `connections.revalidate` | `ConnectionRevalidator.schedule` (`src/connectors/runtime/connection-revalidator.ts`), from `startServer`, with a provider probe only | every 5 min (`NB_CONNECTION_REVALIDATE_INTERVAL_SECONDS`), first run spread over one interval | exclusive | each managed-connector provider's account API; the connection lifecycle |
+| `workspace.purge` | `schedulePurgeReconcile` (`src/workspace/purge-reconcile.ts`), from `Runtime.start` | at boot, then hourly, no jitter | exclusive | the workspace store; `delete_workspace` on every bound server; connectors; `CredentialStore` |
+| `plugins.required` | `scheduleRequiredReconcile` (`src/tools/plugin-required.ts`), from `Runtime.start`, with a required catalog only | at boot and on a workspace's creation, then every 5 min per workspace, 4 at a time | exclusive, keyed by workspace | the catalog listings; the plugin install path |
+
+An operator reads the live list, one row per slot with its last and next run, from `GET /jobs` (in-cluster, like `/metrics`) or `nb__status` scope `jobs` (org admins only); both render `reportJobs` (`report.ts`).
+
 ## What is not a job
 
 - **Per-run timers**: a run's lease renewal, its maximum duration, an `end_run` retry. They live and die with one run, not with the process.

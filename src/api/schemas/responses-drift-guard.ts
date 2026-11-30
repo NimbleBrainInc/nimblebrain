@@ -21,6 +21,8 @@ import type { UserPreferences } from "../../identity/user.ts";
 import type { CatalogModel } from "../../model/catalog.ts";
 import type { RunKeySet, RunPublicJwk } from "../../runtime/run-key.ts";
 import type { ChatResult, ModelSlots, TurnUsage } from "../../runtime/types.ts";
+import type { JobReport } from "../../scheduling/report.ts";
+import type { JobOutcome } from "../../scheduling/types.ts";
 import type { TokenUsage } from "../../usage/types.ts";
 import type { WorkspaceRole } from "../../workspace/types.ts";
 import type * as Wire from "./responses.ts";
@@ -56,6 +58,8 @@ export type DriftTokenUsage = AssertTrue<Identical<Wire.TokenUsage, TokenUsage>>
 export type DriftTurnUsage = AssertTrue<Identical<Wire.TurnUsage, TurnUsage>>;
 export type DriftRunPublicJwk = AssertTrue<Identical<Wire.RunPublicJwk, RunPublicJwk>>;
 export type DriftRunKeySet = AssertTrue<Identical<Wire.RunKeySetResponse, RunKeySet>>;
+export type DriftJobOutcome = AssertTrue<Identical<Wire.JobOutcome, JobOutcome>>;
+export type DriftJobReport = AssertTrue<Identical<Wire.JobReport, JobReport>>;
 export type DriftChatToolCall = AssertTrue<
   Identical<Wire.ChatToolCall, ChatResult["toolCalls"][number]>
 >;

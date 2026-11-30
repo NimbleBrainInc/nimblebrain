@@ -197,6 +197,30 @@ export interface HealthResponse {
   status: "ok";
 }
 
+// ── GET /jobs ───────────────────────────────────────────────────────────────
+
+/** How a job's last run ended. Mirrors `JobOutcome` (`src/scheduling/types.ts`). */
+export type JobOutcome = "ok" | "error" | "deadline" | "not_owner";
+
+/** One slot of a scheduler job. Mirrors `JobReport` (`src/scheduling/report.ts`). */
+export interface JobReport {
+  name: string;
+  /** Present for a keyed job's slot. */
+  key?: string;
+  exclusive: boolean;
+  running: boolean;
+  lastStart: string | null;
+  lastEnd: string | null;
+  outcome: JobOutcome | null;
+  failures: number;
+  nextAt: string | null;
+}
+
+/** Every slot of every job the process's scheduler holds, in registration order. */
+export interface JobsResponse {
+  jobs: JobReport[];
+}
+
 // ── GET /v1/brand.js ────────────────────────────────────────────────────────
 
 /** One typeface role as served. Mirrors `BrandFont` (`web/src/theme/brand.ts`). */

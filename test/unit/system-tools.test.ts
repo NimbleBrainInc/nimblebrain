@@ -14,6 +14,8 @@ import { MAX_TOOL_RESULT_CHARS } from "../../src/limits.ts";
 import { runWithRequestContext } from "../../src/runtime/request-context.ts";
 import type { Runtime } from "../../src/runtime/runtime.ts";
 import { isToolEligibleForPromotion } from "../../src/runtime/tool-eligibility.ts";
+import { createFakeClock } from "../../src/scheduling/fake-clock.ts";
+import { createScheduler } from "../../src/scheduling/scheduler.ts";
 import type { Skill } from "../../src/skills/types.ts";
 import { ToolRegistry } from "../../src/tools/registry.ts";
 import type {
@@ -1044,6 +1046,52 @@ describe("status tool — scope: config", () => {
     expect(result.isError).toBe(false);
     // Without runtime, returns "not available"
     expect(extractText(result.content)).toContain("not available");
+  });
+});
+
+describe("status tool — scope: jobs", () => {
+  async function jobsAs(orgRole: "admin" | "member" | null) {
+    const registry = await makeRegistry();
+    const clock = createFakeClock();
+    const scheduler = createScheduler({ clock });
+    scheduler.register({
+      name: "test.jobs",
+      every: 60_000,
+      deadlineMs: 1_000,
+      exclusive: true,
+      keys: async () => ["ws-a"],
+      run: async () => {},
+    });
+    scheduler.start();
+    await clock.advance(120_000);
+    const runtime = stub<Runtime>({
+      getCurrentIdentity: () =>
+        orgRole ? ({ id: "u1", orgRole } as ReturnType<Runtime["getCurrentIdentity"]>) : null,
+      getScheduler: () => scheduler,
+    });
+    const systemTools = await createSystemTools(() => registry, { runtime });
+    const result = await systemTools.execute("status", { scope: "jobs" });
+    await scheduler.stop(0);
+    return result;
+  }
+
+  it("lists every job slot to an org admin, with its key, exclusivity and last outcome", async () => {
+    const result = await jobsAs("admin");
+    expect(result.isError).toBe(false);
+    const jobs = getStructured<{ jobs: Array<Record<string, unknown>> }>(result)?.jobs;
+    expect(jobs).toEqual([
+      expect.objectContaining({ name: "test.jobs", key: "ws-a", exclusive: true, outcome: "ok" }),
+    ]);
+    expect(extractText(result.content)).toContain("test.jobs [ws-a]");
+  });
+
+  it("refuses a member and a call with no identity, naming no job", async () => {
+    for (const role of ["member", null] as const) {
+      const result = await jobsAs(role);
+      expect(result.isError).toBe(true);
+      expect(result.structuredContent).toBeUndefined();
+      expect(extractText(result.content)).not.toContain("test.jobs");
+    }
   });
 });
 
