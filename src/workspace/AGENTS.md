@@ -41,7 +41,7 @@ No contract has an archive or restore; plugins only ever see `delete_workspace`,
   connectors; delete the workspace's secrets through `CredentialStore`; `WorkspaceStore.remove`
   (record first, then the directory). A plugin's error stops it there and leaves the
   tombstone. Every step is idempotent, so the next pass finishes whatever stopped.
-- **The reconcile** (`Runtime.purgeDeletedWorkspaces`) runs at boot and hourly and purges
+- **The reconcile** (`Runtime.purgeDeletedWorkspaces`) runs at boot and hourly, as the exclusive scheduler job `workspace.purge`, and purges
   every tombstone whose window (`workspaces.deletedRetentionDays`, default 30; 0 purges inside
   the delete) has passed. It also removes each `archived/<name>` directory an earlier release
   left, once its mtime is older than the window: its plugins were purged and its connectors

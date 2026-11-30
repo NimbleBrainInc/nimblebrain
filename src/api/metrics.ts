@@ -801,3 +801,41 @@ export const modelGatewayProvidersUnknown = new Gauge({
     if (status) this.set(status.known ? 0 : 1);
   },
 });
+
+// ---------------------------------------------------------------------------
+// Kernel scheduler jobs (`src/scheduling/`). `job` is the job's registered
+// name, a fixed set the kernel declares; a keyed job's key is never a label,
+// since keys (workspace ids) are unbounded.
+// ---------------------------------------------------------------------------
+
+/**
+ * Runs of each scheduler job, by how they ended: `ok` (returned), `error`
+ * (threw), `deadline` (overran `deadlineMs`), `not_owner` (an exclusive job
+ * another process owns).
+ */
+export const jobRunsTotal = new Counter({
+  name: "nb_job_runs_total",
+  help: "Scheduler job runs, by job and outcome (ok, error, deadline, not_owner).",
+  labelNames: ["job", "outcome"] as const,
+  registers: [metricsRegistry],
+});
+
+/** How long each scheduler job's runs took, start to settle, in seconds. */
+export const jobDurationSeconds = new Histogram({
+  name: "nb_job_duration_seconds",
+  help: "Scheduler job run duration in seconds, by job.",
+  labelNames: ["job"] as const,
+  buckets: [0.01, 0.05, 0.1, 0.5, 1, 5, 15, 30, 60, 300, 900],
+  registers: [metricsRegistry],
+});
+
+/**
+ * When each scheduler job last returned, epoch seconds. `time() - this` past
+ * a job's backstop means it has stopped succeeding.
+ */
+export const jobLastSuccessTimestamp = new Gauge({
+  name: "nb_job_last_success_timestamp",
+  help: "Epoch seconds of each scheduler job's last run that returned.",
+  labelNames: ["job"] as const,
+  registers: [metricsRegistry],
+});

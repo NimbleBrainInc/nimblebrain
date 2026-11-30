@@ -45,7 +45,7 @@ export interface ServerHandle {
   sseManager: SseEventManager;
   /** Shorthand for server.port */
   port: number;
-  /** Stop the server and health monitor. */
+  /** Stop the server and its scheduled jobs (the health check, the revalidator). */
   stop(closeConnections?: boolean): void;
 }
 
@@ -71,7 +71,8 @@ function readEnvAllowedOrigins(): Set<string> | null {
  * Start an HTTP API server wrapping a Runtime instance.
  *
  * Uses Hono for routing and middleware composition.
- * Creates a HealthMonitor for MCP connector sources and starts it.
+ * Creates a HealthMonitor for MCP connector sources and schedules its check on
+ * the runtime's scheduler, beside the connection revalidator's sweep.
  * Returns a ServerHandle for lifecycle control.
  */
 export function startServer(options: ServerOptions): ServerHandle {
@@ -104,7 +105,8 @@ export function startServer(options: ServerOptions): ServerHandle {
   const healthMonitor = new HealthMonitor(() => runtime.mcpSources(), runtime.getEventSink(), {
     awaitingReconnect,
   });
-  healthMonitor.start();
+  const scheduler = runtime.getScheduler();
+  const healthJob = healthMonitor.schedule(scheduler);
   // Expose connectors whose transport is down as the `nb_connector_unhealthy`
   // gauge (read through this provider at scrape time). The gauge stays asserted
   // for the whole outage, unlike the crash counter which goes flat once a source
@@ -139,7 +141,7 @@ export function startServer(options: ServerOptions): ServerHandle {
     revalidatorProbes,
     intervalMs !== undefined ? { intervalMs } : {},
   );
-  connectionRevalidator.start();
+  const revalidatorJob = connectionRevalidator.schedule(scheduler);
 
   // SSE event manager — listens to runtime events and broadcasts to clients.
   // Wired with the workspace store so `addIdentityClient` (the /v1/events
@@ -268,8 +270,8 @@ export function startServer(options: ServerOptions): ServerHandle {
       hookWorkspaceLimiter.stop();
       sseManager.stop();
       conversationEventManager.stop();
-      healthMonitor.stop();
-      connectionRevalidator.stop();
+      void healthJob.cancel();
+      void revalidatorJob?.cancel();
       server.stop(closeConnections);
     },
   };

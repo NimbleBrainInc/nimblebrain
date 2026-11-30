@@ -1,5 +1,6 @@
 import type { ConnectorHealthPayload } from "../engine/schemas/events.ts";
 import type { EventSink } from "../engine/types.ts";
+import type { JobHandle, Scheduler } from "../scheduling/types.ts";
 import type { McpSource } from "./mcp-source.ts";
 
 /**
@@ -49,6 +50,12 @@ const DEFAULT_CHECK_INTERVAL_MS = 30_000;
  * the upstream recovering.
  */
 const DEFAULT_COOLDOWN_MS = 300_000;
+/**
+ * How long one check may take before its run counts as an overrun: past a
+ * full restart burst on one source (the longest backoff wait, then the
+ * restart itself), since sources are checked together.
+ */
+const CHECK_DEADLINE_MS = 120_000;
 
 export interface HealthMonitorOptions {
   checkIntervalMs?: number;
@@ -68,12 +75,15 @@ export interface HealthMonitorOptions {
  * exponential-backoff restart bursts, then a slow re-probe cooldown so a
  * transient upstream outage self-heals instead of bricking the connector. Only
  * a deliberate teardown (`isStopped()`) is terminal.
+ *
+ * The check runs as the scheduler job `connectors.health` ({@link schedule}),
+ * every `checkIntervalMs` with no jitter, first one interval after it is
+ * scheduled. Not exclusive: each process heals its own sources.
  */
 export class HealthMonitor {
   /** One record per live source object, keyed by identity: the same bundle in
    *  two workspaces is two sources with one name, each healed on its own. */
   private records = new Map<McpSource, ConnectorRecord>();
-  private timer: ReturnType<typeof setInterval> | null = null;
   private checkIntervalMs: number;
   private baseDelayMs: number;
   private cooldownMs: number;
@@ -130,18 +140,15 @@ export class HealthMonitor {
     this.records = next;
   }
 
-  /** Start the periodic health check loop. */
-  start(): void {
-    if (this.timer) return;
-    this.timer = setInterval(() => this.check(), this.checkIntervalMs);
-  }
-
-  /** Stop the periodic health check loop. */
-  stop(): void {
-    if (this.timer) {
-      clearInterval(this.timer);
-      this.timer = null;
-    }
+  /** Register the periodic check on `scheduler`; cancel the returned handle to stop it. */
+  schedule(scheduler: Scheduler): JobHandle {
+    return scheduler.register({
+      name: "connectors.health",
+      every: this.checkIntervalMs,
+      jitter: 0,
+      deadlineMs: CHECK_DEADLINE_MS,
+      run: () => this.check(),
+    });
   }
 
   /** Run a single health check across all connectors. */

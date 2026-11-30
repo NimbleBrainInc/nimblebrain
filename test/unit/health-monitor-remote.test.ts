@@ -150,8 +150,6 @@ describe("HealthMonitor — remote sources", () => {
     const status = monitor.getStatus();
     expect(status[0]!.state).toBe("healthy");
     expect(status[0]!.restartCount).toBe(1);
-
-    monitor.stop();
   });
 
   it("remote source backs off to cooldown after MAX_RESTARTS failures", async () => {
@@ -191,8 +189,6 @@ describe("HealthMonitor — remote sources", () => {
     await monitor.check();
     expect(source.stopCalls).toBe(stopsBefore);
     expect(source.startCalls).toBe(startsBefore);
-
-    monitor.stop();
   });
 
   it("remote source that recovers after reconnect transitions back to healthy", async () => {
@@ -223,8 +219,6 @@ describe("HealthMonitor — remote sources", () => {
     for (const ev of recoveredEvents) {
       expect(ev.remote).toBe(true);
     }
-
-    monitor.stop();
   });
 
   it("remote source reconnect failure leaves state as restarting", async () => {
@@ -251,8 +245,6 @@ describe("HealthMonitor — remote sources", () => {
     expect(events).toContain("connector.crashed");
     expect(events).toContain("connector.restarting");
     expect(events).not.toContain("connector.recovered");
-
-    monitor.stop();
   });
 
   it("in-process sources still work identically (no regression)", async () => {
@@ -278,8 +270,6 @@ describe("HealthMonitor — remote sources", () => {
     const status = monitor.getStatus();
     expect(status[0]!.state).toBe("healthy");
     expect(status[0]!.restartCount).toBe(1);
-
-    monitor.stop();
   });
 
   it("mixed remote and in-process sources both work in same monitor", async () => {
@@ -319,8 +309,6 @@ describe("HealthMonitor — remote sources", () => {
     expect(remote.stopCalls).toBe(1);
     expect(remote.startCalls).toBe(1);
     expect(local.restartCalls).toBe(1);
-
-    monitor.stop();
   });
 
   it("test_deliberately_stopped_source_not_reconnected_marked_dead", async () => {
@@ -352,8 +340,6 @@ describe("HealthMonitor — remote sources", () => {
     expect(monitor.getStatus()[0]!.state).toBe("dead");
     await monitor.check();
     expect(source.startCalls).toBe(0);
-
-    monitor.stop();
   });
 
   it("test_self_dropped_source_not_stopped_still_reconnects", async () => {
@@ -374,7 +360,5 @@ describe("HealthMonitor — remote sources", () => {
     expect(source.stopCalls).toBe(1);
     expect(source.startCalls).toBe(1);
     expect(monitor.getStatus()[0]!.state).toBe("healthy");
-
-    monitor.stop();
   });
 });
