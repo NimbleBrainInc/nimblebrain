@@ -88,14 +88,14 @@ describe("chat off", () => {
     try {
       expect(runtime.isChatEnabled()).toBe(false);
       expect(runtime.isTasksEnabled()).toBe(true);
-      answer(
+      const { task } = answer<{ task: { id: string } }>(
         await callTasks(runtime, DEV_IDENTITY, WS, "create", {
-          manifest: { name: "Report" },
+          manifest: { name: "Report", allowedTools: ["*"] },
           body: "write the report",
         }),
       );
       const asked = answer<{ runId: string }>(
-        await callTasks(runtime, DEV_IDENTITY, WS, "run", { taskId: "report" }),
+        await callTasks(runtime, DEV_IDENTITY, WS, "run", { taskId: task.id }),
       );
       const ended = await waitForRun(runtime, DEV_IDENTITY, WS, asked.runId);
       expect(ended.run.execution).toBe("completed");

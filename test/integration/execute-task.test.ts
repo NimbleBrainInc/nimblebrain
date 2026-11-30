@@ -598,7 +598,10 @@ describe("runtime.executeTask", () => {
       { tool: "tasks__update", input: { taskId: "target" } },
       {
         tool: "tasks__create",
-        input: { manifest: { name: "evil", schedule: validSchedule }, body: "x" },
+        input: {
+          manifest: { name: "evil", schedule: validSchedule, allowedTools: ["*"] },
+          body: "x",
+        },
       },
       { tool: "tasks__delete", input: { taskId: "target" } },
       { tool: "tasks__run", input: { taskId: "target" } },

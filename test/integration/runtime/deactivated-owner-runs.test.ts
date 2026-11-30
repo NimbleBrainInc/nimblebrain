@@ -111,34 +111,34 @@ describe("a deactivated user's unattended work", () => {
     const runtime = await startRuntime("worker");
     try {
       const owner = await seedMember(runtime, "owner@acme-corp.example");
-      answer(
+      const daily = answer<{ task: { id: string } }>(
         await callTasks(runtime, owner, WS, "create", {
-          manifest: { name: "Daily" },
+          manifest: { name: "Daily", allowedTools: ["*"] },
           body: "do the thing",
         }),
-      );
+      ).task.id;
 
       await runtime.getUserStore().softDelete(owner.id);
       const asked = answer<{ runId: string }>(
-        await callTasks(runtime, owner, WS, "run", { taskId: "daily" }),
+        await callTasks(runtime, owner, WS, "run", { taskId: daily }),
       );
       const refused = await waitForRun(runtime, owner, WS, asked.runId);
       expect(refused.run.execution).toBe("skipped");
       expect(refused.run.error).toContain("membership_revoked");
       const status = answer<{ task: { enabled: boolean } }>(
-        await callTasks(runtime, owner, WS, "status", { taskId: "daily" }),
+        await callTasks(runtime, owner, WS, "status", { taskId: daily }),
       );
       expect(status.task.enabled).toBe(false);
 
       await runtime.getUserStore().restore(owner.id);
       answer(
         await callTasks(runtime, owner, WS, "update", {
-          taskId: "daily",
+          taskId: daily,
           manifest: { enabled: true },
         }),
       );
       const again = answer<{ runId: string }>(
-        await callTasks(runtime, owner, WS, "run", { taskId: "daily" }),
+        await callTasks(runtime, owner, WS, "run", { taskId: daily }),
       );
       expect((await waitForRun(runtime, owner, WS, again.runId)).run.execution).toBe("completed");
     } finally {

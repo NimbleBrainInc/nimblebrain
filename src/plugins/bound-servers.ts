@@ -16,9 +16,14 @@
  * `params._meta["ai.nimblebrain/context"]` after every other `_meta` merge and
  * overwrites whatever a caller put there (`contracts/host-context/CONTEXT.md`).
  * Every request carries `now`, the host's clock as it is sent. A `person` call
- * made inside an unattended run carries `unattended: true`; a
- * `person` call to a tool the contract marks `grant: true`, with a workspace and
- * an owner and outside any run, carries the host's run grant for them (§6, §7).
+ * made inside an unattended run carries `unattended: true` (§7).
+ *
+ * The same transport issues run grants (§6): the answer to a successful `person`
+ * call to a tool the contract document marks with a `grant`, with a workspace
+ * and an owner and outside any run, is held until the host has read what the
+ * grant binds at the marking's pointers, signed it, and stored it with the
+ * contract's private `store_grant`. Nothing here names a contract: the pointers
+ * and the tools come from the document.
  *
  * A server whose connection closes unexpectedly is restarted by its supervisor
  * with backoff ({@link restartDelayMs}); a deliberate stop never is. Whatever
@@ -33,10 +38,10 @@ import { getDefaultEnvironment, StdioClientTransport } from "@modelcontextprotoc
 import type { EventSink, ToolResult } from "../engine/types.ts";
 import { log } from "../observability/log.ts";
 import { getRequestContext } from "../runtime/request-context.ts";
-import type { RunGrantClaims } from "../runtime/run-grant.ts";
+import { type RunGrantClaims, sameToolSet } from "../runtime/run-grant.ts";
 import { CONTRACT_SOURCE_NAMES } from "../tools/identity-sources.ts";
 import { McpSource } from "../tools/mcp-source.ts";
-import type { ContractBinding } from "./contracts.ts";
+import type { ContractBinding, GrantPointers } from "./contracts.ts";
 import type { ResolvedPlugins } from "./index.ts";
 
 /** Where a request carries its host context. */
@@ -50,8 +55,6 @@ export interface HostContext {
   conversationId?: string;
   /** The unattended run the call is made inside, or that a host call is made for. */
   runId?: string;
-  /** The run grant, on a person call to a grant-marked tool. */
-  grant?: string;
   /** True on every call made inside an unattended run. */
   unattended?: boolean;
   /** The host's clock when it sent the request, RFC 3339 in UTC; stamped on every request. */
@@ -91,8 +94,74 @@ export interface TransferDestinations {
  */
 export type CallGuard = (tool: string, workspaceId: string | undefined) => string | null;
 
-/** Signs the run grant a grant-marked call carries. */
+/** Signs the run grant a grant-marked call's success issues. */
 export type GrantSigner = (claims: RunGrantClaims) => string;
+
+/** The grant scope version 1 of the host context defines (host-context §6). */
+export const DEFINITION_GRANT_SCOPE = "definition";
+
+/** A successful person call to a grant-marked tool, as the host issues its grant. */
+export interface GrantedCall {
+  tool: string;
+  args: Record<string, unknown>;
+  workspaceId: string;
+  ownerId: string;
+}
+
+/** What the transport needs to issue grants: each grant-marked tool's pointers, and the issuer. */
+export interface GrantIssuing {
+  marks: Readonly<Record<string, GrantPointers>>;
+  /** Issue and store the grant for a call's successful result; resolves when that is done or refused. */
+  issue(call: GrantedCall, result: Record<string, unknown>): Promise<void>;
+}
+
+/** The value a JSON Pointer (RFC 6901) names in `value`, or undefined when it names none. */
+export function pointerValue(value: unknown, pointer: string): unknown {
+  if (pointer === "") return value;
+  if (!pointer.startsWith("/")) return undefined;
+  let at: unknown = value;
+  for (const raw of pointer.slice(1).split("/")) {
+    const key = raw.replaceAll("~1", "/").replaceAll("~0", "~");
+    if (at === null || typeof at !== "object" || !Object.hasOwn(at, key)) return undefined;
+    at = (at as Record<string, unknown>)[key];
+  }
+  return at;
+}
+
+const isText = (v: unknown): v is string => typeof v === "string" && v.length > 0;
+
+/**
+ * The claims a successful result of `call` binds, or null when it gets no grant
+ * (host-context §6): a non-empty string at `subject` and a non-empty array of strings at
+ * `tools` in the result, which equal, as a set, what the arguments state at `statedTools`.
+ */
+export function grantClaims(
+  contract: string,
+  pointers: GrantPointers,
+  call: GrantedCall,
+  structured: unknown,
+): RunGrantClaims | null {
+  const subject = pointerValue(structured, pointers.subject);
+  const tools = pointerValue(structured, pointers.tools);
+  if (!isText(subject) || !Array.isArray(tools) || tools.length === 0 || !tools.every(isText)) {
+    return null;
+  }
+  const stated = pointerValue(call.args, pointers.statedTools);
+  if (stated !== undefined) {
+    if (!Array.isArray(stated) || !stated.every(isText) || !sameToolSet(stated, tools)) return null;
+  }
+  return {
+    contract,
+    workspaceId: call.workspaceId,
+    ownerId: call.ownerId,
+    grantScope: DEFINITION_GRANT_SCOPE,
+    subject,
+    tools,
+  };
+}
+
+/** The private tool a contract that marks grants serves, which the host stores each grant with. */
+export const STORE_GRANT_TOOL = "store_grant";
 
 /** A contract tool's `{ code, error }` failure, as the server answered it. */
 export class ContractToolError extends Error {
@@ -261,34 +330,34 @@ function calledTool(message: Message): string | undefined {
 }
 
 /**
- * The context `message` carries: the call path's, plus the run grant when it is
- * a `person` call to a grant-marked tool with a workspace and an owner, made
- * outside any run. A host call, another tool, and an unattended call never get
- * one, so no run obtains authority for another run.
+ * The call whose success issues a grant, when `message` is one: a `person` `tools/call` to a
+ * grant-marked tool with a workspace and an owner, made outside any run. A host call,
+ * another tool, and an unattended call never issue one, so no run obtains authority for
+ * another run.
  */
-export function contextFor(
+export function grantableCall(
   message: Message,
   context: HostContext,
-  grants: { contract: string; tools: ReadonlySet<string>; sign: GrantSigner } | undefined,
-): HostContext {
+  marks: Readonly<Record<string, GrantPointers>>,
+): GrantedCall | undefined {
   const tool = calledTool(message);
   if (
-    !grants ||
     tool === undefined ||
-    !grants.tools.has(tool) ||
+    !Object.hasOwn(marks, tool) ||
     context.principal !== "person" ||
     context.unattended ||
     !context.workspaceId ||
     !context.ownerId
   ) {
-    return context;
+    return undefined;
   }
-  const grant = grants.sign({
-    contract: grants.contract,
+  const args = (message as { params?: { arguments?: unknown } }).params?.arguments;
+  return {
+    tool,
+    args: args && typeof args === "object" ? (args as Record<string, unknown>) : {},
     workspaceId: context.workspaceId,
     ownerId: context.ownerId,
-  });
-  return { ...context, grant };
+  };
 }
 
 /** `message` with `context` at `params._meta["ai.nimblebrain/context"]`, replacing any value there. */
@@ -307,16 +376,49 @@ export function stampHostContext(message: Message, context: HostContext): Messag
  * `transport`, with every request it sends stamped with the context of the call that sent it
  * and `now`, the host's clock read once as the request is sent, replacing any value a caller
  * supplied. Every decision a contract assigns to the call's `now` is taken on that instant.
+ *
+ * With `grants`, the answer to a grantable call (`grantableCall`) that succeeded reaches its
+ * caller only once `grants.issue` has stored the grant or refused it, so a caller that saw a
+ * definition saved finds its grant stored. Any other message passes at once.
  */
-export function stamped(
-  transport: Transport,
-  grants: { contract: string; tools: ReadonlySet<string>; sign: GrantSigner } | undefined,
-): Transport {
+export function stamped(transport: Transport, grants?: GrantIssuing): Transport {
   const send = transport.send.bind(transport);
+  const pending = new Map<string | number, GrantedCall>();
   transport.send = (message, options) => {
-    const context = contextFor(message, currentContext(), grants);
+    const context = currentContext();
+    const granted = grants ? grantableCall(message, context, grants.marks) : undefined;
+    if (granted) pending.set((message as { id: string | number }).id, granted);
     return send(stampHostContext(message, { ...context, now: new Date().toISOString() }), options);
   };
+  if (!grants) return transport;
+  let inbound: Transport["onmessage"];
+  Object.defineProperty(transport, "onmessage", {
+    configurable: true,
+    get: () => inbound,
+    set: (handler: Transport["onmessage"]) => {
+      inbound = handler
+        ? (message, extra) => {
+            const id = (message as { id?: string | number }).id;
+            const granted = id === undefined || "method" in message ? undefined : pending.get(id);
+            if (id !== undefined && granted) pending.delete(id);
+            const result = (message as { result?: Record<string, unknown> }).result;
+            if (!granted || !result || result.isError === true) {
+              handler(message, extra);
+              return;
+            }
+            void grants
+              .issue(granted, result)
+              .catch((err) => {
+                log.warn("[plugins] a run grant was not stored", {
+                  tool: granted.tool,
+                  error: err instanceof Error ? err.message : String(err),
+                });
+              })
+              .finally(() => handler(message, extra));
+          }
+        : handler;
+    },
+  });
   return transport;
 }
 
@@ -385,15 +487,39 @@ async function startBoundServer(
     throw new Error(`[plugins] ${name}: the runtime has no source name for ${binding.contract}`);
   }
   mkdirSync(plugin.dataDir, { recursive: true });
-  const grantTools = new Set(binding.grantTools);
-  if (grantTools.size > 0 && !signGrant) {
+  const marks = binding.grants;
+  const marksGrants = Object.keys(marks).length > 0;
+  if (marksGrants && !signGrant) {
     throw new Error(
       `[plugins] ${name}: the contract marks grant tools and the runtime holds no grant key`,
     );
   }
-  const grants = signGrant
-    ? { contract: binding.contract, tools: grantTools, sign: signGrant }
-    : undefined;
+  if (marksGrants && !binding.privateTools.includes(STORE_GRANT_TOOL)) {
+    throw new Error(
+      `[plugins] ${name}: the contract marks grant tools and has no private store_grant`,
+    );
+  }
+  // After a successful person call to a grant-marked tool: sign what its result binds and
+  // store it, as host, in the call's workspace and owner (host-context §6).
+  const grants: GrantIssuing | undefined =
+    marksGrants && signGrant
+      ? {
+          marks,
+          async issue(granted, result) {
+            const pointers = marks[granted.tool];
+            const claims = pointers
+              ? grantClaims(binding.contract, pointers, granted, result.structuredContent)
+              : null;
+            // No task in the result (a run by id), or tools other than those stated.
+            if (!claims) return;
+            await call(
+              STORE_GRANT_TOOL,
+              { version: binding.hostVersion, subject: claims.subject, grant: signGrant(claims) },
+              { workspaceId: granted.workspaceId, ownerId: granted.ownerId },
+            );
+          },
+        }
+      : undefined;
   const unattendedRefused = new Set(binding.unattendedRefused);
   // Set once the source exists: a crash is reported through the sink it is given.
   let supervise: () => void = () => {};

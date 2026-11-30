@@ -88,7 +88,7 @@ describe("a bound server that exits", () => {
     });
     const taskId = answer<{ task: { id: string } }>(
       await callTasks(runtime, OWNER, ws.id, "create", {
-        manifest: { name: "Echo" },
+        manifest: { name: "Echo", allowedTools: ["*"] },
         body: "say hello",
       }),
     ).task.id;

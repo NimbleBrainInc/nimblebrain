@@ -16,9 +16,11 @@
  *    before its `notBefore`; each run in `cancel` this process holds is stopped.
  * 2. **Claim.** A claim is taken only while a run slot is free, and the slot is
  *    taken in the turn the claim returns. `begin_run` is called with the claim's
- *    attempt and token. A skip settles the item (an `interrupted` earlier run is
+ *    fencing token. A skip settles the item (an `interrupted` earlier run is
  *    ended with the host's own `end_run`, usage from metering).
- * 3. **Run.** The grant is verified (signature, contract, workspace) and the run
+ * 3. **Run.** The grant must cover the run (§9): its signature this host's, its
+ *    contract and workspace these, its scope one this host knows, its subject the
+ *    answer's `taskId`, its tools the work's `allowedTools` as a set; then the run
  *    acts as its owner, if that owner is a member now. At most one run per
  *    `exclusiveKey` per workspace is in flight: an in-process set, which is the
  *    whole of it because the filesystem queue serves one process
@@ -55,7 +57,7 @@ import {
   RunDeadlineExceededError,
   WorkspaceMembershipRevokedError,
 } from "./errors.ts";
-import type { RunGrants } from "./run-grant.ts";
+import { KNOWN_GRANT_SCOPES, type RunGrants, sameToolSet } from "./run-grant.ts";
 import type { SpendBalances, SpendHold } from "./spend.ts";
 import type { TaskRequest, TaskResult } from "./types.ts";
 
@@ -128,7 +130,7 @@ interface WorkSpec {
   input?: unknown;
   notes?: string[];
   outputSchema?: Record<string, unknown>;
-  allowedTools?: string[];
+  allowedTools: string[];
   skills?: string[];
   limits?: { maxIterations?: number; maxInputTokens?: number; maxRunDurationMs?: number };
   model?: string;
@@ -150,7 +152,7 @@ type BeginAnswer =
       interrupted?: { runId: string; token: number };
       notices?: RunNotice[];
     }
-  | { decision: "run"; runId: string; grant: string; work: WorkSpec };
+  | { decision: "run"; runId: string; taskId: string; grant: string; work: WorkSpec };
 
 /** The bound server, as the worker reaches it: as `host`, by contract. */
 export interface TasksServer {
@@ -220,6 +222,8 @@ interface DueAnswer {
   occurrences: Array<{ key: string; ref: string; notBefore?: string }>;
   cancel: string[];
   nextCursor: string | null;
+  /** The earliest occurrence after `until`; the worker keeps its own cadence beside it. */
+  nextAt: string | null;
 }
 
 /** The contract document's answer schemas, compiled once. */
@@ -452,7 +456,8 @@ function doorRequest(
     ...(work.input !== undefined ? { input: work.input } : {}),
     ...(work.notes?.length ? { notes: work.notes } : {}),
     ...(work.outputSchema ? { outputSchema: work.outputSchema } : {}),
-    ...(work.allowedTools?.length ? { allowedTools: work.allowedTools } : {}),
+    // `["*"]` is every tool the run may reach: the door's own walls, no narrowing.
+    ...(work.allowedTools.includes("*") ? {} : { allowedTools: work.allowedTools }),
     ...(work.skills?.length ? { skills: work.skills } : {}),
     ...(work.model ? { model: work.model } : {}),
     ...(work.thinkingEffort ? { thinkingEffort: work.thinkingEffort } : {}),
@@ -682,7 +687,7 @@ export function createRunWorker(deps: RunWorkerDeps): RunWorker {
     try {
       raw = await deps.server.call(
         "begin_run",
-        { version, ref, attempt: claim.attempt, token: claim.token },
+        { version, ref, token: claim.token },
         scope(workspaceId),
       );
     } catch (err) {
@@ -797,26 +802,43 @@ export function createRunWorker(deps: RunWorkerDeps): RunWorker {
 
   // ── Run ────────────────────────────────────────────────────────────────────
 
-  /** Why a run answered may not start here, with its owner when the grant verified. */
+  /** Why a run answered may not start here, with its owner when the grant covers it. */
   async function refusal(
     workspaceId: string,
     answer: Extract<BeginAnswer, { decision: "run" }>,
   ): Promise<{ outcome?: RunOutcome; ownerId?: string }> {
-    const ownerId = deps.grants.verify(answer.grant, TASKS_CONTRACT, workspaceId);
-    if (!ownerId) {
-      return {
-        outcome: notStarted(
-          "grant_invalid",
-          false,
-          "The run's grant does not verify for this workspace.",
-        ),
-      };
-    }
+    const uncovered = grantRefusal(answer, workspaceId);
+    if (uncovered) return { outcome: notStarted("grant_invalid", false, uncovered) };
+    const ownerId = deps.grants.verify(answer.grant)?.ownerId ?? "";
     if (!(await deps.isMember(workspaceId, ownerId))) {
       const why = "The run's owner is no longer a member of the workspace.";
       return { outcome: notStarted("membership_revoked", false, why), ownerId };
     }
     return { ownerId };
+  }
+
+  /**
+   * Why the answer's grant does not cover its run (CONTRACT.md §9), or null when it does:
+   * this host's signature; this contract and workspace; a scope this host knows; the
+   * answer's `taskId` as its subject; and the work's `allowedTools`, as a set, as its tools.
+   */
+  function grantRefusal(
+    answer: Extract<BeginAnswer, { decision: "run" }>,
+    workspaceId: string,
+  ): string | null {
+    const claims = deps.grants.verify(answer.grant);
+    if (!claims) return "The run's grant is not one this host signed.";
+    if (claims.contract !== TASKS_CONTRACT || claims.workspaceId !== workspaceId) {
+      return "The run's grant names another contract or workspace.";
+    }
+    if (!KNOWN_GRANT_SCOPES.has(claims.grantScope)) {
+      return `The run's grant has a scope this host does not know (${claims.grantScope}).`;
+    }
+    if (claims.subject !== answer.taskId) return "The run's grant names another task.";
+    if (!sameToolSet(claims.tools, answer.work.allowedTools)) {
+      return "The run's tools are not the tools its grant signs.";
+    }
+    return null;
   }
 
   /**

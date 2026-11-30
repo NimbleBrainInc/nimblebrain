@@ -40,10 +40,23 @@ export interface ContractDefinition {
   privateTools: string[];
   /** The tools marked `unattended: "refused"`: no call a run makes reaches them. */
   unattendedRefused: string[];
-  /** The tools marked `grant: true`: a person's call to one carries a run grant. */
-  grantTools: string[];
+  /**
+   * The tools carrying a `grant` marking, with its pointers: a person's successful call to
+   * one issues a run grant for what its result names.
+   */
+  grants: Record<string, GrantPointers>;
   /** The public tools annotated `readOnlyHint: false`: a call to one changes what its caller's views show. */
   writeTools: string[];
+}
+
+/**
+ * Where the host reads what a run grant binds (host-context §6), as JSON Pointers:
+ * `subject` and `tools` into the call's result, `statedTools` into its arguments.
+ */
+export interface GrantPointers {
+  subject: string;
+  tools: string;
+  statedTools: string;
 }
 
 /** The contracts this kernel consumes, by name. */
@@ -118,11 +131,11 @@ export function parseContractDefinition(raw: unknown, file: string): ContractDef
 function toolSets(
   tools: Record<string, unknown>,
   fail: (what: string) => never,
-): Pick<ContractDefinition, "privateTools" | "unattendedRefused" | "grantTools" | "writeTools"> {
+): Pick<ContractDefinition, "privateTools" | "unattendedRefused" | "grants" | "writeTools"> {
   const sets = {
     privateTools: [] as string[],
     unattendedRefused: [] as string[],
-    grantTools: [] as string[],
+    grants: {} as Record<string, GrantPointers>,
     writeTools: [] as string[],
   };
   for (const [tool, spec] of Object.entries(tools)) {
@@ -131,7 +144,7 @@ function toolSets(
     if (marks.visibility === "private" || marks.unattended === "refused") {
       sets.unattendedRefused.push(tool);
     }
-    if (marks.grant) sets.grantTools.push(tool);
+    if (marks.grant) sets.grants[tool] = marks.grant;
     if (marks.visibility === "public" && marks.writes) sets.writeTools.push(tool);
   }
   return sets;
@@ -145,7 +158,7 @@ function toolMarks(
 ): {
   visibility: "public" | "private";
   unattended?: "allowed" | "refused";
-  grant: boolean;
+  grant?: GrantPointers;
   writes: boolean;
 } {
   const marks = (spec ?? {}) as {
@@ -161,17 +174,26 @@ function toolMarks(
   if (unattended !== undefined && unattended !== "allowed" && unattended !== "refused") {
     fail(`tools.${tool}.unattended must be "allowed" or "refused"`);
   }
-  if (grant !== undefined && typeof grant !== "boolean")
-    fail(`tools.${tool}.grant must be a boolean`);
-  if (grant === true && (visibility !== "public" || unattended !== "refused")) {
+  const pointers = grant === undefined ? undefined : grantPointers(tool, grant, fail);
+  if (pointers && (visibility !== "public" || unattended !== "refused")) {
     fail(`tools.${tool}.grant is allowed only on a public tool refused unattended`);
   }
   return {
     visibility: visibility as "public" | "private",
     ...(unattended !== undefined ? { unattended: unattended as "allowed" | "refused" } : {}),
-    grant: grant === true,
+    ...(pointers ? { grant: pointers } : {}),
     writes: marks.annotations?.readOnlyHint === false,
   };
+}
+
+/** A tool's `grant` marking, checked: three JSON Pointers. */
+function grantPointers(tool: string, grant: unknown, fail: (what: string) => never): GrantPointers {
+  const { subject, tools, statedTools } = (grant ?? {}) as Record<string, unknown>;
+  const isPointer = (p: unknown): p is string => typeof p === "string" && p.startsWith("/");
+  if (!isPointer(subject) || !isPointer(tools) || !isPointer(statedTools)) {
+    fail(`tools.${tool}.grant must name subject, tools and statedTools as JSON Pointers`);
+  }
+  return { subject, tools, statedTools };
 }
 
 /** `major.minor` as numbers, or null when it is not that shape. */
@@ -207,8 +229,8 @@ export interface ContractBinding {
   privateTools: string[];
   /** The contract's tools no call made inside an unattended run reaches. */
   unattendedRefused: string[];
-  /** The contract's tools whose person calls carry a run grant. */
-  grantTools: string[];
+  /** The contract's grant-marked tools, with the pointers each one's grant is read at. */
+  grants: Record<string, GrantPointers>;
   /** The contract's public tools that write, by their annotations. */
   writeTools: string[];
 }
@@ -282,7 +304,7 @@ function bindImplementation(
     hostVersion: def.version,
     privateTools: [...def.privateTools],
     unattendedRefused: [...def.unattendedRefused],
-    grantTools: [...def.grantTools],
+    grants: { ...def.grants },
     writeTools: [...def.writeTools],
   });
 }

@@ -117,7 +117,7 @@ describe("resolvePlugins", () => {
         hostVersion: "1.0",
         privateTools: ["create", "events", "append_events", "delete", "delete_workspace"],
         unattendedRefused: ["create", "events", "append_events", "delete", "delete_workspace"],
-        grantTools: [],
+        grants: {},
         writeTools: ["update"],
       },
     ]);

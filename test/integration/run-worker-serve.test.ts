@@ -74,7 +74,7 @@ describe("the run worker serves a workspace from the moment it exists", () => {
     wsId = ws.id;
     taskId = answer<{ task: { id: string } }>(
       await callTasks(runtime, OWNER, wsId, "create", {
-        manifest: { name: "Echo" },
+        manifest: { name: "Echo", allowedTools: ["*"] },
         body: "say hello",
       }),
     ).task.id;

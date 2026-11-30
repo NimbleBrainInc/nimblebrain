@@ -1691,7 +1691,7 @@ export class Runtime {
         ],
       ]);
       // A grant-marked contract tool needs the key its grants are signed with.
-      const signs = resolved.bindings.some((b) => b.grantTools.length > 0);
+      const signs = resolved.bindings.some((b) => Object.keys(b.grants).length > 0);
       if (signs) this._runGrants = await loadRunGrants(this.getCredentialStore());
       const grants = this._runGrants;
       this._boundServers = await startBoundServers(
