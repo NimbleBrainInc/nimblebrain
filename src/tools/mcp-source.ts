@@ -707,6 +707,9 @@ export class McpSource implements ToolSource {
    */
   private stopped = false;
 
+  /** How many times `stop()` has been called; a restart reads it to see a stop land during it. */
+  private deliberateStops = 0;
+
   /**
    * Listeners notified when this source's enumerable tool set may have
    * changed — a successful (re)connect (initial start, HealthMonitor restart,
@@ -1913,6 +1916,7 @@ export class McpSource implements ToolSource {
     // Distinct durable marker for "deliberately stopped" (vs the failed-start
     // `stopping` that `cleanupOnStartFailure` also sets). Cleared by `start()`.
     this.stopped = true;
+    this.deliberateStops += 1;
     // A `start()` parked on an interactive OAuth flow settles now instead of at
     // the flow's TTL, and a callback that arrives later finds no flow to finish.
     if (this.mode.type === "remote") this.mode.authProvider?.abandonPendingFlow();
@@ -3755,8 +3759,16 @@ export class McpSource implements ToolSource {
 
   private async doRestart(): Promise<boolean> {
     try {
+      // A deliberate stop() (a shutdown) that lands during the restart wins: the
+      // restart does not start the server, or stops the connection it just made.
+      const stopsBefore = this.deliberateStops;
       await this.stop();
+      if (this.deliberateStops !== stopsBefore + 1) return false;
       await this.start();
+      if (this.deliberateStops !== stopsBefore + 1) {
+        await this.stop();
+        return false;
+      }
       this.cachedTools = null;
       this.toolsFetchedAt = null;
       this.dead = false;

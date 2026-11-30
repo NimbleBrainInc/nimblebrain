@@ -1747,6 +1747,7 @@ export class Runtime {
         watch: (uri, scope) => tasks.watch(uri, scope),
         connection: () => tasks.connection(),
         onResourceUpdated: (listener) => tasks.source.subscribeResourceUpdated(listener),
+        onReconnected: (listener) => tasks.onReconnected(listener),
       },
       queue: this.getWorkQueue(),
       admission: this.getRunAdmission(),

@@ -166,6 +166,8 @@ export interface TasksServer {
   connection(): object | null;
   /** Listen for `notifications/resources/updated`; returns an unsubscribe. */
   onResourceUpdated(listener: (uri: string) => void): () => void;
+  /** Listen for the server coming back on a new connection after it exited; returns an unsubscribe. */
+  onReconnected(listener: () => void): () => void;
 }
 
 export interface RunWorkerDeps {
@@ -1070,6 +1072,11 @@ export function createRunWorker(deps: RunWorkerDeps): RunWorker {
           const workspaceId = uri.slice(prefix.length);
           if (served.has(workspaceId)) poll(workspaceId);
           else void refresh();
+        }),
+        // A restarted server holds no watch and may owe work the hint would have
+        // announced while it was down: each poll watches again, then asks `due`.
+        deps.server.onReconnected(() => {
+          for (const workspaceId of served.keys()) poll(workspaceId);
         }),
       ];
       unsubscribe = () => {

@@ -19,6 +19,11 @@
  * made inside an unattended run carries `unattended: true`; a
  * `person` call to a tool the contract marks `grant: true`, with a workspace and
  * an owner and outside any run, carries the host's run grant for them (§6, §7).
+ *
+ * A server whose connection closes unexpectedly is restarted by its supervisor
+ * with backoff ({@link restartDelayMs}); a deliberate stop never is. Whatever
+ * restarts it, a new connection is announced to `onReconnected` listeners,
+ * since a restarted server holds none of the old connection's subscriptions.
  */
 
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -131,6 +136,83 @@ export interface BoundServer {
   watch(uri: string, scope: HostScope): Promise<(() => Promise<void>) | null>;
   /** An identity for the server's current connection, which changes when it restarts. */
   connection(): object | null;
+  /**
+   * Listen for the server coming back on a new connection after it exited, whatever
+   * restarted it; returns an unsubscribe. A listener watches again what it watched.
+   */
+  onReconnected(listener: () => void): () => void;
+}
+
+/**
+ * How long the supervisor waits before restarting a server that exited, by how many
+ * times in a row it has exited or failed to start (1 for the first): doubling from
+ * half a second to a 30 s ceiling. A connection that stayed up {@link STABLE_UPTIME_MS}
+ * resets the count, so a server that crashes once a day waits half a second each time.
+ */
+export function restartDelayMs(strike: number): number {
+  return Math.min(500 * 2 ** Math.max(0, strike - 1), 30_000);
+}
+
+/** How long a connection must stay up for its next exit to count as the first in a row. */
+export const STABLE_UPTIME_MS = 60_000;
+
+/**
+ * The most restarts the supervisor attempts in a row before it leaves the server to
+ * the next call that needs it (the lazy restart in {@link BoundServer.call}).
+ */
+export const MAX_SUPERVISED_RESTARTS = 8;
+
+/** What the supervisor needs of the source it restarts. */
+export interface RestartTarget {
+  /** Stopped deliberately, so never restarted. */
+  isStopped(): boolean;
+  isAlive(): boolean;
+  restart(): Promise<boolean>;
+}
+
+/**
+ * Restart `target` with backoff each time it exits. `exited` reports an exit and
+ * `connected` a successful connect. The count of exits in a row resets only when the
+ * connection that exited had stayed up {@link STABLE_UPTIME_MS}; a restart that fails
+ * adds to it, so a server that never comes back stops being retried after
+ * {@link MAX_SUPERVISED_RESTARTS}.
+ */
+export function superviseRestarts(
+  name: string,
+  target: RestartTarget,
+): { exited(): void; connected(): void } {
+  let strikes = 0;
+  let connectedAt: number | null = null;
+  let pending: ReturnType<typeof setTimeout> | null = null;
+  const exited = () => {
+    if (pending || target.isStopped()) return;
+    if (connectedAt !== null && Date.now() - connectedAt >= STABLE_UPTIME_MS) strikes = 0;
+    connectedAt = null;
+    strikes += 1;
+    if (strikes > MAX_SUPERVISED_RESTARTS) {
+      log.error(
+        `[plugins] ${name} exited ${MAX_SUPERVISED_RESTARTS} times in a row; the next call that needs it starts it`,
+      );
+      return;
+    }
+    const delay = restartDelayMs(strikes);
+    log.warn(`[plugins] ${name} exited; restarting in ${delay} ms (attempt ${strikes})`);
+    pending = setTimeout(() => {
+      pending = null;
+      // Shut down while waiting, or already back through another path.
+      if (target.isStopped() || target.isAlive()) return;
+      void target.restart().then((ok) => {
+        if (!ok && !target.isStopped()) exited();
+      });
+    }, delay);
+    pending.unref?.();
+  };
+  return {
+    exited,
+    connected() {
+      connectedAt = Date.now();
+    },
+  };
 }
 
 /** The scope of the kernel's own contract call in flight. Never exported. */
@@ -313,6 +395,14 @@ async function startBoundServer(
     ? { contract: binding.contract, tools: grantTools, sign: signGrant }
     : undefined;
   const unattendedRefused = new Set(binding.unattendedRefused);
+  // Set once the source exists: a crash is reported through the sink it is given.
+  let supervise: () => void = () => {};
+  const sink: EventSink = {
+    emit(event) {
+      eventSink.emit(event);
+      if (event.type === "connector.health" && event.data.event === "source.crashed") supervise();
+    },
+  };
 
   const source = new McpSource(
     sourceName,
@@ -343,8 +433,35 @@ async function startBoundServer(
       resultOverlay: overlays.get(binding.contract),
       ...(guard ? { refuseCall: (tool) => guard(tool, getRequestContext()?.workspaceId) } : {}),
     },
-    eventSink,
+    sink,
   );
+
+  // A new connection after an earlier one is a reconnect, however it came about (this
+  // supervisor, the lazy restart below, an agent call's recovery): the source signals
+  // every successful connect, and the client's identity tells a reconnect apart.
+  const reconnected = new Set<() => void>();
+  let lastClient: object | null = null;
+  const supervisor = superviseRestarts(name, source);
+  supervise = supervisor.exited;
+  source.subscribeToolsChanged(() => {
+    const client = source.getClient();
+    if (!client || client === lastClient) return;
+    const previous = lastClient;
+    lastClient = client;
+    supervisor.connected();
+    if (previous === null) return;
+    log.info(`[plugins] ${name} reconnected`);
+    for (const listener of reconnected) {
+      try {
+        listener();
+      } catch (err) {
+        log.warn(`[plugins] ${name}: a reconnect listener threw`, {
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+    }
+  });
+
   try {
     await source.start();
   } catch (err) {
@@ -411,6 +528,10 @@ async function startBoundServer(
     call,
     watch,
     connection: () => source.getClient() ?? null,
+    onReconnected(listener) {
+      reconnected.add(listener);
+      return () => reconnected.delete(listener);
+    },
   };
 }
 

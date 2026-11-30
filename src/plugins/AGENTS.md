@@ -241,7 +241,9 @@ registry, and resolving the plugins an operator configures (ADR-0068, ADR-0076).
   own on a 2026-07-28 connection (one per workspace, since the server answers a subscription
   only for the workspace in its context), `resources/subscribe` on a 2025-era one. The source's
   own listen stream carries no contract URI. A restarted server holds no subscription, so the
-  watcher watches again when `BoundServer.connection()` changes.
+  watcher watches again when `BoundServer.connection()` changes, and learns of the change from
+  `BoundServer.onReconnected`, raised on every new connection after the first, whatever
+  restarted it (the supervisor, a call's lazy restart, an agent call's recovery).
 - **A purge calls `delete_workspace` on every binding whose contract marks it private**
   (`BoundServer.privateTools`), never on a binding named in code (`src/workspace/AGENTS.md`).
 - **Private tools are hidden by the source** (`hiddenTools`, from the binding's
@@ -250,10 +252,16 @@ registry, and resolving the plugins an operator configures (ADR-0068, ADR-0076).
   the boundary.
 - **Lifecycle.** The bound servers start together, so boot waits for the slowest, not the
   sum. A server that does not start refuses the boot, naming the contract, plugin
-  and server, and the ones that started are stopped. One that exits is restarted on the next call that needs it (the kernel's own
-  call, or an agent's through `McpSource` recovery); a call in flight when it exited is not
-  retried. Shutdown settles queued writes, then stops it; a stopped server is never
-  restarted.
+  and server, and the ones that started are stopped. One that exits is restarted by its
+  supervisor (a `source.crashed` through the sink its source is given) after
+  `restartDelayMs`: 500 ms doubling to 30 s per exit or failed restart in a row, the count
+  reset only when the connection that exited had stayed up `STABLE_UPTIME_MS`, at most
+  `MAX_SUPERVISED_RESTARTS` in a row, each logged. Sooner, the next call that needs it
+  restarts it (the kernel's own call, or an agent's through
+  `McpSource` recovery); a call in flight when it exited is not retried. Shutdown settles
+  queued writes, then stops it; a stopped server is never restarted, and a supervised restart
+  still waiting finds it stopped and does nothing; a stop that lands during a restart wins
+  (`McpSource` does not start it, or stops the connection it just made).
 - **A contract that moves bytes by URL is fetched through the SSRF-guarded fetch**
   (`createSsrfGuardedFetch`, `src/tools/ssrf-guarded-fetch.ts`) with redirects refused, against
   the binding's authorised destinations: its own server's origin, a per-binding
