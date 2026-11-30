@@ -6,9 +6,9 @@
  */
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { constants, deflateRawSync } from "node:zlib";
 import { pdfOf } from "../../contracts/files/runner/conformance.ts";
 import { runPdfWorker } from "../../packages/files/src/extract.ts";
@@ -123,5 +123,31 @@ describe("a PDF's extraction runs in its own process", () => {
       ok: true,
       result: { totalPages: 2, missingPages: [3], pages: [{ page: 2 }] },
     });
+  }, 30_000);
+
+  test("a PDF reads when the plugin is installed under a path with a space", async () => {
+    // The worker's path comes from the module's file URL, where a space is `%20`.
+    const install = join(dir, "nb files");
+    mkdirSync(install);
+    cpSync(resolve(import.meta.dir, "../../packages/files/src"), join(install, "src"), {
+      recursive: true,
+    });
+    symlinkSync(resolve(import.meta.dir, "../../node_modules"), join(install, "node_modules"));
+    const path = join(dir, "spaced.pdf");
+    writeFileSync(path, pdfOf(["Spaced page"]));
+    const script = `const { runPdfWorker } = await import(${JSON.stringify(join(install, "src/extract.ts"))});
+process.stdout.write(JSON.stringify(await runPdfWorker(${JSON.stringify({ path, mode: "text", bound: MIB })})));`;
+    const child = Bun.spawn([process.execPath, "--no-env-file", "-e", script], {
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const [out, err] = await Promise.all([
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+    ]);
+    expect(await child.exited, err).toBe(0);
+    const answer = JSON.parse(out);
+    expect(answer.ok, err).toBe(true);
+    expect(out).toContain("Spaced page");
   }, 30_000);
 });

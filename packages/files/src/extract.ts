@@ -15,6 +15,7 @@
  */
 
 import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { inflateRaw } from "node:zlib";
 import { bareType, DOCX, isPlainText, PDF, XLSX as XLSX_MIME } from "./mime.ts";
@@ -62,7 +63,7 @@ export const DEFAULT_PDF_LIMITS: PdfLimits = { memoryBytes: 512 * 1024 * 1024, t
 const WATCH_MS = 25;
 /** The most a PDF process may write: 1 MiB of text, JSON-escaped, with room. */
 const MAX_WORKER_OUTPUT = 8 * 1024 * 1024;
-const WORKER = new URL("./pdf-worker.ts", import.meta.url).pathname;
+const WORKER = fileURLToPath(new URL("./pdf-worker.ts", import.meta.url));
 
 // The OOXML parsers are imported on first use, not at load: together they are most of the
 // server's start time, and a server that extracts nothing (every boot, every test) never
