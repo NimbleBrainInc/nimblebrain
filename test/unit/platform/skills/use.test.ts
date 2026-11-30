@@ -227,7 +227,7 @@ describe("nb__use_skill — already-delivered dedupe", () => {
   function activatedEvent(skillName: string): ConversationEvent {
     return {
       ts: new Date().toISOString(),
-      type: "skill.activated",
+      type: "ai.nimblebrain.skill.activated",
       runId: "run-0",
       toolCallId: "tc-0",
       skillName,
@@ -239,7 +239,7 @@ describe("nb__use_skill — already-delivered dedupe", () => {
   function injectedEvent(skillName: string): ConversationEvent {
     return {
       ts: new Date().toISOString(),
-      type: "connector.skill.injected",
+      type: "ai.nimblebrain.connector.skill.injected",
       toolName: "gmail__send",
       skillName,
       skillBody: "Guidance.",

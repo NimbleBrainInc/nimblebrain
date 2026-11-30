@@ -68,6 +68,8 @@ import {
   type ConversationPatch,
   type ConversationSummary,
   type CreateConversationOptions,
+  isStorableEventType,
+  KERNEL_EVENT_PREFIX,
   type ListOptions,
   MODEL_BOUND,
   type ModelBoundEvent,
@@ -388,7 +390,15 @@ export function createContractConversations(
    * does every write queued after it until a read clears the queue.
    */
   function enqueue(scope: ContractScope, id: string, events: ConversationEvent[]): Promise<void> {
-    for (const e of events) assertNoBinaryPayloads(e, `event(${e.type})`);
+    for (const e of events) {
+      // Unprefixed names are the contract vocabulary's (CONTRACT.md §4).
+      if (!isStorableEventType(e.type)) {
+        return Promise.reject(
+          new Error(`event type "${e.type}" is neither the contract's nor ${KERNEL_EVENT_PREFIX}*`),
+        );
+      }
+      assertNoBinaryPayloads(e, `event(${e.type})`);
+    }
     const key = conversationKey(scope, id);
     // A binding written here is read from seq 1 again, never from the cache.
     if (events.some((e) => e.type === MODEL_BOUND)) bindings.delete(key);

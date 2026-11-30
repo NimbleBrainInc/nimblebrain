@@ -41,7 +41,7 @@ export const StoredEvent = Type.Object(
     }),
     type: Type.String({
       description:
-        "What happened. A type the vocabulary names (an event_<type> entry, dots as underscores) has the fields that entry lists; any other type is the writer's own and readers ignore it. Vocabulary types are unprefixed <noun>.<verb>, and a minor only ever adds such names; a writer names a type of its own with a reverse-DNS prefix (<reverse-dns>.<noun>.<verb>, such as com.example.note.pinned), which the vocabulary never takes.",
+        "What happened. A type the vocabulary names (an event_<type> entry, dots as underscores) has the fields that entry lists; any other type is the writer's own and readers ignore it. Vocabulary types are unprefixed <noun>.<verb>, and a minor only ever adds such names, so every unprefixed name is reserved to the vocabulary. A writer's own types MUST carry a reverse-DNS prefix under a domain it controls (<reverse-dns>.<name>, such as com.example.note.pinned), which the vocabulary never takes; a writer MUST NOT store an unprefixed type the vocabulary does not name. append_events does not check this: an unknown unprefixed type may be a later minor's.",
     }),
   },
   {

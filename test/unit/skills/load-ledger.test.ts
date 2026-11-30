@@ -52,7 +52,7 @@ function connectorInjected(
 ): ConnectorSkillInjectedEvent {
   return {
     ts,
-    type: "connector.skill.injected",
+    type: "ai.nimblebrain.connector.skill.injected",
     toolName: "gmail__send",
     skillName: "gmail-usage",
     skillBody: "x".repeat(400),
@@ -64,7 +64,7 @@ function connectorInjected(
 function activated(ts: string, over: Partial<SkillActivatedEvent> = {}): SkillActivatedEvent {
   return {
     ts,
-    type: "skill.activated",
+    type: "ai.nimblebrain.skill.activated",
     runId: "run-9",
     toolCallId: "tc-1",
     skillName: "invoice-runbook",
@@ -87,7 +87,7 @@ describe("projectSkillLoads — held calls and gaps", () => {
     const rows = projectSkillLoads(CONV, [
       {
         ts: "2026-08-01T00:00:00Z",
-        type: "skill.not_delivered",
+        type: "ai.nimblebrain.skill.not_delivered",
         runId: "run-3",
         toolName: "gmail__send",
         skillName: "gmail-usage",

@@ -44,8 +44,13 @@ bound to `ai.nimblebrain.conversations` (ADR-0076): by default the built-in plug
   workspace purge, so a `load` or REST `get` adds no `events` call. A conversation without one
   runs on its `lastModel`, else the instance default (`fallbackModel`). The binding is
   activity: `updatedAt` is its `ts` (the `createdAt`) until a turn writes more.
-- **A new event type the kernel stores carries the `ai.nimblebrain.` prefix.** Unprefixed names
-  are reserved to the contract's vocabulary (CONTRACT.md §4), which a later minor may extend.
+- **Every event type the kernel stores outside the contract's vocabulary is
+  `ai.nimblebrain.<name>`** (`ai.nimblebrain.history.compacted`, `ai.nimblebrain.skill.activated`,
+  …): the contract reserves unprefixed names to its vocabulary and requires a writer's own types
+  to carry a reverse-DNS prefix (CONTRACT.md §4). The engine's event names stay unprefixed;
+  `conversationEventOf` (`events.ts`) maps each to its stored type, and the adapter refuses to
+  store a type that is neither the vocabulary's (read from the contract document) nor
+  prefixed (`isStorableEventType`).
 - **Host facts are added at the REST door, never relayed as the plugin's.** The contract's
   outputs name no owner, workspace, bound model or liveness. `handleToolCall` passes a
   conversations `list` or `get` through `Runtime.withRestHostFacts` (`withRestHostFacts` in

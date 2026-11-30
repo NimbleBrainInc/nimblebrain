@@ -7,8 +7,9 @@
  * this file.
  *
  * Every vocabulary type is unprefixed `<noun>.<verb>`, and a minor only ever adds such
- * names; a writer's own types carry a reverse-DNS prefix (`<reverse-dns>.<noun>.<verb>`),
- * which the vocabulary never takes. `VOCABULARY_TYPE` is that grammar.
+ * names; a writer's own types MUST carry a reverse-DNS prefix (`<reverse-dns>.<name>`),
+ * which the vocabulary never takes. `VOCABULARY_TYPE` is that grammar, and the emitter
+ * refuses a vocabulary entry outside it.
  */
 
 import { type TSchema, Type } from "@sinclair/typebox";

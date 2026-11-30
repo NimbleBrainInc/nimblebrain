@@ -60,7 +60,7 @@ Events are appended chronologically. The conversations contract publishes the ty
 | `run.error` | The agent engine encountered an error |
 | `metadata.title` | The conversation was titled; the last one is its title |
 
-The runtime stores other types too (`ai.nimblebrain.model.bound`, `history.compacted`, …); the conversation's views ignore any type outside the vocabulary. The vocabulary only ever adds unprefixed `<noun>.<verb>` names, so a type of a writer's own carries a reverse-DNS prefix. A turn whose last run has no `run.done` or `run.error` is still open: the web app shows it as generating while the runtime runs it, and as interrupted once nothing does.
+The runtime stores types of its own too (`ai.nimblebrain.model.bound`, `ai.nimblebrain.history.compacted`, `ai.nimblebrain.context.assembled`, …); the conversation's views ignore any type outside the vocabulary. The vocabulary only ever adds unprefixed `<noun>.<verb>` names, so every type a writer stores of its own MUST carry a reverse-DNS prefix. A turn whose last run has no `run.done` or `run.error` is still open: the web app shows it as generating while the runtime runs it, and as interrupted once nothing does.
 
 Example user message event:
 

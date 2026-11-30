@@ -81,7 +81,13 @@ describe("closeInterruptedRun", () => {
     const tools = Array.from(
       { length: 450 },
       (_, i) =>
-        ({ ts, type: "tool.progress", runId: "r1", id: "t", message: `${i}` }) as ConversationEvent,
+        ({
+          ts,
+          type: "ai.nimblebrain.tool.progress",
+          runId: "r1",
+          id: "t",
+          message: `${i}`,
+        }) as ConversationEvent,
     );
     const { store, id } = await seeded([user("go"), start("r1"), reply("r1", "partial"), ...tools]);
     expect(await store.closeInterruptedRun(id)).toBe(true);
@@ -106,7 +112,7 @@ describe("closeInterruptedRun", () => {
   test("sees a run's end that a size-bounded page left for the next one", async () => {
     const progress = {
       ts,
-      type: "tool.progress",
+      type: "ai.nimblebrain.tool.progress",
       runId: "r1",
       id: "t",
       message: big(2),

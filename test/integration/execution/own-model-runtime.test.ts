@@ -151,12 +151,12 @@ describe("a default runtime that brings its own model", () => {
         workspaceId: TEST_WORKSPACE_ID,
         identity: USER,
       });
-      if ((await eventsOf(id)).some((e) => e.type === "history.compacted")) break;
+      if ((await eventsOf(id)).some((e) => e.type === "ai.nimblebrain.history.compacted")) break;
     }
     const events = await eventsOf(id);
     const fold = events.find(
-      (e): e is Extract<ConversationEvent, { type: "history.compacted" }> =>
-        e.type === "history.compacted",
+      (e): e is Extract<ConversationEvent, { type: "ai.nimblebrain.history.compacted" }> =>
+        e.type === "ai.nimblebrain.history.compacted",
     );
     expect(fold?.summary).toContain(SUMMARY_NEEDLE);
     const foldUsage = events.filter((e) => e.type === "aux.usage" && e.source !== "title");

@@ -459,7 +459,7 @@ describe("connector-skill adapter — mid-turn tool promotion", () => {
 
     // The connector skill surfaced via the connector-skill channel ON PROMOTION —
     // this is the exact regression the fix closes.
-    const injected = firstStoredEvent(events, "connector.skill.injected");
+    const injected = firstStoredEvent(events, "ai.nimblebrain.connector.skill.injected");
     expect(injected).toBeDefined();
     expect(injected?.skillName).toBe("connector:ai-nimblebrain-test-mcp:test");
     expect(injected?.skillBody).toContain("How to use the test server");

@@ -21,19 +21,38 @@ import type { TokenUsage } from "../usage/types.ts";
 // them; one definition keeps the wire shape from drifting.
 export type { ContextAssembledSource, SkillsLoadedEntry };
 
+/** The conversations contract's `$defs`, read from its document. */
+const CONTRACT_DEFS = (
+  JSON.parse(
+    readFileSync(join(CONTRACTS_DIR, "conversations", "v1", "contract.json"), "utf-8"),
+  ) as { $defs: Record<string, { pattern?: string; properties?: { type?: { const?: unknown } } }> }
+).$defs;
+
 /**
  * The conversation id grammar, read from the conversations contract's document
  * (`$defs/conversation_id`): every door that checks an id checks this one.
  */
-export const CONVERSATION_ID_RE = new RegExp(
-  String(
-    (
-      JSON.parse(
-        readFileSync(join(CONTRACTS_DIR, "conversations", "v1", "contract.json"), "utf-8"),
-      ) as { $defs: { conversation_id: { pattern: string } } }
-    ).$defs.conversation_id.pattern,
-  ),
+export const CONVERSATION_ID_RE = new RegExp(String(CONTRACT_DEFS.conversation_id?.pattern));
+
+/** The contract's event vocabulary: the `type` each `$defs/event_<type>` entry names. */
+export const EVENT_VOCABULARY: ReadonlySet<string> = new Set(
+  Object.entries(CONTRACT_DEFS)
+    .filter(([k]) => k.startsWith("event_"))
+    .map(([, def]) => def.properties?.type?.const)
+    .filter((t): t is string => typeof t === "string"),
 );
+
+/**
+ * The prefix of every event type the kernel stores outside the contract's
+ * vocabulary. The contract reserves unprefixed names to its vocabulary, so a
+ * writer's own types MUST carry a reverse-DNS prefix (CONTRACT.md §4).
+ */
+export const KERNEL_EVENT_PREFIX = "ai.nimblebrain.";
+
+/** Whether the kernel may store an event of `type`: a vocabulary type, or one of its own. */
+export function isStorableEventType(type: string): boolean {
+  return EVENT_VOCABULARY.has(type) || type.startsWith(KERNEL_EVENT_PREFIX);
+}
 
 /**
  * Access context for filtering conversations by user identity.
@@ -295,17 +314,18 @@ export type ConversationEventType =
   | "llm.response"
   | "tool.start"
   | "tool.done"
-  | "tool.progress"
+  | "ai.nimblebrain.tool.progress"
   | "run.done"
   | "run.error"
-  | "execution.bound"
+  | "ai.nimblebrain.execution.bound"
   | "skills.loaded"
-  | "context.assembled"
-  | "connector.skill.injected"
-  | "skill.activated"
-  | "skill.not_delivered"
+  | "ai.nimblebrain.context.assembled"
+  | "ai.nimblebrain.connector.skill.injected"
+  | "ai.nimblebrain.skill.activated"
+  | "ai.nimblebrain.skill.not_delivered"
+  | "ai.nimblebrain.skill.suppression"
   | "metadata.title"
-  | "history.compacted"
+  | "ai.nimblebrain.history.compacted"
   | "aux.usage"
   | typeof MODEL_BOUND;
 
@@ -419,7 +439,7 @@ export interface ToolDoneEvent {
 
 export interface ToolProgressEvent {
   ts: string;
-  type: "tool.progress";
+  type: "ai.nimblebrain.tool.progress";
   runId: string;
   id: string;
   message: string;
@@ -446,7 +466,7 @@ export interface RunErrorEvent {
  * reverse-DNS prefix: the contract's vocabulary only ever adds unprefixed
  * `<noun>.<verb>` names, so no minor can give this one a meaning.
  */
-export const MODEL_BOUND = "ai.nimblebrain.model.bound";
+export const MODEL_BOUND = `${KERNEL_EVENT_PREFIX}model.bound` as const;
 
 /**
  * The model the host binds a conversation to: the kernel's own record, the
@@ -471,7 +491,7 @@ export interface TitleChangeEvent {
 /** The agent runtime a run executed on. See `ExecutionBoundPayload`. */
 export interface ExecutionBoundEvent {
   ts: string;
-  type: "execution.bound";
+  type: "ai.nimblebrain.execution.bound";
   runId: string;
   runtime: string;
   runtimeSessionId?: string;
@@ -487,7 +507,7 @@ export interface SkillsLoadedEvent {
 
 export interface ContextAssembledEvent {
   ts: string;
-  type: "context.assembled";
+  type: "ai.nimblebrain.context.assembled";
   runId: string;
   sources: ContextAssembledSource[];
   excluded: ContextAssembledSource[];
@@ -507,7 +527,7 @@ export interface ContextAssembledEvent {
  */
 export interface HistoryCompactedEvent {
   ts: string;
-  type: "history.compacted";
+  type: "ai.nimblebrain.history.compacted";
   /** Natural-language summary of every turn before `compactedThroughTs`. */
   summary: string;
   /** Boundary: events strictly before this timestamp are summarized. */
@@ -527,7 +547,7 @@ export interface HistoryCompactedEvent {
  */
 export interface ConnectorSkillInjectedEvent {
   ts: string;
-  type: "connector.skill.injected";
+  type: "ai.nimblebrain.connector.skill.injected";
   /** The connector tool call that triggered the surfacing (e.g. `gmail__send`). */
   toolName: string;
   /** The overlay's skill name (matches the materialized manifest `name`). */
@@ -552,7 +572,7 @@ export interface ConnectorSkillInjectedEvent {
  */
 export interface SkillNotDeliveredEvent {
   ts: string;
-  type: "skill.not_delivered";
+  type: "ai.nimblebrain.skill.not_delivered";
   runId: string;
   toolName: string;
   skillName: string;
@@ -573,7 +593,7 @@ export interface SkillNotDeliveredEvent {
  */
 export interface SkillSuppressionEvent {
   ts: string;
-  type: "skill.suppression";
+  type: "ai.nimblebrain.skill.suppression";
   runId: string;
   /** Skill name as `skills__list` reports it. */
   skillName: string;
@@ -592,7 +612,7 @@ export interface SkillSuppressionEvent {
  */
 export interface SkillActivatedEvent {
   ts: string;
-  type: "skill.activated";
+  type: "ai.nimblebrain.skill.activated";
   runId: string;
   /** The `nb__use_skill` tool call whose result carried the body. */
   toolCallId: string;

@@ -155,12 +155,16 @@ events, and the implementation, which projects them.
 - **An event whose `type` is in the vocabulary matches its entry.** The host writes it so.
   `update`'s `metadata.title` event is the one event the implementation writes, and it
   matches `event_metadata_title`.
-- **The vocabulary's names are unprefixed `<noun>.<verb>`** (one dot, lowercase letters and
-  underscores), and a minor only ever adds names of that form. **A writer's own types carry a
-  reverse-DNS prefix**, `<reverse-dns>.<noun>.<verb>` (`com.example.note.pinned`), under a
-  domain the writer controls: the vocabulary never takes a prefixed name, so a prefixed type
-  keeps the writer's meaning in every later minor. An unprefixed type outside the vocabulary
-  is reserved to it: a later minor MAY define it, and a reader of that minor projects it.
+- **The vocabulary's names are unprefixed `<noun>.<verb>`** (exactly one dot, lowercase
+  letters and underscores), and a minor only ever adds names of that form: every unprefixed
+  name is reserved to the vocabulary.
+- **A writer's own types MUST carry a reverse-DNS prefix** under a domain the writer controls:
+  `<reverse-dns>.<name>`, such as `com.example.note.pinned`. A writer MUST NOT store an
+  unprefixed type the vocabulary does not name, since a later minor MAY define it and a
+  reader of that minor would project it. The vocabulary never takes a prefixed name, so a
+  prefixed type keeps the writer's meaning in every later minor. The implementation does not
+  check this rule: an unprefixed type it does not know may be a later minor's, so
+  `append_events` stores it.
 - **A reader ignores an event whose `type` is not in the vocabulary**: it counts for `seq` and
   `updatedAt` and changes no projection otherwise. A writer stores its own types freely.
 - **A projection never makes a raw operation fail.** An event of a vocabulary type that does
