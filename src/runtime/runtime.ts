@@ -238,7 +238,7 @@ import { composeSystemSegments } from "../prompt/compose.ts";
 import { renderUnattendedPrompt } from "../prompt/unattended-work.ts";
 import type { WorkQueue } from "../providers/queue/types.ts";
 import { createScheduler } from "../scheduling/scheduler.ts";
-import type { JobHandle, Scheduler } from "../scheduling/types.ts";
+import type { Scheduler } from "../scheduling/types.ts";
 import {
   type ActivatableSkill,
   collectActivatableSkills,
@@ -320,9 +320,9 @@ import { McpSource } from "../tools/mcp-source.ts";
 import { adoptExistingInstalls } from "../tools/plugin-adopt.ts";
 import { ungrantedPluginGuidance } from "../tools/plugin-request.ts";
 import {
-  REQUIRED_CONCURRENCY,
   type RequiredReconcileResult,
   reconcileRequiredPlugins,
+  scheduleRequiredReconcile,
 } from "../tools/plugin-required.ts";
 import { SharedSourceRef, type ToolRegistry } from "../tools/registry.ts";
 import { isReservedResourceScheme, readableRecordTemplates } from "../tools/resource-schemes.ts";
@@ -346,6 +346,7 @@ import { clearUsageLedger, recordLlmCall, setUsageLedger } from "../usage/record
 import type { TokenUsage } from "../usage/types.ts";
 import { canWriteWorkspaceScoped } from "../workspace/authz.ts";
 import { assertWorkspaceRootExists, WorkspaceContext } from "../workspace/context.ts";
+import { schedulePurgeReconcile } from "../workspace/purge-reconcile.ts";
 import type { Workspace } from "../workspace/types.ts";
 import {
   WorkspaceNotFoundError,
@@ -774,31 +775,12 @@ export type WorkspaceRestoreResult =
   | { restored: true; workspace: Workspace }
   | { restored: false; reason: "not_found" | "purging" };
 
-/** How often the purge reconcile runs after the one at boot. */
-const WORKSPACE_PURGE_INTERVAL_MS = 60 * 60_000;
-
-/**
- * How long one purge pass may take before its run counts as an overrun. The
- * purge ignores the abort: every step is idempotent, so it finishes, and the
- * overrun only marks a pass that took this long.
- */
-const WORKSPACE_PURGE_DEADLINE_MS = 30 * 60_000;
-
-/** How long one workspace's required reconcile may take before its run counts as an overrun. */
-const REQUIRED_RECONCILE_DEADLINE_MS = 10 * 60_000;
-
 /**
  * How long `shutdown` waits for the scheduler's runs in flight to settle
  * before it stops the services they use. Inside the server's 10 s shutdown
  * bound, leaving it room for the rest of the shutdown.
  */
 const SCHEDULER_STOP_GRACE_MS = 5_000;
-
-/**
- * How often the required reconcile runs on its own: it notices a required
- * catalog's listing that could not be read before, and retries what failed.
- */
-const REQUIRED_RECONCILE_INTERVAL_MS = 5 * 60_000;
 
 /**
  * What narrows who may call a connector's tools: the catalog's `adminTools`,
@@ -1613,10 +1595,17 @@ export class Runtime {
       await rt._runWorker?.start();
       // Deleted workspaces whose window has passed are purged now and on an
       // interval: their purge needs the bound plugins and the connector machinery.
-      rt.startPurgeReconcile();
+      schedulePurgeReconcile(scheduler, () => rt.purgeDeletedWorkspaces());
       // Every workspace holds every required catalog's items (ADR-0076): now,
       // for each workspace created later, and on an interval.
-      rt.startRequiredReconcile();
+      scheduleRequiredReconcile(scheduler, {
+        anyRequired: rt._catalogListings.catalogs().some((c) => c.policy === "required"),
+        workspaceIds: async () => (await rt._workspaceStore.list()).map((ws) => ws.id),
+        onWorkspaceCreated: (listener) => {
+          rt._workspaceStore.onCreated((ws) => listener(ws.id));
+        },
+        reconcile: (wsIds) => rt.reconcileRequiredPlugins(wsIds ? { wsIds } : {}),
+      });
 
       rt._bootReady.resolve();
       return rt;
@@ -5187,7 +5176,7 @@ export class Runtime {
   /**
    * The purge reconcile: purge every deleted workspace whose window has passed,
    * and every directory an earlier release archived as long ago. Runs at boot
-   * and every {@link WORKSPACE_PURGE_INTERVAL_MS}. Idempotent, and a purge that
+   * as the job `workspace.purge` (`src/workspace/purge-reconcile.ts`). Idempotent, and a purge that
    * stopped halfway (a crash, a plugin's error) is finished by a later pass.
    */
   async purgeDeletedWorkspaces(now: Date = new Date()): Promise<Map<string, WorkspacePurgeResult>> {
@@ -5376,26 +5365,6 @@ export class Runtime {
         });
       });
     }
-  }
-
-  /**
-   * The purge reconcile as the job `workspace.purge`: at boot, then every
-   * {@link WORKSPACE_PURGE_INTERVAL_MS}. Exclusive, since two processes would
-   * purge one store; every step is idempotent, so a pass the deadline marks
-   * still finishes.
-   */
-  private startPurgeReconcile(): void {
-    this.getScheduler().register({
-      name: "workspace.purge",
-      atBoot: true,
-      every: WORKSPACE_PURGE_INTERVAL_MS,
-      jitter: 0,
-      deadlineMs: WORKSPACE_PURGE_DEADLINE_MS,
-      exclusive: true,
-      run: async () => {
-        await this.purgeDeletedWorkspaces();
-      },
-    });
   }
 
   /** The options every start of installed workspace connectors uses, at boot and after. */
@@ -6099,37 +6068,6 @@ export class Runtime {
       }
     });
     return pass;
-  }
-
-  /**
-   * Keep every workspace holding every required catalog's items. With a
-   * required catalog, the job `plugins.required` does it: keyed by workspace,
-   * at boot, for each workspace created later (a wake), and every
-   * {@link REQUIRED_RECONCILE_INTERVAL_MS} per workspace, {@link REQUIRED_CONCURRENCY}
-   * workspaces at a time. Exclusive, since two processes would install into
-   * one store. With none, one pass at boot alone: it removes what a required
-   * catalog dropped from the configuration left behind.
-   */
-  private startRequiredReconcile(): void {
-    const anyRequired = this._catalogListings.catalogs().some((c) => c.policy === "required");
-    if (!anyRequired) {
-      void this.reconcileRequiredPlugins().catch(() => {});
-      return;
-    }
-    const handle: JobHandle = this.getScheduler().register({
-      name: "plugins.required",
-      atBoot: true,
-      every: REQUIRED_RECONCILE_INTERVAL_MS,
-      jitter: 0,
-      deadlineMs: REQUIRED_RECONCILE_DEADLINE_MS,
-      exclusive: true,
-      keys: async () => (await this._workspaceStore.list()).map((ws) => ws.id),
-      concurrency: REQUIRED_CONCURRENCY,
-      run: async ({ key }) => {
-        if (key) await this.reconcileRequiredPlugins({ wsIds: [key] });
-      },
-    });
-    this._workspaceStore.onCreated((ws) => handle.wake({ key: ws.id }));
   }
 
   /** The process's one scheduler (`src/scheduling/`). Every periodic job registers here. */
