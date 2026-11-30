@@ -99,7 +99,7 @@ describe("conversations plugin: the whole contract", () => {
     });
     expect(failures(results)).toEqual([]);
     expect(results.filter((r) => r.status === "skip")).toEqual([]);
-    expect(results.filter((r) => r.status === "pass")).toHaveLength(39);
+    expect(results.filter((r) => r.status === "pass")).toHaveLength(52);
     const names = results.map((r) => r.name);
     for (const name of [
       "every private tool answers a person with forbidden and changes nothing",
@@ -109,6 +109,18 @@ describe("conversations plugin: the whole contract", () => {
       "delete_workspace removes every owner's conversations",
       "delete_workspace needs a workspace and no owner",
       "tools/list as host matches the contract schemas",
+      "events come back as written, each matching its vocabulary entry",
+      "update writes a metadata.title that matches its entry, at the context's now",
+      "create records createdAt at the context's now",
+      "stats computes its period on the context's now",
+      "a call without now reads and writes nothing (scope_missing)",
+      "update is refused unattended and changes nothing; reads are allowed",
+      "an id is unique within its workspace, across owners",
+      "an event type outside the vocabulary is ignored by every projection",
+      "a trailing run with no terminal event is open, not interrupted",
+      "no output carries a host fact",
+      "events pages are never empty while events remain, and bound their size",
+      "get says when a size bound dropped messages; totals count what matches",
     ]) {
       expect(names).toContain(name);
     }
@@ -141,7 +153,7 @@ function callAs(client: Client, ctx: HostContext, name: string, args: Record<str
   return client.callTool({
     name,
     arguments: args,
-    _meta: { "ai.nimblebrain/context": ctx },
+    _meta: { "ai.nimblebrain/context": { ...ctx, now: new Date().toISOString() } },
   });
 }
 
@@ -163,7 +175,7 @@ describe("conversations plugin: the public-only mode", () => {
     try {
       const created = await host.callTool({
         name: "create",
-        arguments: { model: "anthropic:claude-sonnet-5-5" },
+        arguments: {},
       });
       fixture = (created.structuredContent as { conversation: { id: string } }).conversation.id;
       await host.callTool({
@@ -282,17 +294,22 @@ describe("conversations plugin: transports", () => {
       const tools = (await client.listTools()).tools.map((t) => t.name).sort();
       expect(tools).toEqual([...PUBLIC_TOOLS, ...PRIVATE_TOOLS].sort());
       const meta = (principal: "host" | "person") => ({
-        "ai.nimblebrain/context": { workspaceId: WORKSPACE, ownerId: "usr_stdio", principal },
+        "ai.nimblebrain/context": {
+          workspaceId: WORKSPACE,
+          ownerId: "usr_stdio",
+          principal,
+          now: new Date().toISOString(),
+        },
       });
       const created = await client.callTool({
         name: "create",
-        arguments: { model: "anthropic:claude-sonnet-5-5" },
+        arguments: {},
         _meta: meta("host"),
       });
       expect(created.isError).toBeFalsy();
       const refused = await client.callTool({
         name: "create",
-        arguments: { model: "anthropic:claude-sonnet-5-5" },
+        arguments: {},
         _meta: meta("person"),
       });
       expect(JSON.parse((refused.content as Array<{ text: string }>)[0]!.text).code).toBe(

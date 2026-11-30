@@ -51,7 +51,7 @@ async function displayed(id: string) {
     createStore(dir),
     "get",
     { id, expand: "full" },
-    { principal: "person", workspaceId: WS, ownerId: OWNER },
+    { principal: "person", workspaceId: WS, ownerId: OWNER, now: new Date().toISOString() },
   );
   return (
     got.structuredContent as {

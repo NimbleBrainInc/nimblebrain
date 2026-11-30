@@ -361,7 +361,7 @@ async function seedConversation(workDir: string, wsId: string): Promise<void> {
   const store = createStore(pluginDataDir(workDir, "conversations"));
   const scope = { workspaceId: wsId, ownerId: DEMO_USER_ID };
   if (await store.find(scope, DEMO_CONVERSATION_ID)) return;
-  await store.create(scope, { id: DEMO_CONVERSATION_ID, model: MODEL });
+  await store.create(scope, { id: DEMO_CONVERSATION_ID }, SEEDED_AT);
 
   const calls: { id: string; name: string; input: Record<string, unknown>; output: string }[] = [
     {

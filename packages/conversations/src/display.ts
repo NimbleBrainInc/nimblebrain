@@ -2,6 +2,11 @@
  * A conversation's display projection: one message per user turn and per run, with ordered
  * blocks, folded from its stored events. This is what `get` returns and what `export` and
  * `stats` read. It is the plugin's own; the host builds a model's context separately.
+ *
+ * It reads only the contract's event vocabulary (`$defs/event_<type>`); an event of any
+ * other type counts for nothing but `seq` and last activity. It states no host fact: a
+ * trailing run with no terminal event is open (no `stopReason`, stamped with its
+ * `run.start`), and whether it is still generating is the host's to say.
  */
 
 // ── The display shape (the contract's `get_output` messages) ────────────────
@@ -22,7 +27,6 @@ export interface DisplayToolResult {
 export interface DisplayToolCall {
   id: string;
   name: string;
-  appName?: string;
   status: "done" | "error";
   ok: boolean;
   ms: number;
@@ -73,7 +77,6 @@ export interface DisplayMessage {
   files?: unknown[];
   pluginRequestAnswer?: unknown;
   stopReason?: string;
-  pending?: boolean;
   skillsLoaded?: DisplaySkillsContext;
 }
 
@@ -287,7 +290,7 @@ function buildUserMessage(evt: UserMessageEvent): DisplayMessage {
  * Walk events in order: each `user.message` is one user message, and each run from
  * `run.start` to its `run.done` or `run.error` is one assistant message whose blocks follow
  * its model calls in order. A run cut short by a later turn is `interrupted`; a run that
- * runs off the end is `pending`.
+ * runs off the end is open.
  */
 function reconstruct(events: ReadEvent[]): DisplayMessage[] {
   const messages: DisplayMessage[] = [];
@@ -349,7 +352,7 @@ function projectSkillsLoaded(evt: SkillsLoadedEvent): DisplaySkillsContext | und
 
 type RunBoundary =
   | { kind: "terminal"; endTs: string; stopReason: string | undefined }
-  | { kind: "foreign" };
+  | { kind: "foreign"; ts: string };
 
 function classifyRunBoundary(inner: ReadEvent, runId: string): RunBoundary | null {
   if (isRunDone(inner) && inner.runId === runId) {
@@ -359,7 +362,7 @@ function classifyRunBoundary(inner: ReadEvent, runId: string): RunBoundary | nul
     return { kind: "terminal", endTs: inner.ts, stopReason: "error" };
   }
   // A later turn (a user message, or another run's start) ends a run that never closed.
-  if (isUserMessage(inner) || isRunStart(inner)) return { kind: "foreign" };
+  if (isUserMessage(inner) || isRunStart(inner)) return { kind: "foreign", ts: inner.ts };
   return null;
 }
 
@@ -401,6 +404,7 @@ function scanRun(events: ReadEvent[], start: number, runId: string): RunScan {
     if (boundary?.kind === "foreign") {
       // Not consumed: the later turn renders as its own message.
       scan.abandoned = true;
+      scan.endTs = boundary.ts;
       scan.stopReason = "interrupted";
       break;
     }
@@ -408,11 +412,6 @@ function scanRun(events: ReadEvent[], start: number, runId: string): RunScan {
   }
   scan.nextIndex = i;
   return scan;
-}
-
-function extractAppName(name: string): string | undefined {
-  const idx = name.indexOf("__");
-  return idx === -1 ? undefined : name.slice(0, idx);
 }
 
 /** A stored tool input may be a JSON string; anything but a JSON object reads as `{}`. */
@@ -437,12 +436,10 @@ function buildToolCall(tc: ContentPart, scan: RunScan): DisplayToolCall {
   const input = parseToolInput(scan.toolInputs.get(toolCallId) ?? tc.input);
   const ok = typeof done?.ok === "boolean" ? done.ok : true;
   const name = str(tc.toolName) ?? "";
-  const appName = extractAppName(name);
   const text = str(done?.output) ?? "";
   return {
     id: toolCallId,
     name,
-    ...(appName ? { appName } : {}),
     status: ok ? "done" : "error",
     ok,
     ms: num(done?.ms),
@@ -549,20 +546,8 @@ function collectRun(
     usage: sumRunUsage(scan.llmResponses),
     ...(scan.skillsLoaded ? { skillsLoaded: scan.skillsLoaded } : {}),
     ...(scan.stopReason && scan.stopReason !== "complete" ? { stopReason: scan.stopReason } : {}),
-    ...(scan.terminated || scan.abandoned ? {} : { pending: true }),
   };
   return [msg, scan.nextIndex];
-}
-
-/**
- * A trailing run with no terminator is `pending` only while a reply is generating for the
- * conversation. Otherwise its writer stopped, and it reads as an interrupted run does.
- */
-function settleTrailingRun(messages: DisplayMessage[]): void {
-  const last = messages[messages.length - 1];
-  if (!last?.pending) return;
-  const { pending: _pending, ...rest } = last;
-  messages[messages.length - 1] = { ...rest, stopReason: last.stopReason ?? "interrupted" };
 }
 
 // ── A whole conversation ───────────────────────────────────────────────────
@@ -572,10 +557,8 @@ export interface ConversationHeader {
   id: string;
   createdAt: string;
   updatedAt: string;
-  model: string;
   ownerId: string;
   lastModel: string | null;
-  metadata?: Record<string, unknown>;
 }
 
 /** A conversation's summary: its header with the fields events decide applied. */
@@ -587,8 +570,6 @@ export interface ConversationMeta {
   totalInputTokens: number;
   totalOutputTokens: number;
   lastModel: string | null;
-  model: string;
-  ownerId: string;
 }
 
 export interface DisplayConversation {
@@ -611,8 +592,6 @@ export function metaOf(
     totalInputTokens: metrics.totalInputTokens,
     totalOutputTokens: metrics.totalOutputTokens,
     lastModel: metrics.lastModel,
-    model: header.model,
-    ownerId: header.ownerId,
   };
 }
 
@@ -626,14 +605,10 @@ export function titleOf(events: ReadEvent[]): string | null {
   return title;
 }
 
-/**
- * Project a conversation from its header and its event lines (every line after line 1).
- * `runActive` says a reply is generating for it now, so a trailing open run stays pending.
- */
+/** Project a conversation from its header and its event lines (every line after line 1). */
 export function projectConversation(
   header: ConversationHeader,
   eventLines: string[],
-  runActive: boolean,
 ): DisplayConversation {
   const events = eventLines.map(parseEventLine).filter((e): e is ReadEvent => e !== null);
   const messages = reconstruct(events);
@@ -645,7 +620,6 @@ export function projectConversation(
       // an event whose totals cannot be read adds none
     }
   }
-  if (!runActive) settleTrailingRun(messages);
   return {
     meta: metaOf(header, metrics, titleOf(events)),
     messages,

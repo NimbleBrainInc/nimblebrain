@@ -21,12 +21,16 @@ import { pluginDataDir } from "../../src/plugins/index.ts";
 /** The contract store over the plugin's store at `dataDir`. */
 export function inProcessConversations(
   dataDir: string,
-  opts: { assertWorkspace?: (scope: ContractScope) => void } = {},
+  opts: { assertWorkspace?: (scope: ContractScope) => void; fallbackModel?: () => string } = {},
 ): ContractConversations {
   const store = createStore(dataDir);
   return createContractConversations(
     async (tool, args, scope) => {
-      const result = await callTool(store, tool, args, { principal: "host", ...scope });
+      const result = await callTool(store, tool, args, {
+        principal: "host",
+        ...scope,
+        now: new Date().toISOString(),
+      });
       if ("isError" in result && result.isError) {
         const { code, error } = JSON.parse(result.content[0]?.text ?? "{}") as {
           code: string;
@@ -36,7 +40,10 @@ export function inProcessConversations(
       }
       return (result.structuredContent ?? {}) as Record<string, unknown>;
     },
-    { assertWorkspace: opts.assertWorkspace ?? (() => {}) },
+    {
+      assertWorkspace: opts.assertWorkspace ?? (() => {}),
+      ...(opts.fallbackModel ? { fallbackModel: opts.fallbackModel } : {}),
+    },
   );
 }
 

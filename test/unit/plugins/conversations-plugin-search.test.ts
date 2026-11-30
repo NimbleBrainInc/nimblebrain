@@ -12,8 +12,9 @@ import { callTool } from "../../../packages/conversations/src/server.ts";
 import { type ConversationStore, createStore } from "../../../packages/conversations/src/store.ts";
 
 const SCOPE = { workspaceId: "ws_5e5e5e5e5e5e5e5e", ownerId: "usr_search" };
-const host = { principal: "host" as const, ...SCOPE };
-const person = { principal: "person" as const, ...SCOPE };
+const NOW = "2030-06-01T00:00:00.000Z";
+const host = { principal: "host" as const, ...SCOPE, now: NOW };
+const person = { principal: "person" as const, ...SCOPE, now: NOW };
 
 let dir: string;
 let store: ConversationStore;
@@ -29,7 +30,7 @@ async function search(query: string): Promise<SearchOut> {
 }
 
 async function conversation(events: Array<Record<string, unknown>>): Promise<string> {
-  const created = await callTool(store, "create", { model: "anthropic:m" }, host);
+  const created = await callTool(store, "create", {}, host);
   const id = (created.structuredContent as { conversation: { id: string } }).conversation.id;
   await callTool(store, "append_events", { id, events }, host);
   return id;

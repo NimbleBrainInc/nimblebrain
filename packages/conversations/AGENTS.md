@@ -43,22 +43,35 @@ conversations. How to run it standalone is in `README.md`.
   one bearer token that is `host` for every tenant is not that design. A transport that verifies
   a dimension itself follows `contracts/host-context/CONTEXT.md` §4.
 - **Every `tools/call` is decided in one order** (`src/server.ts`): unknown tool (`unknown_tool`), private tool by anyone but `host`
-  (`forbidden`), arguments against the input schema (`invalid_input`), workspace and owner
-  present (`scope_missing`), then the tool.
+  (`forbidden`), `update` on a call with `unattended: true` (`unattended_refused`), arguments
+  against the input schema (`invalid_input`), `now`, workspace and owner present
+  (`scope_missing`), then the tool.
+- **The clock is the context's `now`** (CONTRACT.md §2a): `create`'s `createdAt`, `update`'s
+  `metadata.title` event and `stats`' period. Nothing here reads a clock.
 - **Errors are `{ code, error }`** from the contract's lists. The text is this server's own,
-  which nothing asserts. A public failure with no contract code is a JSON-RPC internal error.
-- **An unexpected failure's detail goes only to stderr.** `internal_error` and the JSON-RPC
-  internal error carry a fixed message; the detail (which can name a path) is logged, since
-  no path crosses the contract (CONTRACT.md §8).
-- **`active` and a trailing open run.** Whether a reply is generating is the host's to know. A
-  call made inside a conversation (`conversationId` in its context) is made during that
-  conversation's turn, so that conversation reads `active: true` and its trailing run
-  `pending`; every other reads `false` and an unterminated trailing run reads `interrupted`.
-  The host overlays every `list` row's `active` on the results it relays.
+  which nothing asserts. A failure with no other contract code is `internal_error`, public or
+  private.
+- **An I/O failure is `internal_error`, never absence.** Only a path that does not exist
+  (ENOENT) reads as absent; any other failure to read storage propagates (`store.ts`,
+  `scan.ts`), so a `list` never answers empty, an `events` page never answers empty and a
+  `get` never answers `conversation_not_found` for storage it could not read. A conversation
+  whose line 1 is not a header (`CorruptConversationError`) still reads as absent to the
+  public tools.
+- **An unexpected failure's detail goes only to stderr.** `internal_error` carries a fixed
+  message; the detail (which can name a path) is logged, since no path crosses the contract
+  (CONTRACT.md §8).
+- **No output carries a host fact**: no owner, workspace, bound model, `active`, `pending` or
+  app name. A trailing run with no terminal event is open: its message carries no
+  `stopReason` and is stamped with its `run.start`'s `ts`. Whether it is still generating is
+  the host's to say; the host's REST door adds `active` and `pending`.
 - **A run with no model response shows only once it ended without completing** (its
   terminator's stop reason, or `interrupted` when a later turn cut it off): an assistant
-  message with no text that carries the reason. A trailing open one shows nothing, since
-  only the host knows whether it is still running.
+  message with no text that carries the reason, stamped with the event that ended it. A
+  trailing open one shows nothing.
+- **Bounds.** An `events` page stops at `EVENTS_PAGE_BYTES` of serialized events and always
+  carries at least one when one remains. `get` keeps the newest messages under
+  `DEFAULT_GET_CHAR_CAP` (`messages`) or `FULL_GET_CHAR_CAP` (`full`) and says what it
+  dropped. `search` stops at `limit`, so it states no `totalMatches`.
 - **A user message shows the person's own text.** Text parts the host marked `attached`
   (an attachment's text, for the model) are left out of its content, the `list` preview and
   `search`; its `files` carry the attachments.
@@ -69,6 +82,11 @@ conversations. How to run it standalone is in `README.md`.
   line 1 the header `create` wrote, every later line one event as `append_events` received it
   (`src/store.ts`). The runtime gives the plugin `<workDir>/plugin-data/conversations` as its
   data directory.
+- **Line 1 is `{ id, createdAt, updatedAt, title, lastModel, ownerId }`.** No model: the
+  host keeps the model it binds a conversation to (as an event of its own type).
+- **An id is unique within its workspace.** `create` refuses an id any owner's partition of the
+  workspace holds (`conversation_exists`); creates of one id in one workspace are serialized.
+  The id grammar is read from the document (`$defs/conversation_id`).
 - **The path is the scope.** A call opens only its scope's owner partition of its scope's
   workspace. Scope ids must each be one path segment, or the call has no scope. Scope ids are
   case-sensitive, but on a case-insensitive filesystem (macOS by default) two ids that differ
@@ -87,9 +105,9 @@ conversations. How to run it standalone is in `README.md`.
 - **`seq` is position:** the place of an event among the lines after line 1 that are objects
   with a string `ts` and `type`. Lines are only appended, so a `seq` never changes and has no
   gaps. A torn line is no event; the next append starts on a new line.
-- **A projection never makes a raw operation fail.** Event payloads are opaque, so every
-  projection (`display.ts`, the scan's summary, search) reads each field as the shape it
-  expects and skips anything else. An event the summary cannot fold still counts for `seq`;
+- **A projection never makes a raw operation fail.** Projections read only the contract's event
+  vocabulary (`$defs/event_<type>`) and ignore any other type; each field is read as the shape
+  its entry gives and anything else is skipped. An event the summary cannot fold still counts for `seq`;
   `events`, `append_events`, `delete` and `delete_workspace` never depend on a projection, and
   a public read leaves out what it could not project.
 - **One process owns a data directory.** Writes to one conversation are serialized in-process;
@@ -125,7 +143,10 @@ conversations. How to run it standalone is in `README.md`.
 - `test/integration/conversations-plugin-default.test.ts` boots a runtime with no `plugins`
   block, which binds this plugin: turns stored through it, the runner's public-only mode at the
   runtime's `/mcp/<wsId>` passing every case, the screen listed and served there and placed in
-  the sidebar from the handshake, and `list` rows carrying the host's `active`.
+  the sidebar from the handshake, `active` and the bound model at the REST door only, and
+  every event the kernel stored matching the vocabulary.
+- `test/unit/plugins/conversations-plugin-internal-error.test.ts` holds real I/O failures to
+  `internal_error`; `conversations-plugin-bounds.test.ts` the `events` and `full` bounds.
 - `test/unit/plugins/conversations-plugin-payloads.test.ts` appends schema-valid payloads no
   projection expects and checks every raw operation and public read still answers.
 - `test/unit/plugins/builtin-conversations.test.ts` resolves this directory as a builtin system

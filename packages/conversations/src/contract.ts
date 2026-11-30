@@ -53,18 +53,20 @@ export function checkInput<T extends Tool>(
 
 /** Each tool's description in `tools/list`. */
 export const DESCRIPTIONS: Record<string, string> = {
-  list: "List conversations in the current workspace, with pagination, sorting, and filtering. Returns conversation metadata (title, timestamps, token counts, preview, and whether a reply is still generating as `active`). Scoped to the workspace you are in — there is no cross-workspace listing, and no workspace argument to pass.",
-  get: 'Load a conversation by ID — omit `id` for the conversation you are in. Returns metadata plus, by default, the most recent ~20 messages (with the message payload capped to ~30 KB; the full pretty-printed response stays under ~50 KB). Use expand:"metadata" for just the metadata or expand:"full" when you actually need the entire transcript — long conversations can run hundreds of thousands of tokens and full reads are recorded in tool history.',
+  list: "List conversations in the current workspace, with pagination, sorting, and filtering. Returns conversation metadata (title, timestamps, token counts, preview). Scoped to the workspace you are in — there is no cross-workspace listing, and no workspace argument to pass.",
+  get: 'Load a conversation by ID — omit `id` for the conversation you are in. Returns metadata plus, by default, the most recent ~20 messages (with the message payload capped to ~30 KB; the full pretty-printed response stays under ~50 KB). Use expand:"metadata" for just the metadata or expand:"full" when you actually need the entire transcript (capped at ~1 MB, newest kept) — long conversations can run hundreds of thousands of tokens and full reads are recorded in tool history.',
   search:
     "Full-text search across message content in the current workspace's conversations. Returns matching conversations with context snippets around each match. Scoped to the workspace you are in — it does not reach other workspaces.",
-  update: "Update a conversation's title. Omit `id` to retitle the conversation you are in.",
+  update:
+    "Update a conversation's title. Omit `id` to retitle the conversation you are in. Not available in a scheduled task's run.",
   stats:
     "Token usage analytics for the current workspace. Returns total tokens, breakdown by model and skill, and top tools used.",
   export:
     "Export a conversation as markdown or JSON — omit `id` for the conversation you are in. Markdown renders messages as a readable document; JSON returns raw JSONL content as a JSON array.",
-  create: "Create a conversation in the caller's scope. Refuses a taken id (conversation_exists).",
+  create:
+    "Create a conversation in the caller's scope. Refuses an id any owner holds in the workspace (conversation_exists).",
   events:
-    "One page of events in seq order, after `afterSeq` and up to `throughSeq` (the snapshot bound; every page returns the conversation's last seq as `lastSeq`).",
+    "One page of events in seq order, after `afterSeq` and up to `throughSeq` (the snapshot bound; every page returns the conversation's last seq as `lastSeq`). A page stops at 4 MiB, never empty while events remain.",
   append_events: "Append events in order, all or none; returns the last one's seq.",
   delete: "Delete a conversation and its events.",
   delete_workspace:
