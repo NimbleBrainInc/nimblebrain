@@ -1,6 +1,7 @@
 import { Download, FileText, Loader2 } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
 import { ApiClientError, readResource } from "../api/client";
+import { bareMime, blobType, PDF_MIME, RASTER_IMAGES } from "../lib/blob-type";
 import type { ResourceContents } from "../types";
 
 export interface ResourceLinkViewProps {
@@ -286,7 +287,7 @@ export function ResourceLinkView({
         setContent(fetched.content);
         if (fetched.bytes) {
           const blob = new Blob([fetched.bytes.buffer as ArrayBuffer], {
-            type: fetched.content.mimeType ?? mimeType ?? "application/octet-stream",
+            type: blobType(fetched.content.mimeType ?? mimeType ?? ""),
           });
           createdUrl = URL.createObjectURL(blob);
           setObjectUrl(createdUrl);
@@ -323,7 +324,7 @@ export function ResourceLinkView({
     />
   );
 
-  if (resolvedMime === "application/pdf" && objectUrl) {
+  if (bareMime(resolvedMime) === PDF_MIME && objectUrl) {
     return (
       <PdfPreview
         header={header}
@@ -334,7 +335,7 @@ export function ResourceLinkView({
     );
   }
 
-  if (resolvedMime.startsWith("image/") && objectUrl) {
+  if (RASTER_IMAGES.has(bareMime(resolvedMime)) && objectUrl) {
     return (
       <ImagePreview
         header={header}
