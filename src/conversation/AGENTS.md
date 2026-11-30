@@ -36,17 +36,23 @@ bound to `ai.nimblebrain.conversations` (ADR-0076): by default the built-in plug
   the public `get` answers such a conversation as absent, so a miss on `get` asks `events`,
   which tells the two apart.
 - **The kernel keeps each conversation's model.** The contract takes no model: the adapter's
-  `create` writes the binding as the conversation's first event, `model.bound` (the kernel's
-  own type, outside the contract's event vocabulary, so every projection ignores it), and
-  `load` reads it back from `seq` 1. A conversation without one runs on its `lastModel`, else
-  the instance default (`fallbackModel`).
+  `create` writes the binding as the conversation's first event,
+  `ai.nimblebrain.model.bound` (`MODEL_BOUND`, the kernel's own type: reverse-DNS prefixed,
+  since the contract's vocabulary only ever adds unprefixed `<noun>.<verb>` names, so every
+  projection ignores it), and `load` reads it back from `seq` 1 once: the adapter caches the
+  binding by `conversationKey`, sets it when it writes one, and drops it on a delete or a
+  workspace purge, so a `load` or REST `get` adds no `events` call. A conversation without one
+  runs on its `lastModel`, else the instance default (`fallbackModel`). The binding is
+  activity: `updatedAt` is its `ts` (the `createdAt`) until a turn writes more.
+- **A new event type the kernel stores carries the `ai.nimblebrain.` prefix.** Unprefixed names
+  are reserved to the contract's vocabulary (CONTRACT.md §4), which a later minor may extend.
 - **Host facts are added at the REST door, never relayed as the plugin's.** The contract's
   outputs name no owner, workspace, bound model or liveness. `handleToolCall` passes a
   conversations `list` or `get` through `Runtime.withRestHostFacts` (`withRestHostFacts` in
   `contract-store.ts`): `active` on each row from the run bus; on `get`, `metadata.model` and,
-  on the open trailing run's message (the last assistant message stamped with its
-  `run.start`'s `ts`), `pending: true` while a turn runs or `stopReason: "interrupted"` when
-  none does. Agents and the `/mcp` door read the contract's outputs as the server answered.
+  on the open trailing run's message (the last message, an assistant one with no
+  `stopReason`: every ended run's message carries one), `pending: true` while a turn runs or
+  `stopReason: "interrupted"` when none does. Agents and the `/mcp` door read the contract's outputs as the server answered.
 - **The id grammar is the document's.** `CONVERSATION_ID_RE` (`types.ts`) is read from
   `$defs/conversation_id` of the contract document; every door that checks an id uses it.
 - **A turn whose process died is closed as interrupted.** Run liveness is the host's, so the

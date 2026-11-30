@@ -793,31 +793,10 @@
                 }
               },
               "pluginRequestAnswer": {
-                "type": "object",
-                "required": [
-                  "serverName",
-                  "answer"
-                ],
-                "properties": {
-                  "serverName": {
-                    "type": "string"
-                  },
-                  "answer": {
-                    "anyOf": [
-                      {
-                        "const": "use",
-                        "type": "string"
-                      },
-                      {
-                        "const": "not_now",
-                        "type": "string"
-                      }
-                    ]
-                  }
-                }
+                "description": "On a user message: the pluginRequestAnswer its user.message event carries, verbatim. The writer's own value (which prompt of the writer's the message answers); the implementation never reads it. Absent when the event carries none."
               },
               "stopReason": {
-                "description": "On an assistant message, why its run ended without completing: a run.done stopReason other than \"complete\", verbatim; \"error\" for run.error; \"interrupted\" for a run a later user.message or run.start ended with no terminal event between. Absent on a completed run and on an open one (the last run, with no terminal event): whether an open run is still generating is the host's to know, not the implementation's.",
+                "description": "On every assistant message of an ended run, why it ended: its run.done stopReason, verbatim, with \"complete\" for a finished reply (and for a run.done whose stopReason is absent or not a non-empty string); \"error\" for run.error; \"interrupted\" for a run a later user.message or run.start ended with no terminal event between. Absent on user messages and only on the open run's message (the conversation's last run, with no terminal event), so its absence on an assistant message means that run is open. Whether an open run is still generating is the host's to know, not the implementation's.",
                 "type": "string"
               },
               "skillsLoaded": {
@@ -1380,7 +1359,7 @@
           "type": "string"
         },
         "type": {
-          "description": "What happened. A type the vocabulary names (an event_<type> entry, dots as underscores) has the fields that entry lists; any other type is the writer's own and readers ignore it.",
+          "description": "What happened. A type the vocabulary names (an event_<type> entry, dots as underscores) has the fields that entry lists; any other type is the writer's own and readers ignore it. Vocabulary types are unprefixed <noun>.<verb>, and a minor only ever adds such names; a writer names a type of its own with a reverse-DNS prefix (<reverse-dns>.<noun>.<verb>, such as com.example.note.pinned), which the vocabulary never takes.",
           "type": "string"
         }
       }
@@ -1429,13 +1408,13 @@
           "items": {}
         },
         "pluginRequestAnswer": {
-          "description": "The plugin request card this message answers, shown as given."
+          "description": "A value the writer attached to say which prompt of its own this message answers. It is opaque: a projection never reads it and passes it through verbatim as the user message's pluginRequestAnswer."
         }
       }
     },
     "event_run_start": {
       "additionalProperties": true,
-      "description": "A run began: the agent's reply to the turn. The events after it carrying its runId are its content, up to its run.done or run.error. A user.message or another run.start before either ends it as interrupted; a run with neither at the end of the conversation is open.",
+      "description": "A run began: the agent's reply to the turn. The events after it carrying its runId are its content, up to its run.done or run.error. A user.message or another run.start before either ends it as interrupted. Its message carries the stopReason of how it ended; a run with neither at the end of the conversation is open, and its message alone carries none.",
       "type": "object",
       "required": [
         "ts",
@@ -1764,7 +1743,7 @@
           "type": "string"
         },
         "stopReason": {
-          "description": "Why it ended. \"complete\" (or absent) is a finished reply; any other value is shown verbatim as the message's stopReason.",
+          "description": "Why it ended, carried verbatim as the message's stopReason. \"complete\" is a finished reply; absent, or anything but a non-empty string, reads as \"complete\".",
           "type": "string"
         }
       }

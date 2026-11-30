@@ -140,6 +140,12 @@ const PRIVATE_CODES = new Set(CONTRACT.errors.private.map((e) => e.code));
 /** The conversation id grammar, read from the document. */
 export const CONVERSATION_ID = new RegExp(String(CONTRACT.$defs.conversation_id?.pattern));
 
+/**
+ * The grammar of a vocabulary type: unprefixed `<noun>.<verb>`. A minor only ever adds such
+ * names; a writer's own types carry a reverse-DNS prefix, which the vocabulary never takes.
+ */
+const VOCABULARY_TYPE = /^[a-z][a-z_]*\.[a-z][a-z_]*$/;
+
 /** The event vocabulary's `$defs` key for a type: `user.message` is `event_user_message`. */
 export const eventDefKey = (type: string) => `event_${type.replaceAll(".", "_")}`;
 
@@ -792,11 +798,20 @@ async function fullVocabulary(c: FullCtx): Promise<void> {
       assert(def.additionalProperties !== false, `${k} is closed`);
     }
   });
+  await h.run("every vocabulary type is unprefixed <noun>.<verb>, named by its entry", async () => {
+    for (const k of Object.keys(CONTRACT.$defs).filter((k) => k.startsWith("event_"))) {
+      const def = CONTRACT.$defs[k] as { properties?: { type?: { const?: unknown } } };
+      const type = def.properties?.type?.const;
+      assert(typeof type === "string", `${k} names no type`);
+      assert(VOCABULARY_TYPE.test(type), `${k}: "${type}" is not unprefixed <noun>.<verb>`);
+      eq(eventDefKey(type), k, `${type}'s entry`);
+    }
+  });
   await h.run("events come back as written, each matching its vocabulary entry", async () => {
     const id = await createdId(host);
     const written = [
       ...turn("vocabulary", "checked", 0, "run_v"),
-      { ts: ts(5), type: "conformance.own_type", payload: { kept: true } },
+      { ts: ts(5), type: "ai.nimblebrain.conformance.own_type", payload: { kept: true } },
     ];
     for (const e of written) validateEvent(e);
     await okCall(host, "append_events", { id, events: written });
@@ -919,7 +934,7 @@ async function fullProjections(c: FullCtx): Promise<void> {
       const before = { messages: await messagesOf(host, id), row: await row() };
       const unknown = {
         ts: ts(9),
-        type: "conformance.unknown",
+        type: "ai.nimblebrain.conformance.unknown",
         content: [{ type: "text", text: "never shown" }],
         runId: "run_u",
         usage: { inputTokens: 999, outputTokens: 999 },
@@ -979,6 +994,48 @@ async function fullProjections(c: FullCtx): Promise<void> {
       await host.call("delete", { id });
     }
   });
+  await h.run(
+    "every ended run's message says how it ended; only the open run's does not",
+    async () => {
+      const id = await createdId(host);
+      try {
+        const run = (at: number, runId: string, end: Record<string, unknown> | null) => [
+          { ts: ts(at), type: "user.message", content: [{ type: "text", text: runId }] },
+          { ts: ts(at + 1), type: "run.start", runId, model: MODEL },
+          {
+            ts: ts(at + 2),
+            type: "llm.response",
+            runId,
+            model: MODEL,
+            content: [{ type: "text", text: `reply ${runId}` }],
+            usage: { inputTokens: 1, outputTokens: 1 },
+          },
+          ...(end ? [{ ts: ts(at + 3), runId, ...end }] : []),
+        ];
+        await okCall(host, "append_events", {
+          id,
+          events: [
+            ...run(0, "run_complete", { type: "run.done", stopReason: "complete" }),
+            ...run(10, "run_bare", { type: "run.done" }),
+            ...run(20, "run_limit", { type: "run.done", stopReason: "max_iterations" }),
+            ...run(30, "run_error", { type: "run.error" }),
+            ...run(40, "run_cut", null),
+            ...run(50, "run_open", null),
+          ],
+        });
+        const got = (await messagesOf(host, id))
+          .filter((m) => m.role === "assistant")
+          .map((m) => (Object.hasOwn(m, "stopReason") ? m.stopReason : "(absent)"));
+        eq(
+          got,
+          ["complete", "complete", "max_iterations", "error", "interrupted", "(absent)"],
+          "stopReasons",
+        );
+      } finally {
+        await host.call("delete", { id });
+      }
+    },
+  );
   await h.run("no output carries a host fact", async () => {
     const id = await createdId(host);
     try {
@@ -1031,7 +1088,7 @@ async function fullProjections(c: FullCtx): Promise<void> {
         const big = "x".repeat(256 * 1024);
         const events = Array.from({ length: 6 }, (_, i) => ({
           ts: ts(i),
-          type: "conformance.bulk",
+          type: "ai.nimblebrain.conformance.bulk",
           payload: big,
         }));
         await okCall(host, "append_events", { id, events });

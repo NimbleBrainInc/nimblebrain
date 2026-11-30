@@ -41,7 +41,7 @@ Conversations are stored as append-only JSONL (JSON Lines) files using event sou
 }
 ```
 
-Each conversation has exactly one owner (`ownerId`), the single authorization principal. Line 1 names no workspace: the conversation's directory supplies its workspace binding. It names no model either: the runtime records the model a conversation is bound to as its first event, `model.bound`. Token totals and cost are **not** stored in line 1 — they are derived at read time by scanning `llm.response` events, which avoids drift between a cached total and what re-aggregating the events would produce.
+Each conversation has exactly one owner (`ownerId`), the single authorization principal. Line 1 names no workspace: the conversation's directory supplies its workspace binding. It names no model either: the runtime records the model a conversation is bound to as its first event, `ai.nimblebrain.model.bound`. Token totals and cost are **not** stored in line 1 — they are derived at read time by scanning `llm.response` events, which avoids drift between a cached total and what re-aggregating the events would produce.
 
 ### Events (lines 2+)
 
@@ -60,7 +60,7 @@ Events are appended chronologically. The conversations contract publishes the ty
 | `run.error` | The agent engine encountered an error |
 | `metadata.title` | The conversation was titled; the last one is its title |
 
-The runtime stores other types too (`model.bound`, `history.compacted`, …); the conversation's views ignore any type outside the vocabulary. A turn whose last run has no `run.done` or `run.error` is still open: the web app shows it as generating while the runtime runs it, and as interrupted once nothing does.
+The runtime stores other types too (`ai.nimblebrain.model.bound`, `history.compacted`, …); the conversation's views ignore any type outside the vocabulary. The vocabulary only ever adds unprefixed `<noun>.<verb>` names, so a type of a writer's own carries a reverse-DNS prefix. A turn whose last run has no `run.done` or `run.error` is still open: the web app shows it as generating while the runtime runs it, and as interrupted once nothing does.
 
 Example user message event:
 

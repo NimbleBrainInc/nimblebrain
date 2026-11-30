@@ -25,10 +25,13 @@ function StringEnum<T extends string>(
 }
 
 /** A user's answer to an agent's request to use a plugin, as a stored user message carries it. */
-const PluginRequestAnswer = Type.Object({
-  /** The plugin's server, as the request named it. */
-  serverName: Type.String(),
-  answer: Type.Union([Type.Literal("use"), Type.Literal("not_now")]),
+/**
+ * A user message's answer to a prompt its writer showed: the `user.message` event's own
+ * value, opaque to the implementation and passed through verbatim.
+ */
+const PluginRequestAnswer = Type.Unknown({
+  description:
+    "On a user message: the pluginRequestAnswer its user.message event carries, verbatim. The writer's own value (which prompt of the writer's the message answers); the implementation never reads it. Absent when the event carries none.",
 });
 
 /** The most rows one `list` page answers. */
@@ -331,12 +334,11 @@ export const DisplayMessage = Type.Object({
   /** Aggregate LLM usage for the whole turn; absent on user messages. */
   usage: Type.Optional(DisplayUsage),
   files: Type.Optional(Type.Array(DisplayFile)),
-  /** On a user message: the plugin request card it answers, so a client shows it as that answer. */
   pluginRequestAnswer: Type.Optional(PluginRequestAnswer),
   stopReason: Type.Optional(
     Type.String({
       description:
-        'On an assistant message, why its run ended without completing: a run.done stopReason other than "complete", verbatim; "error" for run.error; "interrupted" for a run a later user.message or run.start ended with no terminal event between. Absent on a completed run and on an open one (the last run, with no terminal event): whether an open run is still generating is the host\'s to know, not the implementation\'s.',
+        'On every assistant message of an ended run, why it ended: its run.done stopReason, verbatim, with "complete" for a finished reply (and for a run.done whose stopReason is absent or not a non-empty string); "error" for run.error; "interrupted" for a run a later user.message or run.start ended with no terminal event between. Absent on user messages and only on the open run\'s message (the conversation\'s last run, with no terminal event), so its absence on an assistant message means that run is open. Whether an open run is still generating is the host\'s to know, not the implementation\'s.',
     }),
   ),
   /**

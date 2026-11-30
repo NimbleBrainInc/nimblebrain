@@ -5,14 +5,24 @@
  * the writer (the host) MAY store more, and readers ignore what they do not know. A type
  * not listed here is the writer's own: every reader ignores it. Nothing at runtime imports
  * this file.
+ *
+ * Every vocabulary type is unprefixed `<noun>.<verb>`, and a minor only ever adds such
+ * names; a writer's own types carry a reverse-DNS prefix (`<reverse-dns>.<noun>.<verb>`),
+ * which the vocabulary never takes. `VOCABULARY_TYPE` is that grammar.
  */
 
 import { type TSchema, Type } from "@sinclair/typebox";
 
 const RFC3339 = "An RFC 3339 instant in UTC, on the writer's clock.";
 
+/** The grammar of a vocabulary type: unprefixed `<noun>.<verb>`, lowercase. */
+export const VOCABULARY_TYPE = /^[a-z][a-z_]*\.[a-z][a-z_]*$/;
+
 /** An open object: the fields listed, and whatever else the writer stores. */
 function event(type: string, description: string, fields: Record<string, TSchema>) {
+  if (!VOCABULARY_TYPE.test(type)) {
+    throw new Error(`vocabulary type "${type}" is not unprefixed <noun>.<verb>`);
+  }
   return Type.Object(
     {
       ts: Type.String({ description: RFC3339 }),
@@ -72,14 +82,15 @@ export const EVENT_VOCABULARY: Record<string, TSchema> = {
       ),
       pluginRequestAnswer: Type.Optional(
         Type.Unknown({
-          description: "The plugin request card this message answers, shown as given.",
+          description:
+            "A value the writer attached to say which prompt of its own this message answers. It is opaque: a projection never reads it and passes it through verbatim as the user message's pluginRequestAnswer.",
         }),
       ),
     },
   ),
   event_run_start: event(
     "run.start",
-    "A run began: the agent's reply to the turn. The events after it carrying its runId are its content, up to its run.done or run.error. A user.message or another run.start before either ends it as interrupted; a run with neither at the end of the conversation is open.",
+    "A run began: the agent's reply to the turn. The events after it carrying its runId are its content, up to its run.done or run.error. A user.message or another run.start before either ends it as interrupted. Its message carries the stopReason of how it ended; a run with neither at the end of the conversation is open, and its message alone carries none.",
     { runId: RunId },
   ),
   event_llm_response: event(
@@ -162,7 +173,7 @@ export const EVENT_VOCABULARY: Record<string, TSchema> = {
     stopReason: Type.Optional(
       Type.String({
         description:
-          'Why it ended. "complete" (or absent) is a finished reply; any other value is shown verbatim as the message\'s stopReason.',
+          'Why it ended, carried verbatim as the message\'s stopReason. "complete" is a finished reply; absent, or anything but a non-empty string, reads as "complete".',
       }),
     ),
   }),

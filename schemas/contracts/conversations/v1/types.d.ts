@@ -181,12 +181,9 @@ export type GetOutput = {
       extracted: boolean;
       [key: string]: unknown;
     }[];
-    pluginRequestAnswer?: {
-      serverName: string;
-      answer: "use" | "not_now";
-      [key: string]: unknown;
-    };
-    /** On an assistant message, why its run ended without completing: a run.done stopReason other than "complete", verbatim; "error" for run.error; "interrupted" for a run a later user.message or run.start ended with no terminal event between. Absent on a completed run and on an open one (the last run, with no terminal event): whether an open run is still generating is the host's to know, not the implementation's. */
+    /** On a user message: the pluginRequestAnswer its user.message event carries, verbatim. The writer's own value (which prompt of the writer's the message answers); the implementation never reads it. Absent when the event carries none. */
+    pluginRequestAnswer?: unknown;
+    /** On every assistant message of an ended run, why it ended: its run.done stopReason, verbatim, with "complete" for a finished reply (and for a run.done whose stopReason is absent or not a non-empty string); "error" for run.error; "interrupted" for a run a later user.message or run.start ended with no terminal event between. Absent on user messages and only on the open run's message (the conversation's last run, with no terminal event), so its absence on an assistant message means that run is open. Whether an open run is still generating is the host's to know, not the implementation's. */
     stopReason?: string;
     skillsLoaded?: {
       skills: {
@@ -389,7 +386,7 @@ export type ConversationId = string;
 export type Event = {
   /** When the event happened: an RFC 3339 instant in UTC, on the writer's clock. Ordering never comes from it; seq orders events. */
   ts: string;
-  /** What happened. A type the vocabulary names (an event_<type> entry, dots as underscores) has the fields that entry lists; any other type is the writer's own and readers ignore it. */
+  /** What happened. A type the vocabulary names (an event_<type> entry, dots as underscores) has the fields that entry lists; any other type is the writer's own and readers ignore it. Vocabulary types are unprefixed <noun>.<verb>, and a minor only ever adds such names; a writer names a type of its own with a reverse-DNS prefix (<reverse-dns>.<noun>.<verb>, such as com.example.note.pinned), which the vocabulary never takes. */
   type: string;
   [key: string]: unknown;
 };
@@ -408,12 +405,12 @@ export type EventUserMessage = {
   userId?: string;
   /** The files attached to it, shown as given. */
   files?: unknown[];
-  /** The plugin request card this message answers, shown as given. */
+  /** A value the writer attached to say which prompt of its own this message answers. It is opaque: a projection never reads it and passes it through verbatim as the user message's pluginRequestAnswer. */
   pluginRequestAnswer?: unknown;
   [key: string]: unknown;
 };
 
-/** A run began: the agent's reply to the turn. The events after it carrying its runId are its content, up to its run.done or run.error. A user.message or another run.start before either ends it as interrupted; a run with neither at the end of the conversation is open. */
+/** A run began: the agent's reply to the turn. The events after it carrying its runId are its content, up to its run.done or run.error. A user.message or another run.start before either ends it as interrupted. Its message carries the stopReason of how it ended; a run with neither at the end of the conversation is open, and its message alone carries none. */
 export type EventRunStart = {
   /** An RFC 3339 instant in UTC, on the writer's clock. */
   ts: string;
@@ -539,7 +536,7 @@ export type EventRunDone = {
   type: "run.done";
   /** The run this event belongs to: the runId of its run.start. */
   runId: string;
-  /** Why it ended. "complete" (or absent) is a finished reply; any other value is shown verbatim as the message's stopReason. */
+  /** Why it ended, carried verbatim as the message's stopReason. "complete" is a finished reply; absent, or anything but a non-empty string, reads as "complete". */
   stopReason?: string;
   [key: string]: unknown;
 };

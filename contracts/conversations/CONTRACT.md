@@ -155,6 +155,12 @@ events, and the implementation, which projects them.
 - **An event whose `type` is in the vocabulary matches its entry.** The host writes it so.
   `update`'s `metadata.title` event is the one event the implementation writes, and it
   matches `event_metadata_title`.
+- **The vocabulary's names are unprefixed `<noun>.<verb>`** (one dot, lowercase letters and
+  underscores), and a minor only ever adds names of that form. **A writer's own types carry a
+  reverse-DNS prefix**, `<reverse-dns>.<noun>.<verb>` (`com.example.note.pinned`), under a
+  domain the writer controls: the vocabulary never takes a prefixed name, so a prefixed type
+  keeps the writer's meaning in every later minor. An unprefixed type outside the vocabulary
+  is reserved to it: a later minor MAY define it, and a reader of that minor projects it.
 - **A reader ignores an event whose `type` is not in the vocabulary**: it counts for `seq` and
   `updatedAt` and changes no projection otherwise. A writer stores its own types freely.
 - **A projection never makes a raw operation fail.** An event of a vocabulary type that does
@@ -204,12 +210,20 @@ message per run (`run.start` and the events carrying its `runId`) that has an `l
 or ended without completing:
 
 - **A run ends** at its `run.done` or `run.error`, or is **interrupted** when a later
-  `user.message` or `run.start` comes first. Its message's `stopReason` is the `run.done`'s
-  when other than `complete`, `error` for `run.error`, and `interrupted` for an interrupted run.
-- **A run with no end that is the conversation's last is open.** Its message carries no
-  `stopReason`, and its `timestamp` is its `run.start`'s `ts`, so a reader can tell it from a
-  finished one by the run's events. Whether an open run is still generating is the host's to
-  know (§8); the implementation never calls an open run interrupted.
+  `user.message` or `run.start` comes first.
+- **Every assistant message of an ended run carries `stopReason`**, how its run ended: the
+  `run.done`'s `stopReason` verbatim, with `complete` for a finished reply and for a
+  `run.done` whose `stopReason` is absent or not a non-empty string; `error` for `run.error`;
+  `interrupted` for an interrupted run.
+- **A run with no end that is the conversation's last is open.** Its message is the only
+  assistant message with no `stopReason`, so a reader tells it from an ended one by that
+  absence alone. Its `timestamp` is its `run.start`'s `ts`. Whether an open run is still
+  generating is the host's to know (§8); the implementation never calls an open run
+  interrupted.
+- **`pluginRequestAnswer` is opaque.** A user message carries its `user.message`'s
+  `pluginRequestAnswer` verbatim whenever the event has one, and no projection reads it: it
+  is the writer's record of which prompt of its own the message answers, and its shape is
+  the writer's.
 - **Results carry no host fact.** No output names the caller's workspace or owner, the model a
   host binds a conversation to, whether a reply is generating now, or how a host names a
   server. A host that shows those adds them in its own answers.
@@ -234,7 +248,8 @@ first use. A workspace it holds nothing for reads as one with no conversations: 
 the host's invariant: it stamps only a workspace it verified exists.
 
 **Writes.** `create` takes no model, title or metadata: what a host binds a conversation to is
-the host's to keep (it MAY record it as an event of its own type). `update` records the new title as a `metadata.title` event. `delete` answers whether it
+the host's to keep (it MAY record it as an event of its own, prefixed type). Such an event is
+activity like any other: it takes a `seq`, and the conversation's `updatedAt` becomes its `ts`. `update` records the new title as a `metadata.title` event. `delete` answers whether it
 removed something. `delete_workspace` purges every owner's conversations in the workspace and
 any storage held for it, is idempotent, and answers what it removed. A later `create` in that
 workspace makes its storage again.
@@ -304,8 +319,8 @@ answers (`false`, an empty list).
 
 The version is `major.minor`, and the rule for what a minor may add and what needs a new major
 is [`contracts/VERSIONING.md`](../VERSIONING.md), shared by every contract. A minor of this
-contract may also add a type to the event vocabulary, or a field to a vocabulary entry: a
-reader written against the earlier minor ignores both.
+contract may also add a type to the event vocabulary (always an unprefixed `<noun>.<verb>`,
+§4), or a field to a vocabulary entry: a reader written against the earlier minor ignores both.
 
 ## 10. Conformance
 
@@ -322,7 +337,8 @@ bun --no-env-file contracts/conversations/runner/conformance.ts \
 - **The whole contract**: `--server <url>` with `--carriage meta`, so the runner states each
   call's host context (several scopes, both principals, `now` and `unattended`) as the host
   does. It checks every tool and its annotations, the screen, the walls, the event vocabulary,
-  the clock, ids unique per workspace, open and interrupted runs, the `events` page bound, and
+  the clock, ids unique per workspace, that vocabulary names are unprefixed, each ended run's
+  `stopReason` and the open run's absent one, the `events` page bound, and
   that each private tool answers a `person` with `forbidden` and changes nothing. An
   implementation is conformant when this run reports no failure.
 - **A host's agent-facing surface**: `--public-only` checks only the public tools, as a

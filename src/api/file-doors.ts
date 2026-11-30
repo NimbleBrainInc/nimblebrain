@@ -103,9 +103,17 @@ function intakeFailed(unavailable: boolean, errors: string[]): Response {
     : apiError(400, "file_upload_error", "File upload failed", { errors });
 }
 
-/** A fresh conversation id, in the shape the conversations contract takes. */
+/**
+ * A fresh conversation id, checked against the grammar the conversations
+ * contract's document states (`CONVERSATION_ID_RE`), so an id minted here is
+ * one its `create` takes.
+ */
 export function mintConversationId(): string {
-  return `conv_${randomBytes(8).toString("hex")}`;
+  const id = `conv_${randomBytes(8).toString("hex")}`;
+  if (!CONVERSATION_ID_RE.test(id)) {
+    throw new Error(`a minted conversation id does not match ${CONVERSATION_ID_RE.source}`);
+  }
+  return id;
 }
 
 /** What a chat turn's attachments add to its request. */

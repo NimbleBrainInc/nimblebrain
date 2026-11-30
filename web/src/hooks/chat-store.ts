@@ -488,6 +488,17 @@ function withAppNames(message: ChatMessage): ChatMessage {
 }
 
 /**
+ * A stored message as the timeline shows it. The conversations contract states every ended
+ * run's `stopReason`, `"complete"` included; the timeline notes only a run that did not
+ * complete, as a streamed turn does.
+ */
+function fromStored(message: ChatMessage): ChatMessage {
+  if (message.stopReason !== "complete") return withAppNames(message);
+  const { stopReason: _complete, ...rest } = message;
+  return withAppNames(rest);
+}
+
+/**
  * Parse a `conversations.get` tool result into conversation metadata + messages.
  * Throws on an error result; falls back to parsing `content[0].text` as JSON
  * when the server returned no `structuredContent`.
@@ -1426,7 +1437,7 @@ export function createChatStore(): ChatStore {
         ...(parsed.metadata.model ? { model: parsed.metadata.model } : {}),
       };
       current.title = parsed.metadata.title ?? null;
-      current.messages = (parsed.messages ?? []).map(withAppNames);
+      current.messages = (parsed.messages ?? []).map(fromStored);
       current.hydrated = true;
       commit(current);
       // Attach to any in-flight turn (resume — trims a stale in-flight turn

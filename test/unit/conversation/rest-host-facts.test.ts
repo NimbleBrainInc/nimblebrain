@@ -2,7 +2,8 @@
  * The kernel's REST door adds the host's facts the conversations contract's outputs never
  * carry: `active` on each `list` row, and on a `get` the model the kernel bound and the state
  * of the open trailing run (`pending` while a turn runs, `interrupted` once none does). The
- * open run's message is the last assistant message stamped with its `run.start`'s `ts`.
+ * open run's message is the one assistant message with no `stopReason`: every ended run's
+ * carries one.
  */
 
 import { describe, expect, test } from "bun:test";
@@ -28,7 +29,7 @@ function getResult(last: Record<string, unknown>) {
 
 const facts = (f: Partial<ConversationHostFacts>) => ({
   isActive: () => f.active ?? false,
-  of: async () => ({ model: "anthropic:m", openRunStart: START, active: false, ...f }),
+  of: async () => ({ model: "anthropic:m", active: false, ...f }),
 });
 
 describe("the REST door's host facts", () => {
@@ -65,20 +66,29 @@ describe("the REST door's host facts", () => {
     expect(last?.pending).toBeUndefined();
   });
 
-  test("a finished run, or one the open run is not, is left as answered", async () => {
-    const finished = { role: "assistant", content: "done", timestamp: "2030-01-01T00:00:09.000Z" };
-    const out = await withRestHostFacts("get", getResult(finished), facts({ active: true }));
+  test("an ended run is left as it ended, whether or not a turn runs", async () => {
+    for (const stopReason of ["complete", "interrupted", "error", "max_iterations"]) {
+      const ended = {
+        role: "assistant",
+        content: "done",
+        timestamp: "2030-01-01T00:00:09.000Z",
+        stopReason,
+      };
+      for (const active of [true, false]) {
+        const out = await withRestHostFacts("get", getResult(ended), facts({ active }));
+        expect(
+          (out.structuredContent as { messages: Array<Record<string, unknown>> }).messages.at(-1),
+        ).toEqual(ended);
+      }
+    }
+  });
+
+  test("a last user message is left alone", async () => {
+    const user = { role: "user", content: "next", timestamp: START };
+    const out = await withRestHostFacts("get", getResult(user), facts({ active: true }));
     expect(
       (out.structuredContent as { messages: Array<Record<string, unknown>> }).messages.at(-1),
-    ).toEqual(finished);
-    const closed = await withRestHostFacts(
-      "get",
-      getResult({ role: "assistant", content: "x", timestamp: START }),
-      facts({ openRunStart: null }),
-    );
-    expect(
-      (closed.structuredContent as { messages: Array<Record<string, unknown>> }).messages.at(-1),
-    ).toEqual({ role: "assistant", content: "x", timestamp: START });
+    ).toEqual(user);
   });
 
   test("an error result or another tool passes unchanged", async () => {

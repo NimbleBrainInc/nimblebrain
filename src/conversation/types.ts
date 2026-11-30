@@ -307,7 +307,7 @@ export type ConversationEventType =
   | "metadata.title"
   | "history.compacted"
   | "aux.usage"
-  | "model.bound";
+  | typeof MODEL_BOUND;
 
 export interface UserMessageEvent {
   ts: string;
@@ -442,14 +442,23 @@ export interface RunErrorEvent {
 }
 
 /**
+ * The type of the kernel's model binding. A type of the writer's own carries a
+ * reverse-DNS prefix: the contract's vocabulary only ever adds unprefixed
+ * `<noun>.<verb>` names, so no minor can give this one a meaning.
+ */
+export const MODEL_BOUND = "ai.nimblebrain.model.bound";
+
+/**
  * The model the host binds a conversation to: the kernel's own record, the
  * first event it writes after `create`. The conversations contract takes no
  * model, so the binding is kept here, where only the kernel reads it; it is not
- * in the contract's event vocabulary, so every projection ignores it.
+ * in the contract's event vocabulary, so every projection ignores it. Like any
+ * event it is activity: the conversation's `updatedAt` is its `ts` (the
+ * conversation's `createdAt`) until a turn writes more.
  */
 export interface ModelBoundEvent {
   ts: string;
-  type: "model.bound";
+  type: typeof MODEL_BOUND;
   model: string;
 }
 

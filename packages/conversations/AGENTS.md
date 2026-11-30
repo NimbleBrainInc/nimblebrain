@@ -61,9 +61,13 @@ conversations. How to run it standalone is in `README.md`.
   message; the detail (which can name a path) is logged, since no path crosses the contract
   (CONTRACT.md §8).
 - **No output carries a host fact**: no owner, workspace, bound model, `active`, `pending` or
-  app name. A trailing run with no terminal event is open: its message carries no
-  `stopReason` and is stamped with its `run.start`'s `ts`. Whether it is still generating is
-  the host's to say; the host's REST door adds `active` and `pending`.
+  app name. Every ended run's message carries its `stopReason` (`complete` for a finished
+  reply, also when its `run.done` names none). A trailing run with no terminal event is open:
+  its message alone carries no `stopReason`, and is stamped with its `run.start`'s `ts`.
+  Whether it is still generating is the host's to say; the host's REST door adds `active` and
+  `pending`.
+- **`pluginRequestAnswer` is opaque.** A user message carries its event's value verbatim
+  whenever the event has one; the projection never reads it.
 - **A run with no model response shows only once it ended without completing** (its
   terminator's stop reason, or `interrupted` when a later turn cut it off): an assistant
   message with no text that carries the reason, stamped with the event that ended it. A

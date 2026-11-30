@@ -1,9 +1,10 @@
 /**
  * `CreateConversationOptions.model` is the conversation's binding. The
  * conversations contract takes no model, so the kernel keeps it itself: the
- * store writes it as the conversation's first event (`model.bound`) and every
- * load reads it back. A conversation with no binding event runs on the last
- * model it ran on, else the instance's fallback.
+ * store writes it as the conversation's first event (`ai.nimblebrain.model.bound`) and every
+ * load reads it back, once: the binding is cached per conversation. A
+ * conversation with no binding event runs on the last model it ran on, else the
+ * instance's fallback.
  */
 
 import { afterAll, describe, expect, test } from "bun:test";
@@ -41,7 +42,7 @@ describe("the contract store keeps the model binding", () => {
     const conversation = await store.create({ ownerId: OWNER, model: MODEL });
     expect(conversation.model).toBe(MODEL);
     expect((await store.readEvents(conversation.id))[0]).toMatchObject({
-      type: "model.bound",
+      type: "ai.nimblebrain.model.bound",
       model: MODEL,
     });
     expect((await store.load(conversation.id))?.model).toBe(MODEL);
@@ -62,7 +63,9 @@ describe("the contract store keeps the model binding", () => {
     } as ConversationEvent);
     await store.flush();
     unbind(dir, id);
-    expect((await store.load(id))?.model).toBe("anthropic:observed");
+    // A fresh adapter, as after a restart: the one that wrote the binding cached it.
+    const reader = inProcessConversations(dir).forScope({ workspaceId: WORKSPACE, ownerId: OWNER });
+    expect((await reader.load(id))?.model).toBe("anthropic:observed");
   });
 
   test("with neither, it runs on the instance's fallback", async () => {
@@ -76,5 +79,38 @@ describe("the contract store keeps the model binding", () => {
       fallbackModel: () => "anthropic:fallback",
     }).forScope({ workspaceId: WORKSPACE, ownerId: OWNER });
     expect((await store.load(id))?.model).toBe("anthropic:fallback");
+  });
+
+  test("a load reads the binding from the plugin once, and a delete forgets it", async () => {
+    const dir = tempDir();
+    const { id } = await conversationStore(dir, WORKSPACE, OWNER).create({
+      ownerId: OWNER,
+      model: MODEL,
+    });
+    const calls: string[] = [];
+    const conversations = inProcessConversations(dir, { onCall: (tool) => calls.push(tool) });
+    const scope = { workspaceId: WORKSPACE, ownerId: OWNER };
+    const store = conversations.forScope(scope);
+    expect((await store.load(id))?.model).toBe(MODEL);
+    expect(calls).toEqual(["get", "events"]);
+    calls.length = 0;
+    expect((await store.load(id))?.model).toBe(MODEL);
+    expect((await conversations.hostFacts(scope, id))?.model).toBe(MODEL);
+    expect(calls).toEqual(["get", "get"]);
+
+    // A create writes the binding and remembers it: its loads add no events call.
+    calls.length = 0;
+    const created = await store.create({ ownerId: OWNER, model: "anthropic:other" });
+    expect((await store.load(created.id))?.model).toBe("anthropic:other");
+    expect(calls).not.toContain("events");
+
+    // Deleted and made again under the same id elsewhere: the binding is read anew.
+    await store.delete(id);
+    await conversationStore(dir, WORKSPACE, OWNER).create({
+      id,
+      ownerId: OWNER,
+      model: "anthropic:again",
+    });
+    expect((await store.load(id))?.model).toBe("anthropic:again");
   });
 });

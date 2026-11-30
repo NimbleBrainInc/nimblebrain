@@ -4,9 +4,11 @@
  * `stats` read. It is the plugin's own; the host builds a model's context separately.
  *
  * It reads only the contract's event vocabulary (`$defs/event_<type>`); an event of any
- * other type counts for nothing but `seq` and last activity. It states no host fact: a
- * trailing run with no terminal event is open (no `stopReason`, stamped with its
- * `run.start`), and whether it is still generating is the host's to say.
+ * other type counts for nothing but `seq` and last activity. Every ended run's message
+ * carries its `stopReason` (`complete` for a finished reply). It states no host fact: a
+ * trailing run with no terminal event is open (the one assistant message with no
+ * `stopReason`, stamped with its `run.start`), and whether it is still generating is the
+ * host's to say.
  */
 
 // ── The display shape (the contract's `get_output` messages) ────────────────
@@ -282,7 +284,10 @@ function buildUserMessage(evt: UserMessageEvent): DisplayMessage {
     timestamp: evt.ts,
     ...(str(evt.userId) ? { userId: evt.userId } : {}),
     ...(Array.isArray(evt.files) && evt.files.length > 0 ? { files: evt.files } : {}),
-    ...(evt.pluginRequestAnswer ? { pluginRequestAnswer: evt.pluginRequestAnswer } : {}),
+    // Opaque: the writer's own value, passed through verbatim and never read.
+    ...(evt.pluginRequestAnswer !== undefined
+      ? { pluginRequestAnswer: evt.pluginRequestAnswer }
+      : {}),
   };
 }
 
@@ -320,9 +325,8 @@ interface RunScan {
   llmResponses: LlmResponseEvent[];
   skillsLoaded: DisplaySkillsContext | undefined;
   endTs: string;
+  /** How the run ended; undefined while it is open. */
   stopReason: string | undefined;
-  terminated: boolean;
-  abandoned: boolean;
   nextIndex: number;
 }
 
@@ -351,12 +355,13 @@ function projectSkillsLoaded(evt: SkillsLoadedEvent): DisplaySkillsContext | und
 }
 
 type RunBoundary =
-  | { kind: "terminal"; endTs: string; stopReason: string | undefined }
+  | { kind: "terminal"; endTs: string; stopReason: string }
   | { kind: "foreign"; ts: string };
 
 function classifyRunBoundary(inner: ReadEvent, runId: string): RunBoundary | null {
   if (isRunDone(inner) && inner.runId === runId) {
-    return { kind: "terminal", endTs: inner.ts, stopReason: str(inner.stopReason) };
+    // A run.done with no usable stopReason is a finished reply.
+    return { kind: "terminal", endTs: inner.ts, stopReason: str(inner.stopReason) || "complete" };
   }
   if (isRunError(inner) && inner.runId === runId) {
     return { kind: "terminal", endTs: inner.ts, stopReason: "error" };
@@ -386,8 +391,6 @@ function scanRun(events: ReadEvent[], start: number, runId: string): RunScan {
     skillsLoaded: undefined,
     endTs: events[start]?.ts ?? "",
     stopReason: undefined,
-    terminated: false,
-    abandoned: false,
     nextIndex: start + 1,
   };
   let i = start + 1;
@@ -397,13 +400,11 @@ function scanRun(events: ReadEvent[], start: number, runId: string): RunScan {
     if (boundary?.kind === "terminal") {
       scan.endTs = boundary.endTs;
       scan.stopReason = boundary.stopReason;
-      scan.terminated = true;
       i++;
       break;
     }
     if (boundary?.kind === "foreign") {
       // Not consumed: the later turn renders as its own message.
-      scan.abandoned = true;
       scan.endTs = boundary.ts;
       scan.stopReason = "interrupted";
       break;
@@ -514,8 +515,7 @@ function sumRunUsage(llmResponses: LlmResponseEvent[]): DisplayUsage {
  * nothing to say, shows nothing.
  */
 function unansweredRun(scan: RunScan): DisplayMessage | null {
-  const ended = scan.abandoned || scan.terminated;
-  if (!ended || !scan.stopReason || scan.stopReason === "complete") return null;
+  if (!scan.stopReason || scan.stopReason === "complete") return null;
   return {
     role: "assistant",
     content: "",
@@ -545,7 +545,8 @@ function collectRun(
     ...(toolCalls.length > 0 ? { toolCalls } : {}),
     usage: sumRunUsage(scan.llmResponses),
     ...(scan.skillsLoaded ? { skillsLoaded: scan.skillsLoaded } : {}),
-    ...(scan.stopReason && scan.stopReason !== "complete" ? { stopReason: scan.stopReason } : {}),
+    // Every ended run says how; only the open run carries none.
+    ...(scan.stopReason ? { stopReason: scan.stopReason } : {}),
   };
   return [msg, scan.nextIndex];
 }

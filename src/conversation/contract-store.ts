@@ -36,8 +36,13 @@
  *   again.
  * - **The kernel keeps each conversation's model.** The contract takes none:
  *   `create` writes the binding as the conversation's first event
- *   (`model.bound`, the kernel's own type, outside the contract's vocabulary),
- *   and `load` reads it back from `seq` 1.
+ *   (`ai.nimblebrain.model.bound`, the kernel's own reverse-DNS type, which the
+ *   contract's vocabulary never takes), and `load` reads it back from `seq` 1
+ *   once per conversation: the binding is cached by scope and id, set when one
+ *   is written and dropped when the conversation is deleted, so a `load` or a
+ *   REST `get` adds no `events` call after the first. The binding is an event,
+ *   so it is activity: `updatedAt` is its `ts` (equal to `createdAt`) until a
+ *   turn writes more.
  * - **Host facts are the kernel's to add.** The contract's outputs name no
  *   owner, workspace, bound model or liveness; the REST door adds `active`
  *   to a relayed `list` and `model` and `pending` to a relayed `get`
@@ -54,19 +59,20 @@ import { log } from "../observability/log.ts";
 import { ConversationCorruptedError } from "../runtime/errors.ts";
 import { assertNoBinaryPayloads } from "./binary-guard.ts";
 import { conversationEventOf, messageEvents } from "./events.ts";
-import type {
-  Conversation,
-  ConversationAccessContext,
-  ConversationEvent,
-  ConversationEventStore,
-  ConversationListResult,
-  ConversationPatch,
-  ConversationSummary,
-  CreateConversationOptions,
-  ListOptions,
-  ModelBoundEvent,
-  RunDoneEvent,
-  StoredMessage,
+import {
+  type Conversation,
+  type ConversationAccessContext,
+  type ConversationEvent,
+  type ConversationEventStore,
+  type ConversationListResult,
+  type ConversationPatch,
+  type ConversationSummary,
+  type CreateConversationOptions,
+  type ListOptions,
+  MODEL_BOUND,
+  type ModelBoundEvent,
+  type RunDoneEvent,
+  type StoredMessage,
 } from "./types.ts";
 
 /** The conversations contract's permanent name: what the kernel asks its plugins' bindings for. */
@@ -104,8 +110,6 @@ export type ContractCall = (
 export interface ConversationHostFacts {
   /** The model the kernel bound the conversation to. */
   model: string;
-  /** The `ts` of its open trailing run's `run.start`, or null when no run is open. */
-  openRunStart: string | null;
   /** Whether a turn is running for it now. */
   active: boolean;
 }
@@ -117,10 +121,10 @@ export interface ConversationHostFacts {
  * own answer: each `list` row's `active`; and `get`'s `metadata.model` and,
  * on the open trailing run's message, `pending` while a turn runs for it or
  * `stopReason: "interrupted"` when none does (its writer stopped). The open
- * run's message is the last assistant message stamped with its `run.start`'s
- * `ts` (CONTRACT.md §4, Messages). The text content is rendered again from the
- * result, so it reads as the structured one does. Any other result is returned
- * unchanged.
+ * run's message is the one assistant message with no `stopReason`: every ended
+ * run's carries one (CONTRACT.md §4, Messages), and an open run is the
+ * conversation's last. The text content is rendered again from the result, so
+ * it reads as the structured one does. Any other result is returned unchanged.
  */
 export async function withRestHostFacts(
   toolName: string,
@@ -159,12 +163,7 @@ function withGetFacts(
   const metadata = { ...(out.metadata as object), model: facts.model };
   const messages = Array.isArray(out.messages) ? [...out.messages] : [];
   const last = messages[messages.length - 1] as Record<string, unknown> | undefined;
-  if (
-    facts.openRunStart !== null &&
-    last?.role === "assistant" &&
-    last.timestamp === facts.openRunStart &&
-    last.stopReason === undefined
-  ) {
+  if (last?.role === "assistant" && last.stopReason === undefined) {
     messages[messages.length - 1] = facts.active
       ? { ...last, pending: true }
       : { ...last, stopReason: "interrupted" };
@@ -179,6 +178,8 @@ type EventRow = { seq: number; event: ConversationEvent };
 const EVENTS_PAGE = 5000;
 /** The page a tail read steps back by. */
 const TAIL_PAGE = 200;
+/** The most conversations whose binding the kernel keeps in memory. */
+const BINDINGS_MAX = 10_000;
 
 function codeOf(err: unknown): string | undefined {
   const code = (err as { code?: unknown } | null)?.code;
@@ -313,7 +314,7 @@ function lastRunIn(
 function bindingOf(page: Record<string, unknown>): string | null {
   const first = (page.events as Array<{ seq: number; event: ConversationEvent }> | undefined)?.[0];
   return first?.seq === 1 &&
-    first.event.type === "model.bound" &&
+    first.event.type === MODEL_BOUND &&
     typeof first.event.model === "string"
     ? first.event.model
     : null;
@@ -344,6 +345,18 @@ export function createContractConversations(
 
   const { assertWorkspace } = opts;
   const queues = new Map<string, WriteQueue>();
+  /**
+   * Each conversation's binding as read from `seq` 1 (null: it has none), by
+   * {@link conversationKey}. Set when a binding is written, dropped when its
+   * conversation or workspace is deleted; the oldest entry goes past
+   * {@link BINDINGS_MAX}.
+   */
+  const bindings = new Map<string, string | null>();
+  function remember(key: string, model: string | null): void {
+    bindings.delete(key);
+    bindings.set(key, model);
+    if (bindings.size > BINDINGS_MAX) bindings.delete(bindings.keys().next().value as string);
+  }
   /** Every `create` past the workspace check and not yet answered, with its workspace. */
   const creating = new Set<{ workspaceId: string; done: Promise<unknown> }>();
 
@@ -377,6 +390,8 @@ export function createContractConversations(
   function enqueue(scope: ContractScope, id: string, events: ConversationEvent[]): Promise<void> {
     for (const e of events) assertNoBinaryPayloads(e, `event(${e.type})`);
     const key = conversationKey(scope, id);
+    // A binding written here is read from seq 1 again, never from the cache.
+    if (events.some((e) => e.type === MODEL_BOUND)) bindings.delete(key);
     let q = queues.get(key);
     if (!q) {
       q = { scope, pending: [], waiters: [], tail: Promise.resolve() };
@@ -419,16 +434,22 @@ export function createContractConversations(
   }
 
   /**
-   * The model a conversation is bound to: its `model.bound` event, else the
-   * last model it ran on, else the instance's fallback.
+   * The model a conversation is bound to: its binding event, else the last
+   * model it ran on, else the instance's fallback. The binding is read from
+   * `seq` 1 once, then from the cache.
    */
   async function boundModel(
     scope: ContractScope,
     id: string,
     lastModel: string | null,
   ): Promise<string> {
-    const head = await call("events", { id, limit: 1 }, scope);
-    return bindingOf(head) ?? lastModel ?? opts.fallbackModel?.() ?? "";
+    const key = conversationKey(scope, id);
+    let binding = bindings.get(key);
+    if (binding === undefined) {
+      binding = bindingOf(await call("events", { id, limit: 1 }, scope));
+      remember(key, binding);
+    }
+    return binding ?? lastModel ?? opts.fallbackModel?.() ?? "";
   }
 
   async function load(scope: ContractScope, id: string): Promise<Conversation | null> {
@@ -537,10 +558,11 @@ export function createContractConversations(
             const created = out.conversation as Record<string, unknown>;
             const bound: ModelBoundEvent = {
               ts: String(created.createdAt),
-              type: "model.bound",
+              type: MODEL_BOUND,
               model: options.model,
             };
             await enqueue(scope, String(created.id), [bound]);
+            remember(conversationKey(scope, String(created.id)), options.model);
             return created;
           },
         );
@@ -596,6 +618,7 @@ export function createContractConversations(
       async delete(id: string) {
         await settled(scope, id);
         const out = await call("delete", { id }, scope);
+        bindings.delete(conversationKey(scope, id));
         onMutate?.();
         return out.deleted === true;
       },
@@ -628,15 +651,17 @@ export function createContractConversations(
     has: async (scope, id) => (await load(scope, id)) !== null,
     async hostFacts(scope, id) {
       const conversation = await load(scope, id);
-      if (!conversation) return null;
-      const open = await openTrailingRun(scope, id);
-      return { model: conversation.model, openRunStart: open?.startTs ?? null };
+      return conversation ? { model: conversation.model } : null;
     },
     async settle(workspaceId) {
       await Promise.all(
         [...creating].filter((c) => c.workspaceId === workspaceId).map((c) => c.done),
       );
       await flush();
+      // The purge that follows deletes every conversation here.
+      for (const key of bindings.keys()) {
+        if ((JSON.parse(key) as string[])[0] === workspaceId) bindings.delete(key);
+      }
     },
     flush,
   };
