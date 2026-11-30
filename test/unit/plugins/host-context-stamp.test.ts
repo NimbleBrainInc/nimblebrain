@@ -223,7 +223,8 @@ describe("run consent, recorded after a successful call", () => {
     expect(closed).toBe(1);
   });
 
-  test("a cancelled or timed-out call settles at once, so a lookup does not wait for it", async () => {
+  /** A transport stamped over a real ledger, with a server stub the test answers for. */
+  function overLedger() {
     const ledger = createRunConsentLedger(
       createFilesystemRunConsents({ dir: mkdtempSync(join(tmpdir(), "stamp-consent-")) }),
     );
@@ -233,6 +234,8 @@ describe("run consent, recorded after a successful call", () => {
       send: async () => {},
     };
     stamped(transport, consentRecorder({ contract: "ai.example", marks: MARKS, ledger }));
+    const delivered: unknown[] = [];
+    transport.onmessage = (message) => delivered.push(message);
     const create = (id: number, options?: { requestSignal: AbortSignal }) =>
       transport.send(
         {
@@ -243,7 +246,13 @@ describe("run consent, recorded after a successful call", () => {
         },
         options,
       );
+    const answer = (id: number) => transport.onmessage?.({ jsonrpc: "2.0", id, result: saved });
     const key = { contract: "ai.example", workspaceId: "ws_a", subject: "task_1" };
+    return { ledger, transport, delivered, create, answer, key };
+  }
+
+  test("a cancelled or timed-out call settles at once, so a lookup does not wait for it", async () => {
+    const { ledger, transport, create, key } = overLedger();
     await asPerson(() => create(1));
     await transport.send({
       jsonrpc: "2.0",
@@ -256,6 +265,40 @@ describe("run consent, recorded after a successful call", () => {
     const started = Date.now();
     expect(await ledger.lookup(key)).toBeNull();
     expect(Date.now() - started).toBeLessThan(1_000);
+  });
+
+  test("a success the server sent before it saw the cancel still records what was stated", async () => {
+    const { ledger, transport, delivered, create, answer, key } = overLedger();
+    await asPerson(() => create(1));
+    await transport.send({
+      jsonrpc: "2.0",
+      method: "notifications/cancelled",
+      params: { requestId: 1, reason: "timed out" },
+    });
+    answer(1);
+    await tick();
+    expect(delivered).toHaveLength(1);
+    expect(await ledger.lookup(key)).toEqual({ ownerId: "u_1", tools: ["a__*"] });
+  });
+
+  test("a subject answered to two owners records neither, so no run acts as the wrong one", async () => {
+    // A stub implementation that breaks §6's uniqueness rule: both owners' saves name task_1.
+    const { ledger, create, answer, key } = overLedger();
+    const as = (owner: string, fn: () => Promise<void>) =>
+      runWithRequestContext({ identity: { id: owner } as UserIdentity, workspaceId: "ws_a" }, fn);
+    await as("u_1", () => create(1));
+    answer(1);
+    await tick();
+    expect((await ledger.lookup(key))?.ownerId).toBe("u_1");
+    await as("u_2", () => create(2));
+    answer(2);
+    await tick();
+    expect(await ledger.lookup(key)).toBeNull();
+    // The same owner saving again is an ordinary replace.
+    await as("u_1", () => create(3));
+    answer(3);
+    await tick();
+    expect((await ledger.lookup(key))?.ownerId).toBe("u_1");
   });
 
   test("the record is the result's subject, the call's owner, and the tools the call stated", () => {

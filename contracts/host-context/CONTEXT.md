@@ -142,6 +142,11 @@ The host keeps it in its own store; it never crosses the contract.
   a tool makes its subjects unique among all owners in a workspace. The host writes it
   before it releases the call's answer to its caller, so a caller that saw the work saved
   finds its consent recorded.
+- **A subject answered to two owners records neither.** When a save would replace a record
+  whose owner is not the call's owner, the implementation broke the uniqueness rule above.
+  The host then removes that record, writes none, and logs a warning naming the contract, so
+  it never runs one owner's work as the other: every run of that subject ends without
+  consent until a record is written again.
 - **At run time the host looks the record up by the contract, the run's workspace and the
   subject the implementation names for the run.** No record admits nothing: the run ends
   without starting, and the contract says how. The run acts as the record's owner, if that

@@ -139,6 +139,12 @@ export function createFilesystemRunConsents(opts: FilesystemRunConsentsOptions):
       return { ownerId: record.ownerId, tools: [...record.tools] };
     },
 
+    async delete(key) {
+      open();
+      checkKey(key);
+      rmSync(recordPath(key), { force: true });
+    },
+
     async deleteWorkspace(workspaceId) {
       open();
       if (!isText(workspaceId)) throw new Error("deleteWorkspace needs a non-empty workspaceId");

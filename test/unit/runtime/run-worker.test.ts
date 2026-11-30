@@ -97,7 +97,11 @@ function harness(
   handlers: { begin_run: Handler; end_run?: Handler },
   opts: {
     isMember?: () => Promise<boolean>;
-    consent?: (workspaceId: string, subject: string) => Promise<RunConsent | null>;
+    consent?: (
+      workspaceId: string,
+      subject: string,
+      signal: AbortSignal,
+    ) => Promise<RunConsent | null>;
     execute?: (request: TaskRequest) => Promise<TaskResult>;
     workspaceIds?: () => Promise<string[]>;
     onWorkspaceCreated?: (listener: (workspaceId: string) => void) => () => void;
@@ -504,7 +508,11 @@ describe("run worker — run consent", () => {
   async function runAnswered(
     answer: Record<string, unknown>,
     opts: {
-      consent?: (workspaceId: string, subject: string) => Promise<RunConsent | null>;
+      consent?: (
+        workspaceId: string,
+        subject: string,
+        signal: AbortSignal,
+      ) => Promise<RunConsent | null>;
       isMember?: () => Promise<boolean>;
     } = {},
   ) {
@@ -571,6 +579,29 @@ describe("run worker — run consent", () => {
     expect(end?.outcome.stopReason).toBe("not_started");
     expect(end?.outcome.error).toMatchObject({ code: "consent_missing", transient: false });
     expect(doors).toEqual([]);
+  });
+
+  it("a stop while the lookup waits ends the run internal and transient, never consent_missing", async () => {
+    // A transient end is the host's own fault, which never disables the task (tasks §8).
+    let waiting = false;
+    const h = harness(
+      { begin_run: async () => run() },
+      {
+        consent: (_workspaceId, _subject, signal) =>
+          new Promise((resolve) => {
+            waiting = true;
+            signal.addEventListener("abort", () => resolve(null), { once: true });
+          }),
+      },
+    );
+    await h.add("r:a");
+    await h.worker.start();
+    await flush();
+    expect(waiting).toBe(true);
+    await h.worker.stop();
+    const end = h.ends[0];
+    expect(end?.outcome.stopReason).toBe("not_started");
+    expect(end?.outcome.error).toMatchObject({ code: "internal", transient: true });
   });
 
   it("an owner who left the workspace ends the run membership_revoked, and nothing reaches the door", async () => {

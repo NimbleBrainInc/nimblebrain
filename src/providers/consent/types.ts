@@ -68,6 +68,12 @@ export interface RunConsents {
   get(key: RunConsentKey): Promise<RunConsent | null>;
 
   /**
+   * Remove the record for `key`. Idempotent: a key with no record is already removed.
+   * Rejects a key with an empty part.
+   */
+  delete(key: RunConsentKey): Promise<void>;
+
+  /**
    * Remove every record whose `workspaceId` is `workspaceId`, under every
    * contract, and nothing else. Idempotent: a workspace with no records is
    * already removed. Rejects an empty `workspaceId`.

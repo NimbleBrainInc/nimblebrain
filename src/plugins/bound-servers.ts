@@ -407,19 +407,20 @@ export function stampHostContext(message: Message, context: HostContext): Messag
  * With `consent`, the answer to a consent-marked call (`consentCall`) that succeeded reaches its
  * caller only once its record is written (or found not due), so a caller that saw work saved
  * finds its consent recorded. From the call's send to that moment the call is in flight in the
- * ledger, so a run of its work that races the answer waits for the record. A connection that
- * closes settles every call still in flight on it, and a call its caller cancels or times out
- * (a `notifications/cancelled` naming it, or its request signal aborting) is settled then and
- * records nothing, since the server sends no answer to it. Any other message passes at once.
+ * ledger, so a run of its work that races the answer waits for the record. A call its caller
+ * cancels or times out (a `notifications/cancelled` naming it, or its request signal aborting)
+ * stops holding runs then, and stays pending: a server that saved before it saw the cancel
+ * may still answer, and that answer records the consent its caller stated. A connection that
+ * closes settles and drops every call still pending on it. Any other message passes at once.
  */
 export function stamped(transport: Transport, consent?: ConsentRecording): Transport {
   const send = transport.send.bind(transport);
   const pending = new Map<string | number, { call: ConsentCall; settle: () => void }>();
-  /** A call its caller gave up on gets no answer the client reads, so it records nothing. */
-  const abandon = (id: string | number) => {
-    pending.get(id)?.settle();
-    pending.delete(id);
-  };
+  /**
+   * A call its caller gave up on stops holding runs, and stays pending so a late answer still
+   * records. Its settle runs again with that answer, or at close, and does nothing then.
+   */
+  const abandon = (id: string | number) => pending.get(id)?.settle();
   transport.send = (message, options) => {
     const context = currentContext();
     const call = consent ? consentCall(message, context, consent.marks) : undefined;

@@ -143,6 +143,28 @@ export function describeRunConsentsConformance(
         }));
     });
 
+    describe("delete", () => {
+      test("removes the one record, and nothing else", () =>
+        withConsents(async ({ consents }) => {
+          const other = { ...KEY, subject: "task-2" };
+          await consents.put(KEY, CONSENT);
+          await consents.put(other, CONSENT);
+          await consents.delete(KEY);
+          expect(await consents.get(KEY)).toBeNull();
+          expect(await consents.get(other)).toEqual(CONSENT);
+        }));
+
+      test("is idempotent, and rejects a key with an empty part", () =>
+        withConsents(async ({ consents }) => {
+          await consents.delete(KEY);
+          await consents.put(KEY, CONSENT);
+          await consents.delete(KEY);
+          await consents.delete(KEY);
+          expect(await consents.get(KEY)).toBeNull();
+          await rejects(consents.delete({ ...KEY, subject: "" }));
+        }));
+    });
+
     describe("deleteWorkspace", () => {
       test("removes every record of the workspace, under every contract, and nothing else", () =>
         withConsents(async ({ consents }) => {
@@ -185,6 +207,7 @@ export function describeRunConsentsConformance(
           await consents.close();
           await rejects(consents.put(KEY, CONSENT));
           await rejects(consents.get(KEY));
+          await rejects(consents.delete(KEY));
           await rejects(consents.deleteWorkspace("ws-a"));
         }));
 

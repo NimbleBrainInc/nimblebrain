@@ -35,6 +35,15 @@ describe("the run consent ledger", () => {
     expect(await ledger.lookup(KEY)).toEqual(CONSENT);
   });
 
+  test("a record replaces one of the same owner; one of another owner is removed, not replaced", async () => {
+    const ledger = createRunConsentLedger(consents);
+    await ledger.record(KEY, CONSENT);
+    await ledger.record(KEY, { ownerId: "u_1", tools: ["mail__*"] });
+    expect(await ledger.lookup(KEY)).toEqual({ ownerId: "u_1", tools: ["mail__*"] });
+    await ledger.record(KEY, { ownerId: "u_2", tools: ["files__*"] });
+    expect(await ledger.lookup(KEY)).toBeNull();
+  });
+
   test("with nothing in flight, no record answers null at once (a crash before the write)", async () => {
     const ledger = createRunConsentLedger(consents, { waitMs: 60_000 });
     const started = Date.now();

@@ -1,4 +1,5 @@
 import { join } from "node:path";
+import { log } from "../observability/log.ts";
 import { createFilesystemRunConsents } from "../providers/consent/filesystem.ts";
 import type { RunConsent, RunConsentKey, RunConsents } from "../providers/consent/types.ts";
 
@@ -40,11 +41,18 @@ export function openRunConsents(workDir: string): RunConsents {
 export interface RunConsentLedger {
   /**
    * A consent-marked call was sent in `workspaceId` under `contract`. Returns its settle,
-   * which the transport calls exactly once, after the call's record was written or it was
-   * decided that none would be, and before the answer is released.
+   * which the transport calls once the call stops holding runs: after its record was written
+   * or it was decided that none would be, before the answer is released, or when its caller
+   * gives up on it. Calls after the first do nothing.
    */
   saving(contract: string, workspaceId: string): () => void;
-  /** Write a record, replacing any before. */
+  /**
+   * Write a record, replacing one of the same owner. A record held by another owner means the
+   * implementation answered one subject to two owners, which its contract forbids
+   * (host-context §6): the host removes that record and writes none, so neither owner's work
+   * runs as the other, and every run of the subject ends without consent until a record is
+   * written again.
+   */
   record(key: RunConsentKey, consent: RunConsent): Promise<void>;
   /**
    * The record for `key`. When there is none, wait for the consent-marked calls in flight
@@ -84,7 +92,17 @@ export function createRunConsentLedger(
         settle();
       };
     },
-    record: (key, consent) => consents.put(key, consent),
+    async record(key, consent) {
+      const held = await consents.get(key);
+      if (held && held.ownerId !== consent.ownerId) {
+        await consents.delete(key);
+        log.warn("[run-consent] an implementation answered one subject to two owners; removed", {
+          contract: key.contract,
+        });
+        return;
+      }
+      await consents.put(key, consent);
+    },
     async lookup(key, signal) {
       const found = await consents.get(key);
       if (found) return found;

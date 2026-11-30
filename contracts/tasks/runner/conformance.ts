@@ -1960,6 +1960,29 @@ async function idempotencyCases(
       await okCall(other, "cancel", { runId: theirs.runId });
     },
   );
+  await h.run(
+    "two owners' first create and keyed run_batch in a fresh workspace mint different ids",
+    async () => {
+      // §4: a task id is unique among all owners, whichever of create, run or run_batch mints it.
+      const owners = ["first", "second"].map(
+        (who) => scenario(c, "owner-ids", `${c.opts.owner}-${who}`).person,
+      );
+      const key = `batch-${serial++}`;
+      const ids: string[] = [];
+      for (const [i, owner] of owners.entries()) {
+        ids.push(await createTask(owner, { name: taskName(c.audit, `owner-ids-${i}`) }, "saved"));
+        const out = await okCall(owner, "run_batch", {
+          definition: inline(`each ${i}`),
+          items: [1],
+          idempotencyKey: key,
+        });
+        ids.push(str(obj(out.task, "task").id, "task.id"));
+        const batchId = String(obj(out.batch, "batch").id);
+        await okCall(owner, "batch_control", { batchId, action: "cancel" });
+      }
+      eq(new Set(ids).size, ids.length, `ids ${JSON.stringify(ids)} are not all different`);
+    },
+  );
 }
 
 async function activeRunCase(c: FullCtx, host: Host, person: Conn, taskId: string): Promise<void> {
