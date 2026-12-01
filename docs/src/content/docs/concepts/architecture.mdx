@@ -340,8 +340,9 @@ calls the same tools.
    marking, so after the call succeeds the kernel records
    `(contract, workspace, owner, task) → tools`: the task's id from the answer, and the tools
    the person stated in the call (`manifest.allowedTools`), never the tools the answer names. It
-   writes the record before it releases the answer, so a caller that saw the task saved finds
-   its consent recorded. A later save that states the tools replaces it; a save that states none
+   writes the record before it releases the answer. If that write fails, the save still stands
+   and the answer is released; the kernel logs it, and the task's runs keep the consent recorded
+   before, or end `consent_missing` if there was none. A later save that states the tools replaces it; a save that states none
    (a rename) leaves it as it was. The record is the kernel's own, in the run consents provider;
    nothing about it crosses the contract.
 5. **The kernel keeps no copy of the task.** No definition or schedule is stored in the kernel.
