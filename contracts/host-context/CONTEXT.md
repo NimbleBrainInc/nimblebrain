@@ -54,6 +54,15 @@ The key words MUST, MUST NOT, SHOULD and MAY are as in RFC 2119.
 - **The host stamps `now`, its clock when it sends the request, on every request.** One
   instant per request, so every decision a call makes is taken on one clock, the host's, and
   a test or a replay can state it.
+- **The host MAY stamp `params._meta.traceparent`** beside the context: the W3C Trace Context
+  `traceparent` of the host's span the request is made in (the MCP `_meta` key for trace
+  context). An implementation MAY read it to join its own spans to the host's trace, and MUST
+  NOT read authority or scope from it: it is correlation only, outside the context object and
+  outside its schema. A request without it is no different.
+- **The host bounds every call it makes with a deadline**, and cancels a call past it, or one
+  its caller gave up on, with `notifications/cancelled`. A cancelled call may still have
+  completed, so the host treats it as one whose outcome it does not know; an implementation
+  SHOULD stop the work it can when it sees the cancel.
 
 **The clock rule.** A contract adopts it by stating so and pointing here; it then holds for
 every tool of that contract:

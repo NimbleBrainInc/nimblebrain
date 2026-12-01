@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Transport } from "@modelcontextprotocol/client";
 import type { UserIdentity } from "../../../src/identity/provider.ts";
+import { withSpan } from "../../../src/observability/index.ts";
 import {
   type ConsentCall,
   consentRecord,
@@ -23,6 +24,7 @@ import {
 import { createFilesystemRunConsents } from "../../../src/providers/consent/filesystem.ts";
 import { runWithRequestContext } from "../../../src/runtime/request-context.ts";
 import { createRunConsentLedger, type RunConsentLedger } from "../../../src/runtime/run-consent.ts";
+import { spanExporter } from "../../helpers/span-exporter.ts";
 
 /** The params of a stamped request. */
 function paramsOf(message: unknown): { name?: string; _meta: Record<string, unknown> } {
@@ -109,6 +111,27 @@ describe("stamped", () => {
       expect(at).toBeGreaterThanOrEqual(before);
       expect(at).toBeLessThanOrEqual(after);
     }
+  });
+
+  test("a request sent inside a span carries its traceparent beside the context; outside one, none", async () => {
+    const { transport, sent } = recording();
+    stamped(transport, "1.0");
+    let ids = { traceId: "", spanId: "" };
+    await withSpan("contract.call", {}, async () => {
+      await transport.send({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: { name: "due" },
+      });
+    });
+    const span = spanExporter.getFinishedSpans().find((s) => s.name === "contract.call");
+    if (span) ids = span.spanContext();
+    await transport.send({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "due" } });
+    const inside = paramsOf(sent[0])._meta;
+    expect(inside.traceparent).toBe(`00-${ids.traceId}-${ids.spanId}-01`);
+    expect(inside[HOST_CONTEXT_META_KEY]).toBeDefined();
+    expect(paramsOf(sent[1])._meta.traceparent).toBeUndefined();
   });
 
   test("leaves notifications unstamped", async () => {

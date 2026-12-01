@@ -28,6 +28,14 @@
  * names, the call's owner and the stated tools. Nothing here names a contract:
  * the scope and the pointers come from the document.
  *
+ * Every request also carries the active span's W3C `traceparent` at
+ * `params._meta.traceparent`, beside the host context, so a server can join the trace.
+ *
+ * Every kernel call has a deadline and is one `contract.call` span
+ * (`contract-calls.ts`). A server that times out {@link TIMEOUTS_BEFORE_RESTART}
+ * times in a row is alive and not answering, so its connection is closed and the
+ * supervisor restarts it. Its stderr is logged line by line (`stderr-lines.ts`).
+ *
  * A server whose connection closes unexpectedly is restarted by its supervisor
  * with backoff ({@link restartDelayMs}); a deliberate stop never is. Whatever
  * restarts it, a new connection is announced to `onReconnected` listeners,
@@ -39,6 +47,7 @@ import { mkdirSync } from "node:fs";
 import type { Transport } from "@modelcontextprotocol/client";
 import { getDefaultEnvironment, StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import type { EventSink, ToolResult } from "../engine/types.ts";
+import { currentTraceparent } from "../observability/index.ts";
 import { log } from "../observability/log.ts";
 import type { RunConsent, RunConsentKey } from "../providers/consent/types.ts";
 import { getRequestContext } from "../runtime/request-context.ts";
@@ -46,11 +55,25 @@ import { KNOWN_CONSENT_SCOPES, type RunConsentLedger } from "../runtime/run-cons
 import { CONTRACT_SOURCE_NAMES } from "../tools/identity-sources.ts";
 import { McpSource } from "../tools/mcp-source.ts";
 import { ContractToolError, contractSchemas } from "./contract-answers.ts";
+import {
+  ContractCallAbortedError,
+  type ContractCallOptions,
+  ContractCallTimeoutError,
+  ContractServerUnavailableError,
+  callDeadlineMs,
+  isRequestTimeout,
+  TIMEOUTS_BEFORE_RESTART,
+  tracedContractCall,
+} from "./contract-calls.ts";
 import type { ConsentPointers, ContractBinding } from "./contracts.ts";
 import type { ResolvedPlugins } from "./index.ts";
+import { logStderr } from "./stderr-lines.ts";
 
 /** Where a request carries its host context. */
 export const HOST_CONTEXT_META_KEY = "ai.nimblebrain/context";
+
+/** Where a request carries the caller's W3C trace context (the MCP `_meta` key, SEP-414). */
+export const TRACEPARENT_META_KEY = "traceparent";
 
 /** The host context (`schemas/host-context/v1/host-context.schema.json`). */
 export interface HostContext {
@@ -215,11 +238,15 @@ export interface BoundServer {
    * `structuredContent` once it holds to the tool's output schema in the contract
    * document. Throws {@link ContractToolError} on a tool error, and
    * `AnswerInvalidError` (`answer_invalid`) on an answer outside that schema.
+   * Bounded by `opts.deadlineMs` (else `CONTRACT_CALL_DEADLINE_MS`) and `opts.signal`:
+   * past either the request is cancelled and the call throws
+   * `ContractCallTimeoutError` or `ContractCallAbortedError`.
    */
   call(
     tool: string,
     args: Record<string, unknown>,
     scope: HostScope,
+    opts?: ContractCallOptions,
   ): Promise<Record<string, unknown>>;
   /**
    * Ask the server, as `host` in `scope`, to push `notifications/resources/updated`
@@ -387,22 +414,37 @@ export function consentCall(
   };
 }
 
-/** `message` with `context` at `params._meta["ai.nimblebrain/context"]`, replacing any value there. */
-export function stampHostContext(message: Message, context: HostContext): Message {
+/**
+ * `message` with `context` at `params._meta["ai.nimblebrain/context"]`, replacing any value
+ * there, and `traceparent`, when given, at `params._meta.traceparent`.
+ */
+export function stampHostContext(
+  message: Message,
+  context: HostContext,
+  traceparent?: string,
+): Message {
   if (!isRequest(message)) return message;
   const request = message as { params?: Record<string, unknown> };
   const params = request.params ?? {};
   const meta = (params._meta ?? {}) as Record<string, unknown>;
   return {
     ...message,
-    params: { ...params, _meta: { ...meta, [HOST_CONTEXT_META_KEY]: context } },
+    params: {
+      ...params,
+      _meta: {
+        ...meta,
+        ...(traceparent ? { [TRACEPARENT_META_KEY]: traceparent } : {}),
+        [HOST_CONTEXT_META_KEY]: context,
+      },
+    },
   } as Message;
 }
 
 /**
  * `transport`, with every request it sends stamped with the context of the call that sent it,
  * `now`, the host's clock read once as the request is sent, and `contractVersion`, the version
- * of the contract the host binds this server under, replacing any value a caller supplied.
+ * of the contract the host binds this server under, replacing any value a caller supplied; and
+ * with the active span's `traceparent` when one is active.
  * Every decision a contract assigns to the call's `now` is taken on that instant.
  *
  * With `consent`, the answer to a consent-marked call (`consentCall`) that succeeded reaches its
@@ -437,7 +479,10 @@ export function stamped(
     const cancelled = cancelledRequest(message);
     if (cancelled !== undefined) abandon(cancelled);
     const now = new Date().toISOString();
-    return send(stampHostContext(message, { ...context, now, contractVersion }), options);
+    return send(
+      stampHostContext(message, { ...context, now, contractVersion }, currentTraceparent()),
+      options,
+    );
   };
   if (!consent) return transport;
   let inbound: Transport["onmessage"];
@@ -601,25 +646,27 @@ async function startBoundServer(
     },
   };
 
+  /** The transport of the server's current process: closed to restart a server that stopped answering. */
+  let current: Transport | null = null;
   const source = new McpSource(
     sourceName,
     {
       type: "plugin",
       // A minimal environment (the SDK's default: PATH, HOME, USER and the
       // like) plus the server's own `env`, then what the host passes for its
-      // contract; never the runtime's.
-      createTransport: () =>
-        stamped(
-          new StdioClientTransport({
-            command: spec.command,
-            args: spec.args,
-            env: { ...getDefaultEnvironment(), ...spec.env, ...hostEnv },
-            cwd: spec.cwd,
-            stderr: "inherit",
-          }),
-          binding.hostVersion,
-          consent,
-        ),
+      // contract; never the runtime's. Its stderr is piped through the logger.
+      createTransport: () => {
+        const transport = new StdioClientTransport({
+          command: spec.command,
+          args: spec.args,
+          env: { ...getDefaultEnvironment(), ...spec.env, ...hostEnv },
+          cwd: spec.cwd,
+          stderr: "pipe",
+        });
+        if (transport.stderr) logStderr(transport.stderr, sourceName);
+        current = stamped(transport, binding.hostVersion, consent);
+        return current;
+      },
       hiddenTools: new Set(binding.privateTools),
       refusedUnattended: unattendedRefused,
       // The public tools that author, start or stop work, or that the contract
@@ -639,6 +686,8 @@ async function startBoundServer(
   // every successful connect, and the client's identity tells a reconnect apart.
   const reconnected = new Set<() => void>();
   let lastClient: object | null = null;
+  /** Kernel calls in a row on the current connection that passed their deadline. */
+  let timeoutsInARow = 0;
   const supervisor = superviseRestarts(name, source);
   supervise = supervisor.exited;
   source.subscribeToolsChanged(() => {
@@ -646,6 +695,7 @@ async function startBoundServer(
     if (!client || client === lastClient) return;
     const previous = lastClient;
     lastClient = client;
+    timeoutsInARow = 0;
     supervisor.connected();
     if (previous === null) return;
     log.info(`[plugins] ${name} reconnected`);
@@ -668,27 +718,81 @@ async function startBoundServer(
     );
   }
 
+  /**
+   * A call on `client`'s connection passed its deadline. The last of
+   * {@link TIMEOUTS_BEFORE_RESTART} in a row closes the connection: the process is alive
+   * and not answering, and the supervisor restarts it as it does any exit.
+   */
+  function timedOut(client: object): void {
+    if (client !== source.getClient()) return;
+    timeoutsInARow += 1;
+    if (timeoutsInARow < TIMEOUTS_BEFORE_RESTART) return;
+    timeoutsInARow = 0;
+    log.error(
+      `[plugins] ${name} passed ${TIMEOUTS_BEFORE_RESTART} call deadlines in a row; restarting it`,
+    );
+    void current?.close().catch(() => {});
+  }
+
+  /**
+   * The server's client for a call: a server that exited is started again for it; one
+   * stopped at shutdown stays stopped. A call that was in flight when it exited is not
+   * retried: its write may have landed.
+   */
+  async function liveClient(): Promise<NonNullable<ReturnType<McpSource["getClient"]>>> {
+    if (!source.isAlive() && (source.isStopped() || !(await source.restart()))) {
+      throw new ContractServerUnavailableError(`[plugins] ${name} is not running`);
+    }
+    const client = source.getClient();
+    if (!client) throw new ContractServerUnavailableError(`[plugins] ${name} is not running`);
+    return client;
+  }
+
+  /**
+   * Send one `tools/call` as `host` in `scope`, bounded by its deadline and the caller's
+   * signal; past either the SDK sends `notifications/cancelled`.
+   */
+  async function send(
+    client: NonNullable<ReturnType<McpSource["getClient"]>>,
+    tool: string,
+    args: Record<string, unknown>,
+    scope: HostScope,
+    opts: ContractCallOptions,
+  ): Promise<{ isError?: boolean; content?: unknown; structuredContent?: unknown }> {
+    const { signal } = opts;
+    const deadlineMs = callDeadlineMs(opts.deadlineMs);
+    try {
+      const result = await hostCalls.run(scope, () =>
+        client.callTool(
+          { name: tool, arguments: args },
+          { timeout: deadlineMs, maxTotalTimeout: deadlineMs, ...(signal ? { signal } : {}) },
+        ),
+      );
+      if (client === source.getClient()) timeoutsInARow = 0;
+      return result;
+    } catch (err) {
+      if (signal?.aborted) throw new ContractCallAbortedError(binding.contract, tool);
+      if (!isRequestTimeout(err)) throw err;
+      timedOut(client);
+      throw new ContractCallTimeoutError(binding.contract, tool, deadlineMs);
+    }
+  }
+
   async function call(
     tool: string,
     args: Record<string, unknown>,
     scope: HostScope,
+    opts: ContractCallOptions = {},
   ): Promise<Record<string, unknown>> {
-    const refused = guard?.(tool, scope.workspaceId);
-    if (refused) throw new ContractToolError("refused", refused);
-    // A server that exited is started again for the next call; one stopped at
-    // shutdown stays stopped. A call that was in flight when it exited is not
-    // retried: its write may have landed.
-    if (!source.isAlive() && (source.isStopped() || !(await source.restart()))) {
-      throw new Error(`[plugins] ${name} is not running`);
-    }
-    const client = source.getClient();
-    if (!client) throw new Error(`[plugins] ${name} is not running`);
-    const result = (await hostCalls.run(scope, () =>
-      client.callTool({ name: tool, arguments: args }),
-    )) as { isError?: boolean; content?: unknown; structuredContent?: unknown };
-    if (result.isError) throw toolErrorOf(result);
-    // Whoever implements the contract, its answer is held to the document here.
-    return answers.answer(tool, result.structuredContent ?? {});
+    return tracedContractCall(binding.contract, tool, async () => {
+      const refused = guard?.(tool, scope.workspaceId);
+      if (refused) throw new ContractToolError("refused", refused);
+      if (opts.signal?.aborted) throw new ContractCallAbortedError(binding.contract, tool);
+      const result = await send(await liveClient(), tool, args, scope, opts);
+      if (result.isError) throw toolErrorOf(result);
+      // Whoever implements the contract, its answer is held to the document here.
+      return answers.answer(tool, result.structuredContent ?? {});
+    });
   }
 
   async function watch(uri: string, scope: HostScope): Promise<(() => Promise<void>) | null> {

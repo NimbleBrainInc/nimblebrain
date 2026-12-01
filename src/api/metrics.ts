@@ -881,3 +881,33 @@ export const jobNextRunTimestamp = new Gauge({
 export function registerJobNextRunGauge(getSlots: () => readonly JobNextRun[]): void {
   jobNextRunProvider = getSlots;
 }
+
+// ---------------------------------------------------------------------------
+// The kernel's own calls to the servers bound to contracts (`BoundServer.call`,
+// `src/plugins/contract-calls.ts`). `contract` is a contract id and `tool` one of
+// its tools, both fixed by the contract documents the runtime binds; never a
+// plugin, workspace or owner.
+// ---------------------------------------------------------------------------
+
+/**
+ * The kernel's contract calls, by how each ended: `ok`, `tool_error` (the server
+ * answered a contract error), `answer_invalid` (an answer outside the contract),
+ * `refused` (the host refused it before sending), `timeout` (past its deadline),
+ * `aborted` (its caller cancelled it), `unavailable` (the server was not running)
+ * or `error`.
+ */
+export const contractCallsTotal = new Counter({
+  name: "nb_contract_calls_total",
+  help: "The kernel's calls to contract servers, by contract, tool and outcome.",
+  labelNames: ["contract", "tool", "outcome"] as const,
+  registers: [metricsRegistry],
+});
+
+/** How long each kernel contract call took, whatever its outcome, in seconds. */
+export const contractCallDurationSeconds = new Histogram({
+  name: "nb_contract_call_duration_seconds",
+  help: "Duration of the kernel's calls to contract servers in seconds, by contract and tool.",
+  labelNames: ["contract", "tool"] as const,
+  buckets: [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 15, 60, 300],
+  registers: [metricsRegistry],
+});
