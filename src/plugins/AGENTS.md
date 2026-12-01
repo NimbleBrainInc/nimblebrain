@@ -191,6 +191,16 @@ registry, and resolving the plugins an operator configures (ADR-0068, ADR-0076).
   `files.maxFileSize` (`filesServerEnv`, `src/files/contract.ts`); the files server takes
   `--max-file-bytes` over it, and it over its own 25 MiB default. A binding whose server the operator placed
   at a `url` is refused at boot until the kernel holds a host credential for it.
+- **The kernel holds every answer to the contract, whoever implements it**
+  (`contract-answers.ts`). `BoundServer.call` checks a tool's `structuredContent` against
+  `tools.<tool>.output` in the document the binding was made under, compiled once per document
+  and keyed by tool, never by plugin; a tool the document gives no output passes as it is. An
+  answer outside its schema throws `AnswerInvalidError` (`answer_invalid`), which its caller
+  handles as a failed call, and is logged with the contract, the tool and the first schema
+  error (its place and rule), never the answer. A check the schema cannot state (a `seq` that
+  must advance, a URI that must match the one asked) is the caller's, through `refuseAnswer`,
+  with the same code and log. Never cast an answer before it has passed here: a server in
+  another language never ran our SDK's checks.
 - **One connection per bound server, one `McpSource` (mode `plugin`).** Agents (the
   ToolRouter), the `/mcp/<wsId>` door and the app bridge reach the server through that
   source; the kernel's contract client (`BoundServer.call`) uses the same connection. Every

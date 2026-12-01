@@ -11,7 +11,10 @@ bound to `ai.nimblebrain.conversations` (ADR-0076): by default the built-in plug
 - **`contract-store.ts` is the store.** `runtime.workspaceConversationStore` hands out a
   `ConversationEventStore` (`types.ts`) from it; every operation is a `host` call to the bound
   server: `create`, `append_events`, `events`, `delete`, `delete_workspace`, and the `get`,
-  `list` and `update` projections. The kernel never reads the plugin's files.
+  `list` and `update` projections. The kernel never reads the plugin's files. Every answer is
+  held to its schema at the boundary (`src/plugins/AGENTS.md`), and `events` pages must run
+  consecutively from `afterSeq + 1`: one that repeats, goes back or skips a `seq` fails the
+  read (`answer_invalid`), so a paged read always ends.
   `ConversationEventStore` stays as an interface because the run door, history, compaction,
   compose and skills are written against what a turn needs from a store, not against the
   contract client; the adapter is its one implementation, and tests drive the same adapter

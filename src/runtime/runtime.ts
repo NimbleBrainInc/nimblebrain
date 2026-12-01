@@ -760,6 +760,17 @@ export type WorkspaceRestoreResult =
  */
 const SCHEDULER_STOP_GRACE_MS = 5_000;
 
+/** The tasks contract's `offer_event` answer (`$defs/offer_event_output`). */
+type OfferEventAnswer =
+  | { accepted: true; notices?: RunNotice[] }
+  | {
+      accepted: false;
+      outcome: "skipped" | "denied";
+      classification: string;
+      reason: string;
+      notices?: RunNotice[];
+    };
+
 /**
  * What narrows who may call a connector's tools: the catalog's `adminTools`,
  * and the lifecycle handlers its server binds, which only the host may call.
@@ -6232,7 +6243,9 @@ export class Runtime {
    * Offer one routed notification to the task a route names: the tasks
    * contract's private `offer_event`, as `host`, walled to the workspace and the
    * route's author (the task's owner). The event carries its presentation only,
-   * never the connector's data. Any notices the answer carries are delivered.
+   * never the connector's data. Any notices the answer carries are delivered;
+   * the answer holds to `offer_event`'s output schema (`BoundServer.call`), so
+   * they keep the contract's bounds. One outside it throws `answer_invalid`.
    * With no tasks plugin bound the route is answered `tasks_unavailable`.
    */
   async offerTaskEvent(req: TaskEventOffer): Promise<TaskEventAnswer> {
@@ -6246,7 +6259,7 @@ export class Runtime {
     }
     const { item } = req;
     const presentation = notificationPresentation(item.envelope);
-    const answer = await this._tasks.call(
+    const structured = await this._tasks.call(
       "offer_event",
       {
         version: this._tasks.hostVersion,
@@ -6264,16 +6277,13 @@ export class Runtime {
       },
       { workspaceId: req.wsId, ownerId: req.ownerId },
     );
-    const notices = Array.isArray(answer.notices) ? (answer.notices as RunNotice[]) : [];
+    // biome-ignore lint/plugin/double-cast: `BoundServer.call` checked the answer against `offer_event`'s output schema, which this type states
+    const answer = structured as unknown as OfferEventAnswer;
+    const notices = answer.notices ?? [];
     if (notices.length > 0) this.deliverContractNotices(TASKS_CONTRACT, req.wsId, notices);
-    if (answer.accepted === true) return { accepted: true };
-    return {
-      accepted: false,
-      outcome: answer.outcome === "skipped" ? "skipped" : "denied",
-      classification: typeof answer.classification === "string" ? answer.classification : "refused",
-      reason:
-        typeof answer.reason === "string" ? answer.reason : "the task refused the notification",
-    };
+    if (answer.accepted) return { accepted: true };
+    const { outcome, classification, reason } = answer;
+    return { accepted: false, outcome, classification, reason };
   }
 
   /**

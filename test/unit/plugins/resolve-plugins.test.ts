@@ -126,6 +126,7 @@ describe("resolvePlugins", () => {
         ],
         consents: {},
         writeTools: ["update"],
+        document: CONTRACTS.get(CONVERSATIONS)?.document,
       },
     ]);
   });
