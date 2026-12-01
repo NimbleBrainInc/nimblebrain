@@ -16,6 +16,7 @@ import {
   createContractConversations,
 } from "../../../src/conversation/contract-store.ts";
 import type { Conversation, StoredMessage } from "../../../src/conversation/types.ts";
+import { ContractToolError } from "../../../src/plugins/contract-answers.ts";
 import { inProcessConversations } from "../../helpers/conversation-store.ts";
 
 const SCOPE = { workspaceId: "ws_a", ownerId: "u_1" };
@@ -35,7 +36,7 @@ function userMessage(text: string): StoredMessage {
 
 /** A contract error that wrote nothing, as the bound server throws it. */
 function contractError(code: string, message = code): Error {
-  return Object.assign(new Error(message), { code });
+  return new ContractToolError(code, message);
 }
 
 /** A contract whose `append_events` answers from `appendOutcome`, recording every batch. */
@@ -189,8 +190,13 @@ describe("settling a workspace for its purge", () => {
 function memoryServer() {
   const stored: unknown[] = [];
   const sent: Array<{ tool: string; args: Record<string, unknown> }> = [];
-  /** What the next append does: answer, land and lose its answer, or lose it unlanded. */
-  const faults: Array<"lost-after" | "lost-before" | "title-first"> = [];
+  /**
+   * What the next append does: answer, land and lose its answer, lose it unlanded, or lose
+   * its answer and commit late, guarded by its `expectedSeq`, once the n-th `events` read
+   * after it has answered (`late-1`, `late-2`).
+   */
+  const faults: Array<"lost-after" | "lost-before" | "title-first" | "late-1" | "late-2"> = [];
+  let late: { events: unknown[]; expectedSeq: number; afterReads: number } | null = null;
   const call: ContractCall = async (tool, args) => {
     sent.push({ tool, args });
     if (tool === "create") {
@@ -208,11 +214,24 @@ function memoryServer() {
         .map((event, i) => ({ seq: i + 1, event }))
         .filter((row) => row.seq > after && row.seq <= through)
         .slice(0, limit);
-      return { events, lastSeq: stored.length };
+      const answer = { events, lastSeq: stored.length };
+      if (late && --late.afterReads === 0) {
+        if (stored.length === late.expectedSeq) stored.push(...late.events);
+        late = null;
+      }
+      return answer;
     }
     if (tool === "append_events") {
       const fault = faults.shift();
       if (fault === "lost-before") throw new Error("the connection closed");
+      if (fault === "late-1" || fault === "late-2") {
+        late = {
+          events: args.events as unknown[],
+          expectedSeq: Number(args.expectedSeq),
+          afterReads: fault === "late-1" ? 1 : 2,
+        };
+        throw new Error("the request timed out");
+      }
       if (fault === "title-first") stored.push({ ts: "t", type: "metadata.title", title: "x" });
       if (args.expectedSeq !== undefined && args.expectedSeq !== stored.length) {
         throw contractError("seq_conflict");
@@ -280,6 +299,27 @@ describe("an append names its expectedSeq and lands once", () => {
     await server.store.append(CONV, userMessage("one"));
     expect(server.texts()).toEqual(["one"]);
     expect(server.appends().map((a) => a.expectedSeq)).toEqual([1, 1]);
+  });
+
+  test("a send that commits late, between the recovery's two reads, is stored once", async () => {
+    const server = memoryServer();
+    await server.store.create({ model: "m", ownerId: SCOPE.ownerId });
+    server.faults.push("late-1");
+    await server.store.append(CONV, userMessage("one"));
+    await server.store.append(CONV, userMessage("two"));
+    expect(server.texts()).toEqual(["one", "two"]);
+    expect(server.appends().map((a) => a.expectedSeq)).toEqual([1, 2]);
+  });
+
+  test("a send that commits late, after the recovery's reads, makes the re-send conflict, and is stored once", async () => {
+    const server = memoryServer();
+    await server.store.create({ model: "m", ownerId: SCOPE.ownerId });
+    server.faults.push("late-2");
+    await server.store.append(CONV, userMessage("one"));
+    await server.store.append(CONV, userMessage("two"));
+    expect(server.texts()).toEqual(["one", "two"]);
+    // The re-send names the seq read before the batch was looked for, so it conflicts.
+    expect(server.appends().map((a) => a.expectedSeq)).toEqual([1, 1, 2]);
   });
 
   test("a seq_conflict from another write sends the batch again on the new last seq", async () => {

@@ -44,7 +44,7 @@ conversations. How to run it standalone is in `README.md`.
   a dimension itself follows `contracts/host-context/CONTEXT.md` §4.
 - **A call whose `contractVersion` this server does not meet** (another major, or a higher
   minor; host-context §8) is refused before any tool runs: a JSON-RPC `-32602` error with
-  `data.code` `version_unsupported` (`refuseUnmetVersion` in `src/server.ts`).
+  `data.code` `version_unsupported` (the server SDK's `refuseUnmetVersion`, thrown in `src/server.ts`).
 - **Every `tools/call` is decided in one order** (`src/server.ts`): unknown tool (`unknown_tool`), private tool by anyone but `host`
   (`forbidden`), `update` on a call with `unattended: true` (`unattended_refused`), arguments
   against the input schema (`invalid_input`), `now`, workspace and owner present
@@ -109,8 +109,11 @@ conversations. How to run it standalone is in `README.md`.
   purge simply makes the storage again. That is correct: the host is the authority on which
   workspaces exist, and it keeps conversations out of a deleted workspace by never stamping
   one.
-- **`create` writes the header and its first events in one file write** (`flag: "wx"`), so a
-  conversation exists with all of them or not at all.
+- **`create` publishes the header and its first events as one file** (`publishNew` in
+  `src/store.ts`): written whole to a temporary sibling, fsynced, linked to its name (which
+  refuses an existing id) and the directory fsynced, so across a crash or a partial write a
+  conversation exists with all of them or not at all. A temporary file a crash leaves ends in
+  no `.jsonl`, so no read takes it for a conversation, and a purge removes it.
 - **`expectedSeq` is judged inside the conversation's serialized write**: `append` compares it
   with the scan's event count and throws `SeqConflictError` (`seq_conflict`) before writing.
 - **`seq` is position:** the place of an event among the lines after line 1 that are objects
@@ -158,6 +161,8 @@ conversations. How to run it standalone is in `README.md`.
   every event the kernel stored matching the vocabulary.
 - `test/unit/plugins/conversations-plugin-internal-error.test.ts` holds real I/O failures to
   `internal_error`; `conversations-plugin-bounds.test.ts` the `events` and `full` bounds.
+- `test/unit/plugins/conversations-plugin-create-atomic.test.ts` fails a `create` write after
+  the header and checks no conversation appears.
 - `test/unit/plugins/conversations-plugin-payloads.test.ts` appends schema-valid payloads no
   projection expects and checks every raw operation and public read still answers.
 - `test/unit/plugins/builtin-conversations.test.ts` resolves this directory as a builtin system

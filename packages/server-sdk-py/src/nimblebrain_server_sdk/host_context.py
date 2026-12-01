@@ -158,3 +158,25 @@ def is_host(context: HostContext | None) -> bool:
     """Whether a call is the host's own. A call with no context, or that names no principal,
     is not."""
     return context is not None and context.is_host
+
+
+#: The ``data.code`` of the JSON-RPC refusal (``-32602``) of a call whose ``contractVersion`` a
+#: server does not meet.
+VERSION_UNSUPPORTED = "version_unsupported"
+
+
+def contract_version_met(own: str, context: HostContext | None) -> bool:
+    """Whether a server at contract version ``own`` meets the call's ``contractVersion``: the
+    same major, and a minor no higher than its own.
+
+    A call with none is met: it is answered as at the major's first minor. A server refuses a
+    call it does not meet on ``tools/call``, before any tool runs, with a JSON-RPC error
+    ``-32602`` whose ``data.code`` is :data:`VERSION_UNSUPPORTED` (the host context
+    specification, section 8).
+    """
+    asked = context.contract_version if context is not None else None
+    if asked is None:
+        return True
+    own_major, _, own_minor = own.partition(".")
+    major, _, minor = asked.partition(".")
+    return int(major) == int(own_major) and int(minor or 0) <= int(own_minor or 0)

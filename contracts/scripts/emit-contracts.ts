@@ -140,14 +140,43 @@ function checkClosed(contract: string, what: string, schema: unknown): void {
       for (const [i, n] of node.entries()) visit(n, `${at}/${i}`);
       return;
     }
-    if (node === null || typeof node !== "object") return;
-    const obj = node as Record<string, unknown>;
-    if (obj.type === "object" && obj.additionalProperties !== false) {
+    if (!isMap(node)) return;
+    if (isOpenObject(node)) {
       throw new Error(`${contract}: private ${what} is not closed at ${at || "/"}`);
     }
-    for (const [k, v] of Object.entries(obj)) visit(v, `${at}/${k}`);
+    for (const [path, child] of subschemas(node, at)) visit(child, path);
   };
   visit(JSON.parse(JSON.stringify(schema)), "");
+}
+
+function isMap(v: unknown): v is Record<string, unknown> {
+  return v !== null && typeof v === "object" && !Array.isArray(v);
+}
+
+/**
+ * Whether a schema node is an object schema that admits fields it does not define. A node
+ * that defines `properties` is an object schema whether or not it states `type`.
+ */
+function isOpenObject(node: Record<string, unknown>): boolean {
+  const isObject = node.type === "object" || (node.type === undefined && isMap(node.properties));
+  return isObject && node.additionalProperties !== false;
+}
+
+/**
+ * The values under a schema node to visit, with their paths. `properties` maps names to
+ * schemas: each value is a schema, the map itself is not, so a field named like a keyword is
+ * never read as one.
+ */
+function subschemas(node: Record<string, unknown>, at: string): Array<[string, unknown]> {
+  const out: Array<[string, unknown]> = [];
+  for (const [k, v] of Object.entries(node)) {
+    if (k === "properties" && isMap(v)) {
+      for (const [name, prop] of Object.entries(v)) out.push([`${at}/properties/${name}`, prop]);
+    } else {
+      out.push([`${at}/${k}`, v]);
+    }
+  }
+  return out;
 }
 
 /** The property schema a JSON Pointer names, walking `properties` from `schema`; undefined when it names none. */

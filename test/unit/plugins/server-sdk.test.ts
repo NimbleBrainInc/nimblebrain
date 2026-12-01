@@ -10,6 +10,7 @@ import {
   isHost,
   readHostContext,
   refuseUnlessAllowed,
+  refuseUnmetVersion,
   toolError,
   toolsOf,
   toolVisibility,
@@ -121,6 +122,20 @@ describe("the host context", () => {
     expect(contractVersionMet("1.2", { contractVersion: "1.3" })).toBe(false);
     expect(contractVersionMet("1.2", { contractVersion: "2.0" })).toBe(false);
     expect(contractVersionMet("1.2", { contractVersion: "0.9" })).toBe(false);
+  });
+
+  test("refuseUnmetVersion answers -32602 version_unsupported for an unmet version, else null", () => {
+    const doc = { contract: "ai.example.things", version: "1.2" };
+    expect(refuseUnmetVersion(doc, {})).toBeNull();
+    expect(refuseUnmetVersion(doc, { contractVersion: "1.1" })).toBeNull();
+    expect(refuseUnmetVersion(doc, { contractVersion: "1.3" })).toEqual({
+      code: -32602,
+      message: "this server implements ai.example.things 1.2, which does not meet 1.3",
+      data: { code: "version_unsupported" },
+    });
+    expect(refuseUnmetVersion(doc, { contractVersion: "2.0" })?.data.code).toBe(
+      "version_unsupported",
+    );
   });
 
   test("a call that names no principal is not host", () => {

@@ -240,7 +240,7 @@ const TokenBudget = Type.Object(
 
 const InputSchemaField = jsonSchemaField("JSON Schema each run's `input` must match.");
 const OutputSchemaField = jsonSchemaField(
-  `JSON Schema the deliverable must match, at most ${MAX_OUTPUT_SCHEMA_BYTES} bytes serialized.`,
+  `JSON Schema the deliverable must match, at most ${MAX_OUTPUT_SCHEMA_BYTES} bytes of compact UTF-8 JSON (serialized size, CONTRACT.md §4).`,
 );
 
 // A run's caps. The host lowers each to its own ceiling (CONTRACT.md §7), so the contract
@@ -560,7 +560,7 @@ export const TasksRunInput = Type.Object(
     definition: Type.Optional(inlineDefinition("A one-off to run once")),
     input: Type.Optional(
       AnyJson(
-        "JSON input for this run (any JSON value, at most 64 KiB serialized). Checked against " +
+        "JSON input for this run (any JSON value, at most 64 KiB as compact UTF-8 JSON). Checked against " +
           "the task's inputSchema when it has one, kept on the run record, and given to the run " +
           "as data, never as instructions.",
       ),
@@ -590,7 +590,7 @@ export const TasksRunBatchInput = Type.Object(
       minItems: 1,
       maxItems: 10000,
       description:
-        "The inputs, one run each (at most 10,000; each at most 64 KiB serialized, 16 MiB " +
+        "The inputs, one run each (at most 10,000; each at most 64 KiB as compact UTF-8 JSON, 16 MiB " +
         "together). Every item is checked against the task's inputSchema first: if any fails, " +
         "the whole batch is refused (naming the first bad indices) and nothing is created.",
     }),

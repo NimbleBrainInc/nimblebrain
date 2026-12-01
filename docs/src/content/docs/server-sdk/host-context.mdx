@@ -32,7 +32,7 @@ Believe the context only from an authenticated host transport: stdio, which the 
 | `run_id` | `runId` | The unattended run the call is made inside, or that a host call is made for |
 | `unattended` | `unattended` | `True` when the call is made inside an unattended run, with no person present |
 | `now` | `now` | The host's clock when it sent the request, in UTC (`Z`) |
-| `contract_version` | `contractVersion` | The version of the server's contract the host binds it under, `major.minor`. The server answers nothing that version does not define, and refuses a call whose version it does not meet before any tool runs |
+| `contract_version` | `contractVersion` | The version of the server's contract the host binds it under, `major.minor`. The server answers nothing that version does not define, and refuses a call whose version it does not meet before any tool runs: `contract_version_met(own, context)` decides it, and the refusal is a `-32602` error whose `data.code` is `VERSION_UNSUPPORTED` |
 
 Every attribute but `principal` is `None` when the host did not stamp it. The host leaves out a dimension it cannot verify; it never guesses one.
 

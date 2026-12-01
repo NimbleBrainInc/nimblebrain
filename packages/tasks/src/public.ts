@@ -28,6 +28,7 @@ import {
   outputSchemaSizeProblem,
   runInputProblem,
   schemaProblem,
+  serializedSize,
 } from "./json-schema.ts";
 import type { Batch, DefinitionFields, RunRecord, Schedule, TaskDef } from "./model.ts";
 import {
@@ -659,7 +660,7 @@ export const DEFAULT_BATCH_CONCURRENCY = 2;
 
 /** Refuse the batch when any item cannot be a run's input, naming the first few. */
 function checkItems(task: TaskDef, items: unknown[]): void {
-  const total = Buffer.byteLength(JSON.stringify(items) ?? "", "utf-8");
+  const total = serializedSize(items);
   if (total > MAX_BATCH_INPUT_BYTES) {
     throw invalidInput(
       "run_batch",

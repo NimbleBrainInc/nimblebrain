@@ -203,17 +203,35 @@ major, and a minor at least as high. **`contractVersion` is the version the host
 on every request to the server it binds**, private and public alike. It is the context's, not
 any tool's: no input of any contract carries a version.
 
-- **A server answers nothing `contractVersion` does not define.** An output field, an error
-  code, a value of a set or a tool a later minor added is left out of the answer, or refused as
-  the server refuses a tool it does not have. A server whose version equals `contractVersion`
-  answers as it always does.
+- **A server judges a call's input against its own version; `contractVersion` bounds only what
+  it answers.** An input field a later minor added is accepted or refused by the server's own
+  schema, whatever the call states.
+- **A server answers nothing `contractVersion` does not define.** An output field, a value of a
+  set or a tool a later minor added is left out of the answer, or refused as the server refuses
+  a tool it does not have. A server whose version equals `contractVersion` answers as it always
+  does.
+- **An error code a later minor added is answered as the earlier code that minor names for
+  it.** A minor that adds an error code states, beside it, the code of an earlier minor that
+  covers the same failure (`contracts/VERSIONING.md` §2); a server answers that earlier code to
+  a call whose `contractVersion` is below the minor that added the new one.
 - **A call without `contractVersion` is answered as at the server's major's first minor**
-  (`<major>.0`): a reader of any minor of that major reads the answer.
+  (`<major>.0`), so a reader of any minor of that major reads the answer. The reason is the
+  markings: the host takes each tool's `unattended` and `consent` marking from its own copy of
+  the document, never from the server. A host that states no version may hold only the
+  `<major>.0` document, so a public tool a later minor added has no marking it knows, and it
+  could neither refuse the tool to a run nor record the consent the tool's call grants. Hiding
+  the tool keeps every run fenced by markings the host holds.
 - **A server refuses a call whose `contractVersion` it does not meet** (another major than its
   own, or a minor above its own) before any tool runs: a JSON-RPC error, code `-32602`, with
   `data.code` `"version_unsupported"`. Nothing is read or written. A host never sends one,
   since it binds only a server that meets the version it needs; the refusal guards against a
   host bound to the wrong server.
+- **The check covers `tools/call` only.** A resource read or subscription is answered at the
+  server's own version: a host reads only the resources its own version names.
+- **Its place in the order:** `context_mismatch` (§4) first, since the transport refuses it
+  before the request reaches the contract; then `version_unsupported`; then the contract's own
+  steps, `unknown_tool` and `forbidden` among them. A call at a version the server does not
+  meet is refused the same whoever makes it and whichever tool it names.
 - **`version_unsupported` is this spec's, outside every contract's error list**, like
   `context_mismatch` (§4), and means the same in every contract.
 

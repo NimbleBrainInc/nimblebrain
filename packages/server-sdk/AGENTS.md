@@ -35,9 +35,11 @@ It covers four things:
 - **`now` is read as the string the host stamped**, checked against the schema's pattern (RFC
   3339, UTC, `Z`). A server that decides on the call's instant parses it itself.
 - **`contractVersion` is read as the string the host stamped** (`major.minor`).
-  `contractVersionMet` says whether a server at its document's version meets it; the server
-  throws the JSON-RPC refusal itself (`-32602`, `data.code` `VERSION_UNSUPPORTED`), since the
-  SDK imports no MCP library.
+  `contractVersionMet` says whether a server at its document's version meets it, and
+  `refuseUnmetVersion` answers the refusal (`-32602`, `data.code` `VERSION_UNSUPPORTED`) as
+  plain fields, or null; the server throws it with its own MCP library on `tools/call`, before
+  `unknown_tool` and `forbidden`, since the SDK imports no MCP library. Every plugin server uses
+  it rather than its own copy.
 
 Rules:
 

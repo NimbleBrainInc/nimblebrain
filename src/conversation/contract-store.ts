@@ -65,7 +65,11 @@
 import type { EngineEvent, ToolResult } from "../engine/types.ts";
 import { reconstructMessages } from "../history/event-reconstructor.ts";
 import { log } from "../observability/log.ts";
-import { refuseAnswer } from "../plugins/contract-answers.ts";
+import {
+  AnswerInvalidError,
+  ContractToolError,
+  refuseAnswer,
+} from "../plugins/contract-answers.ts";
 import { ConversationCorruptedError } from "../runtime/errors.ts";
 import { assertNoBinaryPayloads } from "./binary-guard.ts";
 import { conversationEventOf, messageEvents } from "./events.ts";
@@ -195,19 +199,19 @@ const BINDINGS_MAX = 10_000;
 /** The most times one batch is sent: the first try and the retries a conflict or a lost answer earns. */
 export const APPEND_ATTEMPTS = 3;
 /**
- * The contract's private error codes that write nothing and say so: an append that answers one
- * did not land. `seq_conflict` is resolved by reading; an error with none of these codes (a
- * closed connection, a timeout) is an answer that never came, and the batch may have landed.
+ * Whether an append's failure says the batch wrote nothing, so it fails at once: any contract
+ * error except `seq_conflict`, since a failed call writes nothing (CONTRACT.md §6), and a
+ * conflict is resolved by reading instead. An answer the kernel refused
+ * (`answer_invalid`) and a failure that is no contract error (a closed connection, a
+ * timeout) are answers that never came: the batch may have landed.
  */
-const WROTE_NOTHING = new Set([
-  "forbidden",
-  "invalid_input",
-  "scope_missing",
-  "conversation_not_found",
-  "conversation_corrupted",
-  "quota_exceeded",
-  "internal_error",
-]);
+function wroteNothing(err: unknown): boolean {
+  return (
+    err instanceof ContractToolError &&
+    !(err instanceof AnswerInvalidError) &&
+    err.code !== "seq_conflict"
+  );
+}
 
 function codeOf(err: unknown): string | undefined {
   const code = (err as { code?: unknown } | null)?.code;
@@ -499,7 +503,7 @@ export function createContractConversations(
 
   /**
    * What a failed append on `expectedSeq` leaves to do: nothing when its batch landed after
-   * all, else the last `seq` to send it on again. Throws `err` when the batch wrote nothing
+   * all, else the last `seq`, read before the batch was looked for, to send it on again. Throws `err` when the batch wrote nothing
    * and says so, or when it did not land and `attempt` was the last.
    */
   async function afterFailedAppend(
@@ -510,10 +514,16 @@ export function createContractConversations(
     err: unknown,
     attempt: number,
   ): Promise<number | "landed"> {
-    if (WROTE_NOTHING.has(codeOf(err) ?? "")) throw err;
+    if (wroteNothing(err)) throw err;
+    // The last seq is read before the batch is looked for, and the batch is sent again only
+    // on that seq: a send whose commit is late lands only while the last seq is still
+    // `expectedSeq`, so once this read is past it that send can no longer land, and a commit
+    // between the two reads is found by the second. Read in the other order, a commit
+    // between them would be missed and the batch sent again on a seq past it, storing it twice.
+    const current = await lastSeqOf(scope, id);
     if (await landedAt(scope, id, expectedSeq, events)) return "landed";
     if (attempt >= APPEND_ATTEMPTS) throw err;
-    return lastSeqOf(scope, id);
+    return current;
   }
 
   /**

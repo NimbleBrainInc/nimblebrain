@@ -137,9 +137,16 @@ The public tools' behaviour, where a schema cannot state it.
   `task_exists`. Names compare exactly. A one-off's name only labels it and need not be unique.
 - **Bounds.** `name` is at most 200 characters, `description` at most 2000, and `body` at most
   65,536. `allowedTools` holds 1 to 100 entries of 1 to 256 characters each, and `skills` 1 to 5
-  of 1 to 256. The schemas state each. `outputSchema` is at most 64 KiB serialized, which no
-  schema keyword states: a larger one fails `invalid_input`. A saved definition therefore
-  always fits the work spec its runs are answered with (§7).
+  of 1 to 256. The schemas state each. `outputSchema` is at most 64 KiB (65,536 bytes) in
+  serialized size, which no schema keyword states: a larger one fails `invalid_input`. A saved
+  definition therefore always fits the work spec its runs are answered with (§7).
+- **Serialized size**, wherever this contract bounds a JSON value by it, is the UTF-8 byte
+  length of the value's JSON text with no insignificant whitespace and no escapes beyond those
+  JSON requires: `"` and `\` escaped, a control character as its two-character escape where
+  JSON has one (`\n`) and `\u00xx` otherwise, every other character as itself, and a number
+  in its shortest form that reads back as the same value. Member order does not change it.
+  It is the length of the value's RFC 8785 (JCS) serialization, and of ECMAScript's
+  `JSON.stringify(value)` with no indent.
 - **`allowedTools` is required on every definition** (`create`'s manifest and an inline
   `definition`'s), with at least one entry; `update` replaces it and never clears it. `["*"]`
   means every tool the host lets a run reach: stated, never implied by an absent list, because
@@ -442,9 +449,9 @@ agent run through the host's door. Every level is closed.
 |---|---|---|
 | `kind` | yes | `"agent"` |
 | `prompt` | yes | The instruction that opens the run, at most 65536 characters (a definition body's bound); empty only with `skills` |
-| `input` | no | JSON, at most 64 KiB serialized. The host wraps it in containment: data, never instructions |
+| `input` | no | JSON, at most 64 KiB in serialized size (§4). The host wraps it in containment: data, never instructions |
 | `notes` | no | Up to 8 strings of context for this run (an event's items, a retry's reason), contained like `input` |
-| `outputSchema` | no | The JSON Schema the deliverable must match, at most 64 KiB serialized (a definition's bound); the host renders the instruction |
+| `outputSchema` | no | The JSON Schema the deliverable must match, at most 64 KiB in serialized size (§4; a definition's bound); the host renders the instruction |
 | `allowedTools` | yes | Tool name globs the run is narrowed to, matched by the host (§9), exactly as the definition saved them; `["*"]` is every tool. The run reaches a tool only when it matches one of these and one of the run consent's tools (§9) |
 | `skills` | no | Up to 5 skill names of at most 256 characters, given in full before the first model call, resolved by the host |
 | `limits` | no | `{ maxIterations?, maxInputTokens?, maxRunDurationMs? }`, each at least 1; the host lowers each to its ceiling |
@@ -459,6 +466,10 @@ agent run through the host's door. Every level is closed.
 - **A host refuses, never ignores, work it does not fully understand**: a `kind` or a field it
   does not know ends the run, through `end_run` with the answer's `runId`, as `not_started` with
   `error.code: "work_invalid"`.
+- **A host refuses a work spec over these bounds the same way.** An `input` or an
+  `outputSchema` over 64 KiB in serialized size (§4) ends the run `not_started`,
+  `work_invalid`: no schema keyword states a size, so the host measures each where the answer
+  arrives.
 
 **Spend accounts.** The implementation owns its budgets (a task's token budget, a batch's
 `budgetUsd`); the host enforces them.

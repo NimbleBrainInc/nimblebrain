@@ -66,7 +66,7 @@ export type CreateInput = {
     inputSchema?: {
       [key: string]: unknown;
     };
-    /** JSON Schema the deliverable must match, at most 65536 bytes serialized. */
+    /** JSON Schema the deliverable must match, at most 65536 bytes of compact UTF-8 JSON (serialized size, CONTRACT.md §4). */
     outputSchema?: {
       [key: string]: unknown;
     };
@@ -577,7 +577,7 @@ export type RunInput = {
       inputSchema?: {
         [key: string]: unknown;
       };
-      /** JSON Schema the deliverable must match, at most 65536 bytes serialized. */
+      /** JSON Schema the deliverable must match, at most 65536 bytes of compact UTF-8 JSON (serialized size, CONTRACT.md §4). */
       outputSchema?: {
         [key: string]: unknown;
       };
@@ -587,7 +587,7 @@ export type RunInput = {
     /** The prompt that opens each run (as create's body). Omit only with `manifest.skills`. */
     body?: string;
   };
-  /** JSON input for this run (any JSON value, at most 64 KiB serialized). Checked against the task's inputSchema when it has one, kept on the run record, and given to the run as data, never as instructions. */
+  /** JSON input for this run (any JSON value, at most 64 KiB as compact UTF-8 JSON). Checked against the task's inputSchema when it has one, kept on the run record, and given to the run as data, never as instructions. */
   input?: unknown;
   /** Repeat-safe key. A later call with the same key returns what the first call started instead of starting another. With an inline definition, a repeat must give the same definition. */
   idempotencyKey?: string;
@@ -948,7 +948,7 @@ export type RunBatchInput = {
       inputSchema?: {
         [key: string]: unknown;
       };
-      /** JSON Schema the deliverable must match, at most 65536 bytes serialized. */
+      /** JSON Schema the deliverable must match, at most 65536 bytes of compact UTF-8 JSON (serialized size, CONTRACT.md §4). */
       outputSchema?: {
         [key: string]: unknown;
       };
@@ -958,7 +958,7 @@ export type RunBatchInput = {
     /** The prompt that opens each run (as create's body). Omit only with `manifest.skills`. */
     body?: string;
   };
-  /** The inputs, one run each (at most 10,000; each at most 64 KiB serialized, 16 MiB together). Every item is checked against the task's inputSchema first: if any fails, the whole batch is refused (naming the first bad indices) and nothing is created. */
+  /** The inputs, one run each (at most 10,000; each at most 64 KiB as compact UTF-8 JSON, 16 MiB together). Every item is checked against the task's inputSchema first: if any fails, the whole batch is refused (naming the first bad indices) and nothing is created. */
   items: unknown[];
   /** Most of the batch's runs at once (queued or running). The host's fair share between workspaces applies on top. */
   concurrency?: number;
@@ -1372,11 +1372,11 @@ export type WorkSpec = {
   kind: "agent";
   /** The instruction that opens the run, at most a definition body's length. Empty only with `skills`: the run then carries the skills out. */
   prompt: string;
-  /** The run's JSON input, at most 65536 bytes serialized. Data, never instructions: the host contains it. */
+  /** The run's JSON input, at most 65536 bytes of compact UTF-8 JSON (serialized size, CONTRACT.md §4). Data, never instructions: the host contains it. */
   input?: unknown;
   /** Context the implementation adds to this run (an event's items, a retry's reason). Contained like `input`. */
   notes?: string[];
-  /** The JSON Schema the deliverable must match, at most 65536 bytes serialized, as a definition's. The host renders the instruction. */
+  /** The JSON Schema the deliverable must match, at most 65536 bytes of compact UTF-8 JSON (serialized size, CONTRACT.md §4), as a definition's. The host renders the instruction. */
   outputSchema?: {
     [key: string]: unknown;
   };

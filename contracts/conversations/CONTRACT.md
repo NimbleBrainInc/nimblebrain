@@ -266,12 +266,14 @@ the host's invariant: it stamps only a workspace it verified exists.
 
 **Writes.** `create({ id?, events? })` writes the conversation and its first events in one
 step: the events take `seq` 1 to n, and the conversation exists with all of them or not at all
-(`invalid_input`, `conversation_exists` or any other failure writes neither). It answers the
+(`invalid_input`, `conversation_exists` or any other failure writes neither). That holds across
+a crash or a write that stops partway: an implementation never shows a conversation whose
+first events are partly stored. It answers the
 conversation projected from those events (`updatedAt` the last one's `ts`, else `createdAt`)
 and `lastSeq`, n. `create` takes no model, title or metadata: what a host binds a conversation
 to is the host's to keep, and it records it as an event of its own, prefixed type, in
 `create`'s `events`, so no conversation exists without it. Such an event is activity like any
-other: it takes a `seq`, and the conversation's `updatedAt` becomes its `ts`. `update` records the new title as a `metadata.title` event. `delete` answers whether it
+other: it takes a `seq`, and the conversation's `updatedAt` becomes its `ts`. An event's `ts` is its writer's, so a reader MUST NOT assume `updatedAt` ≥ `createdAt`. `update` records the new title as a `metadata.title` event. `delete` answers whether it
 removed something. `delete_workspace({})` purges every owner's conversations in the workspace and
 any storage held for it, is idempotent, and answers `{ removed: { conversations } }`, how many
 conversations it removed across every owner: a count, never their ids, so the answer is bounded
@@ -323,19 +325,31 @@ The document's `errors` is the closed list. A failed call writes nothing.
 
 **No call carries an idempotency key; every write can be made safe to repeat.**
 
-- **An append guarded by `expectedSeq` lands at most once.** A host that sends a batch on
-  `expectedSeq` E and receives no answer sends it again on E. A success means the first never
-  landed and this one did. `seq_conflict` means something landed after E: the host reads
-  `events` after E through E + n (n the batch's length). Those events are the batch, as written
-  (object keys MAY be reordered), exactly when the first send landed; otherwise another write
-  came first, the batch did not land, and the host sends it again on the `lastSeq` that read
-  reports. An append without `expectedSeq` that is repeated may land twice, so a host does
-  not repeat one blindly.
+- **An append guarded by `expectedSeq` lands at most once**: it lands only while the
+  conversation's `lastSeq` is `expectedSeq`, so of several sends on one E at most one lands,
+  even one whose write completes after its answer was lost. A host that sent a batch of n
+  events on E and got `seq_conflict` or no answer recovers in this order:
+  1. read the conversation's `lastSeq`, L (`events` with `limit: 1`);
+  2. read `events` after E through E + n. When those events are the batch as written (object
+     keys MAY be reordered), the batch's content is stored; treat it as landed;
+  3. otherwise send the batch again with `expectedSeq` L, and on its failure recover again
+     from step 1 with L as E: an earlier send can have landed only on L, since any send on a
+     seq below L can no longer land.
+
+  The order is what makes it race-free. A send on E whose write completes after L was read
+  either completes before step 2, which finds it, or not at all once anything lands on L,
+  which the re-send then fails `seq_conflict`, and the next recovery finds the batch. Read in
+  the other order, a write completing between the two reads is missed, and the re-send on a
+  `lastSeq` past it stores the batch twice. A host MAY instead re-send on E itself when it got
+  no answer: a success then means the first never landed. An append without `expectedSeq`
+  that is repeated may land twice, so a host does not repeat one blindly.
 - **The same field is optimistic concurrency.** Writers in several processes that each append
   on the `lastSeq` they last read never interleave unseen: a writer whose read is stale is told
   `seq_conflict`, reads again, and decides.
 - **`create` with an explicit `id` is idempotent**: a repeat fails `conversation_exists`, and
-  the conversation holds the events the first `create` wrote (`events` reads them).
+  the conversation holds the events the first `create` wrote (`events` reads them). Since a
+  `create` with events is all or nothing across a crash (§4), a host that got no answer either
+  finds the conversation with every event or none, and creates it again.
 - **`delete` and `delete_workspace` are idempotent by their answers** (`false`, a zero count).
 
 ## 8. Never in the contract

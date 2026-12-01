@@ -460,7 +460,9 @@ describe("the tasks contract document", () => {
     expect(work({ ...spec, skills: ["s".repeat(256)] })).toBe(true);
     expect(work({ ...spec, skills: ["s".repeat(257)] })).toBe(false);
     expect(work({ ...spec, skills: ["a", "b", "c", "d", "e", "f"] })).toBe(false);
-    expect(JSON.stringify(doc.$defs.work_spec)).toContain("at most 65536 bytes serialized");
+    expect(JSON.stringify(doc.$defs.work_spec)).toContain(
+      "at most 65536 bytes of compact UTF-8 JSON",
+    );
     const offer = schema("offer_event_input");
     const event = {
       id: "e1",
@@ -1194,6 +1196,21 @@ describe("the emitter", () => {
       },
     );
     expect(() => emit(inner)).toThrow(/poll's input is not closed at \/properties\/at/);
+    const untyped = source(
+      { poll: { visibility: "private" } },
+      {
+        public: {},
+        private: {
+          poll: tool(
+            Type.Object(
+              { at: Type.Unsafe<{ x?: string }>({ properties: { x: Type.String() } }) },
+              CLOSED,
+            ),
+          ),
+        },
+      },
+    );
+    expect(() => emit(untyped)).toThrow(/poll's input is not closed at \/properties\/at/);
   });
 
   test("refuses annotations on a private tool", () => {

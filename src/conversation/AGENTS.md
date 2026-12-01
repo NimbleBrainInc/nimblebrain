@@ -31,8 +31,10 @@ bound to `ai.nimblebrain.conversations` (ADR-0076): by default the built-in plug
 - **Every append names `expectedSeq`**, the conversation's last `seq` as the adapter last
   wrote it (from `create`'s and each append's answer, read with `events` when it holds none),
   so a batch lands at most once (CONTRACT.md §7). A `seq_conflict` or an answer that never
-  came is resolved by reading the events after `expectedSeq`: the batch there is done, a batch
-  not there is sent again on the current last `seq`, `APPEND_ATTEMPTS` sends at most. A
+  came is resolved in the contract's order (CONTRACT.md §7): read the last `seq` first, then
+  the events after `expectedSeq`; the batch there is done, a batch not there is sent again on
+  the last `seq` read before it was looked for, never one read after, so a send that commits
+  late is found or makes the re-send conflict, never stored twice. `APPEND_ATTEMPTS` sends at most. A
   contract error that writes nothing fails the batch at once. The adapter's own `update`
   drops the held `seq`, since its title event moves it.
 - **Chat exists only while the contract is bound.** With nothing bound

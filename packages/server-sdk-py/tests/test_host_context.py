@@ -18,7 +18,9 @@ from jsonschema import Draft202012Validator
 
 from nimblebrain_server_sdk import (
     HOST_CONTEXT_META_KEY,
+    VERSION_UNSUPPORTED,
     HostContext,
+    contract_version_met,
     host_context,
     is_host,
     read_host_context,
@@ -164,3 +166,18 @@ async def test_a_tool_reads_the_context_its_call_carries(mode: Mode) -> None:
 
 def test_outside_a_request_there_is_no_context() -> None:
     assert host_context(Context(mcp)) is None
+
+
+def test_a_server_meets_a_contract_version_of_its_major_and_a_minor_no_higher() -> None:
+    def at(version: str) -> HostContext:
+        return HostContext(principal="host", contract_version=version)
+
+    assert contract_version_met("1.2", None)
+    assert contract_version_met("1.2", HostContext(principal="host"))
+    assert contract_version_met("1.2", at("1.0"))
+    assert contract_version_met("1.2", at("1.2"))
+    assert not contract_version_met("1.2", at("1.3"))
+    assert not contract_version_met("1.2", at("2.0"))
+    assert not contract_version_met("1.2", at("0.9"))
+    assert contract_version_met("1.10", at("1.9"))
+    assert VERSION_UNSUPPORTED == "version_unsupported"
