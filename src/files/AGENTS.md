@@ -39,7 +39,10 @@ code implements. The built-in implementation is `packages/files/` (`packages/fil
   `complete_upload`, which answers `{ file }`. **When `complete_upload` answers
   `upload_not_found`, the plugin ended the upload** (a restart drops what it holds open), and
   the body is begun, sent and completed once more from its spool (`complete` in `intake.ts`);
-  a second failure is the body's. A step the plugin refused (a `ContractToolError`) is a 400; one that did not
+  a second failure is the body's. `complete_upload` and `read` run under
+  `FILES_BYTES_DEADLINE_MS` (60 s: their work grows with a file's bytes), every other call
+  under the kernel's default; a step past its deadline did not reach a verdict, so it is
+  `unavailable`. A step the plugin refused (a `ContractToolError`) is a 400; one that did not
   reach it (not running, restarting, a transfer cut off) is `IntakeError.unavailable`, answered
   503 `files_unavailable` so the caller sends the file again. A chat turn with no conversation yet mints its id first
   (`ChatRequest.newConversationId`), so every record names it. The REST door is per file; a

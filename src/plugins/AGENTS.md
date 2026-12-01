@@ -203,6 +203,34 @@ registry, and resolving the plugins an operator configures (ADR-0068, ADR-0076).
   must advance, a URI that must match the one asked) is the caller's, through `refuseAnswer`,
   with the same code and log. Never cast an answer before it has passed here: a server in
   another language never ran our SDK's checks.
+- **Every kernel call has a deadline, never infinite** (`contract-calls.ts`).
+  `BoundServer.call(tool, args, scope, { signal, deadlineMs })`: the caller names the
+  deadline for the kind of call it makes, else `CONTRACT_CALL_DEADLINE_MS` (15 s, a record's
+  read or write: the chat path, files `resolve`/`list`/`delete`/`begin_upload`, an event
+  offer). Kinds that do more name their own: tasks `due` 60 s with the `tasks.due` job's
+  signal, `begin_run` and `end_run` 60 s (the claim job's deadline; `begin_run` takes the
+  worker's stop signal, `end_run` none, so a stopped run still reports), files
+  `complete_upload` and `read` 60 s (`FILES_BYTES_DEADLINE_MS`: work grows with a file's
+  bytes), `delete_workspace` 5 min. Past the deadline or the signal the SDK sends
+  `notifications/cancelled` and the call throws `ContractCallTimeoutError` or
+  `ContractCallAbortedError`: plain errors with a `code`, never a `ContractToolError`, so a
+  caller treats the call as one that may have landed (a conversations append is looked for,
+  an intake step is `unavailable`, the worker retries). Never call a bound server's client
+  directly to escape the deadline.
+- **A server that stops answering is restarted.** `TIMEOUTS_BEFORE_RESTART` (3) kernel calls
+  in a row past their deadline on one connection, with none answered between, close that
+  connection; the supervisor restarts it like any exit, with its backoff and strike count. A
+  caller's cancel, a tool error or a refusal never counts, and any answer resets the count.
+- **Every kernel call is one `contract.call` span**, parented to the caller's, with
+  `contract.id`, `contract.tool`, `contract.principal` (`host`), `contract.outcome` and
+  `contract.duration_ms`, plus the verified request identity; never arguments, answers, or the
+  host scope's owner or workspace. It is counted in `nb_contract_calls_total{contract,tool,outcome}`
+  and `nb_contract_call_duration_seconds{contract,tool}` (`src/api/metrics.ts`); a tool error
+  is the server's answer, so it leaves the span's status unset.
+- **A bound server's stderr is its log** (`stderr-lines.ts`): piped, read line by line, each
+  line logged `info` with `source` (the kernel's name for the server), outside any request or
+  trace. A line is cut at `STDERR_LINE_MAX` and the rest dropped, so at most one partial line
+  is held. Never inherit it raw.
 - **One connection per bound server, one `McpSource` (mode `plugin`).** Agents (the
   ToolRouter), the `/mcp/<wsId>` door and the app bridge reach the server through that
   source; the kernel's contract client (`BoundServer.call`) uses the same connection. Every
@@ -239,6 +267,9 @@ registry, and resolving the plugins an operator configures (ADR-0068, ADR-0076).
   assigned to the call's `now` is taken on it, so no caller can move a plugin's clock.
 - **The send stamps `contractVersion`**, the binding's `hostVersion`, on every request, host
   or person (host-context §8). No input carries a version.
+- **The send stamps `params._meta.traceparent`**, the active span's W3C trace context (the MCP
+  `_meta` key), beside the host context on every request made inside a span, so a server
+  can join the trace (host-context §2). Correlation, never authority.
 - **The principal comes from the call path, not from data.** `host` only inside
   `BoundServer.call` and `BoundServer.watch`, whose scope lives in a module-private
   `AsyncLocalStorage` nothing exports (a host scope may name the turn's conversation or the
