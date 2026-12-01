@@ -14,6 +14,8 @@
  *   storage on first use, and one with no storage reads as a workspace with no
  *   conversations. `delete_workspace` purges that storage (leaving a directory that holds
  *   anything else, such as a runtime's own workspace in a shared directory).
+ * - **`create` writes its first events with the header, in one file write**, so a
+ *   conversation exists with all of them or not at all.
  * - **`seq` is position.** An event's `seq` is its place among the file's event lines
  *   (lines after line 1 that are objects with a string `ts` and `type`), from 1. Lines are
  *   only appended, so a `seq` never changes. A torn line is not an event and has no `seq`.
@@ -41,7 +43,7 @@ import {
 import { join, resolve } from "node:path";
 import { CONTRACT } from "./contract.ts";
 import type { ConversationHeader } from "./display.ts";
-import { CorruptConversationError, isStoredEvent, type Scan, scanFile } from "./scan.ts";
+import { CorruptConversationError, isStoredEvent, type Scan, scanFile, summaryOf } from "./scan.ts";
 
 /** The workspace and owner a call is walled to. */
 export interface Scope {
@@ -79,17 +81,19 @@ export function isPathSegment(value: string): boolean {
   );
 }
 
-/** A conversation as `create` answers it. */
+/** A conversation as `create` answers it, projected from the events it was created with. */
 export interface CreatedConversation {
   id: string;
   createdAt: string;
   updatedAt: string;
-  title: null;
-  lastModel: null;
+  title: string | null;
+  lastModel: string | null;
 }
 
 export class ConversationExistsError extends Error {}
 export class ConversationNotFoundError extends Error {}
+/** An append's `expectedSeq` was not the conversation's last `seq`. Nothing was written. */
+export class SeqConflictError extends Error {}
 
 /** A conversation found in scope. */
 export interface Found {
@@ -258,16 +262,38 @@ export function createStore(dataDir: string) {
     return false;
   }
 
+  /** A conversation `create` just wrote, as it answers it: projected from its events, if any. */
+  async function created(
+    path: string,
+    id: string,
+    now: string,
+    hasEvents: boolean,
+  ): Promise<{ conversation: CreatedConversation; lastSeq: number }> {
+    const scan = hasEvents ? await scanOf(path) : null;
+    const meta = scan ? summaryOf(scan).meta : null;
+    const conversation = {
+      id,
+      createdAt: now,
+      updatedAt: meta?.updatedAt ?? now,
+      title: meta?.title ?? null,
+      lastModel: meta?.lastModel ?? null,
+    };
+    return { conversation, lastSeq: scan?.events ?? 0 };
+  }
+
   /**
-   * Create a conversation at `now` (the call's context clock). An id is unique within its
-   * workspace, so a named one any owner holds there is refused; creates of one id in one
-   * workspace are serialized, so two never both pass the check.
+   * Create a conversation at `now` (the call's context clock), with its first events, in one
+   * file write: the header and every event line. An id is unique within its workspace, so a
+   * named one any owner holds there is refused; creates of one id in one workspace are
+   * serialized, so two never both pass the check. Answers the conversation projected from
+   * those events, and its last `seq`.
    */
   async function create(
     scope: Scope,
-    input: { id?: string },
+    input: { id?: string; events?: ReadonlyArray<Record<string, unknown>> },
     now: string,
-  ): Promise<CreatedConversation> {
+  ): Promise<{ conversation: CreatedConversation; lastSeq: number }> {
+    const events = input.events ?? [];
     const id = input.id ?? `conv_${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`;
     const path = fileOf(scope, id);
     return serialized(`create:${JSON.stringify([scope.workspaceId, id])}`, () =>
@@ -285,23 +311,34 @@ export function createStore(dataDir: string) {
           lastModel: null,
           ownerId: scope.ownerId,
         };
-        await writeNew(path, `${JSON.stringify(header)}\n`, id);
+        const lines = [header, ...events].map((line) => `${JSON.stringify(line)}\n`);
+        await writeNew(path, lines.join(""), id);
         scans.delete(path);
-        return { id, createdAt: now, updatedAt: now, title: null, lastModel: null };
+        return created(path, id, now, events.length > 0);
       }),
     );
   }
 
-  /** Append events in order, all in one write; returns the last one's `seq`. */
+  /**
+   * Append events in order, all in one write; returns the last one's `seq`. With
+   * `expectedSeq`, only when the conversation's last `seq` equals it, judged inside the same
+   * serialized step as the write; otherwise {@link SeqConflictError} and nothing is written.
+   */
   async function append(
     scope: Scope,
     id: string,
     events: ReadonlyArray<Record<string, unknown>>,
+    expectedSeq?: number,
   ): Promise<number> {
     if (!CONVERSATION_ID_RE.test(id)) throw new ConversationNotFoundError(id);
     return serialized(fileOf(scope, id), async () => {
       const found = await find(scope, id);
       if (!found) throw new ConversationNotFoundError(id);
+      if (expectedSeq !== undefined && expectedSeq !== found.scan.events) {
+        throw new SeqConflictError(
+          `conversation ${id} is at seq ${found.scan.events}, not the expected ${expectedSeq}`,
+        );
+      }
       if (events.length === 0) return found.scan.events;
       // A torn last line stays its own line, so the batch never splices onto it.
       const separator = (await endsWithNewline(found.path)) ? "" : "\n";

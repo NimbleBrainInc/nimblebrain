@@ -113,6 +113,11 @@ export const CONTRACT = {
           "create named an id already stored in the caller's workspace, for any owner. Nothing was written.",
       },
       {
+        code: "seq_conflict",
+        meaning:
+          "append_events named an expectedSeq other than the conversation's last seq: another write landed first, or the batch did on an earlier try. Nothing was written. events tells which.",
+      },
+      {
         code: "conversation_corrupted",
         meaning: "The stored conversation cannot be read.",
       },

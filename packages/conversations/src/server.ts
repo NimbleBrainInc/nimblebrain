@@ -50,6 +50,7 @@ import {
   type ConversationStore,
   isPathSegment,
   type Scope,
+  SeqConflictError,
 } from "./store.ts";
 
 export const SERVER_NAME = "conversations";
@@ -180,9 +181,7 @@ export function eventsPage<E extends { seq: number }>(
 }
 
 const PRIVATE: Handlers = {
-  create: async (store, scope, input, ctx) => ({
-    conversation: await store.create(scope, input, ctx.now),
-  }),
+  create: (store, scope, input, ctx) => store.create(scope, input, ctx.now),
   events: async (store, scope, input) => {
     const all = (await store.events(scope, input.id)) ?? [];
     const events = eventsPage(
@@ -194,7 +193,7 @@ const PRIVATE: Handlers = {
     return { events, lastSeq: all.length };
   },
   append_events: async (store, scope, input) => ({
-    lastSeq: await store.append(scope, input.id, input.events),
+    lastSeq: await store.append(scope, input.id, input.events, input.expectedSeq),
   }),
   delete: async (store, scope, input) => ({ deleted: await store.remove(scope, input.id) }),
   delete_workspace: async (store, scope) => ({
@@ -222,6 +221,7 @@ function privateFailure(tool: string, err: unknown): ToolErrorResult {
     return toolError("conversation_not_found", `no conversation ${err.message} in scope`);
   }
   if (err instanceof ConversationExistsError) return toolError("conversation_exists", err.message);
+  if (err instanceof SeqConflictError) return toolError("seq_conflict", err.message);
   if (err instanceof CorruptConversationError) {
     return toolError(
       "conversation_corrupted",

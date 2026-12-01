@@ -550,6 +550,8 @@ async function fullBasics(c: FullCtx): Promise<void> {
       "bounded",
     );
   });
+  await fullFirstEvents(c);
+  await fullExpectedSeq(c);
   await h.run("append to an unknown id is conversation_not_found", async () => {
     const r = await host.call("append_events", { id: ABSENT_ID, events: turn("x", "y", 0, "r") });
     eq(privateCode(r), "conversation_not_found", "code");
@@ -649,6 +651,135 @@ async function fullForbidden(c: FullCtx): Promise<void> {
         await scratchHost.call("delete", { id: made.id });
       }
     });
+  });
+}
+
+/** The seqs and types of every event of a conversation, in order. */
+async function storedTypes(conn: Conn, id: string): Promise<Array<[number, string]>> {
+  const rows = (await okCall(conn, "events", { id })).events as Array<{
+    seq: number;
+    event: { type: string };
+  }>;
+  return rows.map((r) => [r.seq, r.event.type]);
+}
+
+/** `create({ events })` writes a conversation and its first events in one step, all or none. */
+async function fullFirstEvents(c: FullCtx): Promise<void> {
+  const { h, host } = c;
+  await h.run("create with events writes them as seq 1..n and projects them", async () => {
+    const events = [
+      ...turn("first", "reply", 200, "run_first"),
+      { ts: ts(210), type: "metadata.title", title: "Opened" },
+    ];
+    const out = await okCall(host, "create", { events });
+    const conv = out.conversation as Record<string, unknown>;
+    const id = String(conv.id);
+    try {
+      eq(out.lastSeq, events.length, "lastSeq");
+      eq([conv.title, conv.lastModel, conv.updatedAt], ["Opened", MODEL, ts(210)], "projection");
+      eq(
+        await storedTypes(host, id),
+        events.map((e, i) => [i + 1, e.type]),
+        "stored",
+      );
+      const empty = await okCall(host, "create", { events: [] });
+      const emptyId = String((empty.conversation as { id: string }).id);
+      eq(empty.lastSeq, 0, "lastSeq of an empty create");
+      await okCall(host, "delete", { id: emptyId });
+    } finally {
+      await host.call("delete", { id });
+    }
+  });
+  await h.run("create with an event that is not one writes nothing", async () => {
+    const id = freshId();
+    const events = [...turn("x", "y", 220, "run_bad"), { type: "user.message" }];
+    eq(privateCode(await host.call("create", { id, events })), "invalid_input", "code");
+    eq((await okCall(host, "events", { id })).events, [], "events");
+    expectPublicError(await host.call("get", { id, expand: "metadata" }), "conversation_not_found");
+    // Nothing was made, so the id is free.
+    await okCall(host, "create", { id });
+    await okCall(host, "delete", { id });
+  });
+  await h.run("create with a taken id and events writes nothing to the one stored", async () => {
+    const before = (await okCall(host, "events", { id: c.id, limit: 1 })).lastSeq;
+    const r = await host.call("create", { id: c.id, events: turn("x", "y", 230, "run_taken") });
+    eq(privateCode(r), "conversation_exists", "code");
+    eq((await okCall(host, "events", { id: c.id, limit: 1 })).lastSeq, before, "lastSeq");
+  });
+}
+
+/**
+ * `append_events` with `expectedSeq` appends only on that last seq, judged with the write;
+ * otherwise `seq_conflict`, writing nothing. A re-sent batch whose answer was lost is told
+ * from one that never landed by the events after `expectedSeq`.
+ */
+async function fullExpectedSeq(c: FullCtx): Promise<void> {
+  const { h, host } = c;
+  await h.run("append with the last seq as expectedSeq appends", async () => {
+    const id = await createdId(host);
+    try {
+      const first = turn("a", "b", 300, "run_e1");
+      eq(
+        (await okCall(host, "append_events", { id, events: first, expectedSeq: 0 })).lastSeq,
+        4,
+        "",
+      );
+      const second = turn("c", "d", 310, "run_e2");
+      eq(
+        (await okCall(host, "append_events", { id, events: second, expectedSeq: 4 })).lastSeq,
+        8,
+        "",
+      );
+      eq((await okCall(host, "append_events", { id, events: [], expectedSeq: 8 })).lastSeq, 8, "");
+    } finally {
+      await host.call("delete", { id });
+    }
+  });
+  await h.run("append with another expectedSeq is seq_conflict and writes nothing", async () => {
+    const id = await createdId(host);
+    try {
+      await okCall(host, "append_events", { id, events: turn("a", "b", 320, "run_c1") });
+      for (const expectedSeq of [0, 3, 5, 99]) {
+        const events = turn("no", "no", 330, `run_c${expectedSeq}`);
+        eq(
+          privateCode(await host.call("append_events", { id, events, expectedSeq })),
+          "seq_conflict",
+          `expectedSeq ${expectedSeq}`,
+        );
+      }
+      eq(
+        privateCode(await host.call("append_events", { id, events: [], expectedSeq: 0 })),
+        "seq_conflict",
+        "an empty batch",
+      );
+      eq((await okCall(host, "events", { id, limit: 1 })).lastSeq, 4, "lastSeq");
+    } finally {
+      await host.call("delete", { id });
+    }
+  });
+  await h.run("a batch re-sent after a lost answer lands once, and events tells so", async () => {
+    const id = await createdId(host);
+    try {
+      const batch = turn("once", "only", 340, "run_once");
+      await okCall(host, "append_events", { id, events: batch, expectedSeq: 0 });
+      // The host never saw that answer, so it sends the batch again on the same seq.
+      const again = await host.call("append_events", { id, events: batch, expectedSeq: 0 });
+      eq(privateCode(again), "seq_conflict", "the re-sent batch");
+      const after = (await okCall(host, "events", { id, afterSeq: 0, throughSeq: batch.length }))
+        .events as Array<{ seq: number; event: Record<string, unknown> }>;
+      eq(
+        after.map((r) => [r.seq, r.event]),
+        batch.map((e, i) => [i + 1, e]),
+        "the events after expectedSeq are the batch",
+      );
+      eq((await okCall(host, "events", { id, limit: 1 })).lastSeq, batch.length, "lastSeq");
+    } finally {
+      await host.call("delete", { id });
+    }
+  });
+  await h.run("expectedSeq on a conversation out of scope is conversation_not_found", async () => {
+    const r = await host.call("append_events", { id: ABSENT_ID, events: [], expectedSeq: 0 });
+    eq(privateCode(r), "conversation_not_found", "code");
   });
 }
 

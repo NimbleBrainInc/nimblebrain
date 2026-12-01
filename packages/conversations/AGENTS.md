@@ -109,6 +109,10 @@ conversations. How to run it standalone is in `README.md`.
   purge simply makes the storage again. That is correct: the host is the authority on which
   workspaces exist, and it keeps conversations out of a deleted workspace by never stamping
   one.
+- **`create` writes the header and its first events in one file write** (`flag: "wx"`), so a
+  conversation exists with all of them or not at all.
+- **`expectedSeq` is judged inside the conversation's serialized write**: `append` compares it
+  with the scan's event count and throws `SeqConflictError` (`seq_conflict`) before writing.
 - **`seq` is position:** the place of an event among the lines after line 1 that are objects
   with a string `ts` and `type`. Lines are only appended, so a `seq` never changes and has no
   gaps. A torn line is no event; the next append starts on a new line.

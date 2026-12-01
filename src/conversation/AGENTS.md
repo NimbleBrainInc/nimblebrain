@@ -24,8 +24,14 @@ bound to `ai.nimblebrain.conversations` (ADR-0076): by default the built-in plug
   all use it, so a batch is sent only under the scope it was written in and a turn's state is
   never shared with the same id in another scope.
 - **Writes are queued per conversation and sent in batches**, in order; a read of a
-  conversation waits for its queued writes. An append is never retried (the contract has no
-  idempotency key). Shutdown flushes the queues before the server stops.
+  conversation waits for its queued writes. Shutdown flushes the queues before the server stops.
+- **Every append names `expectedSeq`**, the conversation's last `seq` as the adapter last
+  wrote it (from `create`'s and each append's answer, read with `events` when it holds none),
+  so a batch lands at most once (CONTRACT.md §7). A `seq_conflict` or an answer that never
+  came is resolved by reading the events after `expectedSeq`: the batch there is done, a batch
+  not there is sent again on the current last `seq`, `APPEND_ATTEMPTS` sends at most. A
+  contract error that writes nothing fails the batch at once. The adapter's own `update`
+  drops the held `seq`, since its title event moves it.
 - **Chat exists only while the contract is bound.** With nothing bound
   (`plugins: { conversations: false }`), `runtime.isChatEnabled()` is false: a chat or a write
   throws `ChatDisabledError` (every chat route answers `404 chat_disabled` first, through
@@ -36,14 +42,16 @@ bound to `ai.nimblebrain.conversations` (ADR-0076): by default the built-in plug
   the public `get` answers such a conversation as absent, so a miss on `get` asks `events`,
   which tells the two apart.
 - **The kernel keeps each conversation's model.** The contract takes no model: the adapter's
-  `create` writes the binding as the conversation's first event,
+  `create` sends the binding in the contract's `create` call, as the conversation's first
+  event, so no conversation exists without it:
   `ai.nimblebrain.model.bound` (`MODEL_BOUND`, the kernel's own type: reverse-DNS prefixed,
   since the contract's vocabulary only ever adds unprefixed `<noun>.<verb>` names, so every
   projection ignores it), and `load` reads it back from `seq` 1 once: the adapter caches the
   binding by `conversationKey`, sets it when it writes one, and drops it on a delete or a
   workspace purge, so a `load` or REST `get` adds no `events` call. A conversation without one
   runs on its `lastModel`, else the instance default (`fallbackModel`). The binding is
-  activity: `updatedAt` is its `ts` (the `createdAt`) until a turn writes more.
+  activity: `updatedAt` is its `ts` (the kernel's clock as it sends `create`) until a turn
+  writes more.
 - **Every event type the kernel stores outside the contract's vocabulary is
   `ai.nimblebrain.<name>`** (`ai.nimblebrain.history.compacted`, `ai.nimblebrain.skill.activated`,
   …): the contract reserves unprefixed names to its vocabulary and requires a writer's own types

@@ -174,6 +174,45 @@ describe.each(Object.entries(DOCUMENTS))("the %s contract document", (_name, doc
   });
 });
 
+describe("the conversations contract document", () => {
+  const doc = DOCUMENTS.conversations;
+  const ajv = compiler();
+  ajv.addSchema(doc);
+  const schema = (key: string) => {
+    const v = ajv.getSchema(`${doc.$id}#/$defs/${key}`);
+    if (!v) throw new Error(`no ${key}`);
+    return v;
+  };
+  const event = { ts: "2030-01-01T00:00:00.000Z", type: "user.message" };
+
+  test("create takes its first events and answers the last seq they took", () => {
+    const input = schema("create_input");
+    expect(input({})).toBe(true);
+    expect(input({ events: [event] })).toBe(true);
+    expect(input({ events: [{ type: "user.message" }] })).toBe(false);
+    const conversation = {
+      id: "conv_0123456789abcdef",
+      createdAt: event.ts,
+      updatedAt: event.ts,
+      title: null,
+      lastModel: null,
+    };
+    expect(schema("create_output")({ conversation, lastSeq: 1 })).toBe(true);
+    expect(schema("create_output")({ conversation })).toBe(false);
+    expect(schema("create_output")({ conversation, lastSeq: -1 })).toBe(false);
+  });
+
+  test("append_events takes an optional expectedSeq, and seq_conflict is a private error", () => {
+    const input = schema("append_events_input");
+    expect(input({ id: "conv_0123456789abcdef", events: [event] })).toBe(true);
+    expect(input({ id: "conv_0123456789abcdef", events: [event], expectedSeq: 0 })).toBe(true);
+    expect(input({ id: "conv_0123456789abcdef", events: [], expectedSeq: -1 })).toBe(false);
+    expect(input({ id: "conv_0123456789abcdef", events: [], expectedSeq: 1.5 })).toBe(false);
+    expect(doc.errors.private.map((e) => e.code)).toContain("seq_conflict");
+    expect(doc.errors.public.map((e) => e.code)).not.toContain("seq_conflict");
+  });
+});
+
 describe("the tasks contract document", () => {
   const doc = DOCUMENTS.tasks;
   const ajv = compiler();

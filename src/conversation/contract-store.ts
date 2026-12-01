@@ -27,21 +27,30 @@
  * - **A write settles with the batch that carried it.** Every caller whose
  *   events were in a failed batch is rejected with its error; one the caller
  *   does not await is logged.
- * - **An append is never retried**: the contract has no idempotency key, and a
- *   batch whose answer was lost may have landed.
+ * - **Every append names the `expectedSeq` it was built on**, so it lands at most
+ *   once and only where its writer meant it to. The kernel keeps each
+ *   conversation's last `seq` (from `create`'s and each append's answer; read
+ *   with `events` when it has none). A `seq_conflict` (another write landed
+ *   first: a title, another replica) or an answer that never came (the batch
+ *   may have landed) is resolved by reading the events after `expectedSeq`: the
+ *   batch is there, at `expectedSeq + 1` onward, and is done; or it is not, and
+ *   is sent again on the conversation's current last `seq`
+ *   ({@link APPEND_ATTEMPTS} sends at most). A contract error that writes
+ *   nothing fails the batch at once.
  * - **A failed batch closes its conversation's queue.** Every later write to
  *   that conversation is refused with the same error, so no event lands after
  *   a gap its writer believes was filled. A completed read of the conversation
  *   (`load`, `readEvents`, `history`), which shows what was stored, opens it
  *   again.
  * - **The kernel keeps each conversation's model.** The contract takes none:
- *   `create` writes the binding as the conversation's first event
- *   (`ai.nimblebrain.model.bound`, the kernel's own reverse-DNS type, which the
- *   contract's vocabulary never takes), and `load` reads it back from `seq` 1
- *   once per conversation: the binding is cached by scope and id, set when one
- *   is written and dropped when the conversation is deleted, so a `load` or a
- *   REST `get` adds no `events` call after the first. The binding is an event,
- *   so it is activity: `updatedAt` is its `ts` (equal to `createdAt`) until a
+ *   the binding is the conversation's first event (`ai.nimblebrain.model.bound`,
+ *   the kernel's own reverse-DNS type, which the contract's vocabulary never
+ *   takes), written by the `create` call itself, so no conversation exists
+ *   without it. `load` reads it back from `seq` 1 once per conversation: the
+ *   binding is cached by scope and id, set when one is written and dropped when
+ *   the conversation is deleted, so a `load` or a REST `get` adds no `events`
+ *   call after the first. The binding is an event, so it is activity:
+ *   `updatedAt` is its `ts` (the kernel's clock as it sends `create`) until a
  *   turn writes more.
  * - **Host facts are the kernel's to add.** The contract's outputs name no
  *   owner, workspace, bound model or liveness; the REST door adds `active`
@@ -180,12 +189,47 @@ type EventRow = { seq: number; event: ConversationEvent };
 const EVENTS_PAGE = 5000;
 /** The page a tail read steps back by. */
 const TAIL_PAGE = 200;
-/** The most conversations whose binding the kernel keeps in memory. */
+/** The most conversations whose binding, and whose last `seq`, the kernel keeps in memory. */
 const BINDINGS_MAX = 10_000;
+/** The most times one batch is sent: the first try and the retries a conflict or a lost answer earns. */
+export const APPEND_ATTEMPTS = 3;
+/**
+ * The contract's private error codes that write nothing and say so: an append that answers one
+ * did not land. `seq_conflict` is resolved by reading; an error with none of these codes (a
+ * closed connection, a timeout) is an answer that never came, and the batch may have landed.
+ */
+const WROTE_NOTHING = new Set([
+  "forbidden",
+  "invalid_input",
+  "scope_missing",
+  "conversation_not_found",
+  "conversation_corrupted",
+  "quota_exceeded",
+  "internal_error",
+]);
 
 function codeOf(err: unknown): string | undefined {
   const code = (err as { code?: unknown } | null)?.code;
   return typeof code === "string" ? code : undefined;
+}
+
+/** A JSON value with every object's keys in order, so two that differ only in key order are equal. */
+function canonical(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonical);
+  if (value === null || typeof value !== "object") return value;
+  return Object.fromEntries(
+    Object.keys(value)
+      .sort()
+      .map((k) => [k, canonical((value as Record<string, unknown>)[k])]),
+  );
+}
+
+/** Whether a stored event is the one written: equal as JSON, keys in any order (CONTRACT.md §4). */
+function sameEvent(stored: unknown, written: unknown): boolean {
+  return (
+    JSON.stringify(canonical(stored)) ===
+    JSON.stringify(canonical(JSON.parse(JSON.stringify(written))))
+  );
 }
 
 /**
@@ -359,6 +403,18 @@ export function createContractConversations(
     bindings.set(key, model);
     if (bindings.size > BINDINGS_MAX) bindings.delete(bindings.keys().next().value as string);
   }
+  /**
+   * Each conversation's last `seq` as this process last wrote it, by
+   * {@link conversationKey}: the `expectedSeq` its next append names. Set from
+   * `create`'s and each append's answer; dropped on a failed append, a delete
+   * and a purge, and read again with `events` when absent.
+   */
+  const seqs = new Map<string, number>();
+  function rememberSeq(key: string, seq: number): void {
+    seqs.delete(key);
+    seqs.set(key, seq);
+    if (seqs.size > BINDINGS_MAX) seqs.delete(seqs.keys().next().value as string);
+  }
   /** Every `create` past the workspace check and not yet answered, with its workspace. */
   const creating = new Set<{ workspaceId: string; done: Promise<unknown> }>();
 
@@ -373,7 +429,7 @@ export function createContractConversations(
     if (waiters.length === 0) return;
     if (q.failed === undefined) {
       try {
-        await call("append_events", { id, events }, q.scope);
+        await appendOnce(q.scope, id, events);
       } catch (err) {
         q.failed = err;
       }
@@ -382,6 +438,81 @@ export function createContractConversations(
       if (q.failed === undefined) w.resolve();
       else w.reject(q.failed);
     }
+  }
+
+  /** The conversation's last `seq` as the server holds it now. */
+  async function lastSeqOf(scope: ContractScope, id: string): Promise<number> {
+    return Number((await call("events", { id, limit: 1 }, scope)).lastSeq ?? 0);
+  }
+
+  /**
+   * Whether `events` are stored right after `expectedSeq`, in order: the batch an append
+   * guarded by `expectedSeq` sent landed. An append so guarded can land nowhere else.
+   */
+  async function landedAt(
+    scope: ContractScope,
+    id: string,
+    expectedSeq: number,
+    events: ConversationEvent[],
+  ): Promise<boolean> {
+    if (events.length === 0) return true;
+    const rows = await eventsIn(scope, id, expectedSeq, expectedSeq + events.length);
+    return (
+      rows.length === events.length &&
+      rows.every((row, i) => row.seq === expectedSeq + i + 1 && sameEvent(row.event, events[i]))
+    );
+  }
+
+  /**
+   * Append one batch exactly once, on the conversation's last `seq` (the contract's
+   * `expectedSeq`). A `seq_conflict`, or an error that is no contract answer (the batch may
+   * have landed), is resolved by {@link landedAt}: landed is done; not landed is sent again on
+   * the current last `seq`, at most {@link APPEND_ATTEMPTS} sends in all. Any other contract
+   * error wrote nothing and fails the batch.
+   */
+  async function appendOnce(
+    scope: ContractScope,
+    id: string,
+    events: ConversationEvent[],
+  ): Promise<void> {
+    const key = conversationKey(scope, id);
+    let expectedSeq = seqs.get(key) ?? (await lastSeqOf(scope, id));
+    for (let attempt = 1; ; attempt++) {
+      let failure: unknown;
+      try {
+        const out = await call("append_events", { id, events, expectedSeq }, scope);
+        rememberSeq(key, Number(out.lastSeq));
+        return;
+      } catch (err) {
+        seqs.delete(key);
+        failure = err;
+      }
+      const next = await afterFailedAppend(scope, id, expectedSeq, events, failure, attempt);
+      if (next === "landed") {
+        rememberSeq(key, expectedSeq + events.length);
+        return;
+      }
+      expectedSeq = next;
+    }
+  }
+
+  /**
+   * What a failed append on `expectedSeq` leaves to do: nothing when its batch landed after
+   * all, else the last `seq` to send it on again. Throws `err` when the batch wrote nothing
+   * and says so, or when it did not land and `attempt` was the last.
+   */
+  async function afterFailedAppend(
+    scope: ContractScope,
+    id: string,
+    expectedSeq: number,
+    events: ConversationEvent[],
+    err: unknown,
+    attempt: number,
+  ): Promise<number | "landed"> {
+    if (WROTE_NOTHING.has(codeOf(err) ?? "")) throw err;
+    if (await landedAt(scope, id, expectedSeq, events)) return "landed";
+    if (attempt >= APPEND_ATTEMPTS) throw err;
+    return lastSeqOf(scope, id);
   }
 
   /**
@@ -562,20 +693,21 @@ export function createContractConversations(
         // only a live one: a deleted workspace gets no conversation.
         assertWorkspace(scope);
         // The contract takes no model: the kernel keeps the binding as the
-        // conversation's first event, written before anything else can queue.
-        const sent = call("create", options.id ? { id: options.id } : {}, scope).then(
-          async (out) => {
-            const created = out.conversation as Record<string, unknown>;
-            const bound: ModelBoundEvent = {
-              ts: String(created.createdAt),
-              type: MODEL_BOUND,
-              model: options.model,
-            };
-            await enqueue(scope, String(created.id), [bound]);
-            remember(conversationKey(scope, String(created.id)), options.model);
-            return created;
-          },
-        );
+        // conversation's first event, written by `create` itself, so no
+        // conversation exists without it.
+        const bound: ModelBoundEvent = {
+          ts: new Date().toISOString(),
+          type: MODEL_BOUND,
+          model: options.model,
+        };
+        const args = { ...(options.id ? { id: options.id } : {}), events: [bound] };
+        const sent = call("create", args, scope).then((out) => {
+          const created = out.conversation as Record<string, unknown>;
+          const key = conversationKey(scope, String(created.id));
+          remember(key, options.model);
+          rememberSeq(key, Number(out.lastSeq));
+          return created;
+        });
         const entry = { workspaceId: scope.workspaceId, done: sent.catch(() => {}) };
         creating.add(entry);
         const created = await sent.finally(() => creating.delete(entry));
@@ -629,6 +761,7 @@ export function createContractConversations(
         await settled(scope, id);
         const out = await call("delete", { id }, scope);
         bindings.delete(conversationKey(scope, id));
+        seqs.delete(conversationKey(scope, id));
         onMutate?.();
         return out.deleted === true;
       },
@@ -642,6 +775,8 @@ export function createContractConversations(
             if (codeOf(err) === "conversation_not_found") return null;
             throw err;
           }
+          // `update` appended a title event: the next append reads the last seq again.
+          seqs.delete(conversationKey(scope, id));
           onMutate?.();
         }
         return load(scope, id);
@@ -669,8 +804,10 @@ export function createContractConversations(
       );
       await flush();
       // The purge that follows deletes every conversation here.
-      for (const key of bindings.keys()) {
-        if ((JSON.parse(key) as string[])[0] === workspaceId) bindings.delete(key);
+      for (const held of [bindings, seqs]) {
+        for (const key of held.keys()) {
+          if ((JSON.parse(key) as string[])[0] === workspaceId) held.delete(key);
+        }
       }
     },
     flush,

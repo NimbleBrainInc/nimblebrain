@@ -59,9 +59,9 @@ The key words MUST, MUST NOT, SHOULD and MAY are as in RFC 2119.
 | `update` | public | refused | `readOnlyHint: false`, `destructiveHint: true` | Retitle a conversation, replacing its title |
 | `stats` | public | allowed | `readOnlyHint: true` | Token usage over a period |
 | `export` | public | allowed | `readOnlyHint: true` | A conversation as Markdown or JSON |
-| `create` | private | — | — | Create a conversation |
+| `create` | private | — | — | Create a conversation, with its first events in the same step |
 | `events` | private | — | — | One page of a conversation's stored events, in order |
-| `append_events` | private | — | — | Append events to a conversation |
+| `append_events` | private | — | — | Append events to a conversation, optionally only on an expected last `seq` |
 | `delete` | private | — | — | Delete a conversation |
 | `delete_workspace` | private | — | — | Delete every owner's conversations in a workspace |
 
@@ -183,14 +183,22 @@ events, and the implementation, which projects them.
 2. `append_events` is all or none and returns the last event's `seq`. An empty batch writes
    nothing and returns the current last `seq` (0 when there is none).
 3. Concurrent appends to one conversation are serialized; two batches never interleave.
-4. `events` returns events in `seq` order, consecutive from `afterSeq + 1` (default 0), at
+4. **`expectedSeq` makes an append conditional.** With it, `append_events` appends only when
+   the conversation's last `seq` equals `expectedSeq`, judged in the same serialized step as
+   the write, so no other append lands between the check and the batch. Otherwise it fails
+   `seq_conflict` and writes nothing; an empty batch is judged the same way. A batch appended
+   on `expectedSeq` takes `seq` `expectedSeq + 1` onward and no other: it lands right after
+   the `seq` its writer read, or not at all. Without `expectedSeq` an append lands after
+   whatever is stored. A conversation out of scope fails `conversation_not_found`, as without
+   it. `create`'s events (§4, Writes) take `seq` 1 onward the same way.
+5. `events` returns events in `seq` order, consecutive from `afterSeq + 1` (default 0), at
    most `limit` (default 1000, maximum 5000), and none after `throughSeq` when it is given.
    It MAY answer fewer than `limit` to bound a page's size, and never answers none while an
    event exists after `afterSeq` (and through `throughSeq`): a reader pages by the last `seq`
    it received until a page is empty or reaches its bound. Every page reports the
    conversation's last `seq` as `lastSeq`; a reader that wants a snapshot passes the first
    page's `lastSeq` as `throughSeq` on later pages.
-5. `list` orders newest first, by last activity (`sortBy: "updated"`, the default) or by
+6. `list` orders newest first, by last activity (`sortBy: "updated"`, the default) or by
    creation (`"created"`), ties broken by id.
 
 **Ids.** A conversation id matches `$defs/conversation_id` (`^conv_[0-9a-f]{16}$`); a host or
@@ -256,9 +264,14 @@ first use. A workspace it holds nothing for reads as one with no conversations: 
 `conversation_not_found`, `delete` `false`. Keeping conversations out of a deleted workspace is
 the host's invariant: it stamps only a workspace it verified exists.
 
-**Writes.** `create` takes no model, title or metadata: what a host binds a conversation to is
-the host's to keep (it MAY record it as an event of its own, prefixed type). Such an event is
-activity like any other: it takes a `seq`, and the conversation's `updatedAt` becomes its `ts`. `update` records the new title as a `metadata.title` event. `delete` answers whether it
+**Writes.** `create({ id?, events? })` writes the conversation and its first events in one
+step: the events take `seq` 1 to n, and the conversation exists with all of them or not at all
+(`invalid_input`, `conversation_exists` or any other failure writes neither). It answers the
+conversation projected from those events (`updatedAt` the last one's `ts`, else `createdAt`)
+and `lastSeq`, n. `create` takes no model, title or metadata: what a host binds a conversation
+to is the host's to keep, and it records it as an event of its own, prefixed type, in
+`create`'s `events`, so no conversation exists without it. Such an event is activity like any
+other: it takes a `seq`, and the conversation's `updatedAt` becomes its `ts`. `update` records the new title as a `metadata.title` event. `delete` answers whether it
 removed something. `delete_workspace({})` purges every owner's conversations in the workspace and
 any storage held for it, is idempotent, and answers `{ removed: { conversations } }`, how many
 conversations it removed across every owner: a count, never their ids, so the answer is bounded
@@ -284,8 +297,10 @@ The document's `errors` is the closed list. A failed call writes nothing.
 
 - **Private tools**: `isError: true`, text JSON `{ code, error }`. `code` is one of
   `forbidden`, `invalid_input`, `scope_missing`, `conversation_not_found`,
-  `conversation_exists`, `conversation_corrupted`, `quota_exceeded`, `internal_error`.
-  `error` is diagnostic only.
+  `conversation_exists`, `seq_conflict`, `conversation_corrupted`, `quota_exceeded`,
+  `internal_error`. `error` is diagnostic only.
+- **`seq_conflict`**: `append_events` named an `expectedSeq` other than the conversation's last
+  `seq` (§4); nothing was written.
 - **`quota_exceeded`**, public and private, is a refusal for a limit of the implementation's
   own configuration (a count, a size or a rate it allows), not one this contract states;
   nothing was written. A limit the contract states keeps its own code.
@@ -306,11 +321,22 @@ The document's `errors` is the closed list. A failed call writes nothing.
 
 ## 7. Idempotency
 
-**Idempotency keys are absent in 1.0.** No call carries one. A host that retries an
-`append_events` whose answer it did not receive may append the batch twice, so a host does not
-retry an append blindly. `create` with an explicit `id` is the one naturally idempotent write:
-a repeat fails `conversation_exists`. `delete` and `delete_workspace` are idempotent by their
-answers (`false`, a zero count).
+**No call carries an idempotency key; every write can be made safe to repeat.**
+
+- **An append guarded by `expectedSeq` lands at most once.** A host that sends a batch on
+  `expectedSeq` E and receives no answer sends it again on E. A success means the first never
+  landed and this one did. `seq_conflict` means something landed after E: the host reads
+  `events` after E through E + n (n the batch's length). Those events are the batch, as written
+  (object keys MAY be reordered), exactly when the first send landed; otherwise another write
+  came first, the batch did not land, and the host sends it again on the `lastSeq` that read
+  reports. An append without `expectedSeq` that is repeated may land twice, so a host does
+  not repeat one blindly.
+- **The same field is optimistic concurrency.** Writers in several processes that each append
+  on the `lastSeq` they last read never interleave unseen: a writer whose read is stale is told
+  `seq_conflict`, reads again, and decides.
+- **`create` with an explicit `id` is idempotent**: a repeat fails `conversation_exists`, and
+  the conversation holds the events the first `create` wrote (`events` reads them).
+- **`delete` and `delete_workspace` are idempotent by their answers** (`false`, a zero count).
 
 ## 8. Never in the contract
 
@@ -348,8 +374,12 @@ bun --no-env-file contracts/conversations/runner/conformance.ts \
   call's host context (several scopes, both principals, `now` and `unattended`) as the host
   does. It checks every tool and its annotations, the screen, the walls, the event vocabulary,
   the clock, ids unique per workspace, that vocabulary names are unprefixed, each ended run's
-  `stopReason` and the open run's absent one, the `events` page bound, and
-  that each private tool answers a `person` with `forbidden` and changes nothing. An
+  `stopReason` and the open run's absent one, the `events` page bound, `create`'s first events
+  written all or none, `append_events` on `expectedSeq` and `seq_conflict` (a re-sent batch
+  told apart by `events`), that every private input refuses an unknown field, the
+  `contractVersion` refusal, the workspace purge's counts and its repeat, and
+  that each private tool answers a `person` (unattended or not) with `forbidden` and changes
+  nothing. An
   implementation is conformant when this run reports no failure.
 - **A host's agent-facing surface**: `--public-only` checks only the public tools, as a
   `person`, and that no private tool is listed there or answers a call. This is how a host's

@@ -305,6 +305,8 @@ export type ExportOutput = {
 
 export type CreateInput = {
   id?: ConversationId;
+  /** The conversation's first events, written with it in one step: they take seq 1 to n, and the conversation exists with all of them or not at all. */
+  events?: Event[];
 };
 
 export type CreateOutput = {
@@ -312,12 +314,14 @@ export type CreateOutput = {
     id: ConversationId;
     /** The create call's context now. */
     createdAt: string;
-    /** Equal to createdAt: nothing has happened yet. */
+    /** The last event's ts when create wrote events; otherwise equal to createdAt. */
     updatedAt: string;
     title: string | null;
     lastModel: string | null;
     [key: string]: unknown;
   };
+  /** The last event create wrote: the number of events, 0 when none. */
+  lastSeq: number;
   [key: string]: unknown;
 };
 
@@ -346,9 +350,12 @@ export type EventsOutput = {
 export type AppendEventsInput = {
   id: string;
   events: Event[];
+  /** Append only when the conversation's last seq equals this, judged in the same step as the write; otherwise fail seq_conflict and write nothing. Absent: append whatever the last seq is. */
+  expectedSeq?: number;
 };
 
 export type AppendEventsOutput = {
+  /** The conversation's last seq after the batch: its last event's. */
   lastSeq: number;
   [key: string]: unknown;
 };

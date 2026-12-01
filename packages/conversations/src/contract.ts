@@ -64,10 +64,11 @@ export const DESCRIPTIONS: Record<string, string> = {
   export:
     "Export a conversation as markdown or JSON — omit `id` for the conversation you are in. Markdown renders messages as a readable document; JSON returns raw JSONL content as a JSON array.",
   create:
-    "Create a conversation in the caller's scope. Refuses an id any owner holds in the workspace (conversation_exists).",
+    "Create a conversation in the caller's scope, with its first events in the same step (seq 1 to n). Refuses an id any owner holds in the workspace (conversation_exists).",
   events:
     "One page of events in seq order, after `afterSeq` and up to `throughSeq` (the snapshot bound; every page returns the conversation's last seq as `lastSeq`). A page stops at 4 MiB, never empty while events remain.",
-  append_events: "Append events in order, all or none; returns the last one's seq.",
+  append_events:
+    "Append events in order, all or none; returns the last one's seq. With expectedSeq, only when the conversation's last seq equals it (seq_conflict otherwise, writing nothing).",
   delete: "Delete a conversation and its events.",
   delete_workspace:
     "Purge every owner's conversations in the caller's workspace, and any storage held for it (the scope's owner is ignored). Idempotent. Answers how many conversations it removed.",
