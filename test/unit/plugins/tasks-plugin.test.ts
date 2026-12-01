@@ -319,6 +319,19 @@ describe("allowedTools that name only tools a run can never call", () => {
   });
 });
 
+describe("an outputSchema's size", () => {
+  test("a definition's outputSchema over 64 KiB serialized is invalid_input, so every work spec fits", async () => {
+    const big = { type: "object", description: "d".repeat(64 * 1024) };
+    const r = await call("create", { manifest: { name: "Large", outputSchema: big }, body: "p" });
+    expect(r.isError).toBe(true);
+    const body = JSON.parse(r.content[0]?.text ?? "{}") as { code: string; error: string };
+    expect(body.code).toBe("invalid_input");
+    expect(body.error).toContain("outputSchema");
+    const fits = { type: "object", description: "d".repeat(1000) };
+    await ok("create", { manifest: { name: "Fits", outputSchema: fits }, body: "p" });
+  });
+});
+
 describe("a run's tool failures", () => {
   test("keep each tool's last failure reason on the run and in stats", async () => {
     await ok("create", { manifest: { name: "Author" }, body: "p" });

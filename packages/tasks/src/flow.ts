@@ -236,12 +236,19 @@ function requestedOccurrences(tx: Tx): Occurrence[] {
   return out;
 }
 
-/** Begun runs asked to stop whose `end_run` has not landed. */
+/** The most runs one `due` listing asks the host to stop (the contract's `cancel` bound). */
+export const MAX_CANCEL = 1000;
+
+/**
+ * Begun runs asked to stop whose `end_run` has not landed, at most {@link MAX_CANCEL}, by id:
+ * one past the bound is listed once an earlier one ends.
+ */
 function cancelList(tx: Tx): string[] {
   return Object.values(tx.ws.state.open)
     .filter((r) => r.cancelRequested && r.status === "running")
     .map((r) => r.id)
-    .sort();
+    .sort()
+    .slice(0, MAX_CANCEL);
 }
 
 // ── Retention ────────────────────────────────────────────────────────────

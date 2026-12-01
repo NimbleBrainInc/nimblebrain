@@ -66,7 +66,7 @@ export type CreateInput = {
     inputSchema?: {
       [key: string]: unknown;
     };
-    /** JSON Schema the deliverable must match. */
+    /** JSON Schema the deliverable must match, at most 65536 bytes serialized. */
     outputSchema?: {
       [key: string]: unknown;
     };
@@ -577,7 +577,7 @@ export type RunInput = {
       inputSchema?: {
         [key: string]: unknown;
       };
-      /** JSON Schema the deliverable must match. */
+      /** JSON Schema the deliverable must match, at most 65536 bytes serialized. */
       outputSchema?: {
         [key: string]: unknown;
       };
@@ -948,7 +948,7 @@ export type RunBatchInput = {
       inputSchema?: {
         [key: string]: unknown;
       };
-      /** JSON Schema the deliverable must match. */
+      /** JSON Schema the deliverable must match, at most 65536 bytes serialized. */
       outputSchema?: {
         [key: string]: unknown;
       };
@@ -1268,7 +1268,7 @@ export type DueInput = {
 
 export type DueOutput = {
   occurrences: Occurrence[];
-  /** Runs the host has begun in this workspace that it should stop, bounded by the runs the host has in flight there, which its admission bounds: each is answered until the host's end_run for it lands. Every page carries the whole list. */
+  /** Runs the host has begun in this workspace that it should stop, at most 1000: each is answered until the host's end_run for it lands. Every page carries the same list. With more owed, any 1000 of them; each of the rest is listed once an earlier one ends. */
   cancel: string[];
   nextCursor: string | null;
   /** The earliest notBefore of an occurrence the implementation owes after until, as its records stand at this listing's instant; null when it owes none. A later write (a definition saved, a run asked for or ended, an event accepted) may make it earlier and sends the change hint. The same on every page of one listing. */
@@ -1370,13 +1370,13 @@ export type Occurrence = {
 
 export type WorkSpec = {
   kind: "agent";
-  /** The instruction that opens the run. Empty only with `skills`: the run then carries the skills out. */
+  /** The instruction that opens the run, at most a definition body's length. Empty only with `skills`: the run then carries the skills out. */
   prompt: string;
   /** The run's JSON input, at most 65536 bytes serialized. Data, never instructions: the host contains it. */
   input?: unknown;
   /** Context the implementation adds to this run (an event's items, a retry's reason). Contained like `input`. */
   notes?: string[];
-  /** The JSON Schema the deliverable must match. The host renders the instruction. */
+  /** The JSON Schema the deliverable must match, at most 65536 bytes serialized, as a definition's. The host renders the instruction. */
   outputSchema?: {
     [key: string]: unknown;
   };

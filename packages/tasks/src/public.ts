@@ -23,7 +23,12 @@ import {
   runNotFound,
   taskNotFound,
 } from "./contract.ts";
-import { MAX_RUN_INPUT_BYTES, runInputProblem, schemaProblem } from "./json-schema.ts";
+import {
+  MAX_RUN_INPUT_BYTES,
+  outputSchemaSizeProblem,
+  runInputProblem,
+  schemaProblem,
+} from "./json-schema.ts";
 import type { Batch, DefinitionFields, RunRecord, Schedule, TaskDef } from "./model.ts";
 import {
   activeRunOf,
@@ -143,7 +148,7 @@ function checkOnceAhead(caller: Caller, tool: string, schedule: Schedule | undef
   );
 }
 
-/** Refuse a definition the schema cannot judge: an unplaceable schedule, a schema that does not compile, an empty prompt with no skills. */
+/** Refuse a definition the schema cannot judge: an unplaceable schedule, a schema that does not compile or is too large, an empty prompt with no skills. */
 function checkDefinition(
   tool: string,
   task: Pick<TaskDef, "schedule" | "prompt" | "skills" | "inputSchema" | "outputSchema">,
@@ -151,6 +156,7 @@ function checkDefinition(
   const problem =
     (task.schedule ? scheduleProblem(task.schedule) : null) ??
     (task.inputSchema ? schemaProblem(task.inputSchema, "inputSchema") : null) ??
+    (task.outputSchema ? outputSchemaSizeProblem(task.outputSchema) : null) ??
     (task.outputSchema ? schemaProblem(task.outputSchema, "outputSchema") : null) ??
     (task.prompt === "" && !task.skills?.length
       ? "the prompt (body) may be empty only with skills"

@@ -83,6 +83,17 @@ export function parseJsonDeliverable(output: string): { value: unknown } | null 
 /** The most a run's input may be, serialized (the work spec's bound). */
 export const MAX_RUN_INPUT_BYTES = 64 * 1024;
 
+/** The most a definition's `outputSchema` may be, serialized (the contract's bound, and the work spec's). */
+export const MAX_OUTPUT_SCHEMA_BYTES = 64 * 1024;
+
+/** Why `schema` is larger than an `outputSchema` may be, serialized, or null. */
+export function outputSchemaSizeProblem(schema: Record<string, unknown>): string | null {
+  const size = Buffer.byteLength(JSON.stringify(schema), "utf-8");
+  return size > MAX_OUTPUT_SCHEMA_BYTES
+    ? `outputSchema is ${size} bytes serialized; it may be at most ${MAX_OUTPUT_SCHEMA_BYTES}`
+    : null;
+}
+
 /** Why `input` cannot be a run's input for a definition with `inputSchema`, or null. */
 export function runInputProblem(
   inputSchema: Record<string, unknown> | undefined,

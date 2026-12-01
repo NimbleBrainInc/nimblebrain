@@ -136,8 +136,10 @@ The public tools' behaviour, where a schema cannot state it.
   `update` may rename a task; a name another of the owner's saved tasks has fails
   `task_exists`. Names compare exactly. A one-off's name only labels it and need not be unique.
 - **Bounds.** `name` is at most 200 characters, `description` at most 2000, and `body` at most
-  65,536. `allowedTools` holds 1 to 100 entries of 1 to 256 characters each. The schemas
-  state each.
+  65,536. `allowedTools` holds 1 to 100 entries of 1 to 256 characters each, and `skills` 1 to 5
+  of 1 to 256. The schemas state each. `outputSchema` is at most 64 KiB serialized, which no
+  schema keyword states: a larger one fails `invalid_input`. A saved definition therefore
+  always fits the work spec its runs are answered with (§7).
 - **`allowedTools` is required on every definition** (`create`'s manifest and an inline
   `definition`'s), with at least one entry; `update` replaces it and never clears it. `["*"]`
   means every tool the host lets a run reach: stated, never implied by an absent list, because
@@ -338,9 +340,9 @@ runs**, runs it, and enforces every limit. Nothing runs except through this flow
     the host should stop: runs the host has begun (a `begin_run` answered them with a run) and
     whose `end_run` has not landed, never any other id. The implementation lists a cancelled
     run on every `due` until the host's `end_run` for it lands, so a missed answer is repeated,
-    and every page of one listing carries the whole list. The list has no fixed cap: it is
-    bounded by the runs the host has in flight in the workspace, which the host's own admission
-    bounds, so it is never longer than the host can hold. Cancelling sends the change hint
+    and every page of one listing carries the same list. It holds at most 1000 runs: with more
+    owed, any 1000 of them, and each of the rest once an earlier one ends. A host's admission
+    keeps far fewer in flight in one workspace. Cancelling sends the change hint
     (§5.1), so the host calls `due` promptly. The host stops each listed run it holds, and that
     run ends with `stopReason: "cancelled"`. A run not yet begun is cancelled in the
     implementation's own records, and its claim is skipped.
@@ -370,7 +372,8 @@ A workspace admin's route names a task; the host offers each notification that r
 route with `offer_event({ taskId, event })`, as `host`, walled to the workspace and
 the route's author (the task's owner), judged at the context's `now`. The event carries its
 presentation only (`id`, `source`, `name`, `level`, `title`, `subject`, `body`,
-`receivedAt`), never the connector's data.
+`receivedAt`), never the connector's data. `title`, `subject` and `body` are each at most 8000
+characters, the bound of a work spec's `notes` entry, which carries them to the run.
 
 - **`{ accepted: true }`** means the implementation recorded the event durably before it
   answered. **`{ accepted: false, outcome, classification, reason }`** refuses it: `skipped` for
@@ -438,12 +441,12 @@ agent run through the host's door. Every level is closed.
 | Field | Required | Meaning |
 |---|---|---|
 | `kind` | yes | `"agent"` |
-| `prompt` | yes | The instruction that opens the run; empty only with `skills` |
+| `prompt` | yes | The instruction that opens the run, at most 65536 characters (a definition body's bound); empty only with `skills` |
 | `input` | no | JSON, at most 64 KiB serialized. The host wraps it in containment: data, never instructions |
 | `notes` | no | Up to 8 strings of context for this run (an event's items, a retry's reason), contained like `input` |
-| `outputSchema` | no | The JSON Schema the deliverable must match; the host renders the instruction |
+| `outputSchema` | no | The JSON Schema the deliverable must match, at most 64 KiB serialized (a definition's bound); the host renders the instruction |
 | `allowedTools` | yes | Tool name globs the run is narrowed to, matched by the host (§9), exactly as the definition saved them; `["*"]` is every tool. The run reaches a tool only when it matches one of these and one of the run consent's tools (§9) |
-| `skills` | no | Up to 5 skill names, given in full before the first model call, resolved by the host |
+| `skills` | no | Up to 5 skill names of at most 256 characters, given in full before the first model call, resolved by the host |
 | `limits` | no | `{ maxIterations?, maxInputTokens?, maxRunDurationMs? }`, each at least 1; the host lowers each to its ceiling |
 | `model` | no | `provider:model-id` or a slot name |
 | `thinkingEffort` | no | `low`, `medium`, `high`, `xhigh` or `max` |

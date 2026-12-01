@@ -87,6 +87,10 @@ const TaskIdField = Type.String({
 export const MAX_NAME_LENGTH = 200;
 export const MAX_DESCRIPTION_LENGTH = 2000;
 export const MAX_BODY_LENGTH = 65536;
+/** The largest serialized `outputSchema` a definition holds, in bytes (64 KiB). */
+export const MAX_OUTPUT_SCHEMA_BYTES = 64 * 1024;
+/** The longest skill name a definition names. */
+export const MAX_SKILL_NAME_LENGTH = 256;
 
 const NameField = Type.String({
   minLength: 1,
@@ -235,7 +239,9 @@ const TokenBudget = Type.Object(
 );
 
 const InputSchemaField = jsonSchemaField("JSON Schema each run's `input` must match.");
-const OutputSchemaField = jsonSchemaField("JSON Schema the deliverable must match.");
+const OutputSchemaField = jsonSchemaField(
+  `JSON Schema the deliverable must match, at most ${MAX_OUTPUT_SCHEMA_BYTES} bytes serialized.`,
+);
 
 // A run's caps. The host lowers each to its own ceiling (CONTRACT.md §7), so the contract
 // bounds them only below.
@@ -266,7 +272,7 @@ const AllowedToolsField = Type.Array(
   },
 );
 
-const SkillsField = Type.Array(Type.String({ minLength: 1 }), {
+const SkillsField = Type.Array(Type.String({ minLength: 1, maxLength: MAX_SKILL_NAME_LENGTH }), {
   minItems: 1,
   maxItems: 5,
   description: "Skills each run is given in full, by name, matched by the host.",

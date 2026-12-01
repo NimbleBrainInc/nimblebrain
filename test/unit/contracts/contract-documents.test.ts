@@ -412,8 +412,9 @@ describe("the tasks contract document", () => {
     expect(due(withoutCancel)).toBe(false);
     expect(due({ ...page, occurrences: [{ key: "k", ref: "r", ownerId: "u" }] })).toBe(false);
     expect(due({ ...page, more: true })).toBe(false);
-    const cancel = Array.from({ length: 1001 }, (_, i) => `run_${i}`);
+    const cancel = Array.from({ length: 1000 }, (_, i) => `run_${i}`);
     expect(due({ ...page, cancel })).toBe(true);
+    expect(due({ ...page, cancel: [...cancel, "run_1000"] })).toBe(false);
   });
 
   test("every private output is closed", () => {
@@ -449,6 +450,34 @@ describe("the tasks contract document", () => {
     expect(output({ ...run, grant: "g" })).toBe(false);
     const account = { id: "a", unit: "usd", remaining: -1 };
     expect(output({ ...run, work: { ...work, spendAccounts: [account] } })).toBe(false);
+  });
+
+  test("bounds the work spec's prompt, skills and outputSchema, and an offered event's text", () => {
+    const work = schema("work_spec");
+    const spec = { kind: "agent", prompt: "p", allowedTools: ["*"] };
+    expect(work({ ...spec, prompt: "p".repeat(65536) })).toBe(true);
+    expect(work({ ...spec, prompt: "p".repeat(65537) })).toBe(false);
+    expect(work({ ...spec, skills: ["s".repeat(256)] })).toBe(true);
+    expect(work({ ...spec, skills: ["s".repeat(257)] })).toBe(false);
+    expect(work({ ...spec, skills: ["a", "b", "c", "d", "e", "f"] })).toBe(false);
+    expect(JSON.stringify(doc.$defs.work_spec)).toContain("at most 65536 bytes serialized");
+    const offer = schema("offer_event_input");
+    const event = {
+      id: "e1",
+      source: "s",
+      name: "n",
+      level: "info",
+      title: "t",
+      receivedAt: "2026-01-01T09:00:00.000Z",
+    };
+    expect(offer({ taskId: "t", event })).toBe(true);
+    for (const field of ["title", "subject", "body"]) {
+      expect(offer({ taskId: "t", event: { ...event, [field]: "x".repeat(8000) } })).toBe(true);
+      expect({
+        field,
+        ok: offer({ taskId: "t", event: { ...event, [field]: "x".repeat(8001) } }),
+      }).toEqual({ field, ok: false });
+    }
   });
 
   describe("the outcome", () => {

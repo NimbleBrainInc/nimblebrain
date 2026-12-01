@@ -21,6 +21,9 @@
 import { type Static, type TSchema, Type } from "@sinclair/typebox";
 import {
   MAX_ALLOWED_TOOLS,
+  MAX_BODY_LENGTH,
+  MAX_OUTPUT_SCHEMA_BYTES,
+  MAX_SKILL_NAME_LENGTH,
   MAX_TOOL_GLOB_LENGTH,
   MaxInputTokensField,
   MaxIterationsField,
@@ -54,6 +57,12 @@ function Ref<T extends TSchema>(name: SharedName, _schema: T) {
 
 /** The largest serialized `input` a work spec carries, in bytes (64 KiB). */
 export const MAX_RUN_INPUT_BYTES = 64 * 1024;
+
+/** The longest `notes` entry, and the longest text an offered event carries in one field. */
+export const MAX_NOTE_LENGTH = 8000;
+
+/** The most runs one `due` listing asks the host to stop. */
+export const MAX_CANCEL = 1000;
 
 // ── occurrence ───────────────────────────────────────────────────────────
 
@@ -107,9 +116,10 @@ const AgentWorkSpec = Type.Object(
   {
     kind: Type.Literal("agent"),
     prompt: Type.String({
+      maxLength: MAX_BODY_LENGTH,
       description:
-        "The instruction that opens the run. Empty only with `skills`: the run then carries " +
-        "the skills out.",
+        "The instruction that opens the run, at most a definition body's length. Empty only " +
+        "with `skills`: the run then carries the skills out.",
     }),
     input: Type.Optional(
       Type.Unsafe<unknown>({
@@ -117,7 +127,7 @@ const AgentWorkSpec = Type.Object(
       }),
     ),
     notes: Type.Optional(
-      Type.Array(Type.String({ minLength: 1, maxLength: 8000 }), {
+      Type.Array(Type.String({ minLength: 1, maxLength: MAX_NOTE_LENGTH }), {
         maxItems: 8,
         description:
           "Context the implementation adds to this run (an event's items, a retry's reason). " +
@@ -127,8 +137,7 @@ const AgentWorkSpec = Type.Object(
     outputSchema: Type.Optional(
       Type.Unsafe<Record<string, unknown>>({
         type: "object",
-        description:
-          "The JSON Schema the deliverable must match. The host renders the instruction.",
+        description: `The JSON Schema the deliverable must match, at most ${MAX_OUTPUT_SCHEMA_BYTES} bytes serialized, as a definition's. The host renders the instruction.`,
       }),
     ),
     allowedTools: Type.Array(Type.String({ minLength: 1, maxLength: MAX_TOOL_GLOB_LENGTH }), {
@@ -138,7 +147,7 @@ const AgentWorkSpec = Type.Object(
         'Tool name globs, opaque to the implementation, matched by the host; ["*"] is every tool. The run reaches only a tool that matches one of these and one of the globs its owner consented to.',
     }),
     skills: Type.Optional(
-      Type.Array(Type.String({ minLength: 1 }), {
+      Type.Array(Type.String({ minLength: 1, maxLength: MAX_SKILL_NAME_LENGTH }), {
         minItems: 1,
         maxItems: 5,
         description: "Skill names, opaque to the implementation, resolved by the host.",
@@ -405,9 +414,9 @@ const OfferedEvent = Type.Object(
     source: Type.String({ minLength: 1 }),
     name: Type.String({ minLength: 1 }),
     level: StringEnum(NOTIFICATION_LEVELS, { description: "The level routes matched against." }),
-    title: Type.String(),
-    subject: Type.Optional(Type.String()),
-    body: Type.Optional(Type.String()),
+    title: Type.String({ maxLength: MAX_NOTE_LENGTH }),
+    subject: Type.Optional(Type.String({ maxLength: MAX_NOTE_LENGTH })),
+    body: Type.Optional(Type.String({ maxLength: MAX_NOTE_LENGTH })),
     receivedAt: Instant("When the host received it."),
   },
   CLOSED,
@@ -441,10 +450,12 @@ export const PRIVATE_SCHEMAS = {
       {
         occurrences: Type.Array(Ref("occurrence", Occurrence)),
         cancel: Type.Array(RunId, {
+          maxItems: MAX_CANCEL,
           description:
-            "Runs the host has begun in this workspace that it should stop, bounded by the runs " +
-            "the host has in flight there, which its admission bounds: each is answered " +
-            "until the host's end_run for it lands. Every page carries the whole list.",
+            `Runs the host has begun in this workspace that it should stop, at most ${MAX_CANCEL}: ` +
+            "each is answered until the host's end_run for it lands. Every page carries the same " +
+            `list. With more owed, any ${MAX_CANCEL} of them; each of the rest is listed once ` +
+            "an earlier one ends.",
         }),
         nextCursor: Type.Union([Type.String(), Type.Null()]),
         nextAt: Type.Union([Instant("The earliest occurrence owed after until."), Type.Null()], {

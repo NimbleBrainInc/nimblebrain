@@ -1137,6 +1137,35 @@ async function scopeCases(c: FullCtx): Promise<void> {
     }
   });
   await h.run(
+    "an offered event's title, subject and body are at most 8000 characters",
+    async () => {
+      const offer = privateArgs(CLOCK_START).offer_event ?? {};
+      const conn = host.conn.as({ owner: c.opts.owner });
+      for (const field of ["title", "subject", "body"]) {
+        const event = { ...(offer.event as Obj), [field]: "x".repeat(8001) };
+        expectCode(
+          await conn.call("offer_event", { ...offer, event }),
+          "invalid_input",
+          `offer_event with a ${field} of 8001`,
+        );
+      }
+    },
+  );
+  await h.run("a definition's outputSchema is at most 64 KiB serialized", async () => {
+    const outputSchema = { type: "object", description: "d".repeat(64 * 1024) };
+    const name = taskName(c.audit, "large schema");
+    expectPublicError(
+      await person.call("create", {
+        manifest: { name, allowedTools: ["*"], outputSchema },
+        body: "x",
+      }),
+      "invalid_input",
+      "create",
+    );
+    const tasks = list((await okCall(person, "list", {})).tasks, "tasks");
+    assert(!tasks.some((t) => t.name === name), "the oversized definition was saved");
+  });
+  await h.run(
     "contractVersion: a call the server does not meet is refused version_unsupported",
     async () => {
       const [major, minor] = CONTRACT.version.split(".").map(Number);
