@@ -220,7 +220,10 @@ registry, and resolving the plugins an operator configures (ADR-0068, ADR-0076).
 - **A server that stops answering is restarted.** `TIMEOUTS_BEFORE_RESTART` (3) kernel calls
   in a row past their deadline on one connection, with none answered between, close that
   connection; the supervisor restarts it like any exit, with its backoff and strike count. A
-  caller's cancel, a tool error or a refusal never counts, and any answer resets the count.
+  caller's signal aborted with a deadline's reason (the scheduler's `DeadlineExceededError`,
+  an `AbortSignal.timeout`) is a deadline passed: it counts, and the call throws
+  `ContractCallTimeoutError` with outcome `timeout`. Any other abort (a stop, a cancel), a
+  tool error or a refusal never counts, and any answer resets the count.
 - **Every kernel call is one `contract.call` span**, parented to the caller's, with
   `contract.id`, `contract.tool`, `contract.principal` (`host`), `contract.outcome` and
   `contract.duration_ms`, plus the verified request identity; never arguments, answers, or the

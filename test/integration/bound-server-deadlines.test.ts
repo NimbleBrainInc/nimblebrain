@@ -10,7 +10,9 @@
  * - Each request carries the caller's `traceparent` beside the host context.
  * - The server's stderr reaches the logger line by line, with the kernel's source name.
  * - A server that passes its deadline `TIMEOUTS_BEFORE_RESTART` times in a row is
- *   restarted through its supervisor.
+ *   restarted through its supervisor, whether the deadline is the call's own or its
+ *   caller's (a scheduled job's signal aborted with `DeadlineExceededError`); a stop's
+ *   abort never counts.
  */
 
 import { afterAll, afterEach, beforeAll, describe, expect, spyOn, test } from "bun:test";
@@ -32,6 +34,7 @@ import {
 } from "../../src/plugins/contract-calls.ts";
 import { checkConfiguredPlugins, type ResolvedPlugins } from "../../src/plugins/index.ts";
 import type { RunConsentLedger } from "../../src/runtime/run-consent.ts";
+import { DeadlineExceededError, SchedulerStoppedError } from "../../src/scheduling/types.ts";
 import {
   HANG,
   SCRIPTED_ANSWERS_ENV,
@@ -192,5 +195,57 @@ describe("a kernel contract call", () => {
       accepted: true,
       notices: [],
     });
+  }, 20_000);
+
+  /** One `due` that the job's signal ends with `reason` once the server has it. */
+  async function dueEndedBy(server: BoundServer, reason: Error): Promise<unknown> {
+    logged.length = 0;
+    const controller = new AbortController();
+    const calling = server.call("due", { until: "2026-01-01T00:00:00Z" }, SCOPE, {
+      signal: controller.signal,
+      deadlineMs: 60_000,
+    });
+    await stderrLine(/^call due /);
+    controller.abort(reason);
+    return calling.catch((err: unknown) => err);
+  }
+
+  test("a job's deadline counts toward the restart; a stop's abort does not", async () => {
+    const server = tasks();
+    let reconnects = 0;
+    const off = server.onReconnected(() => {
+      reconnects += 1;
+    });
+    try {
+      const before = server.connection();
+      // Stops in between never count, and never reset the count.
+      for (let i = 0; i < TIMEOUTS_BEFORE_RESTART; i++) {
+        expect(await dueEndedBy(server, new SchedulerStoppedError())).toBeInstanceOf(
+          ContractCallAbortedError,
+        );
+      }
+      expect(server.connection()).toBe(before);
+      const back = new Promise<void>((done) => {
+        const offBack = server.onReconnected(() => {
+          offBack();
+          done();
+        });
+      });
+      for (let i = 0; i < TIMEOUTS_BEFORE_RESTART; i++) {
+        if (i === TIMEOUTS_BEFORE_RESTART - 1) {
+          expect(await dueEndedBy(server, new SchedulerStoppedError())).toBeInstanceOf(
+            ContractCallAbortedError,
+          );
+        }
+        expect(
+          await dueEndedBy(server, new DeadlineExceededError("tasks.due", 60_000)),
+        ).toBeInstanceOf(ContractCallTimeoutError);
+      }
+      await back;
+      expect(reconnects).toBe(1);
+      expect(server.connection()).not.toBe(before);
+    } finally {
+      off();
+    }
   }, 20_000);
 });

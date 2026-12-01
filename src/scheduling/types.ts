@@ -138,7 +138,9 @@ export interface JobContext {
    * Aborted when the run passes its deadline, when its job is cancelled, and
    * when the scheduler stops; its `reason` says which (`DeadlineExceededError`,
    * `JobCancelledError`, `SchedulerStoppedError`). A job passes it to the I/O
-   * it does and returns soon after it aborts.
+   * it does and returns soon after it aborts. I/O that reads the reason treats
+   * only `DeadlineExceededError` as a deadline passed; the other two are a
+   * deliberate stop.
    */
   signal: AbortSignal;
   /** The key this run is for; present exactly when the job is keyed. */

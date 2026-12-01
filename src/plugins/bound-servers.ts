@@ -61,7 +61,7 @@ import {
   ContractCallTimeoutError,
   ContractServerUnavailableError,
   callDeadlineMs,
-  isRequestTimeout,
+  callEndedBy,
   TIMEOUTS_BEFORE_RESTART,
   tracedContractCall,
 } from "./contract-calls.ts";
@@ -240,7 +240,8 @@ export interface BoundServer {
    * `AnswerInvalidError` (`answer_invalid`) on an answer outside that schema.
    * Bounded by `opts.deadlineMs` (else `CONTRACT_CALL_DEADLINE_MS`) and `opts.signal`:
    * past either the request is cancelled and the call throws
-   * `ContractCallTimeoutError` or `ContractCallAbortedError`.
+   * `ContractCallTimeoutError` (the deadline, or a signal aborted by its caller's
+   * deadline) or `ContractCallAbortedError` (any other abort).
    */
   call(
     tool: string,
@@ -761,6 +762,7 @@ async function startBoundServer(
   ): Promise<{ isError?: boolean; content?: unknown; structuredContent?: unknown }> {
     const { signal } = opts;
     const deadlineMs = callDeadlineMs(opts.deadlineMs);
+    const started = performance.now();
     try {
       const result = await hostCalls.run(scope, () =>
         client.callTool(
@@ -771,10 +773,13 @@ async function startBoundServer(
       if (client === source.getClient()) timeoutsInARow = 0;
       return result;
     } catch (err) {
-      if (signal?.aborted) throw new ContractCallAbortedError(binding.contract, tool);
-      if (!isRequestTimeout(err)) throw err;
+      const ended = callEndedBy(err, signal);
+      if (ended === "error") throw err;
+      if (ended === "cancel") throw new ContractCallAbortedError(binding.contract, tool);
+      // The call's own deadline or its caller's: a deadline passed either way.
       timedOut(client);
-      throw new ContractCallTimeoutError(binding.contract, tool, deadlineMs);
+      const waited = ended === "deadline" ? deadlineMs : Math.round(performance.now() - started);
+      throw new ContractCallTimeoutError(binding.contract, tool, waited);
     }
   }
 

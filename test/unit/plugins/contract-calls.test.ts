@@ -14,9 +14,15 @@ import {
   ContractCallTimeoutError,
   ContractServerUnavailableError,
   callDeadlineMs,
+  isDeadlineReason,
   outcomeOf,
   tracedContractCall,
 } from "../../../src/plugins/contract-calls.ts";
+import {
+  DeadlineExceededError,
+  JobCancelledError,
+  SchedulerStoppedError,
+} from "../../../src/scheduling/types.ts";
 import { spanExporter } from "../../helpers/span-exporter.ts";
 
 const CONTRACT = "ai.nimblebrain.conversations";
@@ -62,6 +68,15 @@ describe("a call's deadline", () => {
     ]) {
       expect(err).not.toBeInstanceOf(ContractToolError);
     }
+  });
+
+  test("a caller's signal aborted by a deadline is a deadline passed; a stop or a cancel is not", () => {
+    expect(isDeadlineReason(new DeadlineExceededError("tasks.due", 60_000))).toBe(true);
+    expect(isDeadlineReason(new DOMException("timed out", "TimeoutError"))).toBe(true);
+    expect(isDeadlineReason(new SchedulerStoppedError())).toBe(false);
+    expect(isDeadlineReason(new JobCancelledError("tasks.due"))).toBe(false);
+    expect(isDeadlineReason(new DOMException("aborted", "AbortError"))).toBe(false);
+    expect(isDeadlineReason(undefined)).toBe(false);
   });
 });
 
