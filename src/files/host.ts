@@ -6,6 +6,7 @@
  */
 
 import type { BoundServer, HostScope } from "../plugins/bound-servers.ts";
+import { refuseAnswer } from "../plugins/contract-answers.ts";
 import { createTransferClient, type TransferClient } from "./transfer.ts";
 import type { FileRecord } from "./types.ts";
 
@@ -65,7 +66,10 @@ export interface FilesHost {
   ): Promise<OpenUpload>;
   /** The new file's record: `complete_upload` answers `{ file }`, its URI `files://<file.id>`. */
   completeUpload(scope: OwnerScope, uploadId: string): Promise<{ file: FileRecord }>;
-  /** Every URI's answer, in order, in batches of {@link RESOLVE_MAX_URIS}. */
+  /**
+   * Every URI's answer, in order, in batches of {@link RESOLVE_MAX_URIS}. An answer whose
+   * entries are not the URIs asked, position by position, is refused (`answer_invalid`).
+   */
   resolve(scope: OwnerScope, uris: readonly string[]): Promise<Resolved[]>;
   read(scope: OwnerScope, id: string, maxBytes: number): Promise<ReadAnswer>;
   list(scope: OwnerScope, args: Record<string, unknown>): Promise<ListPage>;
@@ -79,6 +83,21 @@ export interface FilesHost {
 function answer<T>(structured: Record<string, unknown>): T {
   // biome-ignore lint/plugin/double-cast: `BoundServer.call` checked the `structuredContent` against the tool's output schema, which `T` states
   return structured as unknown as T;
+}
+
+/**
+ * `resolve`'s entries, when they answer `asked` position by position. The schema
+ * bounds each entry; only the request says which URI each must name.
+ */
+function resolvedFor(contract: string, asked: readonly string[], files: Resolved[]): Resolved[] {
+  if (files.length !== asked.length) {
+    throw refuseAnswer(contract, "resolve", `${files.length} entries for ${asked.length} URIs`);
+  }
+  const at = files.findIndex((f, i) => f.uri !== asked[i]);
+  if (at !== -1) {
+    throw refuseAnswer(contract, "resolve", `entry ${at} names another URI than the one asked`);
+  }
+  return files;
 }
 
 /** The files client over the server bound to {@link FILES_CONTRACT}. */
@@ -103,7 +122,7 @@ export function createFilesHost(server: BoundServer): FilesHost {
         const { files } = answer<{ files: Resolved[] }>(
           await server.call("resolve", { version, uris: batch }, scope),
         );
-        out.push(...files);
+        out.push(...resolvedFor(server.contract, batch, files));
       }
       return out;
     },
