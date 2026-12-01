@@ -105,54 +105,73 @@ its own:
 - **Private tools are hidden.** They are left out of every tool listing and refused before they
   reach the server. The server's own refusal of any caller but the host is the boundary; hiding
   them is tidiness.
-- **Some tools are refused unattended.** A tool the document marks `unattended: "refused"` is
-  never offered to a scheduled run and is refused if a run calls it.
-- **Some tools carry a run grant.** On a person's call to a tool marked `grant: true`, the kernel
-  stamps a grant: its signed record that this person, in this workspace, set up work that will
-  run as them later.
+- **Some tools are refused unattended.** A public tool the document marks
+  `unattended: "refused"` is never offered to a scheduled run and is refused if a run calls it.
+  A private tool carries no `unattended` marking, since no run reaches one.
+- **Some tools record run consent.** After a person's successful call to a tool with a
+  `consent` marking, the kernel records which tools that person stated for the work the call
+  saved (see [How a scheduled task is defined](#how-a-scheduled-task-is-defined)).
 - **Writes are announced.** After a successful call to a public tool that writes
   (`readOnlyHint: false`), the kernel tells the caller's open views to refresh.
+
+**Every answer is held to the document.** When the kernel calls a plugin itself, it checks the
+answer's `structuredContent` against that tool's output schema in the document the binding was
+made under. An answer outside it is a failed call (`answer_invalid`), logged with the contract,
+the tool and the first schema error, never the answer. A server in any language is held to the
+same document, whoever wrote it.
 
 **The host context is stamped on every call.** Every request to a plugin server carries
 `params._meta["ai.nimblebrain/context"]`: the principal (`host` for the kernel's own code,
 `person` for everyone else), the workspace, the owner, the conversation or run the call is made
-inside, the kernel's clock (`now`), and, where they apply, the grant and the `unattended` flag.
-The kernel writes it in one place, the connection's send, and overwrites any value a caller
-supplied. The rule is
-[`contracts/host-context/CONTEXT.md`](https://github.com/NimbleBrainInc/nimblebrain/blob/main/contracts/host-context/CONTEXT.md).
+inside, the kernel's clock (`now`), the version of the contract the kernel binds the server
+under (`contractVersion`), and, inside a run, the `unattended` flag. The kernel writes it in one
+place, the connection's send, and overwrites any value a caller supplied. The rule is
+[`contracts/host-context/CONTEXT.md`](https://github.com/NimbleBrainInc/nimblebrain/blob/next/engine/contracts/host-context/CONTEXT.md).
 
 **Plugin processes are supervised.** The bound servers start together at boot, and one that does
 not start refuses the boot, naming the contract and plugin. One that exits is restarted after a
 delay that starts at half a second and doubles to 30 seconds, up to eight times in a row; the
 count resets once a connection has stayed up for a minute. The next call that needs the server
-restarts it sooner. A call in flight when it exited is not retried. After any reconnect the
-kernel watches the plugin's change hints again and asks it what it missed.
+restarts it sooner. A call in flight when it exited is not retried. Every new connection after
+the first, whatever made it, raises a reconnect signal: the kernel then watches the plugin's
+change hints again and asks it what it missed.
 
 ### The scheduler
 
 The scheduler is the one owner of time in a runtime process. Periodic work the kernel does on its
 own is a **kernel job**: it declares how often it runs, how long a run may take, whether it runs
 once per key (per workspace, say), and whether it must run in only one process, and the scheduler
-enforces all of it. The jobs, and what each talks to:
+enforces all of it. A job paces itself by naming its next run; its interval is only a
+backstop. The jobs, and what each talks to:
 
-| Job | What it does | Talks to | Registered |
-|---|---|---|---|
-| `connectors.health` | Checks each connector connection and restarts one whose transport dropped | The connectors' MCP servers | Always |
-| `connections.revalidate` | Re-checks brokered connections whose upstream account can lapse without an error, and marks stale ones for reconnect | The connector brokers (Composio, Smithery) | When a broker is configured |
-| `gateway.providers` | Asks the model gateway which model providers it serves | The model gateway | When a gateway is configured |
-| `workspace.purge` | Removes deleted workspaces whose retention window has passed: calls each bound plugin's `delete_workspace`, tears down connectors, deletes secrets and the workspace's records | The bound plugins, the credential store, kernel data | Always; at boot and hourly |
-| `plugins.required` | Keeps every workspace's items from `required` catalogs installed and current | The catalogs, workspace records | When a `required` catalog is attached; per workspace |
+| Job | What it does | When it runs | Talks to | Registered |
+|---|---|---|---|---|
+| `connectors.health` | Checks each connector connection and restarts one whose transport dropped | Every 30 s | The connectors' MCP servers | Always |
+| `connections.revalidate` | Re-checks brokered connections whose upstream account can lapse without an error, and marks stale ones for reconnect | Every 5 min; one process only | The connector brokers (Composio, Smithery) | When a broker is configured |
+| `gateway.providers` | Asks the model gateway which model providers it serves | At boot, then each minute, backing off from 2 s to 5 min after a failure | The model gateway | When a gateway is configured |
+| `workspace.purge` | Removes deleted workspaces whose retention window has passed: calls `delete_workspace` on each bound plugin, tears down connectors, deletes secrets, run consents and the workspace's records | At boot, then hourly; one process only | The bound plugins, the credential store, kernel data | Always |
+| `tasks.due` | Asks the tasks plugin what is due in a workspace and puts each occurrence on the work queue | Per workspace: when it is first served, on the plugin's change hint and on the plugin's reconnect; then 15 minutes before the next time the plugin forecasts (`nextAt`); 30 s after a failed call; at least every 10 min | The tasks plugin's `due` and its change hint, the work queue | When a tasks plugin is bound |
+| `work.claim` | Claims queue items while a run slot is free and starts each run | At start, on an enqueue, when a run slot frees, at each item's due or retry time; at least every 5 s | The work queue, run admission, the tasks plugin's `begin_run` | When a tasks plugin is bound |
+| `plugins.required` | Keeps every workspace's items from `required` catalogs installed and current | Per workspace, at boot and when the workspace is created, then every 5 min, four workspaces at a time; one process only | The catalogs, workspace records | When a `required` catalog is attached |
 
-Three loops keep timers of their own today: the run worker (below), the notification poller,
-which reads connectors' outboxes into each workspace's inbox, and the retry of notification
-route deliveries.
+Two loops keep timers of their own: the notification poller, which reads connectors' outboxes
+into each workspace's inbox, and the retry of notification route deliveries.
+
+**Operators see the jobs as metrics** on `/metrics`, labelled by job name and never by
+workspace: `nb_job_runs_total{job,outcome}`, `nb_job_duration_seconds{job}`,
+`nb_job_last_success_timestamp{job}` and `nb_job_next_run_timestamp{job}` (see
+[Observability](/deploy/observability/#jobs)). An org admin reads each workspace's slot (its
+last run, outcome, failures and next run) through `nb__status` with scope `jobs`. No endpoint
+lists jobs without sign-in.
 
 ### The run worker
 
-The run worker runs what the bound tasks plugin says is owed. It asks the plugin what is due in
-each workspace, puts each occurrence on the work queue, claims items when a run slot is free,
-asks the plugin for the run, runs it through the run door, and reports how it ended. With no
-tasks plugin bound there is no worker and nothing polls. The whole flow is in
+The run worker runs what the bound tasks plugin says is owed. Its timing is the two kernel jobs
+above: `tasks.due` asks the plugin what is due in each workspace and puts each occurrence on the
+work queue; `work.claim` claims items when a run slot is free, asks the plugin for the run, runs
+it through the run door, and reports how it ended. The only timers it keeps itself belong to one
+run: its lease renewal, its maximum duration, and the retry of its `end_run`. With no tasks
+plugin bound there is no worker and nothing polls. The whole flow is in
 [How a scheduled task fires](#how-a-scheduled-task-fires).
 
 ### Providers
@@ -161,13 +180,21 @@ A **provider** is infrastructure the kernel uses and no agent calls. It has no t
 screen, and is never reached over MCP: it is a kernel interface whose doc comments are its
 contract, with a conformance suite every implementation passes.
 
-The one provider today is the **work queue**. An item is enqueued with a key, which makes a
-repeat one item, and a not-before time. A worker claims it under a lease and receives an attempt
-number and a fencing token; it extends the lease while it works and settles the item when done.
-Delivery is at least once and fenced: a worker that stops leaves the item to be claimed again
-with a higher token, and a store that keeps the highest token it has seen refuses the stale
-worker's writes. The runtime ships a filesystem implementation at `<work directory>/queue`,
-which serves one process and says so (`multiProcess: false`).
+There are two:
+
+- **The work queue.** An item is enqueued with a key, which makes a repeat one item, and a
+  not-before time. A worker claims it under a lease and receives an attempt number and a
+  fencing token; it extends the lease while it works and settles the item when done. Delivery
+  is at least once and fenced: a worker that stops leaves the item to be claimed again with a
+  higher token, and a store that keeps the highest token it has seen refuses the stale worker's
+  writes. The runtime ships a filesystem implementation at `<work directory>/queue`.
+- **Run consents.** The kernel's record of the tools a person stated for work that runs as them
+  later, keyed by contract, workspace, owner and subject. The plugin transport writes one after
+  a person's successful consent-marked call, the run worker reads it before every run, and the
+  workspace purge deletes a workspace's records. The runtime ships a filesystem implementation
+  at `<work directory>/consent`.
+
+Each shipped implementation serves one process and says so (`multiProcess: false`).
 
 Bytes are not a provider. The files plugin owns its storage and moves bytes to and from the
 kernel by short-lived URLs it issues.
@@ -184,9 +211,10 @@ What the kernel stores itself, under the work directory (`~/.nimblebrain` by def
 | Each workspace's notification inbox | under the workspace's directory |
 | People: personal connectors, their skills, their per-workspace switches | `users/<id>/` |
 | Skills at the organization tier | `skills/` |
-| Credentials: connector tokens, API keys, the run-grant key | the credential store (see [Secrets](/config/secrets/)) |
+| Credentials: connector tokens, API keys | the credential store (see [Secrets](/config/secrets/)) |
 | The usage ledger: every model call and what it cost | `usage/<YYYY-MM>/` |
 | The work queue | `queue/` |
+| Run consents: the tools each owner stated for each task | `consent/` |
 
 The kernel stores no conversation, task, run or file. Each plugin's data lives in
 `plugin-data/<plugin>/`, which belongs to the plugin; the kernel never reads it.
@@ -196,30 +224,35 @@ The kernel stores no conversation, task, run or file. Each plugin's data lives i
 | Plugin | Contract | What it owns | Its screen |
 |---|---|---|---|
 | conversations | `ai.nimblebrain.conversations` | Chat history: every conversation's stored events, from which its messages, title and token usage are read | Conversations |
-| tasks | `ai.nimblebrain.tasks` | Unattended work: task definitions, schedules, run grants, runs and their results, batches | Scheduled |
+| tasks | `ai.nimblebrain.tasks` | Unattended work: task definitions, schedules, runs and their results, batches | Scheduled |
 | files | `ai.nimblebrain.files` | Files: their bytes, records, folders, tags and extracted text | Files |
 
 Each plugin is one MCP server with two kinds of tool. **Public tools** are what people, agents,
 apps and MCP clients use, as `person`. **Private tools** are what the kernel uses to save and read
 what it depends on, as `host`; the server refuses them to anyone else with `forbidden` and
-changes nothing. Which tools are private is the contract's decision, not the plugin's.
+changes nothing. Which tools are private is the contract's decision, not the plugin's. The
+private tools of every contract follow one set of rules: their inputs are closed, so a field
+the contract does not define is refused (`invalid_input`) rather than ignored, and they carry
+no `unattended` marking.
 
 Who calls what:
 
 | Caller | Plugin | Tools |
 |---|---|---|
-| People, agents, apps, MCP clients (as `person`) | conversations | `list`, `get`, `search`, `update`, `stats`, `export` |
-| | tasks | `create`, `update`, `delete`, `list`, `status`, `run`, `run_result`, `runs`, `cancel`, `upcoming`, `stats`, `run_batch`, `batch`, `batches`, `batch_control` |
+| People, agents, apps, MCP clients (as `person`) | conversations | `list`, `get`, `search`, `update`°, `stats`, `export` |
+| | tasks | `create`°‡, `update`°‡, `delete`°, `list`, `status`, `run`°‡, `run_result`, `runs`, `cancel`°, `upcoming`, `stats`, `run_batch`°‡, `batch`, `batches`, `batch_control`° |
 | | files | `list`, `search`, `info`, `read`, `create`, `tag`, `move`, `delete`, `create_folder`, `update_folder`, `delete_folder` |
-| Run door and conversation routes: each chat turn's history | conversations | `create`†, `append_events`†, `events`†, `get`, `list`, `update`, `delete`† |
+| Run door and conversation routes: each chat turn's history | conversations | `create`† (a new conversation with its first events, in one step), `append_events`† (each append names the `expectedSeq` it was built on, so it lands at most once), `events`†, `get`, `list`, `update`, `delete`† |
 | File intake: chat attachments, uploads | files | `begin_upload`†, `complete_upload`†, `delete` |
 | File serving: downloads, `files://` reads, a run's prompt, connectors' host resources | files | `resolve`†, `read`, `list` |
 | Run worker | tasks | `due`†, `begin_run`†, `end_run`†, and the change hint `tasks://due/<workspace>` |
 | Notification routes that name a task | tasks | `offer_event`† |
-| `workspace.purge` job | conversations, tasks, files | `delete_workspace`† |
+| `workspace.purge` job | conversations, tasks, files | `delete_workspace({})`†, which answers how many records of each kind it removed |
 
 † A private tool: listed nowhere, and refused to anyone but the kernel. The kernel also calls
 some public tools as `host`, walled to one owner, and is answered as that owner's own call.
+° Refused inside an unattended run. ‡ Records run consent after a person's successful call
+(`run` and `run_batch` only when the call gives an inline definition).
 
 ### Bound by contract, never by name
 
@@ -263,19 +296,22 @@ To implement a contract, in any language, read its documents in the repository:
 
 | Contract | Rules | Document | Conformance runner |
 |---|---|---|---|
-| conversations | [`contracts/conversations/CONTRACT.md`](https://github.com/NimbleBrainInc/nimblebrain/blob/main/contracts/conversations/CONTRACT.md) | `schemas/contracts/conversations/v1/contract.json` | `contracts/conversations/runner/conformance.ts` |
-| tasks | [`contracts/tasks/CONTRACT.md`](https://github.com/NimbleBrainInc/nimblebrain/blob/main/contracts/tasks/CONTRACT.md) | `schemas/contracts/tasks/v1/contract.json` | `contracts/tasks/runner/conformance.ts` |
-| files | [`contracts/files/CONTRACT.md`](https://github.com/NimbleBrainInc/nimblebrain/blob/main/contracts/files/CONTRACT.md) | `schemas/contracts/files/v1/contract.json` | `contracts/files/runner/conformance.ts` |
+| conversations | [`contracts/conversations/CONTRACT.md`](https://github.com/NimbleBrainInc/nimblebrain/blob/next/engine/contracts/conversations/CONTRACT.md) | `schemas/contracts/conversations/v1/contract.json` | `contracts/conversations/runner/conformance.ts` |
+| tasks | [`contracts/tasks/CONTRACT.md`](https://github.com/NimbleBrainInc/nimblebrain/blob/next/engine/contracts/tasks/CONTRACT.md) | `schemas/contracts/tasks/v1/contract.json` | `contracts/tasks/runner/conformance.ts` |
+| files | [`contracts/files/CONTRACT.md`](https://github.com/NimbleBrainInc/nimblebrain/blob/next/engine/contracts/files/CONTRACT.md) | `schemas/contracts/files/v1/contract.json` | `contracts/files/runner/conformance.ts` |
 
 - **The document is the contract**: one JSON Schema 2020-12 file per version, published at its
   `$id` (`https://schemas.nimblebrain.ai/contracts/<name>/v1/contract.json`). It holds every tool
-  with its visibility, unattended and grant markings, annotations, input and output schemas, and
-  the closed list of errors. Generate types for your language from its `$defs`.
+  with its visibility, unattended and consent markings, annotations, input and output schemas,
+  and the closed list of errors. Generate types for your language from its `$defs`. The kernel
+  checks every answer to its own calls against it.
 - **The host context** every call carries is one shared spec,
-  [`contracts/host-context/CONTEXT.md`](https://github.com/NimbleBrainInc/nimblebrain/blob/main/contracts/host-context/CONTEXT.md),
-  with readers in the TypeScript and Python server SDKs.
+  [`contracts/host-context/CONTEXT.md`](https://github.com/NimbleBrainInc/nimblebrain/blob/next/engine/contracts/host-context/CONTEXT.md),
+  with readers in the TypeScript and Python server SDKs. It also states what every contract's
+  private tools share: closed inputs, and one workspace purge, `delete_workspace({})`, answering
+  `{ removed: { <kind>: <count> } }`.
 - **Versions** follow one rule for every contract,
-  [`contracts/VERSIONING.md`](https://github.com/NimbleBrainInc/nimblebrain/blob/main/contracts/VERSIONING.md):
+  [`contracts/VERSIONING.md`](https://github.com/NimbleBrainInc/nimblebrain/blob/next/engine/contracts/VERSIONING.md):
   `major.minor`, a minor only adds, anything else is a new major.
 - **An implementation is valid when it passes the runner.** The runner speaks only MCP over
   Streamable HTTP and reads only the document, so it checks a server written in any language:
@@ -297,18 +333,24 @@ calls the same tools.
 1. **The call.** `tasks__create` with a definition: a `manifest` (name, schedule, allowed tools,
    limits, budget) and a `body`, the prompt. `tasks__update` changes one.
 2. **The kernel stamps it.** The call carries the host context: the person, the workspace, the
-   kernel's `now`. `create` is marked `grant: true`, so the kernel also stamps a run grant, signed
-   over the contract, the workspace and the owner.
-3. **The plugin stores it.** It checks the definition, stores it with the grant, and sends its
-   change hint for the workspace. It never reads the grant; it returns it verbatim when the task
-   runs.
-4. **The kernel keeps no copy.** No definition, schedule or grant is stored in the kernel. The
-   only trace of a task in the kernel is a queue item, once an occurrence is due: its key, its
-   time and an opaque reference.
+   kernel's `now`.
+3. **The plugin stores it.** It checks the definition, stores it with its owner (the caller),
+   answers the saved task, and sends its change hint for the workspace.
+4. **The kernel records the person's consent.** `create` and `update` carry a `consent`
+   marking, so after the call succeeds the kernel records
+   `(contract, workspace, owner, task) → tools`: the task's id from the answer, and the tools
+   the person stated in the call (`manifest.allowedTools`), never the tools the answer names. It
+   writes the record before it releases the answer, so a caller that saw the task saved finds
+   its consent recorded. A later save that states the tools replaces it; a save that states none
+   (a rename) leaves it as it was. The record is the kernel's own, in the run consents provider;
+   nothing about it crosses the contract.
+5. **The kernel keeps no copy of the task.** No definition or schedule is stored in the kernel.
+   Besides the consent record, its only trace of a task is a queue item, once an occurrence is
+   due: its key, its time and an opaque reference.
 
 A run cannot define work. `create`, `update`, `delete`, `run`, `cancel`, `run_batch` and
 `batch_control` are refused inside a run, so a run that reads untrusted content cannot rewrite or
-multiply work that outlives it, and no run ever receives a grant. See
+multiply work that outlives it, and no run ever records consent. See
 [Scheduled tasks](/using/tasks/) for the definition's fields.
 
 ## How a scheduled task fires
@@ -316,19 +358,23 @@ multiply work that outlives it, and no run ever receives a grant. See
 ```
    tasks plugin                               kernel
    ────────────                               ──────
-                       ◄─── due(until) ─────  run worker: every 30 s, and at once
-                                              when the plugin's change hint arrives
-   occurrences, and ─────────────────────►   enqueue each one on the work queue,
-   runs to cancel                             under its key, not before its time
+                       ◄─── due(until) ─────  tasks.due, per workspace: on the change
+                                              hint, else 15 min before nextAt,
+                                              at least every 10 min
+   occurrences, runs ────────────────────►   enqueue each one on the work queue,
+   to cancel, nextAt                          under its key, not before its time
                                                       │
-                                              its time passes and a run slot is free
+                                              work.claim: its time passes and a
+                                              run slot is free
                                                       ▼
                                               claim the item: lease, attempt, token
                        ◄─── begin_run ──────
-   skip, or ─────────────────────────────►   verify the grant: signature, contract,
-   { runId, grant, work }                     workspace, owner still a member
+   skip, or ─────────────────────────────►   look up the owner's run consent for
+   { runId, taskId,                           the task; the owner must still be
+     ownerId, work }                          a member
                                                       ▼
-                                              run door: tools, skills, model, limits,
+                                              run door: tools in both the consent
+                                              and the work, skills, model, limits,
                                               spend accounts; the engine runs the
                                               agent as the owner, unattended
                        ◄─── end_run ────────
@@ -336,31 +382,45 @@ multiply work that outlives it, and no run ever receives a grant. See
                                               settle the queue item
 ```
 
-1. **Due.** For each workspace it serves, the run worker calls the private tool `due` as `host`,
-   every 30 seconds and at once when the plugin's change hint arrives. The hint is a subscription
-   to `tasks://due/<workspace>`; the plugin signals it when a definition is saved, a run is asked
-   for, or a run is cancelled. A lost hint only delays work, since the interval still runs. `due`
-   answers the occurrences owed in the workspace (each a key, an opaque reference and a
-   not-before time) and the runs to cancel.
+1. **Due.** For each workspace it serves, the kernel job `tasks.due` calls the private tool
+   `due` as `host` with an `until` 15 minutes ahead of the kernel's clock. `due` answers the
+   occurrences owed in the workspace up to `until` (each a key, an opaque reference and a
+   not-before time), the runs to cancel, and `nextAt`, the plugin's forecast of the next
+   occurrence it owes after `until`. The job then sleeps until 15 minutes before `nextAt`, so an
+   occurrence is listed before it is due, and calls again at least every 10 minutes either way.
+   The plugin's change hint wakes it at once: a subscription to `tasks://due/<workspace>`, which
+   the plugin signals on every write that owes work sooner (a definition saved, a run asked for
+   or cancelled, an event accepted, a batch moved). A lost hint only delays work until the
+   backstop. A failed call is asked again after 30 seconds. When the plugin's server restarts,
+   the job watches the hint again and calls `due` for every workspace at once.
 2. **Enqueue.** Each occurrence goes on the work queue under its key, so an occurrence listed on
-   every `due` until it begins is still one item.
-3. **Claim.** When the occurrence's time has passed and a run slot is free, the worker claims the
-   item under a lease and keeps extending it while the run lasts. A worker that loses its claim
-   stops the run.
-4. **Begin.** `begin_run` with the claim's attempt and token. The plugin answers `skip` (the task
-   changed, was disabled or deleted, or its budget is spent) or the run: a run id, the stored
-   grant, and the work spec (prompt, input, allowed tools, skills, limits, model, spend accounts,
-   output schema). The plugin fences by token, so a stale claim is refused, and it hands a run
-   out at most once: if a worker died after `begin_run`, the next claim learns the run was
-   interrupted, and the run is recorded, never run again, since running it again could repeat what
-   it already sent or wrote.
-5. **Check the grant.** The kernel verifies the grant's signature, that it names this contract
-   and this workspace, and that its owner is a member of the workspace now. A grant that fails
-   ends the run as not started.
-6. **Run.** The run door renders the work (the input and notes as data, never instructions; the
-   output-schema instruction), lowers each limit to the operator's ceiling, enforces the work's
-   spend accounts beside the operator's own, and runs the agent as the owner, walled to the
-   workspace. Every call the run makes carries `unattended: true`.
+   every `due` until it begins is still one item. A new item wakes `work.claim`, at once or at
+   its not-before time.
+3. **Claim.** When the occurrence's time has passed and a run slot is free, the kernel job
+   `work.claim` claims the item under a lease and keeps extending it while the run lasts. A
+   worker that loses its claim stops the run.
+4. **Begin.** `begin_run` with the claim's fencing token. The plugin answers `skip` (the task
+   changed, was disabled or deleted, or its budget is spent) or the run: a run id, the task's
+   id, the owner it stored for the task, and the work spec (prompt, input, allowed tools,
+   skills, limits, model, spend accounts, output schema). The plugin fences by token, so a stale
+   claim is refused, and it hands a run out at most once: if a worker died after `begin_run`,
+   the next claim learns the run was interrupted, and the run is recorded, never run again,
+   since running it again could repeat what it already sent or wrote. An answer outside the
+   document's schema is refused, and a run it named ends as not started.
+5. **Check consent.** The kernel looks up the run consent for this contract, this workspace, the
+   answer's owner and the answer's task. With none, the run ends as not started
+   (`consent_missing`). The owner must be a member of the workspace now
+   (`membership_revoked` if not); the run acts as that owner, with no org role. Either refusal
+   turns the task off at once, with a notice; the owner's next save that states the tools
+   records consent again.
+6. **Run.** The run reaches a tool only when the tool matches a glob in the consent record and
+   a glob in the work's allowed tools, so the plugin can narrow what its owner consented to and
+   never widen it. The kernel's own discovery tools (`nb__search`, `nb__manage_tools`,
+   `nb__use_skill`) are outside both lists. The run door renders the work (the input and notes
+   as data, never instructions; the output-schema instruction), lowers each limit to the
+   operator's ceiling, enforces the work's spend accounts beside the operator's own, and runs
+   the agent as the owner, walled to the workspace. Every call the run makes carries
+   `unattended: true`.
 7. **End.** `end_run` with how the run ended: its output, stop reason, usage, cost, each tool
    call's name and result (never its input or output), and the files it wrote. The plugin records
    the run, works out its label and verdict, decides the next occurrence, and answers the notices
@@ -374,8 +434,9 @@ kernel and ends `cancelled`.
 
 | | The tasks plugin | The kernel |
 |---|---|---|
-| Decides | What a task is, when each occurrence is due, whether a claimed one runs or is skipped, retries and backoff, failure streaks, budget balances, how long run data is kept | When to ask, when a run starts (the queue, run slots, fair share), whether the grant holds, which tools, skills, model and limits a run gets |
-| Does | Stores definitions, grants, runs and results; answers `due`, `begin_run`, `end_run` | Runs the agent; enforces limits and spend; meters usage; delivers notices |
+| Decides | What a task is, when each occurrence is due and when the next one is (`nextAt`), whether a claimed one runs or is skipped, which owner and task a run is, retries and backoff, failure streaks, budget balances, how long run data is kept | When to ask, when a run starts (the queue, run slots, fair share), whether the owner consented and is still a member, which tools (within the consent), skills, model and limits a run gets |
+| Stores | Definitions and their owners, runs and results, batches | Run consents; queue items |
+| Does | Answers `due`, `begin_run`, `end_run`; sends the change hint | Runs the agent; enforces limits and spend; meters usage; delivers notices |
 | Clock | Reads none: every decision is taken on the `now` the kernel stamps on the call | Its own, stamped on every call |
 
 ## Two meanings of "job"
@@ -385,7 +446,7 @@ kernel and ends `cancelled`.
 | What it is | Periodic work the kernel does for itself: a health check, a purge, a reconcile | Work a person or agent set up: a prompt, a schedule, the tools it may use |
 | Defined by | Kernel code | A call to `tasks__create` |
 | Stored in | Nowhere; it is registered when the runtime starts | The tasks plugin |
-| Runs on | The scheduler | The run worker, through the work queue and the run door |
+| Runs on | The scheduler | The run worker (whose timing is the kernel jobs `tasks.due` and `work.claim`), through the work queue and the run door |
 | One execution is | A job run | A run, with a `runId`, a result and a label |
 
 An MCP task, the protocol's way of following a long tool call with `tasks/get`, is a third thing
@@ -404,9 +465,9 @@ again, unrelated to both.
   again at its backstop.
 - **A clean stop.** At shutdown the scheduler stops first: no new run starts, and runs in flight
   get a grace period while the services they use still run.
-- **Metrics.** `nb_job_runs_total{job,outcome}`, `nb_job_duration_seconds{job}` and
-  `nb_job_last_success_timestamp{job}`, labelled by job name only (see
-  [Observability](/deploy/observability/)).
+- **Metrics.** `nb_job_runs_total{job,outcome}`, `nb_job_duration_seconds{job}`,
+  `nb_job_last_success_timestamp{job}` and `nb_job_next_run_timestamp{job}`, labelled by job
+  name only (see [Observability](/deploy/observability/#jobs)).
 - **Ownership.** A job may declare it must run in only one process (`workspace.purge`,
   `connections.revalidate`, `plugins.required` do). With one process, that process owns every such
   job.
@@ -445,6 +506,7 @@ process today:
 | Seam | What it is today |
 |---|---|
 | Work queue | An interface with claims, leases and fencing tokens. The shipped implementation is the filesystem one, which declares `multiProcess: false`. |
+| Run consents | An interface keyed by contract, workspace, owner and subject. The shipped filesystem implementation declares `multiProcess: false` and relies on the work queue's lock. A run racing the save that created its task waits for that save's record, which the one process tracks in memory. |
 | Leases | The scheduler's `exclusive` flag and a task's `exclusiveKey` name work that must happen once. Today the one process holds them in memory; there is no leases provider. |
 | Signals | Change hints and view refreshes reach the process that holds the connection, and so do the chat stream and `/v1/events`. There is no cross-process pub/sub provider. |
 | Binding a plugin by URL | `plugins.<name>.servers.<key>.url` names where a server runs, but binding a contract's server at a URL is refused until the kernel holds a credential to present to it. Every system plugin is started over stdio. |

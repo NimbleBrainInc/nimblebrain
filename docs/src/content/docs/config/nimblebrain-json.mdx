@@ -465,13 +465,13 @@ Two other notes. xAI publishes no per-model max-output cap and accepts `max_toke
 
 ## Conversation storage
 
-Conversations are **workspace-owned and persisted automatically** — there is nothing to configure. Every turn is written to a per-conversation JSONL file at `{workDir}/workspaces/<wsId>/conversations/<ownerId>/<convId>.jsonl` in the **event-sourced** format (one append-only event log per conversation), which is what enables crash-resilient run replay and history [compaction](/config/features/).
+Conversations are **workspace-owned and persisted automatically** — there is nothing to configure. The built-in conversations plugin writes every turn to a per-conversation JSONL file at `{workDir}/plugin-data/conversations/workspaces/<wsId>/conversations/<ownerId>/<convId>.jsonl` in the **event-sourced** format (one append-only event log per conversation), which is what enables crash-resilient run replay and history [compaction](/config/features/).
 
 ## Scaling to multiple replicas
 
 Run `platform.replicas: 1`. More than one replica is **not supported**: the runtime assumes it is the only process on a tenant's data, and no combination of settings makes a second replica safe today. With two replicas:
 
-- **Work runs twice.** Every pod's scheduler fires every due task, and every pod polls every notification outbox, so runs, posts and deliveries happen once per pod.
+- **Work runs twice.** Every pod runs every kernel job (the workspace purge, the reconciles, the run worker's `tasks.due` and `work.claim`) and polls every notification outbox, so runs, posts and deliveries happen once per pod.
 - **Writes are lost.** Workspace records and notification files are rewritten whole, with locks that hold within one process only.
 - **State goes stale between pods.** A connector installed or removed on one pod, a deactivated user, a changed model config, and live events (including an in-flight chat turn) stay on the pod that saw them.
 - **Sticky routing does not fix this.** Load-balancer cookie affinity pins a browser, not an MCP client or a webhook sender.
