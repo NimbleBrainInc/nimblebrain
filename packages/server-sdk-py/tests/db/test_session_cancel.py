@@ -2,8 +2,8 @@
 
 An MCP call runs under an anyio cancel scope, whose cancellation is level-triggered: every
 await inside a cancelled scope raises again. Without a shield, the session's own rollback is
-cancelled on the way out and SQLAlchemy terminates the connection (``Exception terminating
-connection``), so a pod loses a connection per cancelled call. Each test here cancels a session
+cancelled on the way out and SQLAlchemy terminates the connection (logged as a terminate of
+the connection), so a pod loses a connection per cancelled call. Each test here cancels a session
 through a cancel scope and then checks that the very same backend connection serves the next
 checkout, which is only true of a connection the pool got back. A query interrupted mid-flight
 is the exception, and its own test says why.
@@ -88,15 +88,25 @@ def _checked_out(engine: AsyncEngine) -> int:
     return pool.checkedout()
 
 
+# SQLAlchemy logs a terminate that a cancellation interrupts at DEBUG ("Cancellation during
+# terminate of connection"), and any other failed terminate at ERROR ("Exception terminating
+# connection"), so the pool logger is captured at DEBUG and both messages count.
+_TERMINATION_MARKERS = ("terminating connection", "terminate of connection")
+
+
 def _terminations(caplog: pytest.LogCaptureFixture) -> list[str]:
-    return [r.getMessage() for r in caplog.records if "terminating connection" in r.getMessage()]
+    return [
+        r.getMessage()
+        for r in caplog.records
+        if any(m in r.getMessage() for m in _TERMINATION_MARKERS)
+    ]
 
 
 @pytest.mark.parametrize("opener", list(_OPENERS))
 async def test_cancelled_session_returns_its_connection(
     pg_engine: AsyncEngine, caplog: pytest.LogCaptureFixture, opener: str
 ) -> None:
-    caplog.set_level(logging.ERROR, logger="sqlalchemy.pool")
+    caplog.set_level(logging.DEBUG, logger="sqlalchemy.pool")
     open_session = _OPENERS[opener]
 
     pid = await _cancel_inside(lambda: open_session(pg_engine), mid_query=False)
@@ -129,7 +139,7 @@ async def test_session_cancelled_mid_query_still_leaves_the_pool_whole(
 async def test_cancelled_admitted_session_releases_its_slot_and_connection(
     pg_engine: AsyncEngine, caplog: pytest.LogCaptureFixture
 ) -> None:
-    caplog.set_level(logging.ERROR, logger="sqlalchemy.pool")
+    caplog.set_level(logging.DEBUG, logger="sqlalchemy.pool")
     limiter = WorkspaceLimiter(limit=1, wait_seconds=0.5)
 
     def open_admitted() -> AbstractAsyncContextManager[AsyncConnection]:
@@ -170,7 +180,7 @@ async def test_unshielded_exit_terminates_the_connection(
     """The control: the same cancellation through a bare ``engine.begin()`` loses the
     connection, which is what the shield in the sessions above prevents. If this starts
     failing, SQLAlchemy's exit has changed and the tests above no longer prove the shield."""
-    caplog.set_level(logging.ERROR, logger="sqlalchemy.pool")
+    caplog.set_level(logging.DEBUG, logger="sqlalchemy.pool")
 
     def bare() -> AbstractAsyncContextManager[AsyncConnection]:
         return pg_engine.begin()
