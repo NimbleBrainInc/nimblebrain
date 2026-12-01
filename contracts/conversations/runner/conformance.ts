@@ -111,6 +111,7 @@ interface SchemaRef {
 interface ContractDocument {
   $id: string;
   contract: string;
+  version: string;
   tools: Record<
     string,
     {
@@ -248,6 +249,8 @@ interface Context {
   /** Leave `now` out, to check that a call without it reads and writes nothing. */
   noNow?: boolean;
   unattended?: boolean;
+  /** The context's `contractVersion`: the document's version when absent, none when `false`. */
+  contractVersion?: string | false;
 }
 
 interface CallResult {
@@ -284,6 +287,9 @@ function contextMeta(carriage: Carriage, ctx: Context): Record<string, unknown> 
       ...(ctx.principal ? { principal: ctx.principal } : {}),
       ...(ctx.noNow ? {} : { now: ctx.now ?? new Date().toISOString() }),
       ...(ctx.unattended ? { unattended: true } : {}),
+      ...(ctx.contractVersion === false
+        ? {}
+        : { contractVersion: ctx.contractVersion ?? CONTRACT.version }),
     },
   };
 }
@@ -646,6 +652,78 @@ async function fullForbidden(c: FullCtx): Promise<void> {
   });
 }
 
+/**
+ * A JSON-RPC error refused the request before any tool ran: `code`, and `data.code` when
+ * given. Throws when the request succeeded or failed any other way.
+ */
+async function expectRpcError(fn: () => Promise<unknown>, code: number, dataCode?: string) {
+  let thrown: unknown;
+  try {
+    await fn();
+  } catch (err) {
+    thrown = err;
+  }
+  assert(thrown !== undefined, "the request succeeded");
+  const e = thrown as { code?: unknown; data?: unknown };
+  assert(e.code === code, `JSON-RPC code ${String(e.code)}, want ${code}`);
+  if (dataCode !== undefined) {
+    const data = e.data && typeof e.data === "object" ? (e.data as { code?: unknown }).code : 0;
+    assert(data === dataCode, `data.code ${String(data)}, want ${dataCode}`);
+  }
+}
+
+/** The document's version with its minor raised by one: a version no server of it meets. */
+function nextMinor(version: string): string {
+  const [major, minor] = version.split(".").map(Number);
+  return `${major}.${(minor ?? 0) + 1}`;
+}
+
+/** The conventions every contract's private tools share (host-context §8, §9). */
+async function fullConventions(c: FullCtx): Promise<void> {
+  const { h, host, opts } = c;
+  const scope = { workspace: opts.workspace, owner: opts.owner, principal: "host" as const };
+  await h.run("every private input is closed: an unknown field is invalid_input", async () => {
+    const lastSeq = async () => (await okCall(host, "events", { id: c.id, limit: 1 })).lastSeq;
+    const before = await lastSeq();
+    const events = turn("closed", "no", 300, "run_closed");
+    const cases: Array<[string, Record<string, unknown>]> = [
+      ["create", { surprise: true }],
+      ["events", { id: c.id, surprise: true }],
+      ["append_events", { id: c.id, events, surprise: true }],
+      ["append_events", { id: c.id, events, version: CONTRACT.version }],
+      ["delete", { id: c.id, surprise: true }],
+    ];
+    for (const [tool, args] of cases) {
+      eq(privateCode(await host.call(tool, args)), "invalid_input", `${tool} with an extra field`);
+    }
+    eq(await lastSeq(), before, "lastSeq");
+  });
+  await h.run(
+    "contractVersion: a call the server does not meet is refused version_unsupported",
+    () =>
+      withConn(opts, scope, async (stated) => {
+        await okCall(stated, "events", { id: c.id, limit: 1 });
+        for (const contractVersion of [nextMinor(CONTRACT.version), "99.0"]) {
+          await withConn(opts, { ...scope, contractVersion }, async (unmet) => {
+            await expectRpcError(
+              () => unmet.call("events", { id: c.id, limit: 1 }),
+              -32602,
+              "version_unsupported",
+            );
+            await expectRpcError(
+              () => unmet.call("list", { limit: 1 }),
+              -32602,
+              "version_unsupported",
+            );
+          });
+        }
+        await withConn(opts, { ...scope, contractVersion: false }, async (unstated) => {
+          await okCall(unstated, "events", { id: c.id, limit: 1 });
+        });
+      }),
+  );
+}
+
 async function fullWalls(c: FullCtx, other: Conn, elsewhere: Conn): Promise<void> {
   const { h } = c;
   await h.run("another owner and another workspace see nothing", async () => {
@@ -749,7 +827,7 @@ async function fullDeleteWorkspace(c: FullCtx): Promise<void> {
     try {
       const ids = [await createdId(a), await createdId(b)];
       const out = await okCall(a, "delete_workspace", {});
-      eq((out.deleted as Array<{ id: string }>).map((d) => d.id).sort(), ids.sort(), "deleted");
+      eq(out.removed, { conversations: ids.length }, "removed");
       eq((await okCall(b, "events", { id: ids[1] })).events, [], "gone");
       eq((await okCall(a, "list", { limit: 200 })).conversations, [], "listed");
       eq((await okCall(b, "list", { limit: 200 })).conversations, [], "listed to the other owner");
@@ -757,10 +835,23 @@ async function fullDeleteWorkspace(c: FullCtx): Promise<void> {
         await b.call("get", { id: ids[1], expand: "metadata" }),
         "conversation_not_found",
       );
-      eq((await okCall(a, "delete_workspace", {})).deleted, [], "idempotent");
+      eq((await okCall(a, "delete_workspace", {})).removed, { conversations: 0 }, "idempotent");
     } finally {
       await a.close();
       await b.close();
+    }
+  });
+  await c.h.run("delete_workspace's input is closed: an unknown field purges nothing", async () => {
+    const owner = opts.owner as string;
+    const a = await connect(opts, { workspace: scratch, owner, principal: "host" });
+    try {
+      const id = await createdId(a);
+      const r = await a.call("delete_workspace", { ownerId: owner });
+      eq(privateCode(r), "invalid_input", "code");
+      await okCall(a, "get", { id, expand: "metadata" });
+      eq((await okCall(a, "delete_workspace", {})).removed, { conversations: 1 }, "removed");
+    } finally {
+      await a.close();
     }
   });
   await c.h.run("delete_workspace needs a workspace and no owner", async () => {
@@ -770,11 +861,8 @@ async function fullDeleteWorkspace(c: FullCtx): Promise<void> {
     try {
       const id = await createdId(a);
       const out = await okCall(workspaceOnly, "delete_workspace", {});
-      eq(
-        (out.deleted as Array<{ id: string }>).map((d) => d.id),
-        [id],
-        "deleted",
-      );
+      eq(out.removed, { conversations: 1 }, "removed");
+      expectPublicError(await a.call("get", { id, expand: "metadata" }), "conversation_not_found");
       eq((await okCall(a, "list", { limit: 200 })).conversations, [], "listed");
     } finally {
       await a.close();
@@ -1163,6 +1251,7 @@ async function fullSuite(h: Harness, opts: RunnerOptions): Promise<string | unde
   try {
     await fullBasics(c);
     await fullForbidden(c);
+    await fullConventions(c);
     await fullWalls(c, other, elsewhere);
     await fullVocabulary(c);
     await fullClock(c);

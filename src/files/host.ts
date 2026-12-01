@@ -48,8 +48,6 @@ export interface ListPage {
 export type OwnerScope = HostScope & { ownerId: string };
 
 export interface FilesHost {
-  /** The version of the contract the kernel consumes, sent on every private call. */
-  hostVersion: string;
   transfer: TransferClient;
   beginUpload(
     scope: OwnerScope,
@@ -84,24 +82,22 @@ function answer<T>(structured: Record<string, unknown>): T {
 
 /** The files client over the server bound to {@link FILES_CONTRACT}. */
 export function createFilesHost(server: BoundServer): FilesHost {
-  const version = server.hostVersion;
   const transfer = createTransferClient({ destinations: server.transferDestinations });
   return {
-    hostVersion: version,
     transfer,
     async beginUpload(scope, args) {
-      return answer<OpenUpload>(await server.call("begin_upload", { version, ...args }, scope));
+      return answer<OpenUpload>(await server.call("begin_upload", args, scope));
     },
     async completeUpload(scope, uploadId) {
       return answer<{ file: FileRecord }>(
-        await server.call("complete_upload", { version, uploadId }, scope),
+        await server.call("complete_upload", { uploadId }, scope),
       );
     },
     async resolve(scope, uris) {
       const out: Resolved[] = [];
       for (let i = 0; i < uris.length; i += RESOLVE_MAX_URIS) {
         const batch = uris.slice(i, i + RESOLVE_MAX_URIS);
-        const answer = (await server.call("resolve", { version, uris: batch }, scope)) as {
+        const answer = (await server.call("resolve", { uris: batch }, scope)) as {
           files?: Resolved[];
         };
         out.push(...(answer.files ?? []));

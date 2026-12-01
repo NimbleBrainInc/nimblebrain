@@ -305,7 +305,6 @@ export type ExportOutput = {
 
 export type CreateInput = {
   id?: ConversationId;
-  [key: string]: unknown;
 };
 
 export type CreateOutput = {
@@ -330,7 +329,6 @@ export type EventsInput = {
   throughSeq?: number;
   /** The most events to answer. Default: 1000. The implementation MAY answer fewer to bound a page's size, and never answers none while an event after afterSeq (and through throughSeq) exists. */
   limit?: number;
-  [key: string]: unknown;
 };
 
 export type EventsOutput = {
@@ -348,7 +346,6 @@ export type EventsOutput = {
 export type AppendEventsInput = {
   id: string;
   events: Event[];
-  [key: string]: unknown;
 };
 
 export type AppendEventsOutput = {
@@ -358,7 +355,6 @@ export type AppendEventsOutput = {
 
 export type DeleteInput = {
   id: string;
-  [key: string]: unknown;
 };
 
 export type DeleteOutput = {
@@ -366,16 +362,13 @@ export type DeleteOutput = {
   [key: string]: unknown;
 };
 
-export type DeleteWorkspaceInput = {
-  [key: string]: unknown;
-};
+export type DeleteWorkspaceInput = Record<string, never>;
 
 export type DeleteWorkspaceOutput = {
-  deleted: {
-    id: string;
-    ownerId: string;
-    [key: string]: unknown;
-  }[];
+  removed: {
+    /** The conversations removed, across every owner, with their events. */
+    conversations: number;
+  };
   [key: string]: unknown;
 };
 

@@ -9,15 +9,22 @@
  * committed document differs. Nothing at runtime imports this file. The public
  * tools are authored beside it, in `public.ts`.
  *
- * Scope (workspace and owner), principal and clock are never arguments: they are
- * carried by the call's authenticated context (CONTRACT.md, "Scope and
+ * Scope (workspace and owner), principal, clock and the contract version are never
+ * arguments: they are carried by the call's authenticated context (CONTRACT.md, "Scope and
  * principal").
+ *
+ * Every private input is closed (host-context §9), so a field this version does not define is
+ * refused, never ignored. A stored event is the one open value: it is the writer's own data.
  */
 
-import { type TSchema, Type } from "@sinclair/typebox";
+import { type TObject, type TProperties, type TSchema, Type } from "@sinclair/typebox";
 import { EVENT_VOCABULARY } from "./events.ts";
 
 const Nullable = <T extends TSchema>(t: T) => Type.Union([t, Type.Null()]);
+
+/** A private input: closed, so a field it does not define is refused (host-context §9). */
+const Input = <T extends TProperties>(properties: T): TObject<T> =>
+  Type.Object(properties, { additionalProperties: false });
 
 /** A pointer to a schema the document shares. */
 const Shared = (name: string) => Type.Unsafe({ $ref: `#/$defs/${name}` });
@@ -68,13 +75,13 @@ const EVENTS_LIMIT_DEFAULT = 1000;
 /** Every private tool: name → input and output schema. */
 export const PRIVATE_SCHEMAS = {
   create: {
-    input: Type.Object({
+    input: Input({
       id: Type.Optional(Shared("conversation_id")),
     }),
     output: Type.Object({ conversation: CreatedConversation }),
   },
   events: {
-    input: Type.Object({
+    input: Input({
       id: Type.String(),
       afterSeq: Type.Optional(
         Type.Integer({ minimum: 0, description: "Answer events after this seq. Default: 0." }),
@@ -104,17 +111,25 @@ export const PRIVATE_SCHEMAS = {
     }),
   },
   append_events: {
-    input: Type.Object({ id: Type.String(), events: Type.Array(Shared("event")) }),
+    input: Input({ id: Type.String(), events: Type.Array(Shared("event")) }),
     output: Type.Object({ lastSeq: Type.Integer() }),
   },
   delete: {
-    input: Type.Object({ id: Type.String() }),
+    input: Input({ id: Type.String() }),
     output: Type.Object({ deleted: Type.Boolean() }),
   },
   delete_workspace: {
-    input: Type.Object({}),
+    input: Input({}),
     output: Type.Object({
-      deleted: Type.Array(Type.Object({ id: Type.String(), ownerId: Type.String() })),
+      removed: Type.Object(
+        {
+          conversations: Type.Integer({
+            minimum: 0,
+            description: "The conversations removed, across every owner, with their events.",
+          }),
+        },
+        { additionalProperties: false },
+      ),
     }),
   },
 } as const satisfies Record<string, { input: TSchema; output: TSchema }>;

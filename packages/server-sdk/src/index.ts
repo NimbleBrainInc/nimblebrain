@@ -1,10 +1,12 @@
 export {
   type CallContext,
+  contractVersionMet,
   HOST_CONTEXT_META_KEY,
   type HostContext,
   isHost,
   type Principal,
   readHostContext,
+  VERSION_UNSUPPORTED,
 } from "./context.ts";
 export {
   type ContractDocument,

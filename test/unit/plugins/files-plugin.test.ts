@@ -92,7 +92,6 @@ const wsDir = () => join(dir, "workspaces", WS);
 /** Open an upload, PUT `body` through the transfer handler, and answer its id. */
 async function uploaded(body: string, meta: Record<string, unknown> = {}) {
   const begun = await ok("begin_upload", {
-    version: "1.0",
     filename: "u.txt",
     mimeType: "text/plain",
     size: Buffer.byteLength(body),
@@ -148,18 +147,18 @@ describe("the store's commit point", () => {
   test("a restart removes every upload's body; an open upload is gone and begins again", async () => {
     const open = await uploaded("still open");
     const done = await uploaded("completed");
-    await ok("complete_upload", { version: "1.0", uploadId: done.uploadId });
+    await ok("complete_upload", { uploadId: done.uploadId });
     // As if the unlink after the completion's commit never ran.
     writeFileSync(join(wsDir(), "uploads", done.uploadId), "completed");
     writeFileSync(join(wsDir(), "uploads", `${open.uploadId}.abc.tmp`), "a PUT cut short");
     fresh();
     await ok("list", {}, person);
     expect(readdirSync(join(wsDir(), "uploads"))).toEqual([]);
-    expect(code(await call("complete_upload", { version: "1.0", uploadId: open.uploadId }))).toBe(
+    expect(code(await call("complete_upload", { uploadId: open.uploadId }))).toBe(
       "upload_not_found",
     );
     const again = await uploaded("still open");
-    await ok("complete_upload", { version: "1.0", uploadId: again.uploadId });
+    await ok("complete_upload", { uploadId: again.uploadId });
     expect((await ok("list", {}, person)).total).toBe(2);
   });
 });
@@ -215,7 +214,7 @@ describe("the store's durable order", () => {
     const begun = await uploaded("durable");
     let fileId = "";
     const ops = await fsOps(async () => {
-      fileId = (await ok("complete_upload", { version: "1.0", uploadId: begun.uploadId })).file.id;
+      fileId = (await ok("complete_upload", { uploadId: begun.uploadId })).file.id;
     });
     const at = (op: string) => {
       const i = ops.indexOf(op);
@@ -275,7 +274,6 @@ describe("an upload's one commit", () => {
     let begun: Answer = {};
     const opening = await fsOps(async () => {
       begun = await ok("begin_upload", {
-        version: "1.0",
         filename: "u.txt",
         mimeType: "text/plain",
         size: 3,
@@ -286,13 +284,9 @@ describe("an upload's one commit", () => {
     expect(existsSync(join(wsDir(), "state.json"))).toBe(false);
     const res = await transfers.handle(new Request(begun.url, { method: "PUT", body: "one" }));
     expect(res.status).toBe(204);
-    const completing = await fsOps(() =>
-      ok("complete_upload", { version: "1.0", uploadId: begun.uploadId }),
-    );
+    const completing = await fsOps(() => ok("complete_upload", { uploadId: begun.uploadId }));
     expect(stateWrites(completing)).toBe(1);
-    const repeating = await fsOps(() =>
-      ok("complete_upload", { version: "1.0", uploadId: begun.uploadId }),
-    );
+    const repeating = await fsOps(() => ok("complete_upload", { uploadId: begun.uploadId }));
     expect(stateWrites(repeating)).toBe(0);
   });
 
@@ -301,7 +295,7 @@ describe("an upload's one commit", () => {
     const burst = async (n: number) => {
       for (let i = 0; i < n; i++) {
         const begun = await uploaded(`body ${i}`, { tags: ["burst"] });
-        await ok("complete_upload", { version: "1.0", uploadId: begun.uploadId });
+        await ok("complete_upload", { uploadId: begun.uploadId });
       }
     };
     await burst(20);
@@ -334,16 +328,13 @@ describe("upload windows, on the plugin's clock", () => {
     const b = await uploaded("past");
     const expiresAt = Date.parse(a.expiresAt);
     clock = expiresAt + COMPLETION_GRACE_MS;
-    await ok("complete_upload", { version: "1.0", uploadId: a.uploadId });
+    await ok("complete_upload", { uploadId: a.uploadId });
     clock = Date.parse(b.expiresAt) + COMPLETION_GRACE_MS + 1;
-    expect(code(await call("complete_upload", { version: "1.0", uploadId: b.uploadId }))).toBe(
-      "upload_not_found",
-    );
+    expect(code(await call("complete_upload", { uploadId: b.uploadId }))).toBe("upload_not_found");
   });
 
   test("a PUT after expiresAt is refused and stores nothing", async () => {
     const begun = await ok("begin_upload", {
-      version: "1.0",
       filename: "late.txt",
       mimeType: "text/plain",
       size: 4,
@@ -352,7 +343,7 @@ describe("upload windows, on the plugin's clock", () => {
     clock = Date.parse(begun.expiresAt);
     const res = await transfers.handle(new Request(begun.url, { method: "PUT", body: "late" }));
     expect(res.status).toBe(404);
-    expect(code(await call("complete_upload", { version: "1.0", uploadId: begun.uploadId }))).toBe(
+    expect(code(await call("complete_upload", { uploadId: begun.uploadId }))).toBe(
       "upload_incomplete",
     );
   });
@@ -367,38 +358,32 @@ describe("upload windows, on the plugin's clock", () => {
 
   test("a completed upload's repeat answers the first until its file is deleted", async () => {
     const begun = await uploaded("repeat");
-    const first = await ok("complete_upload", { version: "1.0", uploadId: begun.uploadId });
-    expect(await ok("complete_upload", { version: "1.0", uploadId: begun.uploadId })).toEqual(
-      first,
-    );
+    const first = await ok("complete_upload", { uploadId: begun.uploadId });
+    expect(await ok("complete_upload", { uploadId: begun.uploadId })).toEqual(first);
     await ok("delete", { id: first.file.id }, person);
-    expect(code(await call("complete_upload", { version: "1.0", uploadId: begun.uploadId }))).toBe(
+    expect(code(await call("complete_upload", { uploadId: begun.uploadId }))).toBe(
       "upload_not_found",
     );
   });
 
   test("a repeat answers the first after its file is tagged and moved, and after a restart", async () => {
     const begun = await uploaded("replay");
-    const first = await ok("complete_upload", { version: "1.0", uploadId: begun.uploadId });
+    const first = await ok("complete_upload", { uploadId: begun.uploadId });
     const folder = await ok("create_folder", { manifest: { name: "Elsewhere" } }, person);
     await ok("tag", { id: first.file.id, add: ["later"] }, person);
     await ok("move", { ids: [first.file.id], folderId: folder.id }, person);
-    expect(await ok("complete_upload", { version: "1.0", uploadId: begun.uploadId })).toEqual(
-      first,
-    );
+    expect(await ok("complete_upload", { uploadId: begun.uploadId })).toEqual(first);
     fresh();
-    expect(await ok("complete_upload", { version: "1.0", uploadId: begun.uploadId })).toEqual(
-      first,
-    );
+    expect(await ok("complete_upload", { uploadId: begun.uploadId })).toEqual(first);
     clock = Date.parse(begun.expiresAt) + COMPLETION_GRACE_MS + 1;
-    expect(code(await call("complete_upload", { version: "1.0", uploadId: begun.uploadId }))).toBe(
+    expect(code(await call("complete_upload", { uploadId: begun.uploadId }))).toBe(
       "upload_not_found",
     );
   });
 
   test("a completed upload is retired past its window, and leaves the state with a commit", async () => {
     const begun = await uploaded("retired");
-    await ok("complete_upload", { version: "1.0", uploadId: begun.uploadId });
+    await ok("complete_upload", { uploadId: begun.uploadId });
     const kept = () =>
       Object.keys(JSON.parse(fs.readFileSync(join(wsDir(), "state.json"), "utf-8")).completed);
     expect(kept()).toEqual([begun.uploadId]);
@@ -410,7 +395,6 @@ describe("upload windows, on the plugin's clock", () => {
 
   test("a call that throws while a PUT streams leaves the PUT's body in place", async () => {
     const begun = await ok("begin_upload", {
-      version: "1.0",
       filename: "slow.txt",
       mimeType: "text/plain",
       size: 4,
@@ -432,13 +416,12 @@ describe("upload windows, on the plugin's clock", () => {
     push(new TextEncoder().encode("ow"));
     push(null);
     expect((await put).status).toBe(204);
-    const done = await ok("complete_upload", { version: "1.0", uploadId: begun.uploadId });
+    const done = await ok("complete_upload", { uploadId: begun.uploadId });
     expect(done.file.size).toBe(4);
   });
 
   test("the sweep retires an upload whose workspace was evicted while its PUT streamed", async () => {
     const begun = await ok("begin_upload", {
-      version: "1.0",
       filename: "evicted.txt",
       mimeType: "text/plain",
       size: 4,
@@ -467,7 +450,6 @@ describe("upload windows, on the plugin's clock", () => {
 
   test("a PUT longer than the declared size is refused and stores nothing", async () => {
     const begun = await ok("begin_upload", {
-      version: "1.0",
       filename: "x.txt",
       mimeType: "text/plain",
       size: 3,
@@ -483,13 +465,13 @@ describe("upload windows, on the plugin's clock", () => {
       { manifest: { filename: "d.txt", mimeType: "text/plain" }, body: "body", encoding: "text" },
       person,
     );
-    const resolved = await ok("resolve", { version: "1.0", uris: [`files://${made.id}`] });
+    const resolved = await ok("resolve", { uris: [`files://${made.id}`] });
     const url = resolved.files[0].download.url as string;
     expect((await transfers.handle(new Request(url))).status).toBe(200);
     clock = Date.parse(resolved.files[0].download.expiresAt);
     expect((await transfers.handle(new Request(url))).status).toBe(404);
     clock = T0;
-    const again = await ok("resolve", { version: "1.0", uris: [`files://${made.id}`] });
+    const again = await ok("resolve", { uris: [`files://${made.id}`] });
     await ok("delete", { id: made.id }, person);
     expect((await transfers.handle(new Request(again.files[0].download.url))).status).toBe(404);
   });
@@ -511,7 +493,7 @@ describe("the transfer handler", () => {
       { manifest: { filename: "q.txt", mimeType: "text/plain" }, body: "q", encoding: "text" },
       person,
     );
-    const resolved = await ok("resolve", { version: "1.0", uris: [`files://${made.id}`] });
+    const resolved = await ok("resolve", { uris: [`files://${made.id}`] });
     const url = resolved.files[0].download.url as string;
     const [base, secret] = url.split(".") as [string, string];
     for (const bad of [`${url}?x=1`, `${base}.${secret.slice(0, -1)}`, `${ORIGIN}/t/abc.def`]) {
@@ -526,7 +508,7 @@ describe("the transfer handler", () => {
       { manifest: { filename: "s.txt", mimeType: "text/plain" }, body: "s", encoding: "text" },
       person,
     );
-    const resolved = await ok("resolve", { version: "1.0", uris: [`files://${made.id}`] });
+    const resolved = await ok("resolve", { uris: [`files://${made.id}`] });
     const url = resolved.files[0].download.url as string;
     expect((await transfers.handle(new Request(url))).status).toBe(200);
     const stem = url.slice(0, -1);
@@ -605,13 +587,11 @@ describe("the clock and the quota", () => {
     const begun = await uploaded("up");
     expect(Date.parse(begun.expiresAt)).toBe(T0 + 60_000);
     const later = { ...host, now: "2031-02-02T00:00:00.000Z" };
-    const done = await ok("complete_upload", { version: "1.0", uploadId: begun.uploadId }, later);
+    const done = await ok("complete_upload", { uploadId: begun.uploadId }, later);
     expect(done.file.createdAt).toBe(later.now);
     const { now: _now, ...noNow } = host;
     expect(code(await call("list", {}, { ...noNow, principal: "person" }))).toBe("scope_missing");
-    expect(code(await call("resolve", { version: "1.0", uris: ["files://x"] }, noNow))).toBe(
-      "scope_missing",
-    );
+    expect(code(await call("resolve", { uris: ["files://x"] }, noNow))).toBe("scope_missing");
   });
 
   test("the quota is per owner; complete_upload judges it again, and the upload stays open", async () => {
@@ -623,14 +603,13 @@ describe("the clock and the quota", () => {
       body: "12",
       encoding: "text",
     });
-    await ok("complete_upload", { version: "1.0", uploadId: first.uploadId });
+    await ok("complete_upload", { uploadId: first.uploadId });
     // 8 of 10 bytes held: the second upload's 4 no longer fit.
-    const over = await call("complete_upload", { version: "1.0", uploadId: second.uploadId });
+    const over = await call("complete_upload", { uploadId: second.uploadId });
     expect(code(over)).toBe("quota_exceeded");
     expect(
       code(
         await call("begin_upload", {
-          version: "1.0",
           filename: "b.txt",
           mimeType: "text/plain",
           size: 3,
@@ -650,7 +629,7 @@ describe("the clock and the quota", () => {
     const listed = await ok("list", {}, person);
     await ok("delete", { id: listed.files.find((f: Answer) => f.filename === "a.txt").id }, person);
     // Room made: the open upload completes.
-    await ok("complete_upload", { version: "1.0", uploadId: second.uploadId });
+    await ok("complete_upload", { uploadId: second.uploadId });
   });
 
   test("a folder moved so that something in it passes 32 deep is invalid_input", async () => {
@@ -688,7 +667,7 @@ describe("failures", () => {
     writeFileSync(join(wsDir(), "bodies"), "in the way");
     const quiet = spyOn(process.stderr, "write").mockImplementation(() => true);
     try {
-      const r = await call("complete_upload", { version: "1.0", uploadId: begun.uploadId });
+      const r = await call("complete_upload", { uploadId: begun.uploadId });
       expect(code(r)).toBe("internal_error");
       expect(r.content[0]?.text).not.toContain(dir);
       expect(r.content[0]?.text).not.toContain("bodies");
@@ -697,6 +676,6 @@ describe("failures", () => {
     }
     // Nothing was committed: the upload is still open.
     rmSync(join(wsDir(), "bodies"), { force: true });
-    await ok("complete_upload", { version: "1.0", uploadId: begun.uploadId });
+    await ok("complete_upload", { uploadId: begun.uploadId });
   });
 });

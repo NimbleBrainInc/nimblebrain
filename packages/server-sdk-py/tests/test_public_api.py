@@ -243,6 +243,7 @@ def test_annotations() -> None:
                 ("run_id", KW, None),
                 ("unattended", KW, None),
                 ("now", KW, None),
+                ("contract_version", KW, None),
             ],
         ),
         (testing.served_skills, [("mcp", POS, E), ("mode", POS, "auto")]),

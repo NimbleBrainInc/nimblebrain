@@ -32,6 +32,9 @@ Principal = Literal["host", "person"]
 # Python form names the digits and is matched whole.
 _NOW = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,9})?Z")
 
+# The schema's ``contractVersion``: ``major.minor``, each a decimal with no leading zero.
+_VERSION = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
+
 # The optional string fields: (wire name, attribute name).
 _STRINGS = (
     ("workspaceId", "workspace_id"),
@@ -59,6 +62,9 @@ class HostContext:
     - ``now``: the host's clock when it sent the request, an RFC 3339 instant in UTC (``Z``),
       as the host wrote it. A decision a contract assigns to the call's ``now`` is taken on it,
       never on the server's own clock; parse it with ``datetime.fromisoformat`` when needed.
+    - ``contract_version``: the version of the server's contract the host binds it under,
+      ``major.minor``. A server answers nothing that version does not define, and refuses a call
+      whose version it does not meet (another major, or a higher minor) before any tool runs.
     """
 
     principal: Principal
@@ -68,6 +74,7 @@ class HostContext:
     run_id: str | None = None
     unattended: bool | None = None
     now: str | None = None
+    contract_version: str | None = None
 
     @property
     def is_host(self) -> bool:
@@ -87,7 +94,7 @@ def read_host_context(meta: object) -> HostContext | None:
     its ``ai.nimblebrain/context`` key. A value that fails the schema is no context and reads
     as ``None``: one with no ``principal``, a ``principal`` other than ``host`` or ``person``,
     or any known field of the wrong type or form (an empty id, a ``now`` that is not a UTC RFC
-    3339 instant). Fields the schema does not name are ignored.
+    3339 instant, a ``contractVersion`` that is not ``major.minor``). Fields the schema does not name are ignored.
 
     In a FastMCP tool, :func:`host_context` reads it from the tool's ``Context``.
     """
@@ -110,6 +117,11 @@ def read_host_context(meta: object) -> HostContext | None:
     now = raw.get("now")
     if "now" in raw and (not isinstance(now, str) or _NOW.fullmatch(now) is None):
         return None
+    version = raw.get("contractVersion")
+    if "contractVersion" in raw and (
+        not isinstance(version, str) or _VERSION.fullmatch(version) is None
+    ):
+        return None
     unattended = raw.get("unattended")
     if "unattended" in raw and not isinstance(unattended, bool):
         return None
@@ -121,6 +133,7 @@ def read_host_context(meta: object) -> HostContext | None:
         run_id=strings.get("run_id"),
         unattended=unattended,
         now=now,
+        contract_version=version,
     )
 
 

@@ -42,6 +42,9 @@ conversations. How to run it standalone is in `README.md`.
   stripping any client-sent identity headers, a network policy that admits only the edge), and
   one bearer token that is `host` for every tenant is not that design. A transport that verifies
   a dimension itself follows `contracts/host-context/CONTEXT.md` §4.
+- **A call whose `contractVersion` this server does not meet** (another major, or a higher
+  minor; host-context §8) is refused before any tool runs: a JSON-RPC `-32602` error with
+  `data.code` `version_unsupported` (`refuseUnmetVersion` in `src/server.ts`).
 - **Every `tools/call` is decided in one order** (`src/server.ts`): unknown tool (`unknown_tool`), private tool by anyone but `host`
   (`forbidden`), `update` on a call with `unattended: true` (`unattended_refused`), arguments
   against the input schema (`invalid_input`), `now`, workspace and owner present
@@ -100,7 +103,7 @@ conversations. How to run it standalone is in `README.md`.
   the host context is a fact the host verified, so a workspace it stamps exists: `create` makes
   `conversations/<ownerId>/` (and the workspace directory above it) on first use, and a
   workspace with no storage reads as one with no conversations.
-- **`delete_workspace` purges, walled to the workspace alone** (no owner needed; `scopeOf` in `server.ts`). It removes every owner's conversations and the workspace's
+- **`delete_workspace` purges, walled to the workspace alone** (no owner needed; `scopeOf` in `server.ts`), and answers how many conversations it removed (`removed.conversations`). It removes every owner's conversations and the workspace's
   `conversations/` directory, then the workspace directory if nothing else is in it (a data
   directory shared with other content keeps it). A `create` after a
   purge simply makes the storage again. That is correct: the host is the authority on which

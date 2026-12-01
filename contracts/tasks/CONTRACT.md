@@ -84,8 +84,8 @@ when the call gave an inline `definition` (§9).
 ## 2. Scope and principal
 
 **Every call carries the host context** ([`contracts/host-context/CONTEXT.md`](../host-context/CONTEXT.md)).
-No schema in this contract has a workspace, owner, principal or clock input. This contract
-reads `principal`, `workspaceId`, `ownerId`, `now` and `unattended`.
+No schema in this contract has a workspace, owner, principal, clock or version input. This
+contract reads `principal`, `workspaceId`, `ownerId`, `now`, `unattended` and `contractVersion`.
 
 - **Public tools and `offer_event` are walled to one workspace and one owner.**
   A task belongs to the owner and workspace of the call that created it.
@@ -207,8 +207,9 @@ The public tools' behaviour, where a schema cannot state it.
 readable rendering in `content`.
 
 - **Every private input and output, every shared schema, and every public input is closed**
-  (`additionalProperties: false` at every level, enums closed). The host refuses what it does
-  not know (§15).
+  (`additionalProperties: false` at every level, enums closed). A private input is closed by the
+  host context's one input rule (host-context spec, §9); the rest so that the host refuses what
+  it does not know (§15).
 - **Public outputs are open.** A client ignores a field it does not know. A value that names one
   of a set (`execution`, a batch's `state`, `verdict`, `pause.reason`, `errorCode`,
   `scheduleType`, `kind`, `trigger`, an item's `state`) is typed as a string whose description
@@ -257,7 +258,7 @@ runs**, runs it, and enforces every limit. Nothing runs except through this flow
 
 ### 5.1 Due
 
-1. **The host calls `due({ version, until, cursor?, limit? })` for each workspace it
+1. **The host calls `due({ until, cursor?, limit? })` for each workspace it
    serves**, as `host`, walled to that workspace, judged at the context's `now`. The answer is
    the occurrences in that workspace whose run the implementation has decided is owed and not
    yet begun, due at or before `until`, paged by an opaque `nextCursor` (`null` on the last
@@ -295,7 +296,7 @@ runs**, runs it, and enforces every limit. Nothing runs except through this flow
 
 ### 5.2 Begin
 
-6. **A worker claims an item** and calls `begin_run({ version, ref, token })` as `host`, walled
+6. **A worker claims an item** and calls `begin_run({ ref, token })` as `host`, walled
    to the workspace, judged at the context's `now` (§6). `token` is the claim's fencing token;
    it alone fences (item 8).
 7. **The implementation answers a skip or a run:**
@@ -346,7 +347,7 @@ runs**, runs it, and enforces every limit. Nothing runs except through this flow
 
 ### 5.4 End
 
-13. **The host calls `end_run({ version, runId, token, outcome })`** once the run ends, however
+13. **The host calls `end_run({ runId, token, outcome })`** once the run ends, however
     it ended (§8), with the token whose `begin_run` answered the run. The implementation records
     the run, derives its execution, assessment and failure streak, decides the next
     occurrence (a backoff, a retry, a batch's next item), and answers `{ notices }`.
@@ -366,7 +367,7 @@ what a refused run (`not_started`, `exclusive_busy`) means for its records.
 ### 5.6 Events
 
 A workspace admin's route names a task; the host offers each notification that reaches the
-route with `offer_event({ version, taskId, event })`, as `host`, walled to the workspace and
+route with `offer_event({ taskId, event })`, as `host`, walled to the workspace and
 the route's author (the task's owner), judged at the context's `now`. The event carries its
 presentation only (`id`, `source`, `name`, `level`, `title`, `subject`, `body`,
 `receivedAt`), never the connector's data.
@@ -385,8 +386,10 @@ presentation only (`id`, `source`, `name`, `level`, `title`, `subject`, `body`,
 
 ### 5.7 Workspace deletion
 
-**`delete_workspace({ version })`** purges every owner's tasks, runs, batches and keys
-in the workspace, and any storage held for it. Idempotent.
+**`delete_workspace({})`** is the workspace purge of the host-context spec (§10): walled to the
+workspace with no owner, it purges every owner's tasks, runs, batches and keys in the
+workspace, and any storage held for it, and answers `{ removed: { tasks, runs, batches } }`,
+how many of each it removed across every owner. Idempotent: a repeat answers zero counts.
 
 ## 6. The clock rule
 
@@ -651,8 +654,9 @@ is [`contracts/VERSIONING.md`](../VERSIONING.md), shared by every contract. For 
 
 - **A minor may also add** a work `kind`, a value of a public output's string set (§4), or a
   value of a closed enum the host or implementation sends under the rule below.
-- **Versioning holds both ways.** Every private input carries the host's `version` of this
-  contract. An implementation MUST NOT answer a decision, a work `kind`, a work-spec field, an
+- **Versioning holds both ways.** Every call carries the version of this contract the host
+  binds the implementation under, as the host context's `contractVersion` (host-context spec,
+  §8). An implementation MUST NOT answer a decision, a work `kind`, a work-spec field, an
   occurrence field or a spend `unit` that version does not define, and a host MUST refuse what
   it does not know (§7). The host likewise sends an implementation only the `stopReason`,
   `error.code` and `errorReason` values its declared minor defines, mapping a newer one to
@@ -698,7 +702,8 @@ the runner checks at least:
   first-wins `end_run`;
 - **at most once**: after a run is answered for a `ref`, a later token never receives that run,
   and is answered `skip` with `interrupted`;
-- that every answer the host reads is valid against its closed schema at the stated `version`.
+- that every answer the host reads is valid against its closed schema at the stated
+  `contractVersion`.
 
 The document is also held by unit tests: it compiles whole as JSON Schema 2020-12, every
 `$ref` resolves, the shared `$defs` exist and only private tools refer to them, a `consent`

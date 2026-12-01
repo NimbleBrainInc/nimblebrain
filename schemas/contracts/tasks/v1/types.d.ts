@@ -1259,8 +1259,6 @@ export type BatchControlOutput = {
 };
 
 export type DueInput = {
-  /** The version of this contract the host consumes. The answer holds nothing that version does not define (CONTRACT.md §15). */
-  version: string;
   /** List occurrences due at or before this instant. The host calls due again before it. */
   until: string;
   /** From the previous page's nextCursor, with the same until. A later page is judged at the first page's now, which the cursor carries. */
@@ -1278,8 +1276,6 @@ export type DueOutput = {
 };
 
 export type BeginRunInput = {
-  /** The version of this contract the host consumes. The answer holds nothing that version does not define (CONTRACT.md §15). */
-  version: string;
   /** The occurrence's ref, as due listed it. */
   ref: string;
   /** The claim's fencing token, greater than every earlier claim's of this ref. */
@@ -1310,8 +1306,6 @@ export type BeginRunOutput = {
 };
 
 export type EndRunInput = {
-  /** The version of this contract the host consumes. The answer holds nothing that version does not define (CONTRACT.md §15). */
-  version: string;
   /** The run's id, minted by the implementation. */
   runId: string;
   /** The token whose begin_run received the run's work spec. */
@@ -1324,8 +1318,6 @@ export type EndRunOutput = {
 };
 
 export type OfferEventInput = {
-  /** The version of this contract the host consumes. The answer holds nothing that version does not define (CONTRACT.md §15). */
-  version: string;
   /** The task the route names. */
   taskId: string;
   event: {
@@ -1357,10 +1349,7 @@ export type OfferEventOutput = {
   notices?: Notice[];
 };
 
-export type DeleteWorkspaceInput = {
-  /** The version of this contract the host consumes. The answer holds nothing that version does not define (CONTRACT.md §15). */
-  version: string;
-};
+export type DeleteWorkspaceInput = Record<string, never>;
 
 export type DeleteWorkspaceOutput = {
   removed: {

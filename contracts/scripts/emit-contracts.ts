@@ -23,7 +23,7 @@
  *
  * The emitter refuses a source whose schemas and declared tools disagree, an
  * `unattended` marking on a private tool (no run reaches one) or a public tool
- * without one, a `consent` on a private
+ * without one, a private input that is not closed, a `consent` on a private
  * tool or on one an unattended run may call, a consent with no `scope`, a consent whose
  * pointers name no `subject` string in the tool's output or no `statedTools` array in its
  * input, annotations on a private tool, a public tool
@@ -112,6 +112,7 @@ function checkTool(source: ContractSource, tool: string, entry: ContractToolEntr
   if (visibility === "public" && unattended !== "allowed" && unattended !== "refused") {
     throw new Error(`${meta.contract}: public tool "${tool}" states no unattended marking`);
   }
+  if (visibility === "private") checkClosed(meta.contract, `${tool}'s input`, pair.input);
   if (consent && (visibility !== "public" || unattended !== "refused")) {
     throw new Error(
       `${meta.contract}: "${tool}" carries a consent marking, which only a public tool refused to unattended runs may`,
@@ -125,6 +126,28 @@ function checkTool(source: ContractSource, tool: string, entry: ContractToolEntr
   for (const kind of ["input", "output"] as const) {
     checkToolSchema(source, `${tool}'s ${kind}`, visibility, pair[kind]);
   }
+}
+
+/**
+ * Throw unless every object a private input defines is closed (`additionalProperties: false`),
+ * so a field the contract does not define is refused, never ignored (host-context §9). A shared
+ * schema the input names by `$ref` is checked where it is defined, not here: one the contract
+ * defines open on purpose (a writer's own data, such as a stored event) stays open.
+ */
+function checkClosed(contract: string, what: string, schema: unknown): void {
+  const visit = (node: unknown, at: string): void => {
+    if (Array.isArray(node)) {
+      for (const [i, n] of node.entries()) visit(n, `${at}/${i}`);
+      return;
+    }
+    if (node === null || typeof node !== "object") return;
+    const obj = node as Record<string, unknown>;
+    if (obj.type === "object" && obj.additionalProperties !== false) {
+      throw new Error(`${contract}: private ${what} is not closed at ${at || "/"}`);
+    }
+    for (const [k, v] of Object.entries(obj)) visit(v, `${at}/${k}`);
+  };
+  visit(JSON.parse(JSON.stringify(schema)), "");
 }
 
 /** The property schema a JSON Pointer names, walking `properties` from `schema`; undefined when it names none. */

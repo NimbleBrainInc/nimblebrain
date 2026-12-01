@@ -14,8 +14,9 @@
  * from the download URL it answers. Where the URLs point, and how the bytes
  * are stored, is the implementation's.
  *
- * Every private input is closed (`additionalProperties: false` at every level)
- * and carries the host's `version`. Outputs embed the public file record, which
+ * Every private input is closed (`additionalProperties: false` at every level,
+ * host-context §9); the version the host consumes travels in the host context
+ * (`contractVersion`), never in an input. Outputs embed the public file record, which
  * stays open; the envelope around it is closed, because the host refuses what
  * it does not know (CONTRACT.md §14).
  */
@@ -32,14 +33,6 @@ import {
 } from "./public.ts";
 
 const CLOSED = { additionalProperties: false } as const;
-
-/** The version of this contract the host consumes, which bounds what the implementation answers. */
-const Version = Type.String({
-  pattern: "^1\\.(0|[1-9][0-9]*)$",
-  description:
-    "The version of this contract the host consumes. The answer holds nothing that version " +
-    "does not define (CONTRACT.md §14).",
-});
 
 /** A `files://<id>` URI. */
 export const FileUri = Type.String({
@@ -95,7 +88,6 @@ export const PRIVATE_SCHEMAS = {
   begin_upload: {
     input: Type.Object(
       {
-        version: Version,
         filename: FilenameField(),
         mimeType: Type.String({
           minLength: 1,
@@ -142,10 +134,7 @@ export const PRIVATE_SCHEMAS = {
     ),
   },
   complete_upload: {
-    input: Type.Object(
-      { version: Version, uploadId: Opaque("The uploadId begin_upload answered.") },
-      CLOSED,
-    ),
+    input: Type.Object({ uploadId: Opaque("The uploadId begin_upload answered.") }, CLOSED),
     output: Type.Object(
       { file: FileRecord },
       {
@@ -158,7 +147,6 @@ export const PRIVATE_SCHEMAS = {
   resolve: {
     input: Type.Object(
       {
-        version: Version,
         uris: Type.Array(FileUri, { minItems: 1, maxItems: MAX_RESOLVE_URIS }),
       },
       CLOSED,
@@ -196,7 +184,7 @@ export const PRIVATE_SCHEMAS = {
     ),
   },
   delete_workspace: {
-    input: Type.Object({ version: Version }, CLOSED),
+    input: Type.Object({}, CLOSED),
     output: Type.Object(
       {
         removed: Type.Object(

@@ -351,11 +351,9 @@ export function createStore(dataDir: string) {
     });
   }
 
-  /** Purge every owner's conversations in a workspace and its storage; returns what was removed. */
-  async function removeWorkspace(
-    workspaceId: string,
-  ): Promise<Array<{ id: string; ownerId: string }>> {
-    const removed: Array<{ id: string; ownerId: string }> = [];
+  /** Purge every owner's conversations in a workspace and its storage; returns how many it removed. */
+  async function removeWorkspace(workspaceId: string): Promise<number> {
+    let removed = 0;
     const convDir = conversationsDir(workspaceId);
     for (const ownerId of await readdirOrEmpty(convDir)) {
       const dir = join(convDir, ownerId);
@@ -373,7 +371,7 @@ export function createStore(dataDir: string) {
           scans.delete(path);
           return true;
         });
-        if (gone) removed.push({ id, ownerId });
+        if (gone) removed++;
       }
       await rmdir(dir).catch(() => {});
     }

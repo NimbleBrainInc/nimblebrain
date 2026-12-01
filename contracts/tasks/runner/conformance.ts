@@ -98,7 +98,6 @@ const CONTRACT_PATH = resolve(import.meta.dir, "../../../schemas/contracts/tasks
 const HOST_CONTEXT_META_KEY = "ai.nimblebrain/context";
 const MCP_APP_MIME = "text/html;profile=mcp-app";
 const SCREEN_URIS = ["ui://tasks/panel", "ui://tasks/card"] as const;
-const VERSION = "1.0";
 const DEFS_PREFIX = "#/$defs/";
 
 type Obj = Record<string, unknown>;
@@ -126,6 +125,7 @@ interface ContractTool {
 interface ContractDocument {
   $id: string;
   contract: string;
+  version: string;
   tools: Record<string, ContractTool>;
   errors: {
     public: Array<{ code: string }>;
@@ -302,6 +302,8 @@ interface Context {
   unattended?: boolean;
   /** The instant stamped as `now`, instead of where the fake clock stands. */
   now?: number;
+  /** The context's `contractVersion`: the document's version when absent, none when `false`. */
+  contractVersion?: string | false;
 }
 
 /** A per-call change to the context: `null` removes a field, `noNow` stamps no `now`. */
@@ -357,6 +359,9 @@ function contextObject(ctx: Context, noNow = false): Obj {
     ...(ctx.principal ? { principal: ctx.principal } : {}),
     ...(ctx.unattended !== undefined ? { unattended: ctx.unattended } : {}),
     ...(noNow ? {} : { now: at(ctx.now ?? hostClock.now) }),
+    ...(ctx.contractVersion === false
+      ? {}
+      : { contractVersion: ctx.contractVersion ?? CONTRACT.version }),
   };
 }
 
@@ -753,7 +758,7 @@ function hostOf(conn: Conn, audit: Audit): Host {
     conn,
     due: (now, until, extra = {}) => {
       hostClock.now = now;
-      return okCall(conn, "due", { version: VERSION, until: at(until), ...extra });
+      return okCall(conn, "due", { until: at(until), ...extra });
     },
     dueAll: async (now, until) => {
       const occurrences: Occurrence[] = [];
@@ -772,10 +777,10 @@ function hostOf(conn: Conn, audit: Audit): Host {
     },
     begin: (ref, token, now) => {
       hostClock.now = now;
-      return okCall(conn, "begin_run", { version: VERSION, ref, token });
+      return okCall(conn, "begin_run", { ref, token });
     },
     end: async (runId, token, o) => {
-      const out = await okCall(conn, "end_run", { version: VERSION, runId, token, outcome: o });
+      const out = await okCall(conn, "end_run", { runId, token, outcome: o });
       setOf(audit.ended, ws).add(runId);
       return out;
     },
@@ -903,16 +908,14 @@ async function screenCases(h: Harness, conn: Conn): Promise<void> {
 /** Plausible arguments for every private tool, so only the principal decides the answer. */
 function privateArgs(now: number): Record<string, Obj> {
   return {
-    due: { version: VERSION, until: at(now + DAY) },
-    begin_run: { version: VERSION, ref: "ref", token: 1 },
+    due: { until: at(now + DAY) },
+    begin_run: { ref: "ref", token: 1 },
     end_run: {
-      version: VERSION,
       runId: "run_absent",
       token: 1,
       outcome: outcome({ start: now }),
     },
     offer_event: {
-      version: VERSION,
       taskId: "absent",
       event: {
         id: "e1",
@@ -923,7 +926,7 @@ function privateArgs(now: number): Record<string, Obj> {
         receivedAt: at(now),
       },
     },
-    delete_workspace: { version: VERSION },
+    delete_workspace: {},
   };
 }
 
@@ -1118,13 +1121,34 @@ async function scopeCases(c: FullCtx): Promise<void> {
     expectPublicError(await person.call("status", { taskId: 7 }), "invalid_input", "status");
     const extra = { manifest: { name: "Extra", surprise: true }, body: "x" };
     expectPublicError(await person.call("create", extra), "invalid_input", "create");
-    expectCode(await host.conn.call("due", { version: VERSION }), "invalid_input", "due");
-    expectCode(
-      await host.conn.call("due", { version: "2.0", until: at(CLOCK_START) }),
-      "invalid_input",
-      "due at another major",
-    );
+    expectCode(await host.conn.call("due", {}), "invalid_input", "due");
   });
+  await h.run("every private input is closed: an unknown field is invalid_input", async () => {
+    const args = privateArgs(CLOCK_START);
+    for (const tool of PRIVATE_TOOLS) {
+      const conn = tool === "offer_event" ? host.conn.as({ owner: c.opts.owner }) : host.conn;
+      for (const extra of [{ surprise: true }, { version: CONTRACT.version }]) {
+        expectCode(
+          await conn.call(tool, { ...(args[tool] ?? {}), ...extra }),
+          "invalid_input",
+          `${tool} with ${Object.keys(extra)[0]}`,
+        );
+      }
+    }
+  });
+  await h.run(
+    "contractVersion: a call the server does not meet is refused version_unsupported",
+    async () => {
+      const [major, minor] = CONTRACT.version.split(".").map(Number);
+      const until = { until: at(CLOCK_START) };
+      for (const contractVersion of [`${major}.${(minor ?? 0) + 1}`, `${(major ?? 0) + 1}.0`]) {
+        const unmet = host.conn.as({ contractVersion });
+        await expectRpcError(() => unmet.call("due", until), -32602, "version_unsupported");
+        await expectRpcError(() => unmet.call("list", {}), -32602, "version_unsupported");
+      }
+      await okCall(host.conn.as({ contractVersion: false }), "due", until);
+    },
+  );
 }
 
 // ── Walls ────────────────────────────────────────────────────────────────
@@ -1613,7 +1637,7 @@ async function pagingCases(c: FullCtx): Promise<void> {
         const page = await okCall(
           host.conn,
           "due",
-          { version: VERSION, until: at(until), limit: 1, cursor: next },
+          { until: at(until), limit: 1, cursor: next },
           { now: later },
         );
         rest.push(...list(page.occurrences, "occurrences").map(toOccurrence));
@@ -1669,7 +1693,7 @@ async function fencingCases(c: FullCtx): Promise<void> {
     eq(await host.begin(ref, 3, t + 5000), first, "the repeated answer");
   });
   await h.run("a lower token is token_stale and writes nothing", async () => {
-    const r = await host.conn.call("begin_run", { version: VERSION, ref, token: 2 });
+    const r = await host.conn.call("begin_run", { ref, token: 2 });
     expectCode(r, "token_stale", "begin_run");
     eq(await host.begin(ref, 3, t), first, "the token 3 answer after the stale call");
   });
@@ -1689,7 +1713,6 @@ async function fencingCases(c: FullCtx): Promise<void> {
   );
   await h.run("end_run names only a run begin_run answered", async () => {
     const end = {
-      version: VERSION,
       runId: "run_never_answered",
       token: 1,
       outcome: outcome({ start: t }),
@@ -1704,7 +1727,7 @@ async function fencingCases(c: FullCtx): Promise<void> {
     );
   });
   await h.run("end_run with another token is token_stale", async () => {
-    const end = { version: VERSION, runId, outcome: outcome({ start: t }) };
+    const end = { runId, outcome: outcome({ start: t }) };
     expectCode(await host.conn.call("end_run", { ...end, token: 99 }), "token_stale", "token 99");
     expectCode(
       await host.conn.call("end_run", { ...end, token: 4 }),
@@ -1760,7 +1783,7 @@ async function outcomeValidationCase(c: FullCtx, host: Host, person: Conn): Prom
       { ...outcome({ start: t }), surprise: 1 },
     ];
     for (const o of bad) {
-      const r = await host.conn.call("end_run", { version: VERSION, runId, token: 1, outcome: o });
+      const r = await host.conn.call("end_run", { runId, token: 1, outcome: o });
       expectCode(r, "invalid_input", `outcome ${JSON.stringify(o).slice(0, 120)}`);
     }
     eq(await execution(person, runId), "running", "the run");
@@ -2324,7 +2347,6 @@ async function eventCases(c: FullCtx): Promise<void> {
   const offer = (taskId: string, ev: Obj, now: number) => {
     hostClock.now = now;
     return okCall(host.conn.as({ owner: c.opts.owner }), "offer_event", {
-      version: VERSION,
       taskId,
       event: ev,
     });
@@ -2397,7 +2419,7 @@ async function eventRefusalCases(
     eq([out.accepted, out.outcome], [false, "denied"], "answer");
   });
   await h.run("an event for an absent task is task_not_found", async () => {
-    const args = { version: VERSION, taskId: "no-such-task", event: event("z", t) };
+    const args = { taskId: "no-such-task", event: event("z", t) };
     expectCode(await host.conn.call("offer_event", args), "task_not_found", "offer_event");
   });
   await h.run(
@@ -2436,10 +2458,7 @@ async function deleteWorkspaceCases(c: FullCtx): Promise<void> {
   const t = CLOCK_START;
   await h.run("delete_workspace answers a person with forbidden and deletes nothing", async () => {
     const taskId = await createTask(a.person, { name: taskName(audit, "keep") }, "k");
-    expectForbidden(
-      await a.person.call("delete_workspace", { version: VERSION }),
-      "delete_workspace",
-    );
+    expectForbidden(await a.person.call("delete_workspace", {}), "delete_workspace");
     await okCall(a.person, "status", { taskId });
   });
   await h.run(
@@ -2454,7 +2473,7 @@ async function deleteWorkspaceCases(c: FullCtx): Promise<void> {
         (await okCall(b.person, "run_batch", { taskId: taskB, items: [1] })).batch,
         "b",
       ).id;
-      const out = await okCall(a.host.conn, "delete_workspace", { version: VERSION });
+      const out = await okCall(a.host.conn, "delete_workspace", {});
       const removed = obj(out.removed, "removed");
       assert(
         Number(removed.tasks) >= 3 && Number(removed.runs) >= 1 && Number(removed.batches) >= 1,
@@ -2474,7 +2493,7 @@ async function deleteWorkspaceCases(c: FullCtx): Promise<void> {
       expectPublicError(await b.person.call("batch", { batchId }), "batch_not_found", "b's batch");
       eq(list((await okCall(b.person, "list", { kind: "all" })).tasks, "tasks"), [], "b's list");
       eq((await a.host.dueAll(t, t + DAY)).occurrences, [], "due");
-      const again = await okCall(a.host.conn, "delete_workspace", { version: VERSION });
+      const again = await okCall(a.host.conn, "delete_workspace", {});
       eq(again.removed, { tasks: 0, runs: 0, batches: 0 }, "the second purge");
       await createTask(a.person, { name: taskName(audit, "after") }, "the workspace is the host's");
     },
@@ -2520,7 +2539,7 @@ async function nextAtCases(c: FullCtx): Promise<void> {
         "e",
       );
       hostClock.now = t;
-      await okCall(host.conn, "offer_event", { version: VERSION, taskId, event: event("n1", t) });
+      await okCall(host.conn, "offer_event", { taskId, event: event("n1", t) });
       eq((await host.dueAll(t, t + MINUTE)).nextAt, at(t + debounceMs), "the event's occurrence");
       for (let i = 0; i < 2; i++)
         await okCall(person, "run", {
@@ -2845,7 +2864,7 @@ async function fullSuite(h: Harness, opts: RunnerOptions, audit: Audit): Promise
     await closingCases(c);
   } finally {
     for (const ws of c.made) {
-      await base.call("delete_workspace", { version: VERSION }, { workspace: ws }).catch(() => {});
+      await base.call("delete_workspace", {}, { workspace: ws }).catch(() => {});
     }
     await base.close();
   }

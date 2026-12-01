@@ -69,8 +69,9 @@ table shows. A tool that removes or relocates anything (a tag, a file, a folder,
 ## 2. Scope and principal
 
 **Every call carries the host context** ([`contracts/host-context/CONTEXT.md`](../host-context/CONTEXT.md)).
-No schema in this contract has a workspace, owner, principal or clock input. This contract
-reads `principal`, `workspaceId`, `ownerId`, `conversationId`, `runId`, `now` and `unattended`.
+No schema in this contract has a workspace, owner, principal, clock or version input. This
+contract reads `principal`, `workspaceId`, `ownerId`, `conversationId`, `runId`, `now`,
+`unattended` and `contractVersion`.
 
 - **A call sees the files visible to its owner; in 1.0, the files it owns.** Every public
   tool, `begin_upload`, `complete_upload` and `resolve` are walled to one workspace and one
@@ -225,7 +226,8 @@ output schema, and a readable rendering in `content`.
   string whose description lists the values 1.0 defines, because a later minor may add one. A
   client shows a value it does not know verbatim and matches it to nothing.
 - **Every private input and every private output envelope is closed**
-  (`additionalProperties: false`). The file record inside a private output is the public one,
+  (`additionalProperties: false`; for an input, the host context's one input rule,
+  host-context spec §9). The file record inside a private output is the public one,
   open.
 
 **The screen** is the resource `ui://files/browser`, MIME type `text/html;profile=mcp-app`. It
@@ -237,7 +239,7 @@ doors (§10.4).
 
 ## 6. Private tools
 
-- **`begin_upload({ version, filename, mimeType, size, source, folder?, tags?, description?
+- **`begin_upload({ filename, mimeType, size, source, folder?, tags?, description?
   })`** opens an upload for a body of exactly `size` bytes, owned by the context's owner in its
   workspace, and answers `{ uploadId, url, method: "PUT", headers, expiresAt }`. `source` is
   the door the body comes through: `chat` (an attachment), `app` (an upload through an app or
@@ -247,7 +249,7 @@ doors (§10.4).
   `invalid_input`. It fails `type_not_allowed` for a type the implementation does not accept,
   `too_large` for a `size` past its per-file limit, and `quota_exceeded` for a `size` its quota
   has no room for (§5). It makes no file: a file exists only once `complete_upload` answers.
-- **`complete_upload({ version, uploadId })`** makes the file from the body last stored at the
+- **`complete_upload({ uploadId })`** makes the file from the body last stored at the
   upload's URL and answers `{ file }`, the new record, whose URI is `files://<file.id>`: the
   same shape as `create`'s answer. The implementation measures the stored body itself: absent,
   or of a length other than the declared `size`, it fails `upload_incomplete` and the upload
@@ -261,13 +263,13 @@ doors (§10.4).
 - **An implementation MAY end an open upload** before its window passes (one that keeps open
   uploads in memory ends them all when it restarts). `complete_upload` then fails
   `upload_not_found`, and the host begins the upload once more (§10.2).
-- **`resolve({ version, uris })`** answers, for each URI in the order asked, `{ uri, found:
+- **`resolve({ uris })`** answers, for each URI in the order asked, `{ uri, found:
   true, file, download: { url, expiresAt } }` when the URI names a file the context's owner may
   see in the workspace, and `{ uri, found: false }` otherwise. It is the one place visibility is
   decided: the host serves a body only after `resolve` found it, under the caller's own context,
   and fetches it from the URL it answered. A URI repeated in one call is answered at each place
   it appears.
-- **`delete_workspace({ version })`** removes every owner's files, folders and open uploads in
+- **`delete_workspace({})`**, the workspace purge of the host-context spec (§10), removes every owner's files, folders and open uploads in
   the workspace, their bytes, and any storage the implementation holds for it, and answers
   `removed`: the count of files and of folders it removed, across every owner. Open uploads
   are removed with their bytes and not counted. Idempotent: a repeat answers zero counts.
@@ -566,8 +568,9 @@ is [`contracts/VERSIONING.md`](../VERSIONING.md), shared by every contract. For 
 
 - **A minor may also add** a paged type for `read`, or a value of a public output's string set
   (a record's `source` or `kind`, §5).
-- **Versioning holds both ways.** Every private input carries the host's `version`, and an
-  implementation MUST NOT answer a field that version does not define in a private output.
+- **Versioning holds both ways.** Every call carries the version of this contract the host
+  binds the implementation under, as the host context's `contractVersion` (host-context spec,
+  §8), and an implementation MUST NOT answer a field that version does not define.
 
 ## 15. Differences from the files tools these replace
 
@@ -649,7 +652,8 @@ every rule this file states; the runner checks at least:
 - that no public output, error or screen carries a transfer URL or a body;
 - that the server answers no `resources/read` of a `files://` URI and advertises no
   `files://` resource template;
-- that every private answer is valid against its closed schema at the stated `version`.
+- that every private answer is valid against its closed schema at the stated
+  `contractVersion`.
 
 **Timing cases.** The cases that wait for a transfer URL to expire run only when the
 implementation issues URLs that expire within 15 seconds of issue; otherwise the runner skips

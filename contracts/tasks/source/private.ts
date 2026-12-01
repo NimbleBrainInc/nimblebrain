@@ -44,14 +44,6 @@ const RunId = Opaque("The run's id, minted by the implementation.", 128);
 
 const Token = (description: string) => Type.Integer({ minimum: 0, description });
 
-/** The version of this contract the host consumes, which bounds what the implementation answers. */
-const Version = Type.String({
-  pattern: "^1\\.(0|[1-9][0-9]*)$",
-  description:
-    "The version of this contract the host consumes. The answer holds nothing that version " +
-    "does not define (CONTRACT.md §15).",
-});
-
 /** The names the shared schemas are emitted under in `$defs`. */
 type SharedName = "occurrence" | "work_spec" | "run_outcome" | "notice";
 
@@ -432,7 +424,6 @@ export const PRIVATE_SCHEMAS = {
   due: {
     input: Type.Object(
       {
-        version: Version,
         until: Instant(
           "List occurrences due at or before this instant. The host calls due again before it.",
         ),
@@ -470,7 +461,6 @@ export const PRIVATE_SCHEMAS = {
   begin_run: {
     input: Type.Object(
       {
-        version: Version,
         ref: Opaque("The occurrence's ref, as due listed it."),
         token: Token("The claim's fencing token, greater than every earlier claim's of this ref."),
       },
@@ -521,7 +511,6 @@ export const PRIVATE_SCHEMAS = {
   end_run: {
     input: Type.Object(
       {
-        version: Version,
         runId: RunId,
         token: Token("The token whose begin_run received the run's work spec."),
         outcome: Ref("run_outcome", RunOutcome),
@@ -533,7 +522,6 @@ export const PRIVATE_SCHEMAS = {
   offer_event: {
     input: Type.Object(
       {
-        version: Version,
         taskId: Type.String({ minLength: 1, description: "The task the route names." }),
         event: OfferedEvent,
       },
@@ -561,7 +549,7 @@ export const PRIVATE_SCHEMAS = {
     ]),
   },
   delete_workspace: {
-    input: Type.Object({ version: Version }, CLOSED),
+    input: Type.Object({}, CLOSED),
     output: Type.Object(
       {
         removed: Type.Object(

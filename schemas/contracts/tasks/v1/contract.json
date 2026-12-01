@@ -4158,15 +4158,9 @@
       "additionalProperties": false,
       "type": "object",
       "required": [
-        "version",
         "until"
       ],
       "properties": {
-        "version": {
-          "pattern": "^1\\.(0|[1-9][0-9]*)$",
-          "description": "The version of this contract the host consumes. The answer holds nothing that version does not define (CONTRACT.md §15).",
-          "type": "string"
-        },
         "until": {
           "format": "date-time",
           "description": "List occurrences due at or before this instant. The host calls due again before it.",
@@ -4238,16 +4232,10 @@
       "additionalProperties": false,
       "type": "object",
       "required": [
-        "version",
         "ref",
         "token"
       ],
       "properties": {
-        "version": {
-          "pattern": "^1\\.(0|[1-9][0-9]*)$",
-          "description": "The version of this contract the host consumes. The answer holds nothing that version does not define (CONTRACT.md §15).",
-          "type": "string"
-        },
         "ref": {
           "minLength": 1,
           "maxLength": 512,
@@ -4352,17 +4340,11 @@
       "additionalProperties": false,
       "type": "object",
       "required": [
-        "version",
         "runId",
         "token",
         "outcome"
       ],
       "properties": {
-        "version": {
-          "pattern": "^1\\.(0|[1-9][0-9]*)$",
-          "description": "The version of this contract the host consumes. The answer holds nothing that version does not define (CONTRACT.md §15).",
-          "type": "string"
-        },
         "runId": {
           "minLength": 1,
           "maxLength": 128,
@@ -4398,16 +4380,10 @@
       "additionalProperties": false,
       "type": "object",
       "required": [
-        "version",
         "taskId",
         "event"
       ],
       "properties": {
-        "version": {
-          "pattern": "^1\\.(0|[1-9][0-9]*)$",
-          "description": "The version of this contract the host consumes. The answer holds nothing that version does not define (CONTRACT.md §15).",
-          "type": "string"
-        },
         "taskId": {
           "minLength": 1,
           "description": "The task the route names.",
@@ -4532,16 +4508,7 @@
     "delete_workspace_input": {
       "additionalProperties": false,
       "type": "object",
-      "required": [
-        "version"
-      ],
-      "properties": {
-        "version": {
-          "pattern": "^1\\.(0|[1-9][0-9]*)$",
-          "description": "The version of this contract the host consumes. The answer holds nothing that version does not define (CONTRACT.md §15).",
-          "type": "string"
-        }
-      }
+      "properties": {}
     },
     "delete_workspace_output": {
       "additionalProperties": false,

@@ -714,6 +714,25 @@ class MultiEventSink implements EventSink {
   }
 }
 
+/**
+ * The counts a `delete_workspace` answer names: `{ removed: { <kind>: integer } }`, each a
+ * non-negative integer (`contracts/host-context/CONTEXT.md` §10). Throws on anything else.
+ */
+export function removedCounts(answer: Record<string, unknown>): Record<string, number> {
+  const removed = answer.removed;
+  if (removed === null || typeof removed !== "object" || Array.isArray(removed)) {
+    throw new Error("the answer names no removed counts");
+  }
+  const counts: Record<string, number> = {};
+  for (const [kind, n] of Object.entries(removed)) {
+    if (!Number.isSafeInteger(n) || (n as number) < 0) {
+      throw new Error(`removed.${kind} is not a non-negative integer`);
+    }
+    counts[kind] = n as number;
+  }
+  return counts;
+}
+
 /** What {@link Runtime.deleteWorkspace} did. */
 export interface WorkspaceDeleteResult {
   /** `false` when no live workspace had the id (unknown, or already deleted). */
@@ -730,6 +749,11 @@ export interface WorkspacePurgeResult {
   purged: boolean;
   /** One entry per connector the workspace held, in teardown order. */
   connectors: ConnectorTeardownOutcome[];
+  /**
+   * What each bound contract's `delete_workspace` answered it removed, by contract and kind
+   * (`contracts/host-context/CONTEXT.md` §10). Empty when the purge stopped at a plugin.
+   */
+  removed: Record<string, Record<string, number>>;
   /** Why the purge stopped, when it did: a plugin's `delete_workspace` failed, or the kernel's own removal. */
   error?: string;
 }
@@ -1723,7 +1747,6 @@ export class Runtime {
     const ledger = this.getConsentLedger();
     return createRunWorker({
       server: {
-        hostVersion: tasks.hostVersion,
         call: (tool, args, scope) => tasks.call(tool, args, scope),
         watch: (uri, scope) => tasks.watch(uri, scope),
         connection: () => tasks.connection(),
@@ -5197,18 +5220,19 @@ export class Runtime {
     if (!tombstone) {
       // Nothing deleted to purge: done already, or never deleted.
       return (await this._workspaceStore.get(wsId))
-        ? { purged: false, connectors: [], error: "the workspace is not deleted" }
-        : { purged: true, connectors: [] };
+        ? { purged: false, connectors: [], removed: {}, error: "the workspace is not deleted" }
+        : { purged: true, connectors: [], removed: {} };
     }
+    let removed: Record<string, Record<string, number>>;
     try {
-      await this.purgeWorkspacePlugins(wsId);
+      removed = await this.purgeWorkspacePlugins(wsId);
     } catch (err) {
       const error = err instanceof Error ? err.message : String(err);
       log.warn("[workspace] purge stopped at a plugin; the next pass retries it", {
         workspaceId: wsId,
         error,
       });
-      return { purged: false, connectors: [], error };
+      return { purged: false, connectors: [], removed: {}, error };
     }
     const connectors = await this.purgeWorkspaceConnectors(wsId);
     try {
@@ -5223,35 +5247,38 @@ export class Runtime {
         workspaceId: wsId,
         error,
       });
-      return { purged: false, connectors, error };
+      return { purged: false, connectors, removed, error };
     }
-    log.info("[workspace] purged a deleted workspace", { workspaceId: wsId });
-    return { purged: true, connectors };
+    log.info("[workspace] purged a deleted workspace", { workspaceId: wsId, removed });
+    return { purged: true, connectors, removed };
   }
 
   /**
-   * Call `delete_workspace` on every bound plugin whose contract makes it a
+   * Call `delete_workspace({})` on every bound plugin whose contract makes it a
    * private tool, as `host` walled to the workspace alone (no owner: the call
-   * is the host's and crosses every owner). The conversation writes this
-   * process still holds for the workspace settle first. Throws on the first
-   * error; each call is idempotent, so the next pass repeats them all.
+   * is the host's and crosses every owner; `contracts/host-context/CONTEXT.md`
+   * §10). The conversation writes this process still holds for the workspace
+   * settle first. Answers each contract's removed counts. Throws on the first
+   * error, or on an answer that is not `{ removed: { <kind>: integer } }`; each
+   * call is idempotent, so the next pass repeats them all.
    */
-  private async purgeWorkspacePlugins(wsId: string): Promise<void> {
+  private async purgeWorkspacePlugins(
+    wsId: string,
+  ): Promise<Record<string, Record<string, number>>> {
     await this._conversations?.settle(wsId);
+    const removed: Record<string, Record<string, number>> = {};
     for (const server of this._boundServers.values()) {
       if (!server.privateTools.has("delete_workspace")) continue;
       try {
-        await server.call(
-          "delete_workspace",
-          { version: server.hostVersion },
-          { workspaceId: wsId },
-        );
+        const answer = await server.call("delete_workspace", {}, { workspaceId: wsId });
+        removed[server.contract] = removedCounts(answer);
       } catch (err) {
         throw new Error(
           `${server.contract} delete_workspace: ${err instanceof Error ? err.message : String(err)}`,
         );
       }
     }
+    return removed;
   }
 
   /**
@@ -6249,7 +6276,6 @@ export class Runtime {
     const answer = await this._tasks.call(
       "offer_event",
       {
-        version: this._tasks.hostVersion,
         taskId: req.taskId,
         event: {
           id: item.envelope.eventId,

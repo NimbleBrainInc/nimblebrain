@@ -157,7 +157,6 @@ function harness(
   const reconnectListeners = new Set<() => void>();
   const hintListeners = new Set<(uri: string) => void>();
   const server: TasksServer = {
-    hostVersion: "1.0",
     async call(tool, args, scope) {
       if (tool === "due") {
         dues.push(scope.workspaceId);

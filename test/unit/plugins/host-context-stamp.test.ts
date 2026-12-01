@@ -78,9 +78,9 @@ describe("stamped", () => {
     return { transport, sent };
   }
 
-  test("every request carries now, the host's clock as it is sent, over a caller's value", async () => {
+  test("every request carries now, the host's clock as it is sent, and the contract version, over a caller's value", async () => {
     const { transport, sent } = recording();
-    stamped(transport, undefined);
+    stamped(transport, "1.0");
     const before = Date.now();
     await transport.send({
       jsonrpc: "2.0",
@@ -88,7 +88,13 @@ describe("stamped", () => {
       method: "tools/call",
       params: {
         name: "due",
-        _meta: { [HOST_CONTEXT_META_KEY]: { principal: "host", now: "1999-01-01T00:00:00Z" } },
+        _meta: {
+          [HOST_CONTEXT_META_KEY]: {
+            principal: "host",
+            now: "1999-01-01T00:00:00Z",
+            contractVersion: "9.9",
+          },
+        },
       },
     });
     await transport.send({ jsonrpc: "2.0", id: 2, method: "tools/list" });
@@ -97,6 +103,7 @@ describe("stamped", () => {
     for (const message of sent) {
       const context = paramsOf(message)._meta[HOST_CONTEXT_META_KEY] as Record<string, unknown>;
       expect(context.principal).toBe("person");
+      expect(context.contractVersion).toBe("1.0");
       expect(context.now).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?Z$/);
       const at = Date.parse(context.now as string);
       expect(at).toBeGreaterThanOrEqual(before);
@@ -106,7 +113,7 @@ describe("stamped", () => {
 
   test("leaves notifications unstamped", async () => {
     const { transport, sent } = recording();
-    stamped(transport, undefined);
+    stamped(transport, "1.0");
     const note = { jsonrpc: "2.0" as const, method: "notifications/initialized" };
     await transport.send(note);
     expect(sent[0]).toBe(note);
@@ -139,7 +146,7 @@ describe("run consent, recorded after a successful call", () => {
       close: async () => {},
       send: async () => {},
     };
-    stamped(transport, {
+    stamped(transport, "1.0", {
       marks: MARKS,
       saving: () => {
         order.push("saving");
@@ -233,7 +240,7 @@ describe("run consent, recorded after a successful call", () => {
       close: async () => {},
       send: async () => {},
     };
-    stamped(transport, consentRecorder({ contract: "ai.example", marks: MARKS, ledger }));
+    stamped(transport, "1.0", consentRecorder({ contract: "ai.example", marks: MARKS, ledger }));
     const delivered: unknown[] = [];
     transport.onmessage = (message) => delivered.push(message);
     const create = (id: number, options?: { requestSignal: AbortSignal }) =>

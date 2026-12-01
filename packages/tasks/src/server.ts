@@ -28,6 +28,7 @@ import { ProtocolError, ProtocolErrorCode, Server } from "@modelcontextprotocol/
 import {
   type CallContext,
   contractSchema,
+  contractVersionMet,
   declareHostMeta,
   readHostContext,
   refuseUnlessAllowed,
@@ -36,6 +37,7 @@ import {
   toolAnnotations,
   toolError,
   toolVisibility,
+  VERSION_UNSUPPORTED,
 } from "../../server-sdk/src/index.ts";
 import {
   CONTRACT,
@@ -355,6 +357,20 @@ function resourceContents(uri: string, screenPath: string | undefined) {
   throw new ProtocolError(ProtocolErrorCode.InvalidParams, `Resource not found: ${uri}`, { uri });
 }
 
+/**
+ * Refuse a call whose host context states a contract version this server does not meet
+ * (another major, or a minor above its own), before any tool runs
+ * (`contracts/host-context/CONTEXT.md` §8). Nothing is read or written.
+ */
+function refuseUnmetVersion(ctx: CallContext): void {
+  if (contractVersionMet(CONTRACT.version, ctx)) return;
+  throw new ProtocolError(
+    ProtocolErrorCode.InvalidParams,
+    `this server implements ${CONTRACT.contract} ${CONTRACT.version}, which does not meet ${ctx.contractVersion}`,
+    { code: VERSION_UNSUPPORTED },
+  );
+}
+
 /** A tasks server over `store`. `subscribed` collects the hint URIs a 2025-era client subscribed to. */
 export function buildServer(opts: ServerOptions, subscribed: Set<string> = new Set()): Server {
   const instructions = authoringGuide();
@@ -385,6 +401,7 @@ export function buildServer(opts: ServerOptions, subscribed: Set<string> = new S
 
   server.setRequestHandler("tools/call", async (request) => {
     const context = readHostContext(request.params._meta) ?? {};
+    refuseUnmetVersion(context);
     return callTool(opts, request.params.name, (request.params.arguments ?? {}) as Args, context);
   });
 

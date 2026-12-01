@@ -243,7 +243,7 @@ export interface ContractBinding {
   plugin: string;
   /** The plugin's mcp.json key of the server that implements it. */
   server: string;
-  /** The version of the contract this kernel consumes: what it sends as `version` on a private call. */
+  /** The version of the contract this kernel consumes: the `contractVersion` it stamps on every request. */
   hostVersion: string;
   /** The contract's private tools on that server, which the host never offers to agents. */
   privateTools: string[];

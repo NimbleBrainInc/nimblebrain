@@ -71,8 +71,8 @@ The key words MUST, MUST NOT, SHOULD and MAY are as in RFC 2119.
 context ([`contracts/host-context/CONTEXT.md`](../host-context/CONTEXT.md)), which says how the
 host stamps it, where it travels and when a server may believe it. A value a caller types into
 a tool's arguments cannot set or change it, and no schema in this contract has a workspace,
-owner, principal or clock input. This contract reads `workspaceId`, `ownerId`,
-`conversationId`, `principal`, `now` and `unattended` from it.
+owner, principal, clock or version input. This contract reads `workspaceId`, `ownerId`,
+`conversationId`, `principal`, `now`, `unattended` and `contractVersion` from it.
 
 **Scope** walls every call to one workspace and one owner. The owner is the verified identity
 whose conversations are read and written.
@@ -86,9 +86,10 @@ whose conversations are read and written.
    workspace, with no owner on any tool but `delete_workspace`, or with no `now` (§2a), fails
    `scope_missing`. A transport MAY refuse such a request before any tool runs; that refusal is
    the transport's and outside the contract's errors.
-3. **`delete_workspace` is the one call that crosses owners**: it is walled to the workspace
-   alone, removes every owner's conversations there, and needs no owner (one present is
-   ignored). The host makes it as `host` with a workspace and no owner.
+3. **`delete_workspace` is the one call that crosses owners**: it is the workspace purge of
+   the host-context spec (§10), walled to the workspace alone; it removes every owner's
+   conversations there, and needs no owner (one present is ignored). The host makes it as
+   `host` with a workspace and no owner.
 4. **A call MAY carry the conversation it is made inside.** Inside a chat, the context names
    the current conversation; an omitted `id` (or `"current"`) on `get`, `update` and `export`
    means that one. Outside a chat there is none, and the call fails
@@ -133,6 +134,9 @@ answer reveals nothing about either.
 - **A host never offers private tools to agents and never lists them where agents or MCP
   clients connect.** That keeps them out of view; the server's refusal is what makes them
   unreachable.
+- **Every private input is closed** (the host-context spec's one input rule, §9): a field it
+  does not define fails `invalid_input` and nothing is written. A stored event (`$defs/event`)
+  is the one open value in a private input: it is the writer's own data (§4).
 
 A host's own door for MCP clients (`/mcp/<wsId>`) is the host, not a plugin server: it takes
 the workspace from its URL and the owner from the signed-in identity, and every call through
@@ -255,9 +259,10 @@ the host's invariant: it stamps only a workspace it verified exists.
 **Writes.** `create` takes no model, title or metadata: what a host binds a conversation to is
 the host's to keep (it MAY record it as an event of its own, prefixed type). Such an event is
 activity like any other: it takes a `seq`, and the conversation's `updatedAt` becomes its `ts`. `update` records the new title as a `metadata.title` event. `delete` answers whether it
-removed something. `delete_workspace` purges every owner's conversations in the workspace and
-any storage held for it, is idempotent, and answers what it removed. A later `create` in that
-workspace makes its storage again.
+removed something. `delete_workspace({})` purges every owner's conversations in the workspace and
+any storage held for it, is idempotent, and answers `{ removed: { conversations } }`, how many
+conversations it removed across every owner: a count, never their ids, so the answer is bounded
+whatever the workspace held. A later `create` in that workspace makes its storage again.
 
 ## 5. Results and the screen
 
@@ -305,7 +310,7 @@ The document's `errors` is the closed list. A failed call writes nothing.
 `append_events` whose answer it did not receive may append the batch twice, so a host does not
 retry an append blindly. `create` with an explicit `id` is the one naturally idempotent write:
 a repeat fails `conversation_exists`. `delete` and `delete_workspace` are idempotent by their
-answers (`false`, an empty list).
+answers (`false`, a zero count).
 
 ## 8. Never in the contract
 

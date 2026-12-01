@@ -1135,6 +1135,7 @@
       }
     },
     "create_input": {
+      "additionalProperties": false,
       "type": "object",
       "properties": {
         "id": {
@@ -1196,6 +1197,7 @@
       }
     },
     "events_input": {
+      "additionalProperties": false,
       "type": "object",
       "required": [
         "id"
@@ -1255,6 +1257,7 @@
       }
     },
     "append_events_input": {
+      "additionalProperties": false,
       "type": "object",
       "required": [
         "id",
@@ -1284,6 +1287,7 @@
       }
     },
     "delete_input": {
+      "additionalProperties": false,
       "type": "object",
       "required": [
         "id"
@@ -1306,30 +1310,27 @@
       }
     },
     "delete_workspace_input": {
+      "additionalProperties": false,
       "type": "object",
       "properties": {}
     },
     "delete_workspace_output": {
       "type": "object",
       "required": [
-        "deleted"
+        "removed"
       ],
       "properties": {
-        "deleted": {
-          "type": "array",
-          "items": {
-            "type": "object",
-            "required": [
-              "id",
-              "ownerId"
-            ],
-            "properties": {
-              "id": {
-                "type": "string"
-              },
-              "ownerId": {
-                "type": "string"
-              }
+        "removed": {
+          "additionalProperties": false,
+          "type": "object",
+          "required": [
+            "conversations"
+          ],
+          "properties": {
+            "conversations": {
+              "minimum": 0,
+              "description": "The conversations removed, across every owner, with their events.",
+              "type": "integer"
             }
           }
         }

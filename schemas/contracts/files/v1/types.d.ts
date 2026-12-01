@@ -356,8 +356,6 @@ export type DeleteFolderOutput = {
 };
 
 export type BeginUploadInput = {
-  /** The version of this contract the host consumes. The answer holds nothing that version does not define (CONTRACT.md §14). */
-  version: string;
   /** The file's name. 1 to 255 characters, no control characters. */
   filename: string;
   /** The body's type. A generic one (application/octet-stream) may be recorded as one the implementation infers from the filename (CONTRACT.md §5, Types). A type the implementation does not accept is type_not_allowed. */
@@ -389,8 +387,6 @@ export type BeginUploadOutput = {
 };
 
 export type CompleteUploadInput = {
-  /** The version of this contract the host consumes. The answer holds nothing that version does not define (CONTRACT.md §14). */
-  version: string;
   /** The uploadId begin_upload answered. */
   uploadId: string;
 };
@@ -424,8 +420,6 @@ export type CompleteUploadOutput = {
 };
 
 export type ResolveInput = {
-  /** The version of this contract the host consumes. The answer holds nothing that version does not define (CONTRACT.md §14). */
-  version: string;
   uris: string[];
 };
 
@@ -472,10 +466,7 @@ export type ResolveOutput = {
   })[];
 };
 
-export type DeleteWorkspaceInput = {
-  /** The version of this contract the host consumes. The answer holds nothing that version does not define (CONTRACT.md §14). */
-  version: string;
-};
+export type DeleteWorkspaceInput = Record<string, never>;
 
 export type DeleteWorkspaceOutput = {
   /** The files and folders removed, across every owner. Open uploads are removed and not counted. */

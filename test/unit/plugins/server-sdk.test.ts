@@ -5,6 +5,7 @@ import Ajv2020 from "ajv/dist/2020.js";
 import {
   type ContractDocument,
   contractSchema,
+  contractVersionMet,
   HOST_CONTEXT_META_KEY,
   isHost,
   readHostContext,
@@ -57,6 +58,13 @@ const FIXTURES: unknown[] = [
   { principal: "person", now: "2026-01-01" },
   { principal: "person", now: "" },
   { principal: "person", now: 1767268800000 },
+  { principal: "host", contractVersion: "1.0" },
+  { principal: "person", contractVersion: "12.34" },
+  { principal: "host", contractVersion: "1" },
+  { principal: "host", contractVersion: "1.0.0" },
+  { principal: "host", contractVersion: "01.0" },
+  { principal: "host", contractVersion: "" },
+  { principal: "host", contractVersion: 1 },
   null,
   "host",
   ["host"],
@@ -98,8 +106,21 @@ describe("the host context", () => {
       principal: "host",
       now: "2026-01-01T12:00:00.5Z",
     });
+    expect(readHostContext(meta({ principal: "host", contractVersion: "1.2" }))).toEqual({
+      principal: "host",
+      contractVersion: "1.2",
+    });
     expect(readHostContext({})).toBeUndefined();
     expect(readHostContext({ "ai.nimblebrain/scope": { principal: "host" } })).toBeUndefined();
+  });
+
+  test("a server meets a contractVersion of its major and a minor no higher than its own", () => {
+    expect(contractVersionMet("1.2", {})).toBe(true);
+    expect(contractVersionMet("1.2", { contractVersion: "1.0" })).toBe(true);
+    expect(contractVersionMet("1.2", { contractVersion: "1.2" })).toBe(true);
+    expect(contractVersionMet("1.2", { contractVersion: "1.3" })).toBe(false);
+    expect(contractVersionMet("1.2", { contractVersion: "2.0" })).toBe(false);
+    expect(contractVersionMet("1.2", { contractVersion: "0.9" })).toBe(false);
   });
 
   test("a call that names no principal is not host", () => {

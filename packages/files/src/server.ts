@@ -24,6 +24,7 @@ import { ProtocolError, ProtocolErrorCode, Server } from "@modelcontextprotocol/
 import {
   type CallContext,
   contractSchema,
+  contractVersionMet,
   declareHostMeta,
   readHostContext,
   refuseUnlessAllowed,
@@ -32,6 +33,7 @@ import {
   toolAnnotations,
   toolError,
   toolVisibility,
+  VERSION_UNSUPPORTED,
 } from "../../server-sdk/src/index.ts";
 import {
   CONTRACT,
@@ -314,6 +316,20 @@ function readScreen(path: string | undefined): string {
   return SCREEN_PLACEHOLDER;
 }
 
+/**
+ * Refuse a call whose host context states a contract version this server does not meet
+ * (another major, or a minor above its own), before any tool runs
+ * (`contracts/host-context/CONTEXT.md` §8). Nothing is read or written.
+ */
+function refuseUnmetVersion(ctx: CallContext): void {
+  if (contractVersionMet(CONTRACT.version, ctx)) return;
+  throw new ProtocolError(
+    ProtocolErrorCode.InvalidParams,
+    `this server implements ${CONTRACT.contract} ${CONTRACT.version}, which does not meet ${ctx.contractVersion}`,
+    { code: VERSION_UNSUPPORTED },
+  );
+}
+
 /** A files server over `opts.store`, issuing transfer URLs through `opts.transfers`. */
 export function buildServer(opts: ServerOptions): Server {
   const env = envOf(opts);
@@ -342,6 +358,7 @@ export function buildServer(opts: ServerOptions): Server {
 
   server.setRequestHandler("tools/call", async (request) => {
     const context = readHostContext(request.params._meta) ?? {};
+    refuseUnmetVersion(context);
     return callTool(env, request.params.name, (request.params.arguments ?? {}) as Args, context);
   });
 

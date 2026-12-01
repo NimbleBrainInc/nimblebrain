@@ -34,6 +34,10 @@ It covers four things:
   (`contracts/host-context/CONTEXT.md` §6).
 - **`now` is read as the string the host stamped**, checked against the schema's pattern (RFC
   3339, UTC, `Z`). A server that decides on the call's instant parses it itself.
+- **`contractVersion` is read as the string the host stamped** (`major.minor`).
+  `contractVersionMet` says whether a server at its document's version meets it; the server
+  throws the JSON-RPC refusal itself (`-32602`, `data.code` `VERSION_UNSUPPORTED`), since the
+  SDK imports no MCP library.
 
 Rules:
 

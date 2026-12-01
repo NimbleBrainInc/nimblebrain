@@ -180,8 +180,6 @@ type BeginAnswer =
 
 /** The bound server, as the worker reaches it: as `host`, by contract. */
 export interface TasksServer {
-  /** The contract version this kernel consumes: the `version` on every private call. */
-  hostVersion: string;
   call(
     tool: string,
     args: Record<string, unknown>,
@@ -513,7 +511,6 @@ function doorRequest(
 /** Create the worker. Nothing runs until {@link RunWorker.start}. */
 export function createRunWorker(deps: RunWorkerDeps): RunWorker {
   const validators = loadValidators();
-  const version = deps.server.hostVersion;
   const workerId = deps.workerId ?? `worker_${crypto.randomUUID().slice(0, 12)}`;
 
   const now = deps.now ?? Date.now;
@@ -571,7 +568,7 @@ export function createRunWorker(deps: RunWorkerDeps): RunWorker {
    */
   async function duePage(
     workspaceId: string,
-    args: { version: string; until: string },
+    args: { until: string },
     cursor: string | null,
   ): Promise<DueAnswer> {
     const page = await deps.server.call(
@@ -594,7 +591,7 @@ export function createRunWorker(deps: RunWorkerDeps): RunWorker {
     signal: AbortSignal,
   ): Promise<{ until: number; nextAt: number | null }> {
     const until = now() + DUE_HORIZON_MS;
-    const args = { version, until: new Date(until).toISOString() };
+    const args = { until: new Date(until).toISOString() };
     const cancel = new Set<string>();
     let cursor: string | null = null;
     let nextAt: string | null = null;
@@ -767,11 +764,7 @@ export function createRunWorker(deps: RunWorkerDeps): RunWorker {
   ): Promise<BeginAnswer | null> {
     let raw: Record<string, unknown>;
     try {
-      raw = await deps.server.call(
-        "begin_run",
-        { version, ref, token: claim.token },
-        scope(workspaceId),
-      );
+      raw = await deps.server.call("begin_run", { ref, token: claim.token }, scope(workspaceId));
     } catch (err) {
       // A stale token means a newer claim holds the item; nothing more to do here.
       if (codeOf(err) === "token_stale") await settle(claim);
@@ -1070,7 +1063,7 @@ export function createRunWorker(deps: RunWorkerDeps): RunWorker {
     try {
       const answer = await deps.server.call(
         "end_run",
-        { version, runId, token, outcome },
+        { runId, token, outcome },
         scope(workspaceId),
       );
       return validators.end(answer) ? answer.notices : [];

@@ -60,6 +60,13 @@ FIXTURES: list[tuple[Any, bool]] = [
     ({"principal": "person", "now": "2026-01-01"}, False),
     ({"principal": "person", "now": ""}, False),
     ({"principal": "person", "now": 1767268800000}, False),
+    ({"principal": "host", "contractVersion": "1.0"}, True),
+    ({"principal": "person", "contractVersion": "12.34"}, True),
+    ({"principal": "host", "contractVersion": "1"}, False),
+    ({"principal": "host", "contractVersion": "1.0.0"}, False),
+    ({"principal": "host", "contractVersion": "01.0"}, False),
+    ({"principal": "host", "contractVersion": ""}, False),
+    ({"principal": "host", "contractVersion": 1}, False),
     (None, False),
     ("host", False),
     (["host"], False),
@@ -114,6 +121,9 @@ def test_the_reader_returns_the_schemas_fields_and_ignores_unknown_ones() -> Non
     assert read_host_context(
         meta({"principal": "host", "now": "2026-01-01T12:00:00.5Z"})
     ) == HostContext(principal="host", now="2026-01-01T12:00:00.5Z")
+    assert read_host_context(meta({"principal": "host", "contractVersion": "1.2"})) == HostContext(
+        principal="host", contract_version="1.2"
+    )
     assert read_host_context({}) is None
     assert read_host_context(None) is None
     assert read_host_context({"ai.nimblebrain/scope": {"principal": "host"}}) is None
