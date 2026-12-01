@@ -102,7 +102,7 @@ registry, and resolving the plugins an operator configures (ADR-0068, ADR-0076).
   is written again from the artifact at the record's digest. Artifacts are fetched only for connectors being adopted, a few at
   a time and a bounded number per boot.
 - **Required items are kept by the kernel** (`src/tools/plugin-required.ts`, run by
-  `Runtime.reconcileRequiredPlugins`; with a required catalog, by the scheduler job `plugins.required`, keyed per workspace: at boot, on `WorkspaceStore.onCreated`, and on an interval; with none, once at boot).
+  `Runtime.reconcileRequiredPlugins`; timed by `scheduleRequiredReconcile` in the same file: with a required catalog, the scheduler job `plugins.required`, keyed per workspace: at boot, on `WorkspaceStore.onCreated`, and on an interval; with none, once at boot).
   Each pass installs or updates, as the workspace's owner, every entry of every readable `required`
   catalog through the one install path, with `kernelConnectorOps` (admitted by policy, past the
   allow-list) in place of a person's ops, and uninstalls a `required` record its catalog no longer

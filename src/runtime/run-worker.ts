@@ -5,17 +5,23 @@
  * The bound implementation decides what runs and when it is due; the kernel
  * owns the clock, the work queue and the door. It serves each workspace from
  * the moment it exists (those listed at start, each one created later at its
- * creation, a restored one at its restore; the listing again on every interval
- * as the backstop) until it is deleted. For every workspace it serves:
+ * creation, a restored one at its restore) until it is deleted. Its timing is
+ * two scheduler jobs (`src/scheduling/`): `tasks.due`, keyed by the workspaces
+ * it serves, and `work.claim`. For every workspace it serves:
  *
- * 1. **Due.** It calls private `due` on an interval and at once on the change
- *    hint (`tasks://due/<workspaceId>`, watched per workspace as `host`), with
- *    an `until` past the next call; the implementation judges it at the `now`
- *    the transport stamps on the call's host context. Each occurrence is
- *    enqueued on the work queue under its key, scoped to the workspace, not
- *    before its `notBefore`; each run in `cancel` this process holds is stopped.
- * 2. **Claim.** A claim is taken only while a run slot is free, and the slot is
- *    taken in the turn the claim returns. `begin_run` is called with the claim's
+ * 1. **Due.** The job `tasks.due` calls private `due` for the workspace one
+ *    horizon before the answer's `nextAt`, at a 10-minute backstop, and at
+ *    once on the change hint (`tasks://due/<workspaceId>`,
+ *    watched per workspace as `host`), on a serve and on the bound server's
+ *    reconnect, with an `until` past the next call; the implementation judges
+ *    it at the `now` the transport stamps on the call's host context. Each
+ *    occurrence is enqueued on the work queue under its key, scoped to the
+ *    workspace, not before its `notBefore`; each run in `cancel` this process
+ *    holds is stopped.
+ * 2. **Claim.** The job `work.claim` claims, woken by an enqueue, by a run
+ *    slot freed, and at each `notBefore` or retry time it knows of. A claim is
+ *    taken only while a run slot is free, and the slot is taken in the turn the
+ *    claim returns. `begin_run` is called with the claim's
  *    fencing token. A skip settles the item (an `interrupted` earlier run is
  *    ended with the host's own `end_run`, usage from metering).
  * 3. **Run.** The run consent recorded in this workspace for the answer's
@@ -49,6 +55,7 @@ import { log } from "../observability/log.ts";
 import { CONTRACTS_DIR } from "../plugins/contracts.ts";
 import type { RunConsent } from "../providers/consent/types.ts";
 import { type Claim, LeaseLostError, type WorkQueue } from "../providers/queue/types.ts";
+import type { JobHandle, JobResult, Scheduler } from "../scheduling/types.ts";
 import type { MeteredRun } from "../usage/aggregate.ts";
 import type { AdmissionLease, RunAdmission } from "./admission.ts";
 import {
@@ -67,15 +74,32 @@ export const TASKS_CONTRACT = "ai.nimblebrain.tasks";
 /** The work queue item kind of an occurrence: its payload is `{ workspaceId, ref }`. */
 export const RUN_ITEM_KIND = "tasks.run";
 
-/** How often `due` is called for each workspace when no hint arrives. */
-export const DUE_INTERVAL_MS = 30_000;
-/** How far past `now` a `due` lists: always past the next call. */
-const DUE_HORIZON_MS = 120_000;
+/**
+ * The backstop of `tasks.due`: the longest a workspace goes without a `due`
+ * call. Between calls the job sleeps until the answer's `nextAt`, less the
+ * horizon, and the change hint wakes it for any write that owes work sooner.
+ */
+export const DUE_BACKSTOP_MS = 10 * 60_000;
+/** The fraction the backstop varies by, so workspaces served together spread out. */
+export const DUE_JITTER = 0.1;
+/** How long one `due` listing may take before its run counts as an overrun. */
+export const DUE_DEADLINE_MS = 60_000;
+/**
+ * How far past `now` a `due` lists. Longer than the longest backstop and a
+ * listing's deadline together, so the next call always comes before `until`
+ * (§5.1). That sum is the whole wait only because no workspace waits on
+ * another: `tasks.due` has no concurrency cap.
+ */
+export const DUE_HORIZON_MS = 15 * 60_000;
+/** When a `due` call fails (the server restarting), how soon it is asked again. */
+export const DUE_RETRY_MS = 30_000;
 /** A claim's lease, extended while its run is in flight. */
 const LEASE_MS = 60_000;
 const EXTEND_MS = 20_000;
-/** How often the worker looks for an item nothing in this process announced. */
-const CLAIM_POLL_MS = 5_000;
+/** The backstop of `work.claim`: how often it looks for an item nothing in this process announced. */
+export const CLAIM_INTERVAL_MS = 5_000;
+/** How long one claim pass may take before its run counts as an overrun. */
+const CLAIM_DEADLINE_MS = 60_000;
 /** Waits between attempts to report a run's end before the claim is let go. */
 const END_RUN_RETRY_MS = [1_000, 5_000, 15_000];
 /** How long an item whose run's end is not acknowledged waits before it is claimed again. */
@@ -174,6 +198,10 @@ export interface TasksServer {
 
 export interface RunWorkerDeps {
   server: TasksServer;
+  /** The process's scheduler: `start` registers `tasks.due` and `work.claim` on it. */
+  scheduler: Scheduler;
+  /** The clock `until`, `notBefore` and retry times are read on: the scheduler's. Default `Date.now`. */
+  now?: () => number;
   queue: WorkQueue;
   admission: RunAdmission;
   spend: SpendBalances;
@@ -217,8 +245,9 @@ export interface RunWorkerDeps {
 }
 
 export interface RunWorker {
+  /** Register the worker's jobs and serve every workspace that exists. */
   start(): Promise<void>;
-  /** Stop: no more claims; runs in flight are stopped and report their end, within a grace period. */
+  /** Stop: its jobs cancelled, no more claims; runs in flight are stopped and report their end, within a grace period. */
   stop(): Promise<void>;
   /** Serve a workspace now (one restored, or reached first without the store's create). */
   serve(workspaceId: string): void;
@@ -232,7 +261,7 @@ interface DueAnswer {
   occurrences: Array<{ key: string; ref: string; notBefore?: string }>;
   cancel: string[];
   nextCursor: string | null;
-  /** The earliest occurrence after `until`; the worker keeps its own cadence beside it. */
+  /** The earliest occurrence after `until`: `tasks.due` asks again one horizon before it. */
   nextAt: string | null;
 }
 
@@ -430,16 +459,6 @@ function thrownOutcome(err: unknown, cause: StopCause | undefined, startedAt: Da
   return notStarted("internal", false, messageOf(err), startedAt);
 }
 
-/** When an item that could not be begun is claimed again. */
-function retryLater(): string {
-  return new Date(Date.now() + BEGIN_RETRY_MS).toISOString();
-}
-
-/** When an item whose run's end is not acknowledged yet is claimed again, to close it. */
-function endPendingRetryAt(): string {
-  return new Date(Date.now() + END_PENDING_RETRY_MS).toISOString();
-}
-
 /** The caps a run executed under, as the outcome states them. */
 function limitsOf(limits: EffectiveRunLimits): NonNullable<RunOutcome["limits"]> {
   return {
@@ -497,13 +516,22 @@ export function createRunWorker(deps: RunWorkerDeps): RunWorker {
   const version = deps.server.hostVersion;
   const workerId = deps.workerId ?? `worker_${crypto.randomUUID().slice(0, 12)}`;
 
+  const now = deps.now ?? Date.now;
+
+  /** The change-hint watch of a workspace served, on the server's connection it was opened on. */
   interface Served {
-    polling: boolean;
-    again: boolean;
     watchedConnection: object | null;
     closeWatch: (() => Promise<void>) | null;
   }
   const served = new Map<string, Served>();
+  let dueJob: JobHandle | null = null;
+  let claimJob: JobHandle | null = null;
+  /**
+   * The future times an item becomes claimable that this process knows of (a
+   * `notBefore`, a retry), ascending. The claim job's one timer is armed at the
+   * earliest; each run returns the next as its `nextAt`.
+   */
+  const claimTimes: number[] = [];
   /** Runs this process has in flight, by run id. */
   const running = new Map<string, { workspaceId: string; stop: (cause: StopCause) => void }>();
   /** Exclusive keys held, as `<workspace>\0<key>`. */
@@ -515,13 +543,10 @@ export function createRunWorker(deps: RunWorkerDeps): RunWorker {
    */
   const holds = new Map<string, { workspaceId: string; release: () => void }>();
   const inflight = new Set<Promise<void>>();
-  const timers: Array<ReturnType<typeof setInterval>> = [];
   let unsubscribe: (() => void) | null = null;
   let stopped = false;
   /** Aborts as the worker stops, so a run waiting on a consent save does not hold shutdown. */
   const stopping = new AbortController();
-  let pumping = false;
-  let pumpAgain = false;
 
   const scope = (workspaceId: string) => ({ workspaceId });
 
@@ -560,19 +585,58 @@ export function createRunWorker(deps: RunWorkerDeps): RunWorker {
     return page;
   }
 
-  async function listDue(workspaceId: string): Promise<void> {
-    const args = { version, until: new Date(Date.now() + DUE_HORIZON_MS).toISOString() };
+  /**
+   * List what is due for a workspace up to one horizon ahead, enqueue it and stop
+   * what it cancels. Returns `until` and the answer's `nextAt`, both epoch ms.
+   */
+  async function listDue(
+    workspaceId: string,
+    signal: AbortSignal,
+  ): Promise<{ until: number; nextAt: number | null }> {
+    const until = now() + DUE_HORIZON_MS;
+    const args = { version, until: new Date(until).toISOString() };
     const cancel = new Set<string>();
     let cursor: string | null = null;
+    let nextAt: string | null = null;
     do {
       const answer = await duePage(workspaceId, args, cursor);
       for (const occurrence of answer.occurrences) await enqueue(workspaceId, occurrence);
       for (const id of answer.cancel) cancel.add(id);
       cursor = answer.nextCursor;
-    } while (cursor && served.has(workspaceId));
-    for (const runId of cancel) {
+      nextAt = answer.nextAt;
+    } while (cursor && served.has(workspaceId) && !signal.aborted);
+    stopCancelled(workspaceId, cancel);
+    return { until, nextAt: nextAt === null ? null : Date.parse(nextAt) };
+  }
+
+  /** Stop each run `due` cancelled that this process runs in the workspace. */
+  function stopCancelled(workspaceId: string, runIds: Iterable<string>): void {
+    for (const runId of runIds) {
       const run = running.get(runId);
       if (run?.workspaceId === workspaceId) run.stop("cancelled");
+    }
+  }
+
+  /**
+   * One run of `tasks.due` for a workspace: watch its hint, list what is due,
+   * and ask to run again one horizon before the answer's `nextAt`, so that
+   * occurrence is listed before it is due. With no `nextAt` (or one that is not
+   * after `until`, which the contract never answers) the backstop decides. A
+   * failed call is asked again after {@link DUE_RETRY_MS}; `until` of the last
+   * listing still stands.
+   */
+  async function dueRun(workspaceId: string, signal: AbortSignal): Promise<JobResult> {
+    const st = served.get(workspaceId);
+    // Dropped: its slot lasts until the job lists its keys again, and does nothing.
+    if (!st || stopped) return;
+    try {
+      await ensureWatch(workspaceId, st);
+      const { until, nextAt } = await listDue(workspaceId, signal);
+      if (nextAt === null || !Number.isFinite(nextAt) || nextAt <= until) return;
+      return { nextAt: nextAt - DUE_HORIZON_MS };
+    } catch (err) {
+      log.warn("[run-worker] due failed", { workspaceId, error: messageOf(err) });
+      return { nextAt: now() + DUE_RETRY_MS };
     }
   }
 
@@ -588,59 +652,47 @@ export function createRunWorker(deps: RunWorkerDeps): RunWorker {
       ...(occurrence.notBefore ? { notBefore: occurrence.notBefore } : {}),
     });
     if (!created) return;
-    const wait = occurrence.notBefore ? Date.parse(occurrence.notBefore) - Date.now() : 0;
-    if (wait > 0) setTimeout(() => void pump(), wait + 5).unref?.();
-    else void pump();
-  }
-
-  /** Call `due` for a workspace now, or again once the call in flight ends. */
-  function poll(workspaceId: string): void {
-    const st = served.get(workspaceId);
-    if (!st || stopped) return;
-    if (st.polling) {
-      st.again = true;
-      return;
-    }
-    st.polling = true;
-    track(
-      (async () => {
-        try {
-          do {
-            st.again = false;
-            await ensureWatch(workspaceId, st);
-            await listDue(workspaceId);
-          } while (st.again && !stopped && served.has(workspaceId));
-        } catch (err) {
-          log.warn("[run-worker] due failed", { workspaceId, error: messageOf(err) });
-        } finally {
-          st.polling = false;
-        }
-      })(),
-    );
+    if (occurrence.notBefore) claimAt(Date.parse(occurrence.notBefore));
+    else claimJob?.wake();
   }
 
   // ── Claim ──────────────────────────────────────────────────────────────────
 
-  /** Claim items while a run slot is free; each claim takes its slot in the turn it returns. */
-  async function pump(): Promise<void> {
-    if (stopped) return;
-    if (pumping) {
-      pumpAgain = true;
+  /** Wake `work.claim` at `at`, when an item becomes claimable then; at once when it is past. */
+  function claimAt(at: number): void {
+    if (!Number.isFinite(at) || at <= now()) {
+      claimJob?.wake();
       return;
     }
-    pumping = true;
-    try {
-      do {
-        pumpAgain = false;
-        while (!stopped && deps.admission.hasFreeSlot() && (await claimOne())) {
-          // Each claim started its run; look for the next while a slot is free.
-        }
-      } while (pumpAgain && !stopped);
-    } catch (err) {
-      log.warn("[run-worker] claim failed", { error: messageOf(err) });
-    } finally {
-      pumping = false;
+    let i = claimTimes.length;
+    while (i > 0 && (claimTimes[i - 1] ?? 0) > at) i--;
+    if (claimTimes[i - 1] !== at) claimTimes.splice(i, 0, at);
+    claimJob?.wake({ at });
+  }
+
+  /**
+   * One run of `work.claim`: claim items while a run slot is free, each claim
+   * taking its slot in the turn it returns. Asks to run again at the next time
+   * an item it knows of becomes claimable.
+   */
+  async function claimRun(): Promise<JobResult> {
+    const at = now();
+    while (claimTimes.length > 0 && (claimTimes[0] ?? 0) <= at) claimTimes.shift();
+    while (!stopped && deps.admission.hasFreeSlot() && (await claimOne())) {
+      // Each claim started its run; look for the next while a slot is free.
     }
+    const next = claimTimes[0];
+    return next === undefined ? undefined : { nextAt: next };
+  }
+
+  /** When an item that could not be begun is claimed again. */
+  function retryLater(): string {
+    return new Date(now() + BEGIN_RETRY_MS).toISOString();
+  }
+
+  /** When an item whose run's end is not acknowledged yet is claimed again, to close it. */
+  function endPendingRetryAt(): string {
+    return new Date(now() + END_PENDING_RETRY_MS).toISOString();
   }
 
   /** Claim one item and start its run, taking its slot in this turn. False when there is nothing to take. */
@@ -656,17 +708,30 @@ export function createRunWorker(deps: RunWorkerDeps): RunWorker {
     }
     const ticket = deps.admission.request({ workspaceId });
     if (ticket.state !== "admitted") {
-      await settle(claim, new Date().toISOString(), "no free run slot");
+      // Claimable again at once; a slot freed wakes the claim job.
+      await settle(claim, new Date(now()).toISOString(), "no free run slot", false);
       return false;
     }
     track(runClaim(claim, workspaceId, ref, ticket.lease));
     return true;
   }
 
-  async function settle(claim: Claim, retryAt?: string, error = "run worker"): Promise<void> {
+  /**
+   * Complete a claim's item, or let it go to be claimed again at `retryAt`;
+   * `wake` arms the claim job for that time.
+   */
+  async function settle(
+    claim: Claim,
+    retryAt?: string,
+    error = "run worker",
+    wake = true,
+  ): Promise<void> {
     try {
       if (retryAt === undefined) await deps.queue.complete(claim);
-      else await deps.queue.fail(claim, { error, retryAt });
+      else {
+        await deps.queue.fail(claim, { error, retryAt });
+        if (wake) claimAt(Date.parse(retryAt));
+      }
     } catch (err) {
       if (!(err instanceof LeaseLostError)) {
         log.warn("[run-worker] could not settle a run item", { error: messageOf(err) });
@@ -773,7 +838,8 @@ export function createRunWorker(deps: RunWorkerDeps): RunWorker {
     } finally {
       keeping.stop();
       lease.release();
-      void pump();
+      // A run slot is free.
+      claimJob?.wake();
     }
   }
 
@@ -1063,13 +1129,39 @@ export function createRunWorker(deps: RunWorkerDeps): RunWorker {
 
   function serve(workspaceId: string): void {
     if (stopped || served.has(workspaceId)) return;
-    served.set(workspaceId, {
-      polling: false,
-      again: false,
-      watchedConnection: null,
-      closeWatch: null,
+    served.set(workspaceId, { watchedConnection: null, closeWatch: null });
+    dueJob?.wake({ key: workspaceId });
+  }
+
+  /** Register `tasks.due`, keyed by the workspaces served. */
+  function scheduleDue(): JobHandle {
+    return deps.scheduler.register({
+      name: "tasks.due",
+      atBoot: true,
+      every: DUE_BACKSTOP_MS,
+      jitter: DUE_JITTER,
+      deadlineMs: DUE_DEADLINE_MS,
+      // Enqueueing is idempotent per key, so two processes listing one
+      // workspace enqueue one item: not exclusive.
+      keys: async () => [...served.keys()],
+      // No cap: under one, a workspace's call would wait for the others', a
+      // wait that grows with the workspaces served and can pass `until`.
+      // Calls are rare (one per horizon or hint per workspace).
+      concurrency: Number.POSITIVE_INFINITY,
+      run: ({ key, signal }) => (key ? dueRun(key, signal) : Promise.resolve()),
     });
-    poll(workspaceId);
+  }
+
+  /** Register `work.claim`, whose first run is at once. */
+  function scheduleClaim(): JobHandle {
+    return deps.scheduler.register({
+      name: "work.claim",
+      atBoot: true,
+      every: CLAIM_INTERVAL_MS,
+      jitter: 0,
+      deadlineMs: CLAIM_DEADLINE_MS,
+      run: () => claimRun(),
+    });
   }
 
   /** Serve every workspace that exists and is not served yet. */
@@ -1083,48 +1175,44 @@ export function createRunWorker(deps: RunWorkerDeps): RunWorker {
 
   return {
     async start() {
+      if (stopped || dueJob) return;
       // A workspace is served from the moment it exists: one created from now
       // on at its creation, every other by the listing below. Nothing re-lists
-      // on the interval: a restore and a first reach call `serve`, and a delete
-      // calls `drop`, so the interval only polls what is served.
+      // the store on the backstop: a restore and a first reach call `serve`,
+      // and a delete calls `drop`, so `tasks.due`'s keys are what is served.
       const unsubscribes = [
         deps.onWorkspaceCreated((workspaceId) => serve(workspaceId)),
         deps.server.onResourceUpdated((uri) => {
           const prefix = "tasks://due/";
           if (!uri.startsWith(prefix)) return;
           const workspaceId = uri.slice(prefix.length);
-          if (served.has(workspaceId)) poll(workspaceId);
+          if (served.has(workspaceId)) dueJob?.wake({ key: workspaceId });
           else void refresh();
         }),
         // A restarted server holds no watch and may owe work the hint would have
-        // announced while it was down: each poll watches again, then asks `due`.
-        deps.server.onReconnected(() => {
-          for (const workspaceId of served.keys()) poll(workspaceId);
-        }),
+        // announced while it was down: each run watches again, then asks `due`.
+        deps.server.onReconnected(() => dueJob?.wake()),
       ];
       unsubscribe = () => {
         for (const off of unsubscribes) off();
       };
+      dueJob = scheduleDue();
       await refresh();
-      const due = setInterval(() => {
-        for (const workspaceId of served.keys()) poll(workspaceId);
-      }, DUE_INTERVAL_MS);
-      const claims = setInterval(() => void pump(), CLAIM_POLL_MS);
-      due.unref?.();
-      claims.unref?.();
-      timers.push(due, claims);
-      void pump();
+      // Claiming starts once every workspace that exists is served: an item of
+      // one not served is settled unrun.
+      if (!stopped) claimJob = scheduleClaim();
     },
     async stop() {
       if (stopped) return;
       stopped = true;
       stopping.abort();
-      for (const timer of timers) clearInterval(timer);
       unsubscribe?.();
+      // No run of either job starts from here; one in flight settles within the grace.
+      const cancelled = [dueJob?.cancel(), claimJob?.cancel()];
       for (const run of running.values()) run.stop("shutdown");
       let timer: ReturnType<typeof setTimeout> | undefined;
       await Promise.race([
-        Promise.allSettled([...inflight]),
+        Promise.allSettled([...inflight, ...cancelled]),
         new Promise((resolve) => {
           timer = setTimeout(resolve, SHUTDOWN_GRACE_MS);
         }),
