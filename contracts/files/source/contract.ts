@@ -44,10 +44,10 @@ export const CONTRACT = {
     create_folder: { visibility: "public", unattended: "allowed", annotations: ADDITIVE },
     update_folder: { visibility: "public", unattended: "allowed", annotations: DESTRUCTIVE },
     delete_folder: { visibility: "public", unattended: "allowed", annotations: DESTRUCTIVE },
-    begin_upload: { visibility: "private", unattended: "refused" },
-    complete_upload: { visibility: "private", unattended: "refused" },
-    resolve: { visibility: "private", unattended: "refused" },
-    delete_workspace: { visibility: "private", unattended: "refused" },
+    begin_upload: { visibility: "private" },
+    complete_upload: { visibility: "private" },
+    resolve: { visibility: "private" },
+    delete_workspace: { visibility: "private" },
   },
   errors: {
     public: [

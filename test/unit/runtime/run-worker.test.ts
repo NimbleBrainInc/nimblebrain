@@ -19,7 +19,10 @@ import {
   RUN_ITEM_KIND,
   type RunOutcome,
   type RunWorker,
+  serializedSize,
   type TasksServer,
+  WORK_INPUT_MAX_BYTES,
+  WORK_OUTPUT_SCHEMA_MAX_BYTES,
 } from "../../../src/runtime/run-worker.ts";
 import { createSpendBalances } from "../../../src/runtime/spend.ts";
 import type { TaskRequest, TaskResult } from "../../../src/runtime/types.ts";
@@ -176,7 +179,6 @@ function harness(
     throw new Error(`unexpected call ${tool}`);
   };
   const server: TasksServer = {
-    hostVersion: "1.0",
     async call(tool, args, scope) {
       return tasksAnswers.answer(tool, await answer(tool, args, scope.workspaceId));
     },
@@ -722,6 +724,36 @@ describe("run worker — run consent", () => {
     expect(end?.outcome.stopReason).toBe("not_started");
     expect(end?.outcome.error?.code).toBe("membership_revoked");
     expect(doors).toEqual([]);
+  });
+
+  it("work whose input is over its serialized bound ends not_started, work_invalid", async () => {
+    // Two UTF-8 bytes a character: under the bound in characters, over it in bytes.
+    const { end, doors } = await runAnswered(run({ input: "é".repeat(WORK_INPUT_MAX_BYTES / 2) }));
+    expect(end?.outcome.stopReason).toBe("not_started");
+    expect(end?.outcome.error?.code).toBe("work_invalid");
+    expect(doors).toEqual([]);
+  });
+
+  it("work whose outputSchema is over its serialized bound ends not_started, work_invalid", async () => {
+    const outputSchema = { type: "string", description: "x".repeat(WORK_OUTPUT_SCHEMA_MAX_BYTES) };
+    const { end, doors } = await runAnswered(run({ outputSchema }));
+    expect(end?.outcome.stopReason).toBe("not_started");
+    expect(end?.outcome.error?.code).toBe("work_invalid");
+    expect(doors).toEqual([]);
+  });
+
+  it("work exactly at its serialized bounds runs", async () => {
+    const input = "x".repeat(WORK_INPUT_MAX_BYTES - 2);
+    expect(serializedSize(input)).toBe(WORK_INPUT_MAX_BYTES);
+    const { doors } = await runAnswered(run({ input }), { consent: consented(["*"]) });
+    expect(doors.length).toBe(1);
+  });
+
+  it("serialized size is UTF-8 bytes of JSON with no whitespace and only required escapes", () => {
+    expect(serializedSize({ a: [1, "é"] })).toBe('{"a":[1,"é"]}'.length + 1);
+    // "/" is written as it is; a newline as its two-character escape.
+    expect(serializedSize("a/b\n")).toBe(7);
+    expect(serializedSize("\n")).toBe(4);
   });
 
   it("a run answer carrying a grant is outside the closed schema: work_invalid", async () => {

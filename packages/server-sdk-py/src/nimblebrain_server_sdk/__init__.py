@@ -35,8 +35,10 @@ from nimblebrain_server_sdk.extensions.views import RECORD_VIEW_META, record_vie
 from nimblebrain_server_sdk.host import HostResources, host
 from nimblebrain_server_sdk.host_context import (
     HOST_CONTEXT_META_KEY,
+    VERSION_UNSUPPORTED,
     HostContext,
     Principal,
+    contract_version_met,
     host_context,
     is_host,
     read_host_context,
@@ -89,6 +91,7 @@ __all__ = [
     "SERVER_CARD_MEDIA_TYPE",
     "SERVER_CARD_SCHEMA",
     "SKILLS_EXTENSION_ID",
+    "VERSION_UNSUPPORTED",
     "ErrorContractMiddleware",
     "FacetLevel",
     "HostCapabilityMissing",
@@ -108,6 +111,7 @@ __all__ = [
     "add_server_card",
     "add_skills",
     "announce_resource_list_changed",
+    "contract_version_met",
     "facet_count",
     "facet_meta",
     "host",

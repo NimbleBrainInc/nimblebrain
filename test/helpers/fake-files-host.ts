@@ -106,7 +106,6 @@ export function createFakeFilesHost(): FakeFilesHost {
   }
 
   return {
-    hostVersion: "1.0",
     transfer,
     calls,
     texts,

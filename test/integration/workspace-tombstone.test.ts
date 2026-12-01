@@ -287,7 +287,7 @@ describe("a deleted workspace", () => {
       expect(existsSync(join(workDir, "workspaces", WS))).toBe(true);
 
       const results = await runtime.purgeDeletedWorkspaces(later);
-      expect(results.get(WS)).toEqual({ purged: true, connectors: [] });
+      expect(results.get(WS)).toMatchObject({ purged: true, connectors: [] });
       expect(calls.mock.calls.map(([tool, , scope]) => [tool, scope])).toContainEqual([
         "delete_workspace",
         { workspaceId: WS },
@@ -349,7 +349,7 @@ test("a workspace deleted with no signed-in identity is purged by the automatic 
 
   const results = await runtime.purgeDeletedWorkspaces(new Date(Date.now() + 31 * DAY_MS));
 
-  expect(results.get(WS)).toEqual({ purged: true, connectors: [] });
+  expect(results.get(WS)).toMatchObject({ purged: true, connectors: [] });
   expect(existsSync(ownerConversationsDir(workDir, WS, OWNER.id))).toBe(false);
   expect(existsSync(tasksData())).toBe(false);
   expect(existsSync(join(workDir, "workspaces", WS))).toBe(false);
@@ -384,7 +384,7 @@ test("a retention window of 0 purges at once", async () => {
   const result = await deleteAsOwner();
 
   expect(result.deleted).toBe(true);
-  expect(result.purge).toEqual({ purged: true, connectors: [] });
+  expect(result.purge).toMatchObject({ purged: true, connectors: [] });
   expect(existsSync(join(workDir, "workspaces", WS))).toBe(false);
   expect(existsSync(tasksData())).toBe(false);
   expect(existsSync(ownerConversationsDir(workDir, WS, OWNER.id))).toBe(false);

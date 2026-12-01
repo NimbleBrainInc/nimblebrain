@@ -110,7 +110,6 @@ const CONTRACT_PATH = resolve(import.meta.dir, "../../../schemas/contracts/files
 const HOST_CONTEXT_META_KEY = "ai.nimblebrain/context";
 const MCP_APP_MIME = "text/html;profile=mcp-app";
 const SCREEN_URI = "ui://files/browser";
-const VERSION = "1.0";
 const DEFS_PREFIX = "#/$defs/";
 const MIB = 1024 * 1024;
 /** The characters a URL path carries unescaped, beyond `.` and `~`: base64url's alphabet. */
@@ -154,7 +153,7 @@ type Obj = Record<string, unknown>;
 
 interface ContractTool {
   visibility: "public" | "private";
-  unattended: "allowed" | "refused";
+  unattended?: "allowed" | "refused";
   annotations?: Record<string, boolean>;
   input: { $ref: string };
   output: { $ref: string };
@@ -162,6 +161,7 @@ interface ContractTool {
 interface ContractDocument {
   $id: string;
   contract: string;
+  version: string;
   tools: Record<string, ContractTool>;
   errors: {
     public: Array<{ code: string }>;
@@ -274,6 +274,8 @@ interface Context {
   unattended?: boolean;
   /** The context's `now`: the runner's wall clock when absent, none when `false`. */
   now?: string | false;
+  /** The context's `contractVersion`: the document's version when absent, none when `false`. */
+  contractVersion?: string | false;
 }
 
 /** A per-call change to the context: `null` removes a field. */
@@ -340,6 +342,9 @@ function contextObject(ctx: Context): Obj {
     ...(ctx.run ? { runId: ctx.run } : {}),
     ...(ctx.unattended !== undefined ? { unattended: ctx.unattended } : {}),
     ...(ctx.now === false ? {} : { now: ctx.now ?? new Date().toISOString() }),
+    ...(ctx.contractVersion === false
+      ? {}
+      : { contractVersion: ctx.contractVersion ?? CONTRACT.version }),
   };
 }
 
@@ -467,6 +472,26 @@ async function okCall(conn: Conn, tool: string, args: Obj, over?: Over): Promise
 function errorBody(r: CallResult): { code?: string; error?: string } {
   assert(r.isError === true, `expected an error, got ${JSON.stringify(r).slice(0, 200)}`);
   return JSON.parse(firstText(r) || "{}") as { code?: string; error?: string };
+}
+
+/**
+ * A JSON-RPC error refused the request before any tool ran: `code`, and `data.code` when
+ * given. Throws when the request succeeded or failed any other way.
+ */
+async function expectRpcError(fn: () => Promise<unknown>, code: number, dataCode?: string) {
+  let thrown: unknown;
+  try {
+    await fn();
+  } catch (err) {
+    thrown = err;
+  }
+  assert(thrown !== undefined, "the request succeeded");
+  const e = thrown as { code?: unknown; data?: unknown };
+  assert(e.code === code, `JSON-RPC code ${String(e.code)}, want ${code}`);
+  if (dataCode !== undefined) {
+    const data = isObj(e.data) ? e.data.code : undefined;
+    assert(data === dataCode, `data.code ${String(data)}, want ${dataCode}`);
+  }
 }
 
 function expectCode(r: CallResult, code: string, what: string): void {
@@ -709,7 +734,6 @@ async function upload(
     c.host,
     "begin_upload",
     {
-      version: VERSION,
       filename: "upload.bin",
       mimeType: "application/octet-stream",
       size: body.length,
@@ -734,7 +758,7 @@ async function putOk(up: Grant, body: Buffer): Promise<void> {
 
 /** Resolve one URI as the host and answer its entry. */
 async function resolveOne(conn: Conn, id: string, over?: Over): Promise<Obj> {
-  const out = await okCall(conn, "resolve", { version: VERSION, uris: [`files://${id}`] }, over);
+  const out = await okCall(conn, "resolve", { uris: [`files://${id}`] }, over);
   return list(out.files, "files")[0] as Obj;
 }
 
@@ -789,10 +813,7 @@ async function principalCases(c: FullCtx): Promise<void> {
     "every private tool answers a person with forbidden, before input and scope",
     async () => {
       for (const tool of PRIVATE_TOOLS) {
-        expectForbidden(
-          await person.call(tool, { version: VERSION, bogus: 1 }),
-          `${tool} bad args`,
-        );
+        expectForbidden(await person.call(tool, { bogus: 1 }), `${tool} bad args`);
         expectForbidden(
           await person.call(tool, {}, { workspace: null, owner: null }),
           `${tool} no scope`,
@@ -800,9 +821,17 @@ async function principalCases(c: FullCtx): Promise<void> {
       }
     },
   );
+  await h.run(
+    "a private tool is never reachable from a run: an unattended call is forbidden",
+    async () => {
+      for (const tool of PRIVATE_TOOLS) {
+        expectForbidden(await person.call(tool, {}, { unattended: true }), tool);
+      }
+    },
+  );
   await h.run("a call that names no principal is not host", async () => {
     for (const tool of PRIVATE_TOOLS) {
-      expectForbidden(await host.call(tool, { version: VERSION }, { principal: null }), tool);
+      expectForbidden(await host.call(tool, {}, { principal: null }), tool);
     }
   });
   await h.run(
@@ -813,10 +842,7 @@ async function principalCases(c: FullCtx): Promise<void> {
         { filename: "keep.txt", mimeType: "text/plain" },
         "kept",
       );
-      expectForbidden(
-        await person.call("delete_workspace", { version: VERSION }),
-        "delete_workspace",
-      );
+      expectForbidden(await person.call("delete_workspace", {}), "delete_workspace");
       await okCall(person, "info", { id: made.id });
     },
   );
@@ -865,7 +891,6 @@ async function scopeCases(c: FullCtx): Promise<void> {
     "begin_upload, complete_upload and resolve need an owner; delete_workspace a workspace",
     async () => {
       const begin = {
-        version: VERSION,
         filename: "a.txt",
         mimeType: "text/plain",
         size: 1,
@@ -877,17 +902,17 @@ async function scopeCases(c: FullCtx): Promise<void> {
         "begin_upload",
       );
       expectCode(
-        await host.call("complete_upload", { version: VERSION, uploadId: "up_x" }, { owner: null }),
+        await host.call("complete_upload", { uploadId: "up_x" }, { owner: null }),
         "scope_missing",
         "complete_upload",
       );
       expectCode(
-        await host.call("resolve", { version: VERSION, uris: ["files://x"] }, { owner: null }),
+        await host.call("resolve", { uris: ["files://x"] }, { owner: null }),
         "scope_missing",
         "resolve",
       );
       expectCode(
-        await host.call("delete_workspace", { version: VERSION }, { workspace: null }),
+        await host.call("delete_workspace", {}, { workspace: null }),
         "scope_missing",
         "delete_workspace",
       );
@@ -896,17 +921,36 @@ async function scopeCases(c: FullCtx): Promise<void> {
   await h.run("invalid arguments are invalid_input; a public one names the tool", async () => {
     expectPublicError(await person.call("create", {}), "invalid_input", "create");
     expectPublicError(await person.call("read", { id: "a", maxBytes: 0 }), "invalid_input", "read");
-    expectCode(
-      await host.call("resolve", { version: VERSION, uris: ["files://x"], extra: true }),
-      "invalid_input",
-      "resolve with an extra field",
-    );
-    expectCode(
-      await host.call("resolve", { version: "2.0", uris: ["files://x"] }),
-      "invalid_input",
-      "resolve at version 2.0",
-    );
   });
+  await h.run("every private input is closed: an unknown field is invalid_input", async () => {
+    const begin = { filename: "x.txt", mimeType: "text/plain", size: 1, source: "app" };
+    const cases: Array<[string, Obj]> = [
+      ["begin_upload", { ...begin, surprise: true }],
+      ["begin_upload", { ...begin, version: CONTRACT.version }],
+      ["complete_upload", { uploadId: "up_x", surprise: true }],
+      ["resolve", { uris: ["files://x"], extra: true }],
+      ["resolve", { uris: ["files://x"], version: CONTRACT.version }],
+    ];
+    for (const [tool, args] of cases) {
+      expectCode(await host.call(tool, args), "invalid_input", `${tool} with an extra field`);
+    }
+  });
+  await h.run(
+    "contractVersion: a call the server does not meet is refused version_unsupported",
+    async () => {
+      const [major, minor] = CONTRACT.version.split(".").map(Number);
+      for (const contractVersion of [`${major}.${(minor ?? 0) + 1}`, `${(major ?? 0) + 1}.0`]) {
+        const unmet = host.as({ contractVersion });
+        await expectRpcError(
+          () => unmet.call("resolve", { uris: ["files://x"] }),
+          -32602,
+          "version_unsupported",
+        );
+        await expectRpcError(() => unmet.call("list", {}), -32602, "version_unsupported");
+      }
+      await okCall(host, "resolve", { uris: ["files://x"] }, { contractVersion: false });
+    },
+  );
 }
 
 async function createCases(c: FullCtx): Promise<void> {
@@ -1102,7 +1146,6 @@ async function createCases(c: FullCtx): Promise<void> {
         );
         expectCode(
           await c.host.call("begin_upload", {
-            version: VERSION,
             filename: "p.txt",
             mimeType: "text/plain",
             size: 1,
@@ -1683,7 +1726,6 @@ async function uploadCases(c: FullCtx): Promise<void> {
       eq(await countFiles(person), before, "begin_upload made a file");
       await putOk(up, body);
       const done = await okCall(host, "complete_upload", {
-        version: VERSION,
         uploadId: up.uploadId,
       });
       eq(Object.keys(done), ["file"], "complete_upload answers { file }");
@@ -1713,18 +1755,18 @@ async function uploadCases(c: FullCtx): Promise<void> {
       const body = Buffer.from("twelve bytes");
       const up = await upload(c, body);
       expectCode(
-        await host.call("complete_upload", { version: VERSION, uploadId: up.uploadId }),
+        await host.call("complete_upload", { uploadId: up.uploadId }),
         "upload_incomplete",
         "no body",
       );
       await putOk(up, body.subarray(0, 5));
       expectCode(
-        await host.call("complete_upload", { version: VERSION, uploadId: up.uploadId }),
+        await host.call("complete_upload", { uploadId: up.uploadId }),
         "upload_incomplete",
         "short",
       );
       await putOk(up, body);
-      await okCall(host, "complete_upload", { version: VERSION, uploadId: up.uploadId });
+      await okCall(host, "complete_upload", { uploadId: up.uploadId });
     },
   );
   await h.run("a repeated PUT replaces the earlier body", async () => {
@@ -1733,7 +1775,7 @@ async function uploadCases(c: FullCtx): Promise<void> {
     const up = await upload(c, first);
     await putOk(up, first);
     await putOk(up, second);
-    const done = await okCall(host, "complete_upload", { version: VERSION, uploadId: up.uploadId });
+    const done = await okCall(host, "complete_upload", { uploadId: up.uploadId });
     const got = await download(await downloadUrl(c, String(obj(done.file, "file").id)));
     eq(got.toString(), "other-body", "body");
   });
@@ -1744,12 +1786,10 @@ async function uploadCases(c: FullCtx): Promise<void> {
       const up = await upload(c, body);
       await putOk(up, body);
       const first = await okCall(host, "complete_upload", {
-        version: VERSION,
         uploadId: up.uploadId,
       });
       const total = await countFiles(person);
       const again = await okCall(host, "complete_upload", {
-        version: VERSION,
         uploadId: up.uploadId,
       });
       eq(again, first, "the repeat");
@@ -1763,7 +1803,6 @@ async function uploadCases(c: FullCtx): Promise<void> {
       const up = await upload(c, body);
       await putOk(up, body);
       const first = await okCall(host, "complete_upload", {
-        version: VERSION,
         uploadId: up.uploadId,
       });
       const id = str(obj(first.file, "file").id, "id");
@@ -1771,7 +1810,6 @@ async function uploadCases(c: FullCtx): Promise<void> {
       await okCall(person, "tag", { id, add: ["later"] });
       await okCall(person, "move", { ids: [id], folderId: str(folder.id, "id") });
       const again = await okCall(host, "complete_upload", {
-        version: VERSION,
         uploadId: up.uploadId,
       });
       eq(again, first, "the repeat");
@@ -1784,12 +1822,11 @@ async function uploadCases(c: FullCtx): Promise<void> {
       const up = await upload(c, body);
       await putOk(up, body);
       const first = await okCall(host, "complete_upload", {
-        version: VERSION,
         uploadId: up.uploadId,
       });
       await okCall(person, "delete", { id: str(obj(first.file, "file").id, "id") });
       expectCode(
-        await host.call("complete_upload", { version: VERSION, uploadId: up.uploadId }),
+        await host.call("complete_upload", { uploadId: up.uploadId }),
         "upload_not_found",
         "after delete",
       );
@@ -1808,7 +1845,6 @@ async function uploadCases(c: FullCtx): Promise<void> {
         const up = await upload(c, body, { filename, mimeType });
         await putOk(up, body);
         const done = await okCall(host, "complete_upload", {
-          version: VERSION,
           uploadId: up.uploadId,
         });
         const recorded = str(obj(done.file, "file").mimeType, filename);
@@ -1827,7 +1863,7 @@ async function uploadCases(c: FullCtx): Promise<void> {
       (c.opts.server !== undefined && new URL(up.url).origin === new URL(c.opts.server).origin);
     if (own) eq(res.status, 413, "status");
     else assert(res.status >= 400 && res.status < 500, `an overlong PUT answered ${res.status}`);
-    const done = await okCall(host, "complete_upload", { version: VERSION, uploadId: up.uploadId });
+    const done = await okCall(host, "complete_upload", { uploadId: up.uploadId });
     const got = await download(await downloadUrl(c, String(obj(done.file, "file").id)));
     eq(got.toString(), "declared", "the earlier body");
   });
@@ -1835,7 +1871,7 @@ async function uploadCases(c: FullCtx): Promise<void> {
     const body = Buffer.from("measured");
     const up = await upload(c, body);
     await putOk(up, body);
-    const done = await okCall(host, "complete_upload", { version: VERSION, uploadId: up.uploadId });
+    const done = await okCall(host, "complete_upload", { uploadId: up.uploadId });
     const res = await put(up, Buffer.from("replaced"));
     await res.arrayBuffer();
     const id = str(obj(done.file, "file").id, "id");
@@ -1843,7 +1879,7 @@ async function uploadCases(c: FullCtx): Promise<void> {
     eq(got.toString(), "measured", "the body after a later PUT");
     eq((await okCall(person, "info", { id })).size, body.length, "size");
     eq(
-      await okCall(host, "complete_upload", { version: VERSION, uploadId: up.uploadId }),
+      await okCall(host, "complete_upload", { uploadId: up.uploadId }),
       done,
       "a repeat after a later PUT",
     );
@@ -1854,7 +1890,7 @@ async function uploadCases(c: FullCtx): Promise<void> {
       const body = Buffer.from("walled");
       const up = await upload(c, body);
       await putOk(up, body);
-      const args = { version: VERSION, uploadId: up.uploadId };
+      const args = { uploadId: up.uploadId };
       expectCode(
         await host.call("complete_upload", args, { owner: c.owner2 }),
         "upload_not_found",
@@ -1866,7 +1902,7 @@ async function uploadCases(c: FullCtx): Promise<void> {
         "ws",
       );
       expectCode(
-        await host.call("complete_upload", { version: VERSION, uploadId: "up_never_issued" }),
+        await host.call("complete_upload", { uploadId: "up_never_issued" }),
         "upload_not_found",
         "unknown",
       );
@@ -1876,7 +1912,7 @@ async function uploadCases(c: FullCtx): Promise<void> {
   await h.run(
     "begin_upload is too_large past its limit, and type_not_allowed for a refused type",
     async () => {
-      const base = { version: VERSION, filename: "x", size: 1, source: "app" };
+      const base = { filename: "x", size: 1, source: "app" };
       if (c.opts.refusedType) {
         expectCode(
           await host.call("begin_upload", { ...base, mimeType: c.opts.refusedType }),
@@ -1912,7 +1948,6 @@ async function transferCases(c: FullCtx): Promise<void> {
       checkTransferUrl(up.url, up.expiresAt, UPLOAD_TTL_S, up.issuedAt);
       await putOk(up, body);
       const done = await okCall(c.host, "complete_upload", {
-        version: VERSION,
         uploadId: up.uploadId,
       });
       const issuedAt = Date.now();
@@ -2028,7 +2063,7 @@ async function expiryCases(c: FullCtx): Promise<void> {
       const up = await upload(c, body);
       await putOk(up, body);
       await sleep(Math.max(0, Date.parse(up.expiresAt) - Date.now()) + 1_000);
-      await okCall(host, "complete_upload", { version: VERSION, uploadId: up.uploadId });
+      await okCall(host, "complete_upload", { uploadId: up.uploadId });
     });
     await h.run(expiredPut, async () => {
       const body = Buffer.from("too late");
@@ -2037,7 +2072,7 @@ async function expiryCases(c: FullCtx): Promise<void> {
       const res = await put(up, body);
       assert(res.status < 200 || res.status >= 300, `a late PUT answered ${res.status}`);
       expectCode(
-        await host.call("complete_upload", { version: VERSION, uploadId: up.uploadId }),
+        await host.call("complete_upload", { uploadId: up.uploadId }),
         "upload_incomplete",
         "a late PUT stored nothing",
       );
@@ -2056,7 +2091,7 @@ async function expiryCases(c: FullCtx): Promise<void> {
       await putOk(up, body);
       await sleep(Math.max(0, Date.parse(up.expiresAt) - Date.now()) + GRACE_S * 1000 + 2_000);
       expectCode(
-        await host.call("complete_upload", { version: VERSION, uploadId: up.uploadId }),
+        await host.call("complete_upload", { uploadId: up.uploadId }),
         "upload_not_found",
         "past the window",
       );
@@ -2109,7 +2144,6 @@ async function clockCases(c: FullCtx): Promise<void> {
       "create_folder",
     );
     const begin = {
-      version: VERSION,
       filename: "n.txt",
       mimeType: "text/plain",
       size: 1,
@@ -2117,21 +2151,17 @@ async function clockCases(c: FullCtx): Promise<void> {
     };
     expectCode(await host.call("begin_upload", begin, none), "scope_missing", "begin_upload");
     expectCode(
-      await host.call("complete_upload", { version: VERSION, uploadId: "up_x" }, none),
+      await host.call("complete_upload", { uploadId: "up_x" }, none),
       "scope_missing",
       "complete_upload",
     );
     expectCode(
-      await host.call("resolve", { version: VERSION, uris: ["files://x"] }, none),
+      await host.call("resolve", { uris: ["files://x"] }, none),
       "scope_missing",
       "resolve",
     );
     expectCode(
-      await host.call(
-        "delete_workspace",
-        { version: VERSION },
-        { ...none, workspace: c.ws2, owner: null },
-      ),
+      await host.call("delete_workspace", {}, { ...none, workspace: c.ws2, owner: null }),
       "scope_missing",
       "delete_workspace",
     );
@@ -2164,12 +2194,7 @@ async function clockCases(c: FullCtx): Promise<void> {
     // The transfer clock is the implementation's own (§7): the URL expires on it, not on now.
     checkTransferUrl(up.url, up.expiresAt, UPLOAD_TTL_S, up.issuedAt);
     await putOk(up, body);
-    const done = await okCall(
-      host,
-      "complete_upload",
-      { version: VERSION, uploadId: up.uploadId },
-      { now: second },
-    );
+    const done = await okCall(host, "complete_upload", { uploadId: up.uploadId }, { now: second });
     same(obj(done.file, "file").createdAt, second, "complete_upload's record");
     const issuedAt = Date.now();
     const entry = await resolveOne(host, made.id, { now: first });
@@ -2214,7 +2239,6 @@ async function recordCases(c: FullCtx): Promise<void> {
       const up = await upload(c, body, { filename: "same.txt", mimeType: "text/plain" });
       await putOk(up, body);
       const done = await okCall(host, "complete_upload", {
-        version: VERSION,
         uploadId: up.uploadId,
       });
       eq(Object.keys(done), ["file"], "complete_upload's keys");
@@ -2273,7 +2297,7 @@ async function recordCases(c: FullCtx): Promise<void> {
 
 async function boundCases(c: FullCtx): Promise<void> {
   const { h, host, person } = c;
-  const begin = { version: VERSION, mimeType: "text/plain", size: 1, source: "app" };
+  const begin = { mimeType: "text/plain", size: 1, source: "app" };
   const make = (manifest: Obj) =>
     person.call("create", {
       manifest: { filename: "b.txt", mimeType: "text/plain", ...manifest },
@@ -2463,7 +2487,7 @@ async function quotaCases(c: FullCtx): Promise<void> {
       );
       expectCode(
         await asHost.call("begin_upload", {
-          ...{ version: VERSION, mimeType: "text/plain", source: "app" },
+          ...{ mimeType: "text/plain", source: "app" },
           filename: "over.txt",
           size: 1,
         }),
@@ -2482,9 +2506,7 @@ async function quotaCases(c: FullCtx): Promise<void> {
       await okCall(owner, "delete", { id: str(list(page.files, "files")[0]?.id, "id") });
       await createFile(owner, { filename: "after.txt", mimeType: "text/plain" }, "x");
     } finally {
-      await host
-        .call("delete_workspace", { version: VERSION }, { workspace: ws, owner: null })
-        .catch(() => {});
+      await host.call("delete_workspace", {}, { workspace: ws, owner: null }).catch(() => {});
     }
   });
 }
@@ -2497,7 +2519,7 @@ async function resolveCases(c: FullCtx): Promise<void> {
       const a = await createFile(person, { filename: "a.txt", mimeType: "text/plain" }, "a");
       const b = await createFile(person, { filename: "b.txt", mimeType: "text/plain" }, "b");
       const uris = [`files://${b.id}`, "files://fl-absent", `files://${a.id}`, `files://${b.id}`];
-      const out = await okCall(host, "resolve", { version: VERSION, uris });
+      const out = await okCall(host, "resolve", { uris });
       const files = list(out.files, "files");
       eq(
         files.map((f) => f.uri),
@@ -2521,17 +2543,9 @@ async function resolveCases(c: FullCtx): Promise<void> {
   });
   await h.run("resolve refuses more than 100 URIs and a URI that is not files://<id>", async () => {
     const many = Array.from({ length: 101 }, (_, i) => `files://f${i}`);
-    expectCode(
-      await host.call("resolve", { version: VERSION, uris: many }),
-      "invalid_input",
-      "101",
-    );
+    expectCode(await host.call("resolve", { uris: many }), "invalid_input", "101");
     for (const uri of ["files://ws_1/x", "https://x/y", "files://Upper"]) {
-      expectCode(
-        await host.call("resolve", { version: VERSION, uris: [uri] }),
-        "invalid_input",
-        uri,
-      );
+      expectCode(await host.call("resolve", { uris: [uri] }), "invalid_input", uri);
     }
   });
   await h.run("the server answers no resources/read of a files:// URI", async () => {
@@ -2569,27 +2583,23 @@ async function deleteWorkspaceCases(c: FullCtx): Promise<void> {
       const body = Buffer.from("open upload");
       const up = await upload(c, body, {}, { workspace: ws });
       await putOk(up, body);
-      const out = await okCall(
-        host,
-        "delete_workspace",
-        { version: VERSION },
-        { workspace: ws, owner: null },
+      expectCode(
+        await host.call("delete_workspace", { ownerId: c.owner2 }, { workspace: ws, owner: null }),
+        "invalid_input",
+        "delete_workspace with an extra field",
       );
+      eq(await countFiles(b), 1, "b's files after the refused purge");
+      const out = await okCall(host, "delete_workspace", {}, { workspace: ws, owner: null });
       eq(out.removed, { files: 2, folders: 1 }, "removed");
       eq(await countFiles(a), 0, "a's files");
       eq(await countFiles(b), 0, "b's files");
       eq(await resolveOne(a, fa.id), { uri: `files://${fa.id}`, found: false }, "resolve");
       expectCode(
-        await a.call("complete_upload", { version: VERSION, uploadId: up.uploadId }),
+        await a.call("complete_upload", { uploadId: up.uploadId }),
         "upload_not_found",
         "the open upload",
       );
-      const again = await okCall(
-        host,
-        "delete_workspace",
-        { version: VERSION },
-        { workspace: ws, owner: null },
-      );
+      const again = await okCall(host, "delete_workspace", {}, { workspace: ws, owner: null });
       eq(again.removed, { files: 0, folders: 0 }, "the repeat");
       await okCall(host, "info", { id: keep.id });
     },
@@ -2657,9 +2667,7 @@ async function fullSuite(h: Harness, opts: RunnerOptions, audit: Audit): Promise
     await closingCases(c);
   } finally {
     for (const w of [c.ws, c.ws2]) {
-      await host
-        .call("delete_workspace", { version: VERSION }, { workspace: w, owner: null })
-        .catch(() => {});
+      await host.call("delete_workspace", {}, { workspace: w, owner: null }).catch(() => {});
     }
     await host.close();
   }
@@ -2690,8 +2698,7 @@ async function publicSuite(h: Harness, opts: RunnerOptions, audit: Audit): Promi
     await h.run("a private tool called here is refused", async () => {
       let refused = false;
       try {
-        refused =
-          (await conn.call("resolve", { version: VERSION, uris: ["files://x"] })).isError === true;
+        refused = (await conn.call("resolve", { uris: ["files://x"] })).isError === true;
       } catch {
         refused = true;
       }

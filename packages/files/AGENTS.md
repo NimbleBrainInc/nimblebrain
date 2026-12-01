@@ -42,6 +42,9 @@ How to run it standalone is in `README.md`.
   folder's `createdAt`) is the context's `now`, and a call without it is `scope_missing`. The
   transfer clock, `ServerOptions.now`, issues every URL's `expiresAt` and judges serving, the
   completion window and retiring uploads, since serving a URL is outside any call.
+- **A call whose `contractVersion` this server does not meet** (another major, or a higher
+  minor; host-context §8) is refused before any tool runs: a JSON-RPC `-32602` error with
+  `data.code` `version_unsupported` (the server SDK's `refuseUnmetVersion`, thrown in `src/server.ts`).
 - **Every `tools/call` is decided in one order** (`src/server.ts`): `unknown_tool`, `forbidden`
   (private tool, principal not `host`), `invalid_input`, `scope_missing` (`delete_workspace`
   needs a workspace; every other tool a workspace and an owner; every tool `now`), then the

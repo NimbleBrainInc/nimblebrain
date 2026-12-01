@@ -19,7 +19,10 @@ function doc(over: Record<string, unknown> = {}): Record<string, unknown> {
     contract: "ai.example.records",
     version: "1.2",
     cardinality: "singleton",
-    tools: { list: { visibility: "public" }, append: { visibility: "private" } },
+    tools: {
+      list: { visibility: "public", unattended: "allowed" },
+      append: { visibility: "private" },
+    },
     errors: { public: [], private: [] },
     $defs: {},
     ...over,
@@ -106,17 +109,31 @@ describe("loadContracts", () => {
     );
   });
 
-  test("a private tool is refused unattended whatever the document says", () => {
+  test("every private tool is refused unattended, and carries no marking", () => {
     const def = parseContractDefinition(
       doc({
         tools: {
           list: { visibility: "public", unattended: "allowed" },
-          append: { visibility: "private", unattended: "allowed" },
+          append: { visibility: "private" },
         },
       }),
       "f.json",
     );
     expect(def.unattendedRefused).toEqual(["append"]);
+  });
+
+  test("refuses an unattended marking on a private tool, and a public tool without one", () => {
+    for (const unattended of ["allowed", "refused"]) {
+      expect(() =>
+        parseContractDefinition(
+          doc({ tools: { append: { visibility: "private", unattended } } }),
+          "f.json",
+        ),
+      ).toThrow(/unattended is not allowed on a private tool/);
+    }
+    expect(() =>
+      parseContractDefinition(doc({ tools: { list: { visibility: "public" } } }), "f.json"),
+    ).toThrow(/unattended must be "allowed" or "refused"/);
   });
 
   test("refuses a consent marking on a tool that is not public and refused unattended", () => {

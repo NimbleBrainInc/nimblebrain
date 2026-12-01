@@ -21,8 +21,9 @@
  * tool schema listed with those `$defs` bundled beside it. A shared schema
  * refers to nothing.
  *
- * The emitter refuses a source whose schemas and declared tools disagree, a
- * private tool that is not `unattended: "refused"`, a `consent` on a private
+ * The emitter refuses a source whose schemas and declared tools disagree, an
+ * `unattended` marking on a private tool (no run reaches one) or a public tool
+ * without one, a private input that is not closed, a `consent` on a private
  * tool or on one an unattended run may call, a consent with no `scope`, a consent whose
  * pointers name no `subject` string in the tool's output or no `statedTools` array in its
  * input, annotations on a private tool, a public tool
@@ -103,9 +104,15 @@ function checkTool(source: ContractSource, tool: string, entry: ContractToolEntr
       `${meta.contract}: the contract names ${visibility} tool "${tool}", which has no ${visibility} source`,
     );
   }
-  if (visibility === "private" && unattended !== "refused") {
-    throw new Error(`${meta.contract}: private tool "${tool}" must be unattended "refused"`);
+  if (visibility === "private" && unattended !== undefined) {
+    throw new Error(
+      `${meta.contract}: private tool "${tool}" carries an unattended marking; no run reaches a private tool`,
+    );
   }
+  if (visibility === "public" && unattended !== "allowed" && unattended !== "refused") {
+    throw new Error(`${meta.contract}: public tool "${tool}" states no unattended marking`);
+  }
+  if (visibility === "private") checkClosed(meta.contract, `${tool}'s input`, pair.input);
   if (consent && (visibility !== "public" || unattended !== "refused")) {
     throw new Error(
       `${meta.contract}: "${tool}" carries a consent marking, which only a public tool refused to unattended runs may`,
@@ -119,6 +126,57 @@ function checkTool(source: ContractSource, tool: string, entry: ContractToolEntr
   for (const kind of ["input", "output"] as const) {
     checkToolSchema(source, `${tool}'s ${kind}`, visibility, pair[kind]);
   }
+}
+
+/**
+ * Throw unless every object a private input defines is closed (`additionalProperties: false`),
+ * so a field the contract does not define is refused, never ignored (host-context §9). A shared
+ * schema the input names by `$ref` is checked where it is defined, not here: one the contract
+ * defines open on purpose (a writer's own data, such as a stored event) stays open.
+ */
+function checkClosed(contract: string, what: string, schema: unknown): void {
+  const visit = (node: unknown, at: string): void => {
+    if (Array.isArray(node)) {
+      for (const [i, n] of node.entries()) visit(n, `${at}/${i}`);
+      return;
+    }
+    if (!isMap(node)) return;
+    if (isOpenObject(node)) {
+      throw new Error(`${contract}: private ${what} is not closed at ${at || "/"}`);
+    }
+    for (const [path, child] of subschemas(node, at)) visit(child, path);
+  };
+  visit(JSON.parse(JSON.stringify(schema)), "");
+}
+
+function isMap(v: unknown): v is Record<string, unknown> {
+  return v !== null && typeof v === "object" && !Array.isArray(v);
+}
+
+/**
+ * Whether a schema node is an object schema that admits fields it does not define. A node
+ * that defines `properties` is an object schema whether or not it states `type`.
+ */
+function isOpenObject(node: Record<string, unknown>): boolean {
+  const isObject = node.type === "object" || (node.type === undefined && isMap(node.properties));
+  return isObject && node.additionalProperties !== false;
+}
+
+/**
+ * The values under a schema node to visit, with their paths. `properties` maps names to
+ * schemas: each value is a schema, the map itself is not, so a field named like a keyword is
+ * never read as one.
+ */
+function subschemas(node: Record<string, unknown>, at: string): Array<[string, unknown]> {
+  const out: Array<[string, unknown]> = [];
+  for (const [k, v] of Object.entries(node)) {
+    if (k === "properties" && isMap(v)) {
+      for (const [name, prop] of Object.entries(v)) out.push([`${at}/properties/${name}`, prop]);
+    } else {
+      out.push([`${at}/${k}`, v]);
+    }
+  }
+  return out;
 }
 
 /** The property schema a JSON Pointer names, walking `properties` from `schema`; undefined when it names none. */
@@ -232,7 +290,8 @@ export function emit(source: ContractSource): string {
   )) {
     const pair = schemas[visibility][tool];
     if (!pair) throw new Error(`${meta.contract}: no schemas for "${tool}"`);
-    const entry: Record<string, unknown> = { visibility, unattended };
+    const entry: Record<string, unknown> = { visibility };
+    if (unattended) entry.unattended = unattended;
     if (consent) entry.consent = { ...consent };
     if (annotations) entry.annotations = annotations;
     for (const kind of ["input", "output"] as const) {

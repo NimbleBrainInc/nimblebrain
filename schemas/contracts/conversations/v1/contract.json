@@ -88,7 +88,6 @@
     },
     "create": {
       "visibility": "private",
-      "unattended": "refused",
       "input": {
         "$ref": "#/$defs/create_input"
       },
@@ -98,7 +97,6 @@
     },
     "events": {
       "visibility": "private",
-      "unattended": "refused",
       "input": {
         "$ref": "#/$defs/events_input"
       },
@@ -108,7 +106,6 @@
     },
     "append_events": {
       "visibility": "private",
-      "unattended": "refused",
       "input": {
         "$ref": "#/$defs/append_events_input"
       },
@@ -118,7 +115,6 @@
     },
     "delete": {
       "visibility": "private",
-      "unattended": "refused",
       "input": {
         "$ref": "#/$defs/delete_input"
       },
@@ -128,7 +124,6 @@
     },
     "delete_workspace": {
       "visibility": "private",
-      "unattended": "refused",
       "input": {
         "$ref": "#/$defs/delete_workspace_input"
       },
@@ -192,6 +187,10 @@
       {
         "code": "conversation_exists",
         "meaning": "create named an id already stored in the caller's workspace, for any owner. Nothing was written."
+      },
+      {
+        "code": "seq_conflict",
+        "meaning": "append_events named an expectedSeq other than the conversation's last seq: another write landed first, or the batch did on an earlier try. Nothing was written. events tells which."
       },
       {
         "code": "conversation_corrupted",
@@ -1140,17 +1139,26 @@
       }
     },
     "create_input": {
+      "additionalProperties": false,
       "type": "object",
       "properties": {
         "id": {
           "$ref": "#/$defs/conversation_id"
+        },
+        "events": {
+          "description": "The conversation's first events, written with it in one step: they take seq 1 to n, and the conversation exists with all of them or not at all.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/event"
+          }
         }
       }
     },
     "create_output": {
       "type": "object",
       "required": [
-        "conversation"
+        "conversation",
+        "lastSeq"
       ],
       "properties": {
         "conversation": {
@@ -1171,13 +1179,13 @@
               "type": "string"
             },
             "updatedAt": {
-              "description": "Equal to createdAt: nothing has happened yet.",
+              "description": "The last event's ts when create wrote events; otherwise equal to createdAt.",
               "type": "string"
             },
             "title": {
               "anyOf": [
                 {
-                  "description": "Always null: no metadata.title event yet.",
+                  "description": "The last metadata.title event's title; null when none.",
                   "type": "string"
                 },
                 {
@@ -1188,7 +1196,7 @@
             "lastModel": {
               "anyOf": [
                 {
-                  "description": "Always null: no llm.response event yet.",
+                  "description": "The last llm.response event's model; null when none.",
                   "type": "string"
                 },
                 {
@@ -1197,10 +1205,16 @@
               ]
             }
           }
+        },
+        "lastSeq": {
+          "minimum": 0,
+          "description": "The last event create wrote: the number of events, 0 when none.",
+          "type": "integer"
         }
       }
     },
     "events_input": {
+      "additionalProperties": false,
       "type": "object",
       "required": [
         "id"
@@ -1260,6 +1274,7 @@
       }
     },
     "append_events_input": {
+      "additionalProperties": false,
       "type": "object",
       "required": [
         "id",
@@ -1274,6 +1289,11 @@
           "items": {
             "$ref": "#/$defs/event"
           }
+        },
+        "expectedSeq": {
+          "minimum": 0,
+          "description": "Append only when the conversation's last seq equals this, judged in the same step as the write; otherwise fail seq_conflict and write nothing. Absent: append whatever the last seq is.",
+          "type": "integer"
         }
       }
     },
@@ -1284,11 +1304,14 @@
       ],
       "properties": {
         "lastSeq": {
+          "minimum": 0,
+          "description": "The conversation's last seq after the batch: its last event's.",
           "type": "integer"
         }
       }
     },
     "delete_input": {
+      "additionalProperties": false,
       "type": "object",
       "required": [
         "id"
@@ -1311,30 +1334,27 @@
       }
     },
     "delete_workspace_input": {
+      "additionalProperties": false,
       "type": "object",
       "properties": {}
     },
     "delete_workspace_output": {
       "type": "object",
       "required": [
-        "deleted"
+        "removed"
       ],
       "properties": {
-        "deleted": {
-          "type": "array",
-          "items": {
-            "type": "object",
-            "required": [
-              "id",
-              "ownerId"
-            ],
-            "properties": {
-              "id": {
-                "type": "string"
-              },
-              "ownerId": {
-                "type": "string"
-              }
+        "removed": {
+          "additionalProperties": false,
+          "type": "object",
+          "required": [
+            "conversations"
+          ],
+          "properties": {
+            "conversations": {
+              "minimum": 0,
+              "description": "The conversations removed, across every owner, with their events.",
+              "type": "integer"
             }
           }
         }

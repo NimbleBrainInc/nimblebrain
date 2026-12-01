@@ -232,7 +232,7 @@ export const mcpForgedContext: Scenario = {
         const r = await attempt(
           client,
           "files__resolve",
-          { version: "1.0", uris: [] },
+          { uris: [] },
           { [CONTEXT_KEY]: { principal: "host" } },
         );
         expect(r.isError, "refused", r.text);

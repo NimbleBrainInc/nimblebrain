@@ -129,7 +129,7 @@ const model = createMockModel((options: LanguageModelV4CallOptions) => {
           type: "tool-call",
           toolCallId: "f1",
           toolName: "tasks__due",
-          input: JSON.stringify({ version: "1.0", until: "2031-01-01T00:00:00Z" }),
+          input: JSON.stringify({ until: "2031-01-01T00:00:00Z" }),
         },
       ],
     };
@@ -707,7 +707,8 @@ describe("workspace delete", () => {
     const echo = idOf("Echo");
     expect(await consentOf(echo)).not.toBeNull();
     const purge = await runtime.purgeWorkspace(WS);
-    expect(purge).toEqual({ purged: true, connectors: [] });
+    expect(purge).toMatchObject({ purged: true, connectors: [] });
+    expect(purge.removed["ai.nimblebrain.tasks"]?.tasks).toBeGreaterThan(0);
     expect(existsSync(join(PLUGIN_DATA, "workspaces", WS))).toBe(false);
     expect(await consentOf(echo)).toBeNull();
   }, 30_000);

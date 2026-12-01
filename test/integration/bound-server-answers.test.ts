@@ -6,7 +6,9 @@
  *
  * - An answer outside the tool's output schema is refused as `answer_invalid` and
  *   surfaces as a failed call: conversations `events`, files `resolve` and
- *   `begin_upload`, tasks `offer_event` (a notice past the 200/2000 bounds).
+ *   `begin_upload`, tasks `offer_event` (a notice past the 200/2000 bounds),
+ *   conversations `create` (no `lastSeq`), and `delete_workspace` (a count that is
+ *   not a non-negative integer, or a kind the contract does not name).
  * - `events` pages whose seqs repeat or skip fail the read instead of looping.
  * - `resolve` entries that name another URI, or the asked ones in another order, fail.
  */
@@ -66,6 +68,13 @@ const fileRecord = (id: string) => ({
   description: null,
   folderId: null,
 });
+const CREATED = {
+  id: "conv_0123456789abcdef",
+  createdAt: "2026-01-01T00:00:00Z",
+  updatedAt: "2026-01-01T00:00:00Z",
+  title: null,
+  lastModel: null,
+};
 const found = (uri: string) => ({
   uri,
   found: true,
@@ -79,6 +88,11 @@ const found = (uri: string) => ({
  */
 const SCRIPTS: Record<string, ScriptedAnswers> = {
   [CONVERSATIONS]: {
+    create: [
+      // Outside the schema: no `lastSeq`.
+      { conversation: CREATED },
+      { conversation: CREATED, lastSeq: 1 },
+    ],
     events: [
       // Outside the schema: a seq that is no integer.
       { events: [{ seq: "1", event: event(1) }], lastSeq: 1 },
@@ -117,6 +131,12 @@ const SCRIPTS: Record<string, ScriptedAnswers> = {
     ],
   },
   [TASKS]: {
+    delete_workspace: [
+      // Outside the schema: a negative count, then a kind tasks does not name.
+      { removed: { tasks: -1, runs: 0, batches: 0 } },
+      { removed: { tasks: 1, runs: 0, batches: 0, conversations: 2 } },
+      { removed: { tasks: 1, runs: 0, batches: 0 } },
+    ],
     offer_event: [
       // Outside the schema: a notice title past 200 characters, then a body past 2000.
       { accepted: true, notices: [notice({ title: "t".repeat(201) })] },
@@ -174,7 +194,6 @@ afterAll(async () => {
 const refused = { code: ANSWER_INVALID };
 
 const OFFER = {
-  version: "1.0",
   taskId: "task-1",
   event: {
     id: "e-1",
@@ -217,6 +236,24 @@ describe("an answer outside its schema is refused at the boundary, as a failed c
     await expect(tasks.call("offer_event", OFFER, SCOPE)).resolves.toEqual({
       accepted: true,
       notices: [notice()],
+    });
+  });
+});
+
+describe("the private tools' answer shapes are held at the boundary", () => {
+  it("conversations create answers the conversation and its lastSeq", async () => {
+    const conversations = server(CONVERSATIONS);
+    await expect(conversations.call("create", {}, SCOPE)).rejects.toMatchObject(refused);
+    await expect(conversations.call("create", {}, SCOPE)).resolves.toMatchObject({ lastSeq: 1 });
+  });
+
+  it("delete_workspace answers { removed: { <kind>: integer ≥ 0 } } for its own kinds", async () => {
+    const tasks = server(TASKS);
+    const scope = { workspaceId: SCOPE.workspaceId };
+    await expect(tasks.call("delete_workspace", {}, scope)).rejects.toMatchObject(refused);
+    await expect(tasks.call("delete_workspace", {}, scope)).rejects.toMatchObject(refused);
+    await expect(tasks.call("delete_workspace", {}, scope)).resolves.toEqual({
+      removed: { tasks: 1, runs: 0, batches: 0 },
     });
   });
 });

@@ -16,8 +16,10 @@
  * Every request to the server passes through one transport `send`, which sets
  * `params._meta["ai.nimblebrain/context"]` after every other `_meta` merge and
  * overwrites whatever a caller put there (`contracts/host-context/CONTEXT.md`).
- * Every request carries `now`, the host's clock as it is sent. A `person` call
- * made inside an unattended run carries `unattended: true` (§7).
+ * Every request carries `now`, the host's clock as it is sent, and
+ * `contractVersion`, the version of the contract the kernel binds the server
+ * under (§8). A `person` call made inside an unattended run carries
+ * `unattended: true` (§7).
  *
  * The same transport records run consent (§6): the answer to a successful
  * `person` call to a tool the contract document marks with a `consent`, with a
@@ -62,6 +64,8 @@ export interface HostContext {
   unattended?: boolean;
   /** The host's clock when it sent the request, RFC 3339 in UTC; stamped on every request. */
   now?: string;
+  /** The version of the contract the host binds the server under; stamped on every request. */
+  contractVersion?: string;
 }
 
 /**
@@ -196,7 +200,7 @@ export function consentRecorder(opts: {
 export interface BoundServer {
   contract: string;
   plugin: string;
-  /** The version of the contract this kernel consumes: the `version` a private call sends. */
+  /** The version of the contract this kernel consumes: the `contractVersion` every request carries. */
   hostVersion: string;
   /** The tool source agents, the door and the bridge reach the server through; it presents `person`. */
   source: McpSource;
@@ -396,9 +400,10 @@ export function stampHostContext(message: Message, context: HostContext): Messag
 }
 
 /**
- * `transport`, with every request it sends stamped with the context of the call that sent it
- * and `now`, the host's clock read once as the request is sent, replacing any value a caller
- * supplied. Every decision a contract assigns to the call's `now` is taken on that instant.
+ * `transport`, with every request it sends stamped with the context of the call that sent it,
+ * `now`, the host's clock read once as the request is sent, and `contractVersion`, the version
+ * of the contract the host binds this server under, replacing any value a caller supplied.
+ * Every decision a contract assigns to the call's `now` is taken on that instant.
  *
  * With `consent`, the answer to a consent-marked call (`consentCall`) that succeeded reaches its
  * caller only once its record is written (or found not due), so a caller that saw work saved
@@ -409,7 +414,11 @@ export function stampHostContext(message: Message, context: HostContext): Messag
  * may still answer, and that answer records the consent its caller stated. A connection that
  * closes settles and drops every call still pending on it. Any other message passes at once.
  */
-export function stamped(transport: Transport, consent?: ConsentRecording): Transport {
+export function stamped(
+  transport: Transport,
+  contractVersion: string,
+  consent?: ConsentRecording,
+): Transport {
   const send = transport.send.bind(transport);
   const pending = new Map<string | number, { call: ConsentCall; settle: () => void }>();
   /**
@@ -427,7 +436,8 @@ export function stamped(transport: Transport, consent?: ConsentRecording): Trans
     }
     const cancelled = cancelledRequest(message);
     if (cancelled !== undefined) abandon(cancelled);
-    return send(stampHostContext(message, { ...context, now: new Date().toISOString() }), options);
+    const now = new Date().toISOString();
+    return send(stampHostContext(message, { ...context, now, contractVersion }), options);
   };
   if (!consent) return transport;
   let inbound: Transport["onmessage"];
@@ -607,6 +617,7 @@ async function startBoundServer(
             cwd: spec.cwd,
             stderr: "inherit",
           }),
+          binding.hostVersion,
           consent,
         ),
       hiddenTools: new Set(binding.privateTools),

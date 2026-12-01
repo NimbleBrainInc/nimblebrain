@@ -35,7 +35,7 @@ const HOST_META_KEY = "ai.nimblebrain/host";
 const SCREEN_URI = "ui://files/browser";
 
 /** Every case of the full run that can pass without waiting 300 s. */
-const FULL_PASSES = 86;
+const FULL_PASSES = 89;
 const WAITS_FOR_GRACE = "complete_upload past the 300 s window is upload_not_found";
 const PUBLIC_ONLY_EXPECTED_FAILURE = "no private tool is listed";
 /** The plugin's per-owner quota for these runs, told to the runner so its quota case runs. */
@@ -360,7 +360,6 @@ describe("files plugin: the stdio transfer listener", () => {
       const begun = await client.callTool({
         name: "begin_upload",
         arguments: {
-          version: "1.0",
           filename: "a.txt",
           mimeType: "text/plain",
           size: 1,

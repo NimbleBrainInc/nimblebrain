@@ -160,7 +160,6 @@
     },
     "begin_upload": {
       "visibility": "private",
-      "unattended": "refused",
       "input": {
         "$ref": "#/$defs/begin_upload_input"
       },
@@ -170,7 +169,6 @@
     },
     "complete_upload": {
       "visibility": "private",
-      "unattended": "refused",
       "input": {
         "$ref": "#/$defs/complete_upload_input"
       },
@@ -180,7 +178,6 @@
     },
     "resolve": {
       "visibility": "private",
-      "unattended": "refused",
       "input": {
         "$ref": "#/$defs/resolve_input"
       },
@@ -190,7 +187,6 @@
     },
     "delete_workspace": {
       "visibility": "private",
-      "unattended": "refused",
       "input": {
         "$ref": "#/$defs/delete_workspace_input"
       },
@@ -1464,18 +1460,12 @@
       "additionalProperties": false,
       "type": "object",
       "required": [
-        "version",
         "filename",
         "mimeType",
         "size",
         "source"
       ],
       "properties": {
-        "version": {
-          "pattern": "^1\\.(0|[1-9][0-9]*)$",
-          "description": "The version of this contract the host consumes. The answer holds nothing that version does not define (CONTRACT.md §14).",
-          "type": "string"
-        },
         "filename": {
           "minLength": 1,
           "maxLength": 255,
@@ -1579,15 +1569,9 @@
       "additionalProperties": false,
       "type": "object",
       "required": [
-        "version",
         "uploadId"
       ],
       "properties": {
-        "version": {
-          "pattern": "^1\\.(0|[1-9][0-9]*)$",
-          "description": "The version of this contract the host consumes. The answer holds nothing that version does not define (CONTRACT.md §14).",
-          "type": "string"
-        },
         "uploadId": {
           "minLength": 1,
           "maxLength": 512,
@@ -1706,15 +1690,9 @@
       "additionalProperties": false,
       "type": "object",
       "required": [
-        "version",
         "uris"
       ],
       "properties": {
-        "version": {
-          "pattern": "^1\\.(0|[1-9][0-9]*)$",
-          "description": "The version of this contract the host consumes. The answer holds nothing that version does not define (CONTRACT.md §14).",
-          "type": "string"
-        },
         "uris": {
           "minItems": 1,
           "maxItems": 100,
@@ -1906,16 +1884,7 @@
     "delete_workspace_input": {
       "additionalProperties": false,
       "type": "object",
-      "required": [
-        "version"
-      ],
-      "properties": {
-        "version": {
-          "pattern": "^1\\.(0|[1-9][0-9]*)$",
-          "description": "The version of this contract the host consumes. The answer holds nothing that version does not define (CONTRACT.md §14).",
-          "type": "string"
-        }
-      }
+      "properties": {}
     },
     "delete_workspace_output": {
       "additionalProperties": false,

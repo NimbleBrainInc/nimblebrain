@@ -69,11 +69,11 @@ export const CONTRACT = {
     batch: { visibility: "public", unattended: "allowed", annotations: READ_ONLY },
     batches: { visibility: "public", unattended: "allowed", annotations: READ_ONLY },
     batch_control: { visibility: "public", unattended: "refused", annotations: DESTRUCTIVE },
-    due: { visibility: "private", unattended: "refused" },
-    begin_run: { visibility: "private", unattended: "refused" },
-    end_run: { visibility: "private", unattended: "refused" },
-    offer_event: { visibility: "private", unattended: "refused" },
-    delete_workspace: { visibility: "private", unattended: "refused" },
+    due: { visibility: "private" },
+    begin_run: { visibility: "private" },
+    end_run: { visibility: "private" },
+    offer_event: { visibility: "private" },
+    delete_workspace: { visibility: "private" },
   },
   errors: {
     public: [

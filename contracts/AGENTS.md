@@ -12,12 +12,13 @@ version is one JSON document, emitted to the published tree at
   document. Biome refuses a `src/` import from any file here.
 - **JSON is the published form; TypeBox is authoring source.** The document under `schemas/`
   is the contract and is committed. Its sources live in `source/`: `contract.ts` for the
-  identity, version, cardinality, each tool's visibility, unattended and consent marking and
+  identity, version, cardinality, each tool's visibility, each public tool's unattended and consent marking and
   MCP annotations, and the errors; `public.ts` and `private.ts` for the schemas; `index.ts` joining them, with any
   schemas tools share, as one `ContractSource` (`scripts/contract-source.ts`). Never edit the emitted document by hand.
-- **Every tool states `visibility` and `unattended`.** `unattended` (`allowed` or `refused`)
-  says whether a call made inside an unattended run may reach it; the host reads it from the
-  document, never from a list of its own. A private tool is always `refused`. A `consent`
+- **Every tool states `visibility`; every public tool states `unattended`.** `unattended`
+  (`allowed` or `refused`) says whether a call made inside an unattended run may reach it; the
+  host reads it from the document, never from a list of its own. A private tool carries none:
+  it is never reachable from a run, and the emitter refuses the marking on one. A `consent`
   marking (`{ scope, subject, statedTools }`: a scope name and JSON Pointers) marks a tool
   after whose successful person call the host records run consent in its own store, reading
   the subject from the result and the tools from the arguments (host-context §6); only ever a

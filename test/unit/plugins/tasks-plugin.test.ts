@@ -137,12 +137,12 @@ function retainAt(now: number): void {
 
 function due(now: number, until = now) {
   clock = now;
-  return ok("due", { version: "1.0", until: iso(until) }, "host");
+  return ok("due", { until: iso(until) }, "host");
 }
 
 async function begin(ref: string, now: number) {
   clock = now;
-  return ok("begin_run", { version: "1.0", ref, token: token++ }, "host");
+  return ok("begin_run", { ref, token: token++ }, "host");
 }
 
 function outcome(start: number, extra: Record<string, unknown> = {}) {
@@ -161,7 +161,7 @@ function outcome(start: number, extra: Record<string, unknown> = {}) {
 
 async function end(begun: Answer, out: Record<string, unknown>) {
   const t = Number(begun.__token ?? token - 1);
-  return ok("end_run", { version: "1.0", runId: begun.runId, token: t, outcome: out }, "host");
+  return ok("end_run", { runId: begun.runId, token: t, outcome: out }, "host");
 }
 
 /** Run a requested run of `taskId` through due, begin and end; the end's answer. */
@@ -316,6 +316,19 @@ describe("allowedTools that name only tools a run can never call", () => {
       definition: { manifest: { name: "Once", allowedTools: ["tasks__run"] }, body: "p" },
     });
     expect(body.code).toBe("invalid_input");
+  });
+});
+
+describe("an outputSchema's size", () => {
+  test("a definition's outputSchema over 64 KiB serialized is invalid_input, so every work spec fits", async () => {
+    const big = { type: "object", description: "d".repeat(64 * 1024) };
+    const r = await call("create", { manifest: { name: "Large", outputSchema: big }, body: "p" });
+    expect(r.isError).toBe(true);
+    const body = JSON.parse(r.content[0]?.text ?? "{}") as { code: string; error: string };
+    expect(body.code).toBe("invalid_input");
+    expect(body.error).toContain("outputSchema");
+    const fits = { type: "object", description: "d".repeat(1000) };
+    await ok("create", { manifest: { name: "Fits", outputSchema: fits }, body: "p" });
   });
 });
 
@@ -727,7 +740,7 @@ describe("an internal failure", () => {
       logged.push(String(chunk));
       return true;
     });
-    const priv = await call("begin_run", { version: "1.0", ref: `r:${runId}`, token: 1 }, "host");
+    const priv = await call("begin_run", { ref: `r:${runId}`, token: 1 }, "host");
     expect(JSON.parse(priv.content[0]!.text).code).toBe("internal_error");
     expect(priv.content[0]!.text).not.toContain(dir);
     let thrown: unknown;
@@ -756,7 +769,7 @@ describe("the clock", () => {
     expect(codeOf((await callTool({ store }, "create", create, monthless)) as Result)).toBe(
       "scope_missing",
     );
-    const due = { version: "1.0", until: iso(T0) };
+    const due = { until: iso(T0) };
     expect(codeOf((await callTool({ store }, "due", due, host)) as Result)).toBe("scope_missing");
     expect((await ok("list", {})).tasks).toEqual([]);
   });
@@ -778,23 +791,19 @@ describe("the clock", () => {
     await ok("run", { taskId: "a" });
     await ok("run", { taskId: "b" });
     clock = T0;
-    const first = await ok("due", { version: "1.0", until: iso(T0 + HOUR), limit: 1 }, "host");
+    const first = await ok("due", { until: iso(T0 + HOUR), limit: 1 }, "host");
     expect(first.nextCursor).toBeString();
     // Saved between the pages: the next page anchors it, at the listing's one instant.
     clock = T0 + 5 * MIN;
     await ok("create", { manifest: { name: "Tick", schedule: { intervalMs: HOUR } }, body: "p" });
     const later = await ok(
       "due",
-      { version: "1.0", until: iso(T0 + HOUR), limit: 10, cursor: first.nextCursor },
+      { until: iso(T0 + HOUR), limit: 10, cursor: first.nextCursor },
       "host",
     );
     const tick = later.occurrences.find((o: { ref: string }) => o.ref.startsWith("s:"));
     expect(tick.notBefore).toBe(iso(T0));
-    const forged = await call(
-      "due",
-      { version: "1.0", until: iso(T0), cursor: "bm90LWEtY3Vyc29y" },
-      "host",
-    );
+    const forged = await call("due", { until: iso(T0), cursor: "bm90LWEtY3Vyc29y" }, "host");
     expect(codeOf(forged)).toBe("invalid_input");
   });
 });
@@ -817,11 +826,7 @@ describe("run consent is the host's (CONTRACT.md §9)", () => {
     expect(begun).toEqual({ decision: "run", runId, taskId, ownerId: OWNER, work: begun.work });
     expect(begun.work.allowedTools).toEqual(["files__*"]);
     // A repeat of the same claim answers the same owner.
-    const again = await ok(
-      "begin_run",
-      { version: "1.0", ref: occurrence.ref, token: token - 1 },
-      "host",
-    );
+    const again = await ok("begin_run", { ref: occurrence.ref, token: token - 1 }, "host");
     expect(again.ownerId).toBe(OWNER);
   });
 

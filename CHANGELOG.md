@@ -138,6 +138,7 @@
 
 ### Changed
 
+- **The contracts' private tools share one set of conventions** (`contracts/host-context/CONTEXT.md` §7–§10): the contract version travels in the host context as `contractVersion`, never in an input; every private input is closed; `delete_workspace({})` answers removed counts; a private tool carries no `unattended` marking. Conversations `create` takes the first events, and `append_events` an `expectedSeq` (`seq_conflict` otherwise), so a batch lands once.
 - **Connectors installed from a catalog before plugins were recorded become plugins at startup** when they carry a field only a catalog install wrote, exactly one catalog lists their server, and its verified archive contains it at the connector's URL (or, brokered, under the name its broker stamped), keeping their connection and credentials; conversation starters and the plugin list read installed plugins' records instead of opening catalog archives. [Docs](https://docs.nimblebrain.ai/using/skills/#connector-skill-overlays).
 - **Replacing a workspace's OAuth client signs its connections out before it is saved**, so a failure leaves the old client stored.
 - **Browse hides a brokered connector whose broker this instance does not configure**, since it could never install; it used to show and refuse at install.

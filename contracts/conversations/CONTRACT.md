@@ -42,10 +42,11 @@ The key words MUST, MUST NOT, SHOULD and MAY are as in RFC 2119.
   `<tool>_output`), and the screen (§5). A server lists the definition itself as the tool's
   `inputSchema` and `outputSchema`, not the `$ref`. It MAY serve more than the contract names; a client ignores what it does not
   know.
-- **Each tool is `public` or `private`** (§3), **and `allowed` or `refused` unattended**: whether
-  a call made inside an unattended run may reach it (host-context spec, §7). The reads are
-  `allowed`. `update` is `refused`, so a run that reads untrusted content cannot rewrite the
-  titles a person sees. Every private tool is `refused`.
+- **Each tool is `public` or `private`** (§3), **and each public tool `allowed` or `refused`
+  unattended**: whether a call made inside an unattended run may reach it (host-context spec,
+  §7). The reads are `allowed`. `update` is `refused`, so a run that reads untrusted content
+  cannot rewrite the titles a person sees. A private tool carries no `unattended` marking: it
+  is never reachable from a run, whose calls are `person` and refused `forbidden` (§3).
 - **Every public tool states its MCP `annotations`** in its entry, and a server lists the tool
   with exactly those. They are stated, never derived from another marking: a client decides
   from them whether a call reads or writes. A private tool carries none; no agent sees it.
@@ -58,11 +59,11 @@ The key words MUST, MUST NOT, SHOULD and MAY are as in RFC 2119.
 | `update` | public | refused | `readOnlyHint: false`, `destructiveHint: true` | Retitle a conversation, replacing its title |
 | `stats` | public | allowed | `readOnlyHint: true` | Token usage over a period |
 | `export` | public | allowed | `readOnlyHint: true` | A conversation as Markdown or JSON |
-| `create` | private | refused | — | Create a conversation |
-| `events` | private | refused | — | One page of a conversation's stored events, in order |
-| `append_events` | private | refused | — | Append events to a conversation |
-| `delete` | private | refused | — | Delete a conversation |
-| `delete_workspace` | private | refused | — | Delete every owner's conversations in a workspace |
+| `create` | private | — | — | Create a conversation, with its first events in the same step |
+| `events` | private | — | — | One page of a conversation's stored events, in order |
+| `append_events` | private | — | — | Append events to a conversation, optionally only on an expected last `seq` |
+| `delete` | private | — | — | Delete a conversation |
+| `delete_workspace` | private | — | — | Delete every owner's conversations in a workspace |
 
 ## 2. Scope and principal
 
@@ -70,8 +71,8 @@ The key words MUST, MUST NOT, SHOULD and MAY are as in RFC 2119.
 context ([`contracts/host-context/CONTEXT.md`](../host-context/CONTEXT.md)), which says how the
 host stamps it, where it travels and when a server may believe it. A value a caller types into
 a tool's arguments cannot set or change it, and no schema in this contract has a workspace,
-owner, principal or clock input. This contract reads `workspaceId`, `ownerId`,
-`conversationId`, `principal`, `now` and `unattended` from it.
+owner, principal, clock or version input. This contract reads `workspaceId`, `ownerId`,
+`conversationId`, `principal`, `now`, `unattended` and `contractVersion` from it.
 
 **Scope** walls every call to one workspace and one owner. The owner is the verified identity
 whose conversations are read and written.
@@ -85,9 +86,10 @@ whose conversations are read and written.
    workspace, with no owner on any tool but `delete_workspace`, or with no `now` (§2a), fails
    `scope_missing`. A transport MAY refuse such a request before any tool runs; that refusal is
    the transport's and outside the contract's errors.
-3. **`delete_workspace` is the one call that crosses owners**: it is walled to the workspace
-   alone, removes every owner's conversations there, and needs no owner (one present is
-   ignored). The host makes it as `host` with a workspace and no owner.
+3. **`delete_workspace` is the one call that crosses owners**: it is the workspace purge of
+   the host-context spec (§10), walled to the workspace alone; it removes every owner's
+   conversations there, and needs no owner (one present is ignored). The host makes it as
+   `host` with a workspace and no owner.
 4. **A call MAY carry the conversation it is made inside.** Inside a chat, the context names
    the current conversation; an omitted `id` (or `"current"`) on `get`, `update` and `export`
    means that one. Outside a chat there is none, and the call fails
@@ -132,6 +134,9 @@ answer reveals nothing about either.
 - **A host never offers private tools to agents and never lists them where agents or MCP
   clients connect.** That keeps them out of view; the server's refusal is what makes them
   unreachable.
+- **Every private input is closed** (the host-context spec's one input rule, §9): a field it
+  does not define fails `invalid_input` and nothing is written. A stored event (`$defs/event`)
+  is the one open value in a private input: it is the writer's own data (§4).
 
 A host's own door for MCP clients (`/mcp/<wsId>`) is the host, not a plugin server: it takes
 the workspace from its URL and the owner from the signed-in identity, and every call through
@@ -178,14 +183,22 @@ events, and the implementation, which projects them.
 2. `append_events` is all or none and returns the last event's `seq`. An empty batch writes
    nothing and returns the current last `seq` (0 when there is none).
 3. Concurrent appends to one conversation are serialized; two batches never interleave.
-4. `events` returns events in `seq` order, consecutive from `afterSeq + 1` (default 0), at
+4. **`expectedSeq` makes an append conditional.** With it, `append_events` appends only when
+   the conversation's last `seq` equals `expectedSeq`, judged in the same serialized step as
+   the write, so no other append lands between the check and the batch. Otherwise it fails
+   `seq_conflict` and writes nothing; an empty batch is judged the same way. A batch appended
+   on `expectedSeq` takes `seq` `expectedSeq + 1` onward and no other: it lands right after
+   the `seq` its writer read, or not at all. Without `expectedSeq` an append lands after
+   whatever is stored. A conversation out of scope fails `conversation_not_found`, as without
+   it. `create`'s events (§4, Writes) take `seq` 1 onward the same way.
+5. `events` returns events in `seq` order, consecutive from `afterSeq + 1` (default 0), at
    most `limit` (default 1000, maximum 5000), and none after `throughSeq` when it is given.
    It MAY answer fewer than `limit` to bound a page's size, and never answers none while an
    event exists after `afterSeq` (and through `throughSeq`): a reader pages by the last `seq`
    it received until a page is empty or reaches its bound. Every page reports the
    conversation's last `seq` as `lastSeq`; a reader that wants a snapshot passes the first
    page's `lastSeq` as `throughSeq` on later pages.
-5. `list` orders newest first, by last activity (`sortBy: "updated"`, the default) or by
+6. `list` orders newest first, by last activity (`sortBy: "updated"`, the default) or by
    creation (`"created"`), ties broken by id.
 
 **Ids.** A conversation id matches `$defs/conversation_id` (`^conv_[0-9a-f]{16}$`); a host or
@@ -251,12 +264,20 @@ first use. A workspace it holds nothing for reads as one with no conversations: 
 `conversation_not_found`, `delete` `false`. Keeping conversations out of a deleted workspace is
 the host's invariant: it stamps only a workspace it verified exists.
 
-**Writes.** `create` takes no model, title or metadata: what a host binds a conversation to is
-the host's to keep (it MAY record it as an event of its own, prefixed type). Such an event is
-activity like any other: it takes a `seq`, and the conversation's `updatedAt` becomes its `ts`. `update` records the new title as a `metadata.title` event. `delete` answers whether it
-removed something. `delete_workspace` purges every owner's conversations in the workspace and
-any storage held for it, is idempotent, and answers what it removed. A later `create` in that
-workspace makes its storage again.
+**Writes.** `create({ id?, events? })` writes the conversation and its first events in one
+step: the events take `seq` 1 to n, and the conversation exists with all of them or not at all
+(`invalid_input`, `conversation_exists` or any other failure writes neither). That holds across
+a crash or a write that stops partway: an implementation never shows a conversation whose
+first events are partly stored. It answers the
+conversation projected from those events (`updatedAt` the last one's `ts`, else `createdAt`)
+and `lastSeq`, n. `create` takes no model, title or metadata: what a host binds a conversation
+to is the host's to keep, and it records it as an event of its own, prefixed type, in
+`create`'s `events`, so no conversation exists without it. Such an event is activity like any
+other: it takes a `seq`, and the conversation's `updatedAt` becomes its `ts`. An event's `ts` is its writer's, so a reader MUST NOT assume `updatedAt` ≥ `createdAt`. `update` records the new title as a `metadata.title` event. `delete` answers whether it
+removed something. `delete_workspace({})` purges every owner's conversations in the workspace and
+any storage held for it, is idempotent, and answers `{ removed: { conversations } }`, how many
+conversations it removed across every owner: a count, never their ids, so the answer is bounded
+whatever the workspace held. A later `create` in that workspace makes its storage again.
 
 ## 5. Results and the screen
 
@@ -278,8 +299,10 @@ The document's `errors` is the closed list. A failed call writes nothing.
 
 - **Private tools**: `isError: true`, text JSON `{ code, error }`. `code` is one of
   `forbidden`, `invalid_input`, `scope_missing`, `conversation_not_found`,
-  `conversation_exists`, `conversation_corrupted`, `quota_exceeded`, `internal_error`.
-  `error` is diagnostic only.
+  `conversation_exists`, `seq_conflict`, `conversation_corrupted`, `quota_exceeded`,
+  `internal_error`. `error` is diagnostic only.
+- **`seq_conflict`**: `append_events` named an `expectedSeq` other than the conversation's last
+  `seq` (§4); nothing was written.
 - **`quota_exceeded`**, public and private, is a refusal for a limit of the implementation's
   own configuration (a count, a size or a rate it allows), not one this contract states;
   nothing was written. A limit the contract states keeps its own code.
@@ -300,11 +323,34 @@ The document's `errors` is the closed list. A failed call writes nothing.
 
 ## 7. Idempotency
 
-**Idempotency keys are absent in 1.0.** No call carries one. A host that retries an
-`append_events` whose answer it did not receive may append the batch twice, so a host does not
-retry an append blindly. `create` with an explicit `id` is the one naturally idempotent write:
-a repeat fails `conversation_exists`. `delete` and `delete_workspace` are idempotent by their
-answers (`false`, an empty list).
+**No call carries an idempotency key; every write can be made safe to repeat.**
+
+- **An append guarded by `expectedSeq` lands at most once**: it lands only while the
+  conversation's `lastSeq` is `expectedSeq`, so of several sends on one E at most one lands,
+  even one whose write completes after its answer was lost. A host that sent a batch of n
+  events on E and got `seq_conflict` or no answer recovers in this order:
+  1. read the conversation's `lastSeq`, L (`events` with `limit: 1`);
+  2. read `events` after E through E + n. When those events are the batch as written (object
+     keys MAY be reordered), the batch's content is stored; treat it as landed;
+  3. otherwise send the batch again with `expectedSeq` L, and on its failure recover again
+     from step 1 with L as E: an earlier send can have landed only on L, since any send on a
+     seq below L can no longer land.
+
+  The order is what makes it race-free. A send on E whose write completes after L was read
+  either completes before step 2, which finds it, or not at all once anything lands on L,
+  which the re-send then fails `seq_conflict`, and the next recovery finds the batch. Read in
+  the other order, a write completing between the two reads is missed, and the re-send on a
+  `lastSeq` past it stores the batch twice. A host MAY instead re-send on E itself when it got
+  no answer: a success then means the first never landed. An append without `expectedSeq`
+  that is repeated may land twice, so a host does not repeat one blindly.
+- **The same field is optimistic concurrency.** Writers in several processes that each append
+  on the `lastSeq` they last read never interleave unseen: a writer whose read is stale is told
+  `seq_conflict`, reads again, and decides.
+- **`create` with an explicit `id` is idempotent**: a repeat fails `conversation_exists`, and
+  the conversation holds the events the first `create` wrote (`events` reads them). Since a
+  `create` with events is all or nothing across a crash (§4), a host that got no answer either
+  finds the conversation with every event or none, and creates it again.
+- **`delete` and `delete_workspace` are idempotent by their answers** (`false`, a zero count).
 
 ## 8. Never in the contract
 
@@ -342,8 +388,12 @@ bun --no-env-file contracts/conversations/runner/conformance.ts \
   call's host context (several scopes, both principals, `now` and `unattended`) as the host
   does. It checks every tool and its annotations, the screen, the walls, the event vocabulary,
   the clock, ids unique per workspace, that vocabulary names are unprefixed, each ended run's
-  `stopReason` and the open run's absent one, the `events` page bound, and
-  that each private tool answers a `person` with `forbidden` and changes nothing. An
+  `stopReason` and the open run's absent one, the `events` page bound, `create`'s first events
+  written all or none, `append_events` on `expectedSeq` and `seq_conflict` (a re-sent batch
+  told apart by `events`), that every private input refuses an unknown field, the
+  `contractVersion` refusal, the workspace purge's counts and its repeat, and
+  that each private tool answers a `person` (unattended or not) with `forbidden` and changes
+  nothing. An
   implementation is conformant when this run reports no failure.
 - **A host's agent-facing surface**: `--public-only` checks only the public tools, as a
   `person`, and that no private tool is listed there or answers a call. This is how a host's

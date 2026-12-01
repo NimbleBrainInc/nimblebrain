@@ -67,7 +67,7 @@ function makeCtx(): ManageWorkspacesContext {
       },
       purgeWorkspace: async (wsId: string) => {
         await store.remove(wsId);
-        return { purged: true, connectors: [] };
+        return { purged: true, connectors: [], removed: {} };
       },
       getConnectorCatalog: () =>
         stub<ConnectorCatalog>({
@@ -590,6 +590,7 @@ describe("nb__manage_workspaces", () => {
             purgeAt: PURGE_AT,
             purge: {
               purged: true,
+              removed: {},
               connectors: [
                 { serverName: "com-example-alpha", ok: true, secrets: { deleted: [], failed: [] } },
                 {
@@ -621,7 +622,12 @@ describe("nb__manage_workspaces", () => {
           deleteWorkspace: async () => ({
             deleted: true,
             purgeAt: PURGE_AT,
-            purge: { purged: false, connectors: [], error: "the plugin is not running" },
+            purge: {
+              purged: false,
+              connectors: [],
+              removed: {},
+              error: "the plugin is not running",
+            },
           }),
         }),
       });

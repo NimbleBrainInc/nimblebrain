@@ -185,8 +185,6 @@ type BeginAnswer =
  * the schema states them.
  */
 export interface TasksServer {
-  /** The contract version this kernel consumes: the `version` on every private call. */
-  hostVersion: string;
   call(
     tool: string,
     args: Record<string, unknown>,
@@ -281,6 +279,40 @@ function loadOutcomeValidator(): ValidateFunction<RunOutcome> {
   ) as Record<string, unknown>;
   return contractSchemas(doc).def<RunOutcome>("run_outcome");
 }
+
+/**
+ * The most a work spec's `input` and its `outputSchema` may each be, in serialized size
+ * (`contracts/tasks/CONTRACT.md` §4 defines the measure, §7 the bounds). No schema keyword
+ * states a size, so the worker checks them where the answer arrives.
+ */
+export const WORK_INPUT_MAX_BYTES = 64 * 1024;
+export const WORK_OUTPUT_SCHEMA_MAX_BYTES = 64 * 1024;
+
+/**
+ * A JSON value's serialized size: the UTF-8 byte length of its JSON text with no
+ * insignificant whitespace and no escapes beyond those JSON requires, which is what
+ * `JSON.stringify` with no indent writes.
+ */
+export function serializedSize(value: unknown): number {
+  return Buffer.byteLength(JSON.stringify(value) ?? "", "utf8");
+}
+
+/** Why `work` is over a size bound of the work spec, or null. */
+function workOverBound(work: WorkSpec): string | null {
+  if (work.input !== undefined && serializedSize(work.input) > WORK_INPUT_MAX_BYTES) {
+    return `The run's input is over ${WORK_INPUT_MAX_BYTES} bytes serialized.`;
+  }
+  if (
+    work.outputSchema !== undefined &&
+    serializedSize(work.outputSchema) > WORK_OUTPUT_SCHEMA_MAX_BYTES
+  ) {
+    return `The run's outputSchema is over ${WORK_OUTPUT_SCHEMA_MAX_BYTES} bytes serialized.`;
+  }
+  return null;
+}
+
+/** Why work outside `begin_run`'s output schema is refused. */
+const WORK_UNKNOWN = "The run's work names what this host does not know.";
 
 /** A private answer as its output schema states it: `TasksServer.call` checked it. */
 function answerAs<T>(structured: Record<string, unknown>): T {
@@ -508,7 +540,6 @@ function doorRequest(
 /** Create the worker. Nothing runs until {@link RunWorker.start}. */
 export function createRunWorker(deps: RunWorkerDeps): RunWorker {
   const outcomeValid = loadOutcomeValidator();
-  const version = deps.server.hostVersion;
   const workerId = deps.workerId ?? `worker_${crypto.randomUUID().slice(0, 12)}`;
 
   const now = deps.now ?? Date.now;
@@ -566,7 +597,7 @@ export function createRunWorker(deps: RunWorkerDeps): RunWorker {
    */
   async function duePage(
     workspaceId: string,
-    args: { version: string; until: string },
+    args: { until: string },
     cursor: string | null,
   ): Promise<DueAnswer> {
     const page = await deps.server.call(
@@ -586,7 +617,7 @@ export function createRunWorker(deps: RunWorkerDeps): RunWorker {
     signal: AbortSignal,
   ): Promise<{ until: number; nextAt: number | null }> {
     const until = now() + DUE_HORIZON_MS;
-    const args = { version, until: new Date(until).toISOString() };
+    const args = { until: new Date(until).toISOString() };
     const cancel = new Set<string>();
     let cursor: string | null = null;
     let nextAt: string | null = null;
@@ -757,16 +788,15 @@ export function createRunWorker(deps: RunWorkerDeps): RunWorker {
     workspaceId: string,
     ref: string,
   ): Promise<BeginAnswer | null> {
+    let answer: BeginAnswer;
     try {
-      return answerAs<BeginAnswer>(
-        await deps.server.call(
-          "begin_run",
-          { version, ref, token: claim.token },
-          scope(workspaceId),
-        ),
+      answer = answerAs<BeginAnswer>(
+        await deps.server.call("begin_run", { ref, token: claim.token }, scope(workspaceId)),
       );
     } catch (err) {
-      if (err instanceof AnswerInvalidError) return refuseWork(claim, workspaceId, err.answer);
+      if (err instanceof AnswerInvalidError) {
+        return refuseWork(claim, workspaceId, err.answer, WORK_UNKNOWN);
+      }
       // A stale token means a newer claim holds the item; nothing more to do here.
       if (codeOf(err) === "token_stale") await settle(claim);
       else await settle(claim, retryLater(), messageOf(err));
@@ -775,21 +805,30 @@ export function createRunWorker(deps: RunWorkerDeps): RunWorker {
       }
       return null;
     }
+    const over = answer.decision === "run" ? workOverBound(answer.work) : null;
+    if (!over) return answer;
+    log.warn("[run-worker] begin_run answered work over its size bounds", {
+      workspaceId,
+      why: over,
+    });
+    return refuseWork(claim, workspaceId, answer, over);
   }
 
   /**
-   * A `begin_run` answer outside its schema: work the host does not fully understand is
-   * refused, never ignored. With a `runId` the run ends `not_started`, `work_invalid`.
+   * A `begin_run` answer outside its schema, or whose work is over a size bound: work the
+   * host does not fully understand is refused, never ignored. With a `runId` the run ends
+   * `not_started`, `work_invalid`, with `why` as its message.
    */
-  async function refuseWork(claim: Claim, workspaceId: string, raw: unknown): Promise<null> {
+  async function refuseWork(
+    claim: Claim,
+    workspaceId: string,
+    raw: unknown,
+    why: string,
+  ): Promise<null> {
     const named = (raw as { runId?: unknown } | null)?.runId;
     const runId = typeof named === "string" ? named : undefined;
     if (runId) {
-      const outcome = notStarted(
-        "work_invalid",
-        false,
-        "The run's work names what this host does not know.",
-      );
+      const outcome = notStarted("work_invalid", false, why);
       if ((await endRun(workspaceId, runId, claim.token, outcome)) === null) {
         // The next claim's `begin_run` answers it interrupted, and the host closes it then.
         await settle(claim, endPendingRetryAt(), "end_run was not acknowledged");
@@ -1068,7 +1107,7 @@ export function createRunWorker(deps: RunWorkerDeps): RunWorker {
     try {
       const answer = await deps.server.call(
         "end_run",
-        { version, runId, token, outcome },
+        { runId, token, outcome },
         scope(workspaceId),
       );
       return answerAs<{ notices: RunNotice[] }>(answer).notices;

@@ -26,7 +26,8 @@ either never receives or may ignore:
 - a tool, with its schemas, markings and annotations;
 - an optional input field;
 - an output field (public outputs are open, so a client ignores a field it does not know);
-- an error code, public or private;
+- an error code, public or private, with the code of an earlier minor a server answers in its
+  place to a call made at that minor (`host-context/CONTEXT.md` §8);
 - a resource;
 - a value of a public output that names one of a set, where the contract types it as a string
   whose description lists the known values (a client treats a value it does not know as

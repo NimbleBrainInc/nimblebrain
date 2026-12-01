@@ -115,7 +115,7 @@ const model = createMockModel((options: LanguageModelV4CallOptions) => {
   }
   if (text.includes("reach a private tool")) {
     return {
-      content: [call(`p-${calls.size}`, "files__resolve", { version: "1.0", uris: ["files://x"] })],
+      content: [call(`p-${calls.size}`, "files__resolve", { uris: ["files://x"] })],
     };
   }
   return { content: [{ type: "text", text: "ok" }] };
@@ -509,7 +509,7 @@ describe("private tools and a forged host principal reach nothing", () => {
         const refused = await client
           .callTool({
             name: "files__resolve",
-            arguments: { version: "1.0", uris: [] },
+            arguments: { uris: [] },
             _meta: meta,
           })
           .then(
@@ -643,7 +643,8 @@ describe("workspace delete", () => {
     ).rejects.toThrow(/workspace_deleted/);
 
     const purge = await runtime.purgeWorkspace(PURGED);
-    expect(purge).toEqual({ purged: true, connectors: [] });
+    expect(purge).toMatchObject({ purged: true, connectors: [] });
+    expect(purge.removed["ai.nimblebrain.files"]).toEqual({ files: 1, folders: 0 });
     expect(existsSync(join(PLUGIN_DATA, "workspaces", PURGED))).toBe(false);
   }, 30_000);
 });

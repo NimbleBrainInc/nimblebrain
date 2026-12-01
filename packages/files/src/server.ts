@@ -27,6 +27,7 @@ import {
   declareHostMeta,
   readHostContext,
   refuseUnlessAllowed,
+  refuseUnmetVersion,
   ToolCallError,
   type ToolErrorResult,
   toolAnnotations,
@@ -342,6 +343,8 @@ export function buildServer(opts: ServerOptions): Server {
 
   server.setRequestHandler("tools/call", async (request) => {
     const context = readHostContext(request.params._meta) ?? {};
+    const refusal = refuseUnmetVersion(CONTRACT, context);
+    if (refusal) throw new ProtocolError(refusal.code, refusal.message, refusal.data);
     return callTool(env, request.params.name, (request.params.arguments ?? {}) as Args, context);
   });
 

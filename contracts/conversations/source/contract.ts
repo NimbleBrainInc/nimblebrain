@@ -42,11 +42,11 @@ export const CONTRACT = {
     update: { visibility: "public", unattended: "refused", annotations: REPLACES },
     stats: { visibility: "public", unattended: "allowed", annotations: READ_ONLY },
     export: { visibility: "public", unattended: "allowed", annotations: READ_ONLY },
-    create: { visibility: "private", unattended: "refused" },
-    events: { visibility: "private", unattended: "refused" },
-    append_events: { visibility: "private", unattended: "refused" },
-    delete: { visibility: "private", unattended: "refused" },
-    delete_workspace: { visibility: "private", unattended: "refused" },
+    create: { visibility: "private" },
+    events: { visibility: "private" },
+    append_events: { visibility: "private" },
+    delete: { visibility: "private" },
+    delete_workspace: { visibility: "private" },
   } satisfies Record<string, ContractToolEntry>,
   errors: {
     public: [
@@ -111,6 +111,11 @@ export const CONTRACT = {
         code: "conversation_exists",
         meaning:
           "create named an id already stored in the caller's workspace, for any owner. Nothing was written.",
+      },
+      {
+        code: "seq_conflict",
+        meaning:
+          "append_events named an expectedSeq other than the conversation's last seq: another write landed first, or the batch did on an earlier try. Nothing was written. events tells which.",
       },
       {
         code: "conversation_corrupted",

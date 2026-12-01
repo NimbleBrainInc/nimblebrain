@@ -5,7 +5,7 @@
  * server asks the document, never a list of its own.
  */
 
-import { type CallContext, isHost } from "./context.ts";
+import { type CallContext, contractVersionMet, isHost, VERSION_UNSUPPORTED } from "./context.ts";
 import { type ToolErrorResult, toolError } from "./errors.ts";
 
 export type Visibility = "public" | "private";
@@ -13,7 +13,7 @@ export type Visibility = "public" | "private";
 /** One tool's entry in a contract document. */
 export interface ContractTool {
   visibility: Visibility;
-  /** Whether a call made inside an unattended run may reach the tool. */
+  /** Whether a call made inside an unattended run may reach a public tool; absent on a private one, which no run reaches. */
   unattended?: "allowed" | "refused";
   /**
    * What a run consent admits, and where the host reads what it records after a successful
@@ -127,4 +127,33 @@ export function refuseUnlessAllowed(
 ): ToolErrorResult | null {
   if (toolVisibility(doc, tool) !== "private" || isHost(ctx)) return null;
   return toolError("forbidden", `"${tool}" is a private tool: only the host may call it`);
+}
+
+/** JSON-RPC's invalid-params code, which a `version_unsupported` refusal carries. */
+export const INVALID_PARAMS = -32602;
+
+/** A JSON-RPC error's fields, for the server to throw with its own MCP library. */
+export interface ProtocolRefusal {
+  code: number;
+  message: string;
+  data: { code: string };
+}
+
+/**
+ * The refusal of a call whose `contractVersion` a server at `doc`'s version does not meet
+ * (another major, or a minor above its own), or null when it meets it. The server throws it
+ * before any tool runs, after a `context_mismatch` and before `unknown_tool` and `forbidden`
+ * (`contracts/host-context/CONTEXT.md` §8), on `tools/call` only: a JSON-RPC error `-32602`
+ * whose `data.code` is {@link VERSION_UNSUPPORTED}. Nothing is read or written.
+ */
+export function refuseUnmetVersion(
+  doc: Pick<ContractDocument, "contract" | "version">,
+  ctx: CallContext,
+): ProtocolRefusal | null {
+  if (contractVersionMet(doc.version, ctx)) return null;
+  return {
+    code: INVALID_PARAMS,
+    message: `this server implements ${doc.contract} ${doc.version}, which does not meet ${ctx.contractVersion}`,
+    data: { code: VERSION_UNSUPPORTED },
+  };
 }

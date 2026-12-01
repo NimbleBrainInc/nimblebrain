@@ -14,6 +14,9 @@
  *   storage on first use, and one with no storage reads as a workspace with no
  *   conversations. `delete_workspace` purges that storage (leaving a directory that holds
  *   anything else, such as a runtime's own workspace in a shared directory).
+ * - **`create` publishes its first events with the header as one file**, written beside it,
+ *   fsynced and linked into place, so across a crash a conversation exists with all of them
+ *   or not at all.
  * - **`seq` is position.** An event's `seq` is its place among the file's event lines
  *   (lines after line 1 that are objects with a string `ts` and `type`), from 1. Lines are
  *   only appended, so a `seq` never changes. A torn line is not an event and has no `seq`.
@@ -28,6 +31,7 @@
 
 import {
   appendFile,
+  link,
   mkdir,
   open,
   readdir,
@@ -36,12 +40,11 @@ import {
   rmdir,
   stat,
   unlink,
-  writeFile,
 } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { CONTRACT } from "./contract.ts";
 import type { ConversationHeader } from "./display.ts";
-import { CorruptConversationError, isStoredEvent, type Scan, scanFile } from "./scan.ts";
+import { CorruptConversationError, isStoredEvent, type Scan, scanFile, summaryOf } from "./scan.ts";
 
 /** The workspace and owner a call is walled to. */
 export interface Scope {
@@ -79,17 +82,19 @@ export function isPathSegment(value: string): boolean {
   );
 }
 
-/** A conversation as `create` answers it. */
+/** A conversation as `create` answers it, projected from the events it was created with. */
 export interface CreatedConversation {
   id: string;
   createdAt: string;
   updatedAt: string;
-  title: null;
-  lastModel: null;
+  title: string | null;
+  lastModel: string | null;
 }
 
 export class ConversationExistsError extends Error {}
 export class ConversationNotFoundError extends Error {}
+/** An append's `expectedSeq` was not the conversation's last `seq`. Nothing was written. */
+export class SeqConflictError extends Error {}
 
 /** A conversation found in scope. */
 export interface Found {
@@ -166,19 +171,67 @@ async function readOrNull(path: string): Promise<string | null> {
   }
 }
 
-/** Write a file that must not exist yet. */
-async function writeNew(path: string, text: string, id: string): Promise<void> {
+/** Write `text` to a new file at `path` and make it durable: written whole, then fsynced. */
+export async function writeDurably(path: string, text: string): Promise<void> {
+  const handle = await open(path, "wx");
   try {
-    await writeFile(path, text, { flag: "wx" });
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === "EEXIST") {
-      throw new ConversationExistsError(`conversation ${id} already exists`);
-    }
-    throw err;
+    await handle.writeFile(text);
+    await handle.sync();
+  } finally {
+    await handle.close();
   }
 }
 
-export function createStore(dataDir: string) {
+/** Make a directory's entries durable, so a file just linked into it survives a crash. */
+async function syncDir(dir: string): Promise<void> {
+  const handle = await open(dir, "r");
+  try {
+    await handle.sync();
+  } finally {
+    await handle.close();
+  }
+}
+
+/**
+ * Publish a file that must not exist yet, whole or not at all, across a crash: its contents
+ * are written to a temporary sibling and fsynced, then linked to `path` (which refuses an
+ * existing file, so an id held already stays refused) and the directory fsynced. A failure
+ * at any step leaves no file at `path`; the temporary sibling is removed, and one a crash
+ * leaves behind ends in no `.jsonl`, so no read takes it for a conversation.
+ */
+async function publishNew(
+  path: string,
+  text: string,
+  id: string,
+  write: (path: string, text: string) => Promise<void>,
+): Promise<void> {
+  const dir = dirname(path);
+  const temp = join(dir, `.${id}.${crypto.randomUUID()}.tmp`);
+  try {
+    await write(temp, text);
+    try {
+      await link(temp, path);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === "EEXIST") {
+        throw new ConversationExistsError(`conversation ${id} already exists`);
+      }
+      throw err;
+    }
+    await syncDir(dir);
+  } finally {
+    // Gone once linked or never made; one left behind is inert, and a purge removes it.
+    await unlink(temp).catch(() => {});
+  }
+}
+
+/** What a test may replace in a store. */
+export interface StoreOptions {
+  /** How a new file's contents are written and made durable: {@link writeDurably}. */
+  writeNew?: (path: string, text: string) => Promise<void>;
+}
+
+export function createStore(dataDir: string, opts: StoreOptions = {}) {
+  const writeNew = opts.writeNew ?? writeDurably;
   const root = resolve(dataDir);
   const scans = new Map<string, Scan>();
   const queues = new Map<string, Promise<unknown>>();
@@ -258,16 +311,39 @@ export function createStore(dataDir: string) {
     return false;
   }
 
+  /** A conversation `create` just wrote, as it answers it: projected from its events, if any. */
+  async function created(
+    path: string,
+    id: string,
+    now: string,
+    hasEvents: boolean,
+  ): Promise<{ conversation: CreatedConversation; lastSeq: number }> {
+    const scan = hasEvents ? await scanOf(path) : null;
+    const meta = scan ? summaryOf(scan).meta : null;
+    const conversation = {
+      id,
+      createdAt: now,
+      updatedAt: meta?.updatedAt ?? now,
+      title: meta?.title ?? null,
+      lastModel: meta?.lastModel ?? null,
+    };
+    return { conversation, lastSeq: scan?.events ?? 0 };
+  }
+
   /**
-   * Create a conversation at `now` (the call's context clock). An id is unique within its
-   * workspace, so a named one any owner holds there is refused; creates of one id in one
-   * workspace are serialized, so two never both pass the check.
+   * Create a conversation at `now` (the call's context clock), with its first events, as one
+   * file published whole (the header and every event line), so across a crash it exists with
+   * all of them or not at all. An id is unique within its workspace, so a
+   * named one any owner holds there is refused; creates of one id in one workspace are
+   * serialized, so two never both pass the check. Answers the conversation projected from
+   * those events, and its last `seq`.
    */
   async function create(
     scope: Scope,
-    input: { id?: string },
+    input: { id?: string; events?: ReadonlyArray<Record<string, unknown>> },
     now: string,
-  ): Promise<CreatedConversation> {
+  ): Promise<{ conversation: CreatedConversation; lastSeq: number }> {
+    const events = input.events ?? [];
     const id = input.id ?? `conv_${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`;
     const path = fileOf(scope, id);
     return serialized(`create:${JSON.stringify([scope.workspaceId, id])}`, () =>
@@ -285,23 +361,34 @@ export function createStore(dataDir: string) {
           lastModel: null,
           ownerId: scope.ownerId,
         };
-        await writeNew(path, `${JSON.stringify(header)}\n`, id);
+        const lines = [header, ...events].map((line) => `${JSON.stringify(line)}\n`);
+        await publishNew(path, lines.join(""), id, writeNew);
         scans.delete(path);
-        return { id, createdAt: now, updatedAt: now, title: null, lastModel: null };
+        return created(path, id, now, events.length > 0);
       }),
     );
   }
 
-  /** Append events in order, all in one write; returns the last one's `seq`. */
+  /**
+   * Append events in order, all in one write; returns the last one's `seq`. With
+   * `expectedSeq`, only when the conversation's last `seq` equals it, judged inside the same
+   * serialized step as the write; otherwise {@link SeqConflictError} and nothing is written.
+   */
   async function append(
     scope: Scope,
     id: string,
     events: ReadonlyArray<Record<string, unknown>>,
+    expectedSeq?: number,
   ): Promise<number> {
     if (!CONVERSATION_ID_RE.test(id)) throw new ConversationNotFoundError(id);
     return serialized(fileOf(scope, id), async () => {
       const found = await find(scope, id);
       if (!found) throw new ConversationNotFoundError(id);
+      if (expectedSeq !== undefined && expectedSeq !== found.scan.events) {
+        throw new SeqConflictError(
+          `conversation ${id} is at seq ${found.scan.events}, not the expected ${expectedSeq}`,
+        );
+      }
       if (events.length === 0) return found.scan.events;
       // A torn last line stays its own line, so the batch never splices onto it.
       const separator = (await endsWithNewline(found.path)) ? "" : "\n";
@@ -351,11 +438,9 @@ export function createStore(dataDir: string) {
     });
   }
 
-  /** Purge every owner's conversations in a workspace and its storage; returns what was removed. */
-  async function removeWorkspace(
-    workspaceId: string,
-  ): Promise<Array<{ id: string; ownerId: string }>> {
-    const removed: Array<{ id: string; ownerId: string }> = [];
+  /** Purge every owner's conversations in a workspace and its storage; returns how many it removed. */
+  async function removeWorkspace(workspaceId: string): Promise<number> {
+    let removed = 0;
     const convDir = conversationsDir(workspaceId);
     for (const ownerId of await readdirOrEmpty(convDir)) {
       const dir = join(convDir, ownerId);
@@ -373,7 +458,7 @@ export function createStore(dataDir: string) {
           scans.delete(path);
           return true;
         });
-        if (gone) removed.push({ id, ownerId });
+        if (gone) removed++;
       }
       await rmdir(dir).catch(() => {});
     }

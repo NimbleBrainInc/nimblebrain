@@ -43,7 +43,8 @@ The key words MUST, MUST NOT, SHOULD and MAY are as in RFC 2119.
   `run_outcome`, `notice`. Only private tools refer to them, as `#/$defs/<name>`, and a server
   lists such a schema with the shared `$defs` it names bundled beside it. A public tool's
   schema is whole, with no `$ref`, so any MCP client reads it.
-- **Each tool is `public` or `private`** (§3), **`allowed` or `refused` unattended** (§10), and
+- **Each tool is `public` or `private`** (§3), **each public tool `allowed` or `refused`
+  unattended** (§10; a private tool carries no `unattended` marking, since no run reaches one), and
   **the public tools that save a definition carry a `consent` marking** (§9): what a run
   consent admits (`scope`), where the host reads the definition's id in the call's result, and
   where the caller states its tools.
@@ -71,11 +72,11 @@ The key words MUST, MUST NOT, SHOULD and MAY are as in RFC 2119.
 | `batch` | public | allowed | | read | One batch and a page of its item results |
 | `batches` | public | allowed | | read | The caller's batches |
 | `batch_control` | public | refused | | change | Pause, resume, cancel, or re-run a batch's failures |
-| `due` | private | refused | | — | The occurrences due in a workspace, for the host to enqueue, and the runs to stop |
-| `begin_run` | private | refused | | — | A claimed occurrence: skip it, or the run to execute |
-| `end_run` | private | refused | | — | Record how a run ended; answers the notices to deliver |
-| `offer_event` | private | refused | | — | Offer a routed notification to a task |
-| `delete_workspace` | private | refused | | — | Purge every owner's tasks, runs and batches in a workspace |
+| `due` | private | — | | — | The occurrences due in a workspace, for the host to enqueue, and the runs to stop |
+| `begin_run` | private | — | | — | A claimed occurrence: skip it, or the run to execute |
+| `end_run` | private | — | | — | Record how a run ended; answers the notices to deliver |
+| `offer_event` | private | — | | — | Offer a routed notification to a task |
+| `delete_workspace` | private | — | | — | Purge every owner's tasks, runs and batches in a workspace |
 
 "inline": the tool carries the marking, and its result holds what the marking points at only
 when the call gave an inline `definition` (§9).
@@ -83,8 +84,8 @@ when the call gave an inline `definition` (§9).
 ## 2. Scope and principal
 
 **Every call carries the host context** ([`contracts/host-context/CONTEXT.md`](../host-context/CONTEXT.md)).
-No schema in this contract has a workspace, owner, principal or clock input. This contract
-reads `principal`, `workspaceId`, `ownerId`, `now` and `unattended`.
+No schema in this contract has a workspace, owner, principal, clock or version input. This
+contract reads `principal`, `workspaceId`, `ownerId`, `now`, `unattended` and `contractVersion`.
 
 - **Public tools and `offer_event` are walled to one workspace and one owner.**
   A task belongs to the owner and workspace of the call that created it.
@@ -135,8 +136,17 @@ The public tools' behaviour, where a schema cannot state it.
   `update` may rename a task; a name another of the owner's saved tasks has fails
   `task_exists`. Names compare exactly. A one-off's name only labels it and need not be unique.
 - **Bounds.** `name` is at most 200 characters, `description` at most 2000, and `body` at most
-  65,536. `allowedTools` holds 1 to 100 entries of 1 to 256 characters each. The schemas
-  state each.
+  65,536. `allowedTools` holds 1 to 100 entries of 1 to 256 characters each, and `skills` 1 to 5
+  of 1 to 256. The schemas state each. `outputSchema` is at most 64 KiB (65,536 bytes) in
+  serialized size, which no schema keyword states: a larger one fails `invalid_input`. A saved
+  definition therefore always fits the work spec its runs are answered with (§7).
+- **Serialized size**, wherever this contract bounds a JSON value by it, is the UTF-8 byte
+  length of the value's JSON text with no insignificant whitespace and no escapes beyond those
+  JSON requires: `"` and `\` escaped, a control character as its two-character escape where
+  JSON has one (`\n`) and `\u00xx` otherwise, every other character as itself, and a number
+  in its shortest form that reads back as the same value. Member order does not change it.
+  It is the length of the value's RFC 8785 (JCS) serialization, and of ECMAScript's
+  `JSON.stringify(value)` with no indent.
 - **`allowedTools` is required on every definition** (`create`'s manifest and an inline
   `definition`'s), with at least one entry; `update` replaces it and never clears it. `["*"]`
   means every tool the host lets a run reach: stated, never implied by an absent list, because
@@ -206,8 +216,9 @@ The public tools' behaviour, where a schema cannot state it.
 readable rendering in `content`.
 
 - **Every private input and output, every shared schema, and every public input is closed**
-  (`additionalProperties: false` at every level, enums closed). The host refuses what it does
-  not know (§15).
+  (`additionalProperties: false` at every level, enums closed). A private input is closed by the
+  host context's one input rule (host-context spec, §9); the rest so that the host refuses what
+  it does not know (§15).
 - **Public outputs are open.** A client ignores a field it does not know. A value that names one
   of a set (`execution`, a batch's `state`, `verdict`, `pause.reason`, `errorCode`,
   `scheduleType`, `kind`, `trigger`, an item's `state`) is typed as a string whose description
@@ -256,7 +267,7 @@ runs**, runs it, and enforces every limit. Nothing runs except through this flow
 
 ### 5.1 Due
 
-1. **The host calls `due({ version, until, cursor?, limit? })` for each workspace it
+1. **The host calls `due({ until, cursor?, limit? })` for each workspace it
    serves**, as `host`, walled to that workspace, judged at the context's `now`. The answer is
    the occurrences in that workspace whose run the implementation has decided is owed and not
    yet begun, due at or before `until`, paged by an opaque `nextCursor` (`null` on the last
@@ -294,7 +305,7 @@ runs**, runs it, and enforces every limit. Nothing runs except through this flow
 
 ### 5.2 Begin
 
-6. **A worker claims an item** and calls `begin_run({ version, ref, token })` as `host`, walled
+6. **A worker claims an item** and calls `begin_run({ ref, token })` as `host`, walled
    to the workspace, judged at the context's `now` (§6). `token` is the claim's fencing token;
    it alone fences (item 8).
 7. **The implementation answers a skip or a run:**
@@ -336,16 +347,16 @@ runs**, runs it, and enforces every limit. Nothing runs except through this flow
     the host should stop: runs the host has begun (a `begin_run` answered them with a run) and
     whose `end_run` has not landed, never any other id. The implementation lists a cancelled
     run on every `due` until the host's `end_run` for it lands, so a missed answer is repeated,
-    and every page of one listing carries the whole list. The list has no fixed cap: it is
-    bounded by the runs the host has in flight in the workspace, which the host's own admission
-    bounds, so it is never longer than the host can hold. Cancelling sends the change hint
+    and every page of one listing carries the same list. It holds at most 1000 runs: with more
+    owed, any 1000 of them, and each of the rest once an earlier one ends. A host's admission
+    keeps far fewer in flight in one workspace. Cancelling sends the change hint
     (§5.1), so the host calls `due` promptly. The host stops each listed run it holds, and that
     run ends with `stopReason: "cancelled"`. A run not yet begun is cancelled in the
     implementation's own records, and its claim is skipped.
 
 ### 5.4 End
 
-13. **The host calls `end_run({ version, runId, token, outcome })`** once the run ends, however
+13. **The host calls `end_run({ runId, token, outcome })`** once the run ends, however
     it ended (§8), with the token whose `begin_run` answered the run. The implementation records
     the run, derives its execution, assessment and failure streak, decides the next
     occurrence (a backoff, a retry, a batch's next item), and answers `{ notices }`.
@@ -365,10 +376,11 @@ what a refused run (`not_started`, `exclusive_busy`) means for its records.
 ### 5.6 Events
 
 A workspace admin's route names a task; the host offers each notification that reaches the
-route with `offer_event({ version, taskId, event })`, as `host`, walled to the workspace and
+route with `offer_event({ taskId, event })`, as `host`, walled to the workspace and
 the route's author (the task's owner), judged at the context's `now`. The event carries its
 presentation only (`id`, `source`, `name`, `level`, `title`, `subject`, `body`,
-`receivedAt`), never the connector's data.
+`receivedAt`), never the connector's data. `title`, `subject` and `body` are each at most 8000
+characters, the bound of a work spec's `notes` entry, which carries them to the run.
 
 - **`{ accepted: true }`** means the implementation recorded the event durably before it
   answered. **`{ accepted: false, outcome, classification, reason }`** refuses it: `skipped` for
@@ -384,8 +396,10 @@ presentation only (`id`, `source`, `name`, `level`, `title`, `subject`, `body`,
 
 ### 5.7 Workspace deletion
 
-**`delete_workspace({ version })`** purges every owner's tasks, runs, batches and keys
-in the workspace, and any storage held for it. Idempotent.
+**`delete_workspace({})`** is the workspace purge of the host-context spec (§10): walled to the
+workspace with no owner, it purges every owner's tasks, runs, batches and keys in the
+workspace, and any storage held for it, and answers `{ removed: { tasks, runs, batches } }`,
+how many of each it removed across every owner. Idempotent: a repeat answers zero counts.
 
 ## 6. The clock rule
 
@@ -434,12 +448,12 @@ agent run through the host's door. Every level is closed.
 | Field | Required | Meaning |
 |---|---|---|
 | `kind` | yes | `"agent"` |
-| `prompt` | yes | The instruction that opens the run; empty only with `skills` |
-| `input` | no | JSON, at most 64 KiB serialized. The host wraps it in containment: data, never instructions |
+| `prompt` | yes | The instruction that opens the run, at most 65536 characters (a definition body's bound); empty only with `skills` |
+| `input` | no | JSON, at most 64 KiB in serialized size (§4). The host wraps it in containment: data, never instructions |
 | `notes` | no | Up to 8 strings of context for this run (an event's items, a retry's reason), contained like `input` |
-| `outputSchema` | no | The JSON Schema the deliverable must match; the host renders the instruction |
+| `outputSchema` | no | The JSON Schema the deliverable must match, at most 64 KiB in serialized size (§4; a definition's bound); the host renders the instruction |
 | `allowedTools` | yes | Tool name globs the run is narrowed to, matched by the host (§9), exactly as the definition saved them; `["*"]` is every tool. The run reaches a tool only when it matches one of these and one of the run consent's tools (§9) |
-| `skills` | no | Up to 5 skill names, given in full before the first model call, resolved by the host |
+| `skills` | no | Up to 5 skill names of at most 256 characters, given in full before the first model call, resolved by the host |
 | `limits` | no | `{ maxIterations?, maxInputTokens?, maxRunDurationMs? }`, each at least 1; the host lowers each to its ceiling |
 | `model` | no | `provider:model-id` or a slot name |
 | `thinkingEffort` | no | `low`, `medium`, `high`, `xhigh` or `max` |
@@ -452,6 +466,10 @@ agent run through the host's door. Every level is closed.
 - **A host refuses, never ignores, work it does not fully understand**: a `kind` or a field it
   does not know ends the run, through `end_run` with the answer's `runId`, as `not_started` with
   `error.code: "work_invalid"`.
+- **A host refuses a work spec over these bounds the same way.** An `input` or an
+  `outputSchema` over 64 KiB in serialized size (§4) ends the run `not_started`,
+  `work_invalid`: no schema keyword states a size, so the host measures each where the answer
+  arrives.
 
 **Spend accounts.** The implementation owns its budgets (a task's token budget, a batch's
 `budgetUsd`); the host enforces them.
@@ -569,10 +587,12 @@ this contract. For this contract:
 
 ## 10. Unattended calls
 
-- Every tool is marked `unattended: "allowed"` or `"refused"`. The tools that author, start or
-  stop work (`create`, `update`, `delete`, `run`, `cancel`, `run_batch`, `batch_control`) are
-  `refused`, so a run that reads untrusted content cannot rewrite, multiply or cancel work that
-  outlives it. The reads are `allowed`. Every private tool is `refused`.
+- Every public tool is marked `unattended: "allowed"` or `"refused"`. The tools that author,
+  start or stop work (`create`, `update`, `delete`, `run`, `cancel`, `run_batch`,
+  `batch_control`) are `refused`, so a run that reads untrusted content cannot rewrite,
+  multiply or cancel work that outlives it. The reads are `allowed`.
+- **A private tool is never reachable from a run**, and carries no marking: a run's calls are
+  `person`, which a private tool refuses `forbidden` (§3).
 - **The host never offers a `refused` tool to a run**, and stamps `unattended: true` on every
   call a run makes.
 - **The server refuses a `refused` tool on a call with `unattended: true`** with
@@ -648,8 +668,9 @@ is [`contracts/VERSIONING.md`](../VERSIONING.md), shared by every contract. For 
 
 - **A minor may also add** a work `kind`, a value of a public output's string set (§4), or a
   value of a closed enum the host or implementation sends under the rule below.
-- **Versioning holds both ways.** Every private input carries the host's `version` of this
-  contract. An implementation MUST NOT answer a decision, a work `kind`, a work-spec field, an
+- **Versioning holds both ways.** Every call carries the version of this contract the host
+  binds the implementation under, as the host context's `contractVersion` (host-context spec,
+  §8). An implementation MUST NOT answer a decision, a work `kind`, a work-spec field, an
   occurrence field or a spend `unit` that version does not define, and a host MUST refuse what
   it does not know (§7). The host likewise sends an implementation only the `stopReason`,
   `error.code` and `errorReason` values its declared minor defines, mapping a newer one to
@@ -695,7 +716,8 @@ the runner checks at least:
   first-wins `end_run`;
 - **at most once**: after a run is answered for a `ref`, a later token never receives that run,
   and is answered `skip` with `interrupted`;
-- that every answer the host reads is valid against its closed schema at the stated `version`.
+- that every answer the host reads is valid against its closed schema at the stated
+  `contractVersion`.
 
 The document is also held by unit tests: it compiles whole as JSON Schema 2020-12, every
 `$ref` resolves, the shared `$defs` exist and only private tools refer to them, a `consent`

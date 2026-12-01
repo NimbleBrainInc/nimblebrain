@@ -110,8 +110,10 @@ def test_all_is_unchanged() -> None:
 #: Reading the host context a call carries.
 HOST_CONTEXT = {
     "HOST_CONTEXT_META_KEY",
+    "VERSION_UNSUPPORTED",
     "HostContext",
     "Principal",
+    "contract_version_met",
     "host_context",
     "is_host",
     "read_host_context",
@@ -233,6 +235,7 @@ def test_annotations() -> None:
         (sdk.read_host_context, [("meta", POS, E)]),
         (sdk.host_context, [("ctx", POS, E)]),
         (sdk.is_host, [("context", POS, E)]),
+        (sdk.contract_version_met, [("own", POS, E), ("context", POS, E)]),
         (
             sdk.HostContext,
             [
@@ -243,6 +246,7 @@ def test_annotations() -> None:
                 ("run_id", KW, None),
                 ("unattended", KW, None),
                 ("now", KW, None),
+                ("contract_version", KW, None),
             ],
         ),
         (testing.served_skills, [("mcp", POS, E), ("mode", POS, "auto")]),

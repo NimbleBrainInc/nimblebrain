@@ -66,7 +66,7 @@ export type CreateInput = {
     inputSchema?: {
       [key: string]: unknown;
     };
-    /** JSON Schema the deliverable must match. */
+    /** JSON Schema the deliverable must match, at most 65536 bytes of compact UTF-8 JSON (serialized size, CONTRACT.md §4). */
     outputSchema?: {
       [key: string]: unknown;
     };
@@ -577,7 +577,7 @@ export type RunInput = {
       inputSchema?: {
         [key: string]: unknown;
       };
-      /** JSON Schema the deliverable must match. */
+      /** JSON Schema the deliverable must match, at most 65536 bytes of compact UTF-8 JSON (serialized size, CONTRACT.md §4). */
       outputSchema?: {
         [key: string]: unknown;
       };
@@ -587,7 +587,7 @@ export type RunInput = {
     /** The prompt that opens each run (as create's body). Omit only with `manifest.skills`. */
     body?: string;
   };
-  /** JSON input for this run (any JSON value, at most 64 KiB serialized). Checked against the task's inputSchema when it has one, kept on the run record, and given to the run as data, never as instructions. */
+  /** JSON input for this run (any JSON value, at most 64 KiB as compact UTF-8 JSON). Checked against the task's inputSchema when it has one, kept on the run record, and given to the run as data, never as instructions. */
   input?: unknown;
   /** Repeat-safe key. A later call with the same key returns what the first call started instead of starting another. With an inline definition, a repeat must give the same definition. */
   idempotencyKey?: string;
@@ -948,7 +948,7 @@ export type RunBatchInput = {
       inputSchema?: {
         [key: string]: unknown;
       };
-      /** JSON Schema the deliverable must match. */
+      /** JSON Schema the deliverable must match, at most 65536 bytes of compact UTF-8 JSON (serialized size, CONTRACT.md §4). */
       outputSchema?: {
         [key: string]: unknown;
       };
@@ -958,7 +958,7 @@ export type RunBatchInput = {
     /** The prompt that opens each run (as create's body). Omit only with `manifest.skills`. */
     body?: string;
   };
-  /** The inputs, one run each (at most 10,000; each at most 64 KiB serialized, 16 MiB together). Every item is checked against the task's inputSchema first: if any fails, the whole batch is refused (naming the first bad indices) and nothing is created. */
+  /** The inputs, one run each (at most 10,000; each at most 64 KiB as compact UTF-8 JSON, 16 MiB together). Every item is checked against the task's inputSchema first: if any fails, the whole batch is refused (naming the first bad indices) and nothing is created. */
   items: unknown[];
   /** Most of the batch's runs at once (queued or running). The host's fair share between workspaces applies on top. */
   concurrency?: number;
@@ -1259,8 +1259,6 @@ export type BatchControlOutput = {
 };
 
 export type DueInput = {
-  /** The version of this contract the host consumes. The answer holds nothing that version does not define (CONTRACT.md §15). */
-  version: string;
   /** List occurrences due at or before this instant. The host calls due again before it. */
   until: string;
   /** From the previous page's nextCursor, with the same until. A later page is judged at the first page's now, which the cursor carries. */
@@ -1270,7 +1268,7 @@ export type DueInput = {
 
 export type DueOutput = {
   occurrences: Occurrence[];
-  /** Runs the host has begun in this workspace that it should stop, bounded by the runs the host has in flight there, which its admission bounds: each is answered until the host's end_run for it lands. Every page carries the whole list. */
+  /** Runs the host has begun in this workspace that it should stop, at most 1000: each is answered until the host's end_run for it lands. Every page carries the same list. With more owed, any 1000 of them; each of the rest is listed once an earlier one ends. */
   cancel: string[];
   nextCursor: string | null;
   /** The earliest notBefore of an occurrence the implementation owes after until, as its records stand at this listing's instant; null when it owes none. A later write (a definition saved, a run asked for or ended, an event accepted) may make it earlier and sends the change hint. The same on every page of one listing. */
@@ -1278,8 +1276,6 @@ export type DueOutput = {
 };
 
 export type BeginRunInput = {
-  /** The version of this contract the host consumes. The answer holds nothing that version does not define (CONTRACT.md §15). */
-  version: string;
   /** The occurrence's ref, as due listed it. */
   ref: string;
   /** The claim's fencing token, greater than every earlier claim's of this ref. */
@@ -1310,8 +1306,6 @@ export type BeginRunOutput = {
 };
 
 export type EndRunInput = {
-  /** The version of this contract the host consumes. The answer holds nothing that version does not define (CONTRACT.md §15). */
-  version: string;
   /** The run's id, minted by the implementation. */
   runId: string;
   /** The token whose begin_run received the run's work spec. */
@@ -1324,8 +1318,6 @@ export type EndRunOutput = {
 };
 
 export type OfferEventInput = {
-  /** The version of this contract the host consumes. The answer holds nothing that version does not define (CONTRACT.md §15). */
-  version: string;
   /** The task the route names. */
   taskId: string;
   event: {
@@ -1357,10 +1349,7 @@ export type OfferEventOutput = {
   notices?: Notice[];
 };
 
-export type DeleteWorkspaceInput = {
-  /** The version of this contract the host consumes. The answer holds nothing that version does not define (CONTRACT.md §15). */
-  version: string;
-};
+export type DeleteWorkspaceInput = Record<string, never>;
 
 export type DeleteWorkspaceOutput = {
   removed: {
@@ -1381,13 +1370,13 @@ export type Occurrence = {
 
 export type WorkSpec = {
   kind: "agent";
-  /** The instruction that opens the run. Empty only with `skills`: the run then carries the skills out. */
+  /** The instruction that opens the run, at most a definition body's length. Empty only with `skills`: the run then carries the skills out. */
   prompt: string;
-  /** The run's JSON input, at most 65536 bytes serialized. Data, never instructions: the host contains it. */
+  /** The run's JSON input, at most 65536 bytes of compact UTF-8 JSON (serialized size, CONTRACT.md §4). Data, never instructions: the host contains it. */
   input?: unknown;
   /** Context the implementation adds to this run (an event's items, a retry's reason). Contained like `input`. */
   notes?: string[];
-  /** The JSON Schema the deliverable must match. The host renders the instruction. */
+  /** The JSON Schema the deliverable must match, at most 65536 bytes of compact UTF-8 JSON (serialized size, CONTRACT.md §4), as a definition's. The host renders the instruction. */
   outputSchema?: {
     [key: string]: unknown;
   };

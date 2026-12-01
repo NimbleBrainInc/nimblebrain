@@ -9,15 +9,22 @@
  * committed document differs. Nothing at runtime imports this file. The public
  * tools are authored beside it, in `public.ts`.
  *
- * Scope (workspace and owner), principal and clock are never arguments: they are
- * carried by the call's authenticated context (CONTRACT.md, "Scope and
+ * Scope (workspace and owner), principal, clock and the contract version are never
+ * arguments: they are carried by the call's authenticated context (CONTRACT.md, "Scope and
  * principal").
+ *
+ * Every private input is closed (host-context §9), so a field this version does not define is
+ * refused, never ignored. A stored event is the one open value: it is the writer's own data.
  */
 
-import { type TSchema, Type } from "@sinclair/typebox";
+import { type TObject, type TProperties, type TSchema, Type } from "@sinclair/typebox";
 import { EVENT_VOCABULARY } from "./events.ts";
 
 const Nullable = <T extends TSchema>(t: T) => Type.Union([t, Type.Null()]);
+
+/** A private input: closed, so a field it does not define is refused (host-context §9). */
+const Input = <T extends TProperties>(properties: T): TObject<T> =>
+  Type.Object(properties, { additionalProperties: false });
 
 /** A pointer to a schema the document shares. */
 const Shared = (name: string) => Type.Unsafe({ $ref: `#/$defs/${name}` });
@@ -51,14 +58,23 @@ export const StoredEvent = Type.Object(
   },
 );
 
-/** A conversation as `create` answers it. */
+/** A conversation as `create` answers it, projected from the events it was created with. */
 export const CreatedConversation = Type.Object({
   id: Shared("conversation_id"),
   createdAt: Type.String({ description: "The create call's context now." }),
-  updatedAt: Type.String({ description: "Equal to createdAt: nothing has happened yet." }),
-  title: Nullable(Type.String({ description: "Always null: no metadata.title event yet." })),
-  lastModel: Nullable(Type.String({ description: "Always null: no llm.response event yet." })),
+  updatedAt: Type.String({
+    description: "The last event's ts when create wrote events; otherwise equal to createdAt.",
+  }),
+  title: Nullable(
+    Type.String({ description: "The last metadata.title event's title; null when none." }),
+  ),
+  lastModel: Nullable(
+    Type.String({ description: "The last llm.response event's model; null when none." }),
+  ),
 });
+
+/** A conversation's last `seq`: the seq of its last event, 0 when it has none. */
+const LastSeq = (description: string) => Type.Integer({ minimum: 0, description });
 
 /** The most events one `events` page answers, whatever its size bound allows. */
 const EVENTS_LIMIT_MAX = 5000;
@@ -68,13 +84,22 @@ const EVENTS_LIMIT_DEFAULT = 1000;
 /** Every private tool: name → input and output schema. */
 export const PRIVATE_SCHEMAS = {
   create: {
-    input: Type.Object({
+    input: Input({
       id: Type.Optional(Shared("conversation_id")),
+      events: Type.Optional(
+        Type.Array(Shared("event"), {
+          description:
+            "The conversation's first events, written with it in one step: they take seq 1 to n, and the conversation exists with all of them or not at all.",
+        }),
+      ),
     }),
-    output: Type.Object({ conversation: CreatedConversation }),
+    output: Type.Object({
+      conversation: CreatedConversation,
+      lastSeq: LastSeq("The last event create wrote: the number of events, 0 when none."),
+    }),
   },
   events: {
-    input: Type.Object({
+    input: Input({
       id: Type.String(),
       afterSeq: Type.Optional(
         Type.Integer({ minimum: 0, description: "Answer events after this seq. Default: 0." }),
@@ -104,17 +129,37 @@ export const PRIVATE_SCHEMAS = {
     }),
   },
   append_events: {
-    input: Type.Object({ id: Type.String(), events: Type.Array(Shared("event")) }),
-    output: Type.Object({ lastSeq: Type.Integer() }),
+    input: Input({
+      id: Type.String(),
+      events: Type.Array(Shared("event")),
+      expectedSeq: Type.Optional(
+        Type.Integer({
+          minimum: 0,
+          description:
+            "Append only when the conversation's last seq equals this, judged in the same step as the write; otherwise fail seq_conflict and write nothing. Absent: append whatever the last seq is.",
+        }),
+      ),
+    }),
+    output: Type.Object({
+      lastSeq: LastSeq("The conversation's last seq after the batch: its last event's."),
+    }),
   },
   delete: {
-    input: Type.Object({ id: Type.String() }),
+    input: Input({ id: Type.String() }),
     output: Type.Object({ deleted: Type.Boolean() }),
   },
   delete_workspace: {
-    input: Type.Object({}),
+    input: Input({}),
     output: Type.Object({
-      deleted: Type.Array(Type.Object({ id: Type.String(), ownerId: Type.String() })),
+      removed: Type.Object(
+        {
+          conversations: Type.Integer({
+            minimum: 0,
+            description: "The conversations removed, across every owner, with their events.",
+          }),
+        },
+        { additionalProperties: false },
+      ),
     }),
   },
 } as const satisfies Record<string, { input: TSchema; output: TSchema }>;

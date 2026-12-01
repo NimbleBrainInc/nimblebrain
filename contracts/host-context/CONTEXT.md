@@ -1,9 +1,10 @@
 # The host context, version 1
 
 Every contract a NimbleBrain host consumes (`contracts/<name>/CONTRACT.md`) is called with the
-same authenticated context: who is calling, the scope the call is walled to, and the host's
-clock when it sent the call. This file is
-its normative rule. Its shape is one JSON Schema,
+same authenticated context: who is calling, the scope the call is walled to, the host's clock
+when it sent the call, and the version of the contract the host consumes. This file is its
+normative rule, and states the conventions every contract's private tools share: one input
+rule (§9) and one workspace purge (§10). Its shape is one JSON Schema,
 [`schemas/host-context/v1/host-context.schema.json`](../../schemas/host-context/v1/host-context.schema.json),
 published at its `$id`. A contract says which dimensions its tools need and what it answers
 when one is missing; how the context reaches a server, and when a server may believe it, is
@@ -17,7 +18,8 @@ The key words MUST, MUST NOT, SHOULD and MAY are as in RFC 2119.
 
 ```json
 { "principal": "person", "workspaceId": "ws_0123456789abcdef", "ownerId": "user_1",
-  "conversationId": "conv_0123456789abcdef", "now": "2026-01-01T12:00:00.000Z" }
+  "conversationId": "conv_0123456789abcdef", "now": "2026-01-01T12:00:00.000Z",
+  "contractVersion": "1.0" }
 ```
 
 | Field | Required | Meaning |
@@ -29,11 +31,12 @@ The key words MUST, MUST NOT, SHOULD and MAY are as in RFC 2119.
 | `runId` | no | the unattended run the call is made inside, during a run (§5) |
 | `now` | no | the host's clock when it sent the request: an RFC 3339 instant in UTC, `Z` only, fractional seconds allowed (§2) |
 | `unattended` | no | `true` when the call is made inside an unattended run, with no person present (§7) |
+| `contractVersion` | no | the version of the server's contract the host binds it under, `major.minor` (§8) |
 
 - **A value that fails the schema is no context.** The call then names no principal and has no
   scope, and the server answers as its contract says for that.
 - **A call whose context names no principal is not `host`.** Neither is a call with no context.
-- **Readers ignore fields they do not know.** Version 1 only adds optional fields (§8).
+- **Readers ignore fields they do not know.** Version 1 only adds optional fields (§11).
 
 ## 2. The host stamps it
 
@@ -46,6 +49,8 @@ The key words MUST, MUST NOT, SHOULD and MAY are as in RFC 2119.
   through, the owner from the signed-in identity, the conversation from the turn that made the
   call, the run from the run that made the call or that the host's own call is made for. A
   dimension the host cannot verify is left out, never guessed or defaulted.
+- **The host stamps `contractVersion` on every request** to a server it binds to a contract
+  (§8), the same value on every request to that server.
 - **The host stamps `now`, its clock when it sends the request, on every request.** One
   instant per request, so every decision a call makes is taken on one clock, the host's, and
   a test or a replay can state it.
@@ -87,10 +92,10 @@ and admits nothing else to the server.
 - **A context that contradicts a verified dimension is refused** before any tool runs: a
   JSON-RPC error, code `-32602`, with `data.code` `"context_mismatch"`. Nothing is read or
   written.
-- **`context_mismatch` is this spec's one error, outside every contract's error list.** It is a
-  refusal by the transport, before any tool runs (each contract's errors leave those to the
-  transport), and it means the same in every contract: the host's word and the transport's
-  disagree, so neither is believed.
+- **`context_mismatch` is one of this spec's two errors, outside every contract's error list**
+  (the other is `version_unsupported`, §8). It is a refusal by the transport, before any tool
+  runs (each contract's errors leave those to the transport), and it means the same in every
+  contract: the host's word and the transport's disagree, so neither is believed.
 - **The tenant is never in the context.** One deployment's host has no tenant to state; a
   server serving several tenants learns the tenant only from its transport, and walls every
   call by that tenant in addition to the contract's own scope.
@@ -170,11 +175,15 @@ The host keeps it in its own store; it never crosses the contract.
 
 ## 7. Unattended calls
 
-Each tool of a contract is marked `unattended: "allowed"` or `"refused"` in its document:
-whether a call made inside an unattended run may reach it. A run fires as its owner with no
-person present and often reads untrusted content, so a tool that would let such content
-outlive the run (authoring or starting more runs) is `refused`. A private tool is always
-`refused`; no run reaches one.
+Each public tool of a contract is marked `unattended: "allowed"` or `"refused"` in its
+document: whether a call made inside an unattended run may reach it. A run fires as its owner
+with no person present and often reads untrusted content, so a tool that would let such content
+outlive the run (authoring or starting more runs) is `refused`.
+
+**A private tool is never reachable from a run**, and so carries no `unattended` marking: a
+field that could hold only one value would be one more way to get it wrong. Every call a run
+makes is `person`, which a private tool refuses `forbidden` before anything else, and the host
+never offers a private tool to anyone.
 
 - **The host stamps `unattended: true` on every `person` call a run makes**, and refuses a
   `refused` tool itself before calling the server: it never offers one to the run.
@@ -186,7 +195,81 @@ outlive the run (authoring or starting more runs) is `refused`. A private tool i
   view; the server's is the boundary, as for private tools.
 - `unattended` grants nothing: a call without it is walled exactly as one with it.
 
-## 8. Versioning and conformance
+## 8. The contract version
+
+A contract's version is `major.minor` (`contracts/VERSIONING.md`). The host needs a version of
+each contract it consumes and binds a server only when the server's version meets it: the same
+major, and a minor at least as high. **`contractVersion` is the version the host needs, stamped
+on every request to the server it binds**, private and public alike. It is the context's, not
+any tool's: no input of any contract carries a version.
+
+- **A server judges a call's input against its own version; `contractVersion` bounds only what
+  it answers.** An input field a later minor added is accepted or refused by the server's own
+  schema, whatever the call states.
+- **A server answers nothing `contractVersion` does not define.** An output field, a value of a
+  set or a tool a later minor added is left out of the answer, or refused as the server refuses
+  a tool it does not have. A server whose version equals `contractVersion` answers as it always
+  does.
+- **An error code a later minor added is answered as the earlier code that minor names for
+  it.** A minor that adds an error code states, beside it, the code of an earlier minor that
+  covers the same failure (`contracts/VERSIONING.md` §2); a server answers that earlier code to
+  a call whose `contractVersion` is below the minor that added the new one.
+- **A call without `contractVersion` is answered as at the server's major's first minor**
+  (`<major>.0`), so a reader of any minor of that major reads the answer. The reason is the
+  markings: the host takes each tool's `unattended` and `consent` marking from its own copy of
+  the document, never from the server. A host that states no version may hold only the
+  `<major>.0` document, so a public tool a later minor added has no marking it knows, and it
+  could neither refuse the tool to a run nor record the consent the tool's call grants. Hiding
+  the tool keeps every run fenced by markings the host holds.
+- **A server refuses a call whose `contractVersion` it does not meet** (another major than its
+  own, or a minor above its own) before any tool runs: a JSON-RPC error, code `-32602`, with
+  `data.code` `"version_unsupported"`. Nothing is read or written. A host never sends one,
+  since it binds only a server that meets the version it needs; the refusal guards against a
+  host bound to the wrong server.
+- **The check covers `tools/call` only.** A resource read or subscription is answered at the
+  server's own version: a host reads only the resources its own version names.
+- **Its place in the order:** `context_mismatch` (§4) first, since the transport refuses it
+  before the request reaches the contract; then `version_unsupported`; then the contract's own
+  steps, `unknown_tool` and `forbidden` among them. A call at a version the server does not
+  meet is refused the same whoever makes it and whichever tool it names.
+- **`version_unsupported` is this spec's, outside every contract's error list**, like
+  `context_mismatch` (§4), and means the same in every contract.
+
+## 9. Private inputs are closed
+
+**Every private input is closed: an object a private input defines refuses a field it does not
+define** (`additionalProperties: false` at every level of the input), and a call that names one
+fails the contract's `invalid_input`, writing nothing. The one exception is a value the contract
+defines as the writer's own data, open on purpose (the conversations contract's stored event);
+the contract says so where it defines it.
+
+A field a later minor adds to a private input is therefore refused by a server of an earlier
+minor, never silently ignored: a host that needs the field needs that minor, and binds no
+server below it (§8). So a guard or an instruction in a private input means the same to every
+server that accepts it.
+
+## 10. Workspace purge
+
+When the host deletes a workspace for good, it removes what every contract holds for it.
+**Any contract whose records are walled to a workspace serves a private tool,
+`delete_workspace({})`**, and the host calls it on every server bound to such a contract:
+
+- **It is walled to the workspace, with no owner.** The host calls it as `host`, with a
+  workspace and no owner; it removes every owner's records in that workspace, and any storage
+  the implementation holds for it. An owner in the context is ignored.
+- **It is idempotent.** A repeat removes nothing more and answers zero counts. A host that did
+  not receive an answer calls it again.
+- **It answers `{ removed: { <kind>: integer } }`**: for each kind of record the contract names
+  in its output schema, how many this call removed, at least 0. Counts, never ids, so the
+  answer is bounded whatever the workspace held. The contract names the kinds and what each
+  counts; a kind it does not count (an open upload, a cursor) is removed and not counted.
+- **A later call in that workspace makes its storage again.** Keeping records out of a deleted
+  workspace is the host's invariant: it stamps only a workspace it verified exists.
+- **The host's own records go with it.** The host removes what it keeps beside the contracts
+  for the workspace (the run consents of §6, its credentials, its record of the workspace) in
+  the same purge, after every contract's `delete_workspace` has answered.
+
+## 11. Versioning and conformance
 
 - The schema's URL names the major (`…/host-context/v1/…`). Version 1 only adds optional
   fields, served in place. A change to a field's meaning, a newly required field, or a new

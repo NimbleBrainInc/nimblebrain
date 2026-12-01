@@ -162,14 +162,16 @@ registry, and resolving the plugins an operator configures (ADR-0068, ADR-0076).
   at least the document's. Cardinality: a `singleton` has at most one enabled
   implementation. A document under a `v<major>` its version does not state is refused.
 - **A binding carries the contract's markings**, projected from the document: its private tools
-  (`visibility`), the tools refused unattended (`unattended: "refused"`, every private tool too),
+  (`visibility`), the tools no run reaches (every private tool, which carries no `unattended` marking, and each
+  public tool marked `unattended: "refused"`; the reader refuses a document that marks a private
+  tool or leaves a public one unmarked),
   the public tools that write (annotated `readOnlyHint: false`, announced to the caller's views
   after a successful call),
   the tools whose success records run consent with the scope and pointers each is read at
   (`consents`, from a `consent` marking; refused at load on any other than a public tool
   refused unattended, or with no scope), and
-  the version the kernel consumes (`hostVersion`, sent as `version` on
-  a private call). Which tools carry which marking is the contract's decision, never the
+  the version the kernel consumes (`hostVersion`, stamped as the host context's
+  `contractVersion` on every request to the server). Which tools carry which marking is the contract's decision, never the
   plugin's.
 - **The kernel never names a plugin.** A kernel feature that needs a capability names the
   contract and asks for its binding; nothing here branches on a plugin's name.
@@ -235,6 +237,8 @@ registry, and resolving the plugins an operator configures (ADR-0068, ADR-0076).
 - **The send stamps `now`, the host's clock read once per request** (`stamped`), on every
   request, host or person, replacing any value a caller supplied. A contract decision
   assigned to the call's `now` is taken on it, so no caller can move a plugin's clock.
+- **The send stamps `contractVersion`**, the binding's `hostVersion`, on every request, host
+  or person (host-context §8). No input carries a version.
 - **The principal comes from the call path, not from data.** `host` only inside
   `BoundServer.call` and `BoundServer.watch`, whose scope lives in a module-private
   `AsyncLocalStorage` nothing exports (a host scope may name the turn's conversation or the
@@ -275,8 +279,9 @@ registry, and resolving the plugins an operator configures (ADR-0068, ADR-0076).
   watcher watches again when `BoundServer.connection()` changes, and learns of the change from
   `BoundServer.onReconnected`, raised on every new connection after the first, whatever
   restarted it (the supervisor, a call's lazy restart, an agent call's recovery).
-- **A purge calls `delete_workspace` on every binding whose contract marks it private**
-  (`BoundServer.privateTools`), never on a binding named in code (`src/workspace/AGENTS.md`).
+- **A purge calls `delete_workspace({})` on every binding whose contract marks it private**
+  (`BoundServer.privateTools`), never on a binding named in code, and reads its
+  `{ removed: { <kind>: integer } }` answer (host-context §10, `src/workspace/AGENTS.md`).
 - **Private tools are hidden by the source** (`hiddenTools`, from the binding's
   `privateTools`): left out of `tools/list` and so of every agent listing and the door, and
   refused by `execute` and `startToolAsTask`. That is tidiness; the server's `forbidden` is

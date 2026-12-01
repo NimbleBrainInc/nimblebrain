@@ -111,6 +111,7 @@ interface SchemaRef {
 interface ContractDocument {
   $id: string;
   contract: string;
+  version: string;
   tools: Record<
     string,
     {
@@ -248,6 +249,8 @@ interface Context {
   /** Leave `now` out, to check that a call without it reads and writes nothing. */
   noNow?: boolean;
   unattended?: boolean;
+  /** The context's `contractVersion`: the document's version when absent, none when `false`. */
+  contractVersion?: string | false;
 }
 
 interface CallResult {
@@ -284,6 +287,9 @@ function contextMeta(carriage: Carriage, ctx: Context): Record<string, unknown> 
       ...(ctx.principal ? { principal: ctx.principal } : {}),
       ...(ctx.noNow ? {} : { now: ctx.now ?? new Date().toISOString() }),
       ...(ctx.unattended ? { unattended: true } : {}),
+      ...(ctx.contractVersion === false
+        ? {}
+        : { contractVersion: ctx.contractVersion ?? CONTRACT.version }),
     },
   };
 }
@@ -544,6 +550,8 @@ async function fullBasics(c: FullCtx): Promise<void> {
       "bounded",
     );
   });
+  await fullFirstEvents(c);
+  await fullExpectedSeq(c);
   await h.run("append to an unknown id is conversation_not_found", async () => {
     const r = await host.call("append_events", { id: ABSENT_ID, events: turn("x", "y", 0, "r") });
     eq(privateCode(r), "conversation_not_found", "code");
@@ -606,6 +614,16 @@ async function fullForbidden(c: FullCtx): Promise<void> {
       expectForbidden(await anon.call("events", { id: c.id }), "events");
     }),
   );
+  await h.run("a private tool is never reachable from a run: an unattended call is forbidden", () =>
+    withConn(opts, { ...scope, principal: "person", unattended: true }, async (run) => {
+      expectForbidden(await run.call("create", {}), "create");
+      expectForbidden(await run.call("events", { id: c.id }), "events");
+      const append = { id: c.id, events: turn("intruder", "no", 100, "run_x") };
+      expectForbidden(await run.call("append_events", append), "append_events");
+      expectForbidden(await run.call("delete", { id: c.id }), "delete");
+      eq((await okCall(host, "events", { id: c.id, afterSeq: 8 })).lastSeq, 8, "lastSeq");
+    }),
+  );
   await h.run("forbidden comes before the input and the scope", async () => {
     expectForbidden(await person.call("create", { id: 42 }), "create with invalid input");
     expectForbidden(await person.call("events", { id: 42 }), "events with invalid input");
@@ -634,6 +652,207 @@ async function fullForbidden(c: FullCtx): Promise<void> {
       }
     });
   });
+}
+
+/** The seqs and types of every event of a conversation, in order. */
+async function storedTypes(conn: Conn, id: string): Promise<Array<[number, string]>> {
+  const rows = (await okCall(conn, "events", { id })).events as Array<{
+    seq: number;
+    event: { type: string };
+  }>;
+  return rows.map((r) => [r.seq, r.event.type]);
+}
+
+/** `create({ events })` writes a conversation and its first events in one step, all or none. */
+async function fullFirstEvents(c: FullCtx): Promise<void> {
+  const { h, host } = c;
+  await h.run("create with events writes them as seq 1..n and projects them", async () => {
+    const events = [
+      ...turn("first", "reply", 200, "run_first"),
+      { ts: ts(210), type: "metadata.title", title: "Opened" },
+    ];
+    const out = await okCall(host, "create", { events });
+    const conv = out.conversation as Record<string, unknown>;
+    const id = String(conv.id);
+    try {
+      eq(out.lastSeq, events.length, "lastSeq");
+      eq([conv.title, conv.lastModel, conv.updatedAt], ["Opened", MODEL, ts(210)], "projection");
+      eq(
+        await storedTypes(host, id),
+        events.map((e, i) => [i + 1, e.type]),
+        "stored",
+      );
+      const empty = await okCall(host, "create", { events: [] });
+      const emptyId = String((empty.conversation as { id: string }).id);
+      eq(empty.lastSeq, 0, "lastSeq of an empty create");
+      await okCall(host, "delete", { id: emptyId });
+    } finally {
+      await host.call("delete", { id });
+    }
+  });
+  await h.run("create with an event that is not one writes nothing", async () => {
+    const id = freshId();
+    const events = [...turn("x", "y", 220, "run_bad"), { type: "user.message" }];
+    eq(privateCode(await host.call("create", { id, events })), "invalid_input", "code");
+    eq((await okCall(host, "events", { id })).events, [], "events");
+    expectPublicError(await host.call("get", { id, expand: "metadata" }), "conversation_not_found");
+    // Nothing was made, so the id is free.
+    await okCall(host, "create", { id });
+    await okCall(host, "delete", { id });
+  });
+  await h.run("create with a taken id and events writes nothing to the one stored", async () => {
+    const before = (await okCall(host, "events", { id: c.id, limit: 1 })).lastSeq;
+    const r = await host.call("create", { id: c.id, events: turn("x", "y", 230, "run_taken") });
+    eq(privateCode(r), "conversation_exists", "code");
+    eq((await okCall(host, "events", { id: c.id, limit: 1 })).lastSeq, before, "lastSeq");
+  });
+}
+
+/**
+ * `append_events` with `expectedSeq` appends only on that last seq, judged with the write;
+ * otherwise `seq_conflict`, writing nothing. A re-sent batch whose answer was lost is told
+ * from one that never landed by the events after `expectedSeq`.
+ */
+async function fullExpectedSeq(c: FullCtx): Promise<void> {
+  const { h, host } = c;
+  await h.run("append with the last seq as expectedSeq appends", async () => {
+    const id = await createdId(host);
+    try {
+      const first = turn("a", "b", 300, "run_e1");
+      eq(
+        (await okCall(host, "append_events", { id, events: first, expectedSeq: 0 })).lastSeq,
+        4,
+        "",
+      );
+      const second = turn("c", "d", 310, "run_e2");
+      eq(
+        (await okCall(host, "append_events", { id, events: second, expectedSeq: 4 })).lastSeq,
+        8,
+        "",
+      );
+      eq((await okCall(host, "append_events", { id, events: [], expectedSeq: 8 })).lastSeq, 8, "");
+    } finally {
+      await host.call("delete", { id });
+    }
+  });
+  await h.run("append with another expectedSeq is seq_conflict and writes nothing", async () => {
+    const id = await createdId(host);
+    try {
+      await okCall(host, "append_events", { id, events: turn("a", "b", 320, "run_c1") });
+      for (const expectedSeq of [0, 3, 5, 99]) {
+        const events = turn("no", "no", 330, `run_c${expectedSeq}`);
+        eq(
+          privateCode(await host.call("append_events", { id, events, expectedSeq })),
+          "seq_conflict",
+          `expectedSeq ${expectedSeq}`,
+        );
+      }
+      eq(
+        privateCode(await host.call("append_events", { id, events: [], expectedSeq: 0 })),
+        "seq_conflict",
+        "an empty batch",
+      );
+      eq((await okCall(host, "events", { id, limit: 1 })).lastSeq, 4, "lastSeq");
+    } finally {
+      await host.call("delete", { id });
+    }
+  });
+  await h.run("a batch re-sent after a lost answer lands once, and events tells so", async () => {
+    const id = await createdId(host);
+    try {
+      const batch = turn("once", "only", 340, "run_once");
+      await okCall(host, "append_events", { id, events: batch, expectedSeq: 0 });
+      // The host never saw that answer, so it sends the batch again on the same seq.
+      const again = await host.call("append_events", { id, events: batch, expectedSeq: 0 });
+      eq(privateCode(again), "seq_conflict", "the re-sent batch");
+      const after = (await okCall(host, "events", { id, afterSeq: 0, throughSeq: batch.length }))
+        .events as Array<{ seq: number; event: Record<string, unknown> }>;
+      eq(
+        after.map((r) => [r.seq, r.event]),
+        batch.map((e, i) => [i + 1, e]),
+        "the events after expectedSeq are the batch",
+      );
+      eq((await okCall(host, "events", { id, limit: 1 })).lastSeq, batch.length, "lastSeq");
+    } finally {
+      await host.call("delete", { id });
+    }
+  });
+  await h.run("expectedSeq on a conversation out of scope is conversation_not_found", async () => {
+    const r = await host.call("append_events", { id: ABSENT_ID, events: [], expectedSeq: 0 });
+    eq(privateCode(r), "conversation_not_found", "code");
+  });
+}
+
+/**
+ * A JSON-RPC error refused the request before any tool ran: `code`, and `data.code` when
+ * given. Throws when the request succeeded or failed any other way.
+ */
+async function expectRpcError(fn: () => Promise<unknown>, code: number, dataCode?: string) {
+  let thrown: unknown;
+  try {
+    await fn();
+  } catch (err) {
+    thrown = err;
+  }
+  assert(thrown !== undefined, "the request succeeded");
+  const e = thrown as { code?: unknown; data?: unknown };
+  assert(e.code === code, `JSON-RPC code ${String(e.code)}, want ${code}`);
+  if (dataCode !== undefined) {
+    const data = e.data && typeof e.data === "object" ? (e.data as { code?: unknown }).code : 0;
+    assert(data === dataCode, `data.code ${String(data)}, want ${dataCode}`);
+  }
+}
+
+/** The document's version with its minor raised by one: a version no server of it meets. */
+function nextMinor(version: string): string {
+  const [major, minor] = version.split(".").map(Number);
+  return `${major}.${(minor ?? 0) + 1}`;
+}
+
+/** The conventions every contract's private tools share (host-context §8, §9). */
+async function fullConventions(c: FullCtx): Promise<void> {
+  const { h, host, opts } = c;
+  const scope = { workspace: opts.workspace, owner: opts.owner, principal: "host" as const };
+  await h.run("every private input is closed: an unknown field is invalid_input", async () => {
+    const lastSeq = async () => (await okCall(host, "events", { id: c.id, limit: 1 })).lastSeq;
+    const before = await lastSeq();
+    const events = turn("closed", "no", 300, "run_closed");
+    const cases: Array<[string, Record<string, unknown>]> = [
+      ["create", { surprise: true }],
+      ["events", { id: c.id, surprise: true }],
+      ["append_events", { id: c.id, events, surprise: true }],
+      ["append_events", { id: c.id, events, version: CONTRACT.version }],
+      ["delete", { id: c.id, surprise: true }],
+    ];
+    for (const [tool, args] of cases) {
+      eq(privateCode(await host.call(tool, args)), "invalid_input", `${tool} with an extra field`);
+    }
+    eq(await lastSeq(), before, "lastSeq");
+  });
+  await h.run(
+    "contractVersion: a call the server does not meet is refused version_unsupported",
+    () =>
+      withConn(opts, scope, async (stated) => {
+        await okCall(stated, "events", { id: c.id, limit: 1 });
+        for (const contractVersion of [nextMinor(CONTRACT.version), "99.0"]) {
+          await withConn(opts, { ...scope, contractVersion }, async (unmet) => {
+            await expectRpcError(
+              () => unmet.call("events", { id: c.id, limit: 1 }),
+              -32602,
+              "version_unsupported",
+            );
+            await expectRpcError(
+              () => unmet.call("list", { limit: 1 }),
+              -32602,
+              "version_unsupported",
+            );
+          });
+        }
+        await withConn(opts, { ...scope, contractVersion: false }, async (unstated) => {
+          await okCall(unstated, "events", { id: c.id, limit: 1 });
+        });
+      }),
+  );
 }
 
 async function fullWalls(c: FullCtx, other: Conn, elsewhere: Conn): Promise<void> {
@@ -739,7 +958,7 @@ async function fullDeleteWorkspace(c: FullCtx): Promise<void> {
     try {
       const ids = [await createdId(a), await createdId(b)];
       const out = await okCall(a, "delete_workspace", {});
-      eq((out.deleted as Array<{ id: string }>).map((d) => d.id).sort(), ids.sort(), "deleted");
+      eq(out.removed, { conversations: ids.length }, "removed");
       eq((await okCall(b, "events", { id: ids[1] })).events, [], "gone");
       eq((await okCall(a, "list", { limit: 200 })).conversations, [], "listed");
       eq((await okCall(b, "list", { limit: 200 })).conversations, [], "listed to the other owner");
@@ -747,10 +966,23 @@ async function fullDeleteWorkspace(c: FullCtx): Promise<void> {
         await b.call("get", { id: ids[1], expand: "metadata" }),
         "conversation_not_found",
       );
-      eq((await okCall(a, "delete_workspace", {})).deleted, [], "idempotent");
+      eq((await okCall(a, "delete_workspace", {})).removed, { conversations: 0 }, "idempotent");
     } finally {
       await a.close();
       await b.close();
+    }
+  });
+  await c.h.run("delete_workspace's input is closed: an unknown field purges nothing", async () => {
+    const owner = opts.owner as string;
+    const a = await connect(opts, { workspace: scratch, owner, principal: "host" });
+    try {
+      const id = await createdId(a);
+      const r = await a.call("delete_workspace", { ownerId: owner });
+      eq(privateCode(r), "invalid_input", "code");
+      await okCall(a, "get", { id, expand: "metadata" });
+      eq((await okCall(a, "delete_workspace", {})).removed, { conversations: 1 }, "removed");
+    } finally {
+      await a.close();
     }
   });
   await c.h.run("delete_workspace needs a workspace and no owner", async () => {
@@ -760,11 +992,8 @@ async function fullDeleteWorkspace(c: FullCtx): Promise<void> {
     try {
       const id = await createdId(a);
       const out = await okCall(workspaceOnly, "delete_workspace", {});
-      eq(
-        (out.deleted as Array<{ id: string }>).map((d) => d.id),
-        [id],
-        "deleted",
-      );
+      eq(out.removed, { conversations: 1 }, "removed");
+      expectPublicError(await a.call("get", { id, expand: "metadata" }), "conversation_not_found");
       eq((await okCall(a, "list", { limit: 200 })).conversations, [], "listed");
     } finally {
       await a.close();
@@ -1153,6 +1382,7 @@ async function fullSuite(h: Harness, opts: RunnerOptions): Promise<string | unde
   try {
     await fullBasics(c);
     await fullForbidden(c);
+    await fullConventions(c);
     await fullWalls(c, other, elsewhere);
     await fullVocabulary(c);
     await fullClock(c);

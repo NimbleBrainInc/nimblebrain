@@ -35,9 +35,11 @@ No contract has an archive or restore; plugins only ever see `delete_workspace`,
 - **Delete, restore and purge run one at a time per workspace** (`oneAtATime`); a zero-window
   delete runs its purge inside its own turn.
 - **The purge** (`Runtime.purgeWorkspace`):
-  set `purgeAt`; call `delete_workspace` as `host` on every bound server whose contract makes
+  set `purgeAt`; call `delete_workspace({})` as `host` on every bound server whose contract makes
   it private, walled to the workspace with no owner (it crosses every owner, and is the host's
-  call whoever deleted or purges); tear down the
+  call whoever deleted or purges; `contracts/host-context/CONTEXT.md` §10), and keep each
+  answer's `removed` counts in the result, by contract (an answer without them stops the
+  purge, as an error does); tear down the
   connectors; delete the workspace's secrets through `CredentialStore` and its run consents
   (`RunConsents.deleteWorkspace`); `WorkspaceStore.remove`
   (record first, then the directory). A plugin's error stops it there and leaves the

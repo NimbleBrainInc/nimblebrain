@@ -231,7 +231,6 @@
     },
     "due": {
       "visibility": "private",
-      "unattended": "refused",
       "input": {
         "$ref": "#/$defs/due_input"
       },
@@ -241,7 +240,6 @@
     },
     "begin_run": {
       "visibility": "private",
-      "unattended": "refused",
       "input": {
         "$ref": "#/$defs/begin_run_input"
       },
@@ -251,7 +249,6 @@
     },
     "end_run": {
       "visibility": "private",
-      "unattended": "refused",
       "input": {
         "$ref": "#/$defs/end_run_input"
       },
@@ -261,7 +258,6 @@
     },
     "offer_event": {
       "visibility": "private",
-      "unattended": "refused",
       "input": {
         "$ref": "#/$defs/offer_event_input"
       },
@@ -271,7 +267,6 @@
     },
     "delete_workspace": {
       "visibility": "private",
-      "unattended": "refused",
       "input": {
         "$ref": "#/$defs/delete_workspace_input"
       },
@@ -497,6 +492,7 @@
               "type": "array",
               "items": {
                 "minLength": 1,
+                "maxLength": 256,
                 "type": "string"
               }
             },
@@ -577,7 +573,7 @@
               "type": "object",
               "properties": {},
               "additionalProperties": true,
-              "description": "JSON Schema the deliverable must match."
+              "description": "JSON Schema the deliverable must match, at most 65536 bytes of compact UTF-8 JSON (serialized size, CONTRACT.md §4)."
             }
           }
         },
@@ -970,6 +966,7 @@
                   "type": "array",
                   "items": {
                     "minLength": 1,
+                    "maxLength": 256,
                     "type": "string"
                   }
                 },
@@ -1114,7 +1111,7 @@
                   "type": "object",
                   "properties": {},
                   "additionalProperties": true,
-                  "description": "JSON Schema the deliverable must match."
+                  "description": "JSON Schema the deliverable must match, at most 65536 bytes of compact UTF-8 JSON (serialized size, CONTRACT.md §4)."
                 },
                 {
                   "type": "null"
@@ -2019,6 +2016,7 @@
                   "type": "array",
                   "items": {
                     "minLength": 1,
+                    "maxLength": 256,
                     "type": "string"
                   }
                 },
@@ -2099,7 +2097,7 @@
                   "type": "object",
                   "properties": {},
                   "additionalProperties": true,
-                  "description": "JSON Schema the deliverable must match."
+                  "description": "JSON Schema the deliverable must match, at most 65536 bytes of compact UTF-8 JSON (serialized size, CONTRACT.md §4)."
                 },
                 "name": {
                   "minLength": 1,
@@ -2117,7 +2115,7 @@
           }
         },
         "input": {
-          "description": "JSON input for this run (any JSON value, at most 64 KiB serialized). Checked against the task's inputSchema when it has one, kept on the run record, and given to the run as data, never as instructions."
+          "description": "JSON input for this run (any JSON value, at most 64 KiB as compact UTF-8 JSON). Checked against the task's inputSchema when it has one, kept on the run record, and given to the run as data, never as instructions."
         },
         "idempotencyKey": {
           "minLength": 1,
@@ -3161,6 +3159,7 @@
                   "type": "array",
                   "items": {
                     "minLength": 1,
+                    "maxLength": 256,
                     "type": "string"
                   }
                 },
@@ -3241,7 +3240,7 @@
                   "type": "object",
                   "properties": {},
                   "additionalProperties": true,
-                  "description": "JSON Schema the deliverable must match."
+                  "description": "JSON Schema the deliverable must match, at most 65536 bytes of compact UTF-8 JSON (serialized size, CONTRACT.md §4)."
                 },
                 "name": {
                   "minLength": 1,
@@ -3261,7 +3260,7 @@
         "items": {
           "minItems": 1,
           "maxItems": 10000,
-          "description": "The inputs, one run each (at most 10,000; each at most 64 KiB serialized, 16 MiB together). Every item is checked against the task's inputSchema first: if any fails, the whole batch is refused (naming the first bad indices) and nothing is created.",
+          "description": "The inputs, one run each (at most 10,000; each at most 64 KiB as compact UTF-8 JSON, 16 MiB together). Every item is checked against the task's inputSchema first: if any fails, the whole batch is refused (naming the first bad indices) and nothing is created.",
           "type": "array",
           "items": {
             "description": "One run's JSON input, checked against the task's inputSchema."
@@ -4163,15 +4162,9 @@
       "additionalProperties": false,
       "type": "object",
       "required": [
-        "version",
         "until"
       ],
       "properties": {
-        "version": {
-          "pattern": "^1\\.(0|[1-9][0-9]*)$",
-          "description": "The version of this contract the host consumes. The answer holds nothing that version does not define (CONTRACT.md §15).",
-          "type": "string"
-        },
         "until": {
           "format": "date-time",
           "description": "List occurrences due at or before this instant. The host calls due again before it.",
@@ -4205,7 +4198,8 @@
           }
         },
         "cancel": {
-          "description": "Runs the host has begun in this workspace that it should stop, bounded by the runs the host has in flight there, which its admission bounds: each is answered until the host's end_run for it lands. Every page carries the whole list.",
+          "maxItems": 1000,
+          "description": "Runs the host has begun in this workspace that it should stop, at most 1000: each is answered until the host's end_run for it lands. Every page carries the same list. With more owed, any 1000 of them; each of the rest is listed once an earlier one ends.",
           "type": "array",
           "items": {
             "minLength": 1,
@@ -4243,16 +4237,10 @@
       "additionalProperties": false,
       "type": "object",
       "required": [
-        "version",
         "ref",
         "token"
       ],
       "properties": {
-        "version": {
-          "pattern": "^1\\.(0|[1-9][0-9]*)$",
-          "description": "The version of this contract the host consumes. The answer holds nothing that version does not define (CONTRACT.md §15).",
-          "type": "string"
-        },
         "ref": {
           "minLength": 1,
           "maxLength": 512,
@@ -4357,17 +4345,11 @@
       "additionalProperties": false,
       "type": "object",
       "required": [
-        "version",
         "runId",
         "token",
         "outcome"
       ],
       "properties": {
-        "version": {
-          "pattern": "^1\\.(0|[1-9][0-9]*)$",
-          "description": "The version of this contract the host consumes. The answer holds nothing that version does not define (CONTRACT.md §15).",
-          "type": "string"
-        },
         "runId": {
           "minLength": 1,
           "maxLength": 128,
@@ -4403,16 +4385,10 @@
       "additionalProperties": false,
       "type": "object",
       "required": [
-        "version",
         "taskId",
         "event"
       ],
       "properties": {
-        "version": {
-          "pattern": "^1\\.(0|[1-9][0-9]*)$",
-          "description": "The version of this contract the host consumes. The answer holds nothing that version does not define (CONTRACT.md §15).",
-          "type": "string"
-        },
         "taskId": {
           "minLength": 1,
           "description": "The task the route names.",
@@ -4454,12 +4430,15 @@
               "description": "The level routes matched against."
             },
             "title": {
+              "maxLength": 8000,
               "type": "string"
             },
             "subject": {
+              "maxLength": 8000,
               "type": "string"
             },
             "body": {
+              "maxLength": 8000,
               "type": "string"
             },
             "receivedAt": {
@@ -4537,16 +4516,7 @@
     "delete_workspace_input": {
       "additionalProperties": false,
       "type": "object",
-      "required": [
-        "version"
-      ],
-      "properties": {
-        "version": {
-          "pattern": "^1\\.(0|[1-9][0-9]*)$",
-          "description": "The version of this contract the host consumes. The answer holds nothing that version does not define (CONTRACT.md §15).",
-          "type": "string"
-        }
-      }
+      "properties": {}
     },
     "delete_workspace_output": {
       "additionalProperties": false,
@@ -4623,11 +4593,12 @@
               "type": "string"
             },
             "prompt": {
-              "description": "The instruction that opens the run. Empty only with `skills`: the run then carries the skills out.",
+              "maxLength": 65536,
+              "description": "The instruction that opens the run, at most a definition body's length. Empty only with `skills`: the run then carries the skills out.",
               "type": "string"
             },
             "input": {
-              "description": "The run's JSON input, at most 65536 bytes serialized. Data, never instructions: the host contains it."
+              "description": "The run's JSON input, at most 65536 bytes of compact UTF-8 JSON (serialized size, CONTRACT.md §4). Data, never instructions: the host contains it."
             },
             "notes": {
               "maxItems": 8,
@@ -4641,7 +4612,7 @@
             },
             "outputSchema": {
               "type": "object",
-              "description": "The JSON Schema the deliverable must match. The host renders the instruction."
+              "description": "The JSON Schema the deliverable must match, at most 65536 bytes of compact UTF-8 JSON (serialized size, CONTRACT.md §4), as a definition's. The host renders the instruction."
             },
             "allowedTools": {
               "minItems": 1,
@@ -4661,6 +4632,7 @@
               "type": "array",
               "items": {
                 "minLength": 1,
+                "maxLength": 256,
                 "type": "string"
               }
             },
