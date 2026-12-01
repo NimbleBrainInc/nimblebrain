@@ -170,11 +170,15 @@ The host keeps it in its own store; it never crosses the contract.
 
 ## 7. Unattended calls
 
-Each tool of a contract is marked `unattended: "allowed"` or `"refused"` in its document:
-whether a call made inside an unattended run may reach it. A run fires as its owner with no
-person present and often reads untrusted content, so a tool that would let such content
-outlive the run (authoring or starting more runs) is `refused`. A private tool is always
-`refused`; no run reaches one.
+Each public tool of a contract is marked `unattended: "allowed"` or `"refused"` in its
+document: whether a call made inside an unattended run may reach it. A run fires as its owner
+with no person present and often reads untrusted content, so a tool that would let such content
+outlive the run (authoring or starting more runs) is `refused`.
+
+**A private tool is never reachable from a run**, and so carries no `unattended` marking: a
+field that could hold only one value would be one more way to get it wrong. Every call a run
+makes is `person`, which a private tool refuses `forbidden` before anything else, and the host
+never offers a private tool to anyone.
 
 - **The host stamps `unattended: true` on every `person` call a run makes**, and refuses a
   `refused` tool itself before calling the server: it never offers one to the run.

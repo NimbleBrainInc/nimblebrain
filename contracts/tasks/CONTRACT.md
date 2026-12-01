@@ -43,7 +43,8 @@ The key words MUST, MUST NOT, SHOULD and MAY are as in RFC 2119.
   `run_outcome`, `notice`. Only private tools refer to them, as `#/$defs/<name>`, and a server
   lists such a schema with the shared `$defs` it names bundled beside it. A public tool's
   schema is whole, with no `$ref`, so any MCP client reads it.
-- **Each tool is `public` or `private`** (§3), **`allowed` or `refused` unattended** (§10), and
+- **Each tool is `public` or `private`** (§3), **each public tool `allowed` or `refused`
+  unattended** (§10; a private tool carries no `unattended` marking, since no run reaches one), and
   **the public tools that save a definition carry a `consent` marking** (§9): what a run
   consent admits (`scope`), where the host reads the definition's id in the call's result, and
   where the caller states its tools.
@@ -71,11 +72,11 @@ The key words MUST, MUST NOT, SHOULD and MAY are as in RFC 2119.
 | `batch` | public | allowed | | read | One batch and a page of its item results |
 | `batches` | public | allowed | | read | The caller's batches |
 | `batch_control` | public | refused | | change | Pause, resume, cancel, or re-run a batch's failures |
-| `due` | private | refused | | — | The occurrences due in a workspace, for the host to enqueue, and the runs to stop |
-| `begin_run` | private | refused | | — | A claimed occurrence: skip it, or the run to execute |
-| `end_run` | private | refused | | — | Record how a run ended; answers the notices to deliver |
-| `offer_event` | private | refused | | — | Offer a routed notification to a task |
-| `delete_workspace` | private | refused | | — | Purge every owner's tasks, runs and batches in a workspace |
+| `due` | private | — | | — | The occurrences due in a workspace, for the host to enqueue, and the runs to stop |
+| `begin_run` | private | — | | — | A claimed occurrence: skip it, or the run to execute |
+| `end_run` | private | — | | — | Record how a run ended; answers the notices to deliver |
+| `offer_event` | private | — | | — | Offer a routed notification to a task |
+| `delete_workspace` | private | — | | — | Purge every owner's tasks, runs and batches in a workspace |
 
 "inline": the tool carries the marking, and its result holds what the marking points at only
 when the call gave an inline `definition` (§9).
@@ -569,10 +570,12 @@ this contract. For this contract:
 
 ## 10. Unattended calls
 
-- Every tool is marked `unattended: "allowed"` or `"refused"`. The tools that author, start or
-  stop work (`create`, `update`, `delete`, `run`, `cancel`, `run_batch`, `batch_control`) are
-  `refused`, so a run that reads untrusted content cannot rewrite, multiply or cancel work that
-  outlives it. The reads are `allowed`. Every private tool is `refused`.
+- Every public tool is marked `unattended: "allowed"` or `"refused"`. The tools that author,
+  start or stop work (`create`, `update`, `delete`, `run`, `cancel`, `run_batch`,
+  `batch_control`) are `refused`, so a run that reads untrusted content cannot rewrite,
+  multiply or cancel work that outlives it. The reads are `allowed`.
+- **A private tool is never reachable from a run**, and carries no marking: a run's calls are
+  `person`, which a private tool refuses `forbidden` (§3).
 - **The host never offers a `refused` tool to a run**, and stamps `unattended: true` on every
   call a run makes.
 - **The server refuses a `refused` tool on a call with `unattended: true`** with

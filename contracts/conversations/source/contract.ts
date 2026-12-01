@@ -42,11 +42,11 @@ export const CONTRACT = {
     update: { visibility: "public", unattended: "refused", annotations: REPLACES },
     stats: { visibility: "public", unattended: "allowed", annotations: READ_ONLY },
     export: { visibility: "public", unattended: "allowed", annotations: READ_ONLY },
-    create: { visibility: "private", unattended: "refused" },
-    events: { visibility: "private", unattended: "refused" },
-    append_events: { visibility: "private", unattended: "refused" },
-    delete: { visibility: "private", unattended: "refused" },
-    delete_workspace: { visibility: "private", unattended: "refused" },
+    create: { visibility: "private" },
+    events: { visibility: "private" },
+    append_events: { visibility: "private" },
+    delete: { visibility: "private" },
+    delete_workspace: { visibility: "private" },
   } satisfies Record<string, ContractToolEntry>,
   errors: {
     public: [

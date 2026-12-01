@@ -41,7 +41,8 @@ The key words MUST, MUST NOT, SHOULD and MAY are as in RFC 2119.
   tool's `inputSchema` and `outputSchema`, and each public tool with the `annotations` its entry
   states. It MAY serve more; a client ignores what it does not know. No schema refers to
   another, so every tool's schema reads whole.
-- **Each tool is `public` or `private`** (§3) **and `allowed` or `refused` unattended** (§9):
+- **Each tool is `public` or `private`** (§3), **and each public tool `allowed` or `refused`
+  unattended** (§9). A private tool carries no `unattended` marking: no run ever reaches one.
 
 | Tool | Visibility | Unattended | Annotations | Operation |
 |---|---|---|---|---|
@@ -56,10 +57,10 @@ The key words MUST, MUST NOT, SHOULD and MAY are as in RFC 2119.
 | `create_folder` | public | allowed | `destructiveHint: false` | Create a folder |
 | `update_folder` | public | allowed | `destructiveHint: true` | Rename or move a folder |
 | `delete_folder` | public | allowed | `destructiveHint: true` | Delete an empty folder |
-| `begin_upload` | private | refused | — | Open an upload: answers its id and a short-lived upload URL |
-| `complete_upload` | private | refused | — | Make the file from an upload's body: answers its record |
-| `resolve` | private | refused | — | Up to 100 URIs in the caller's scope: each found, with its record and a short-lived download URL, or absent |
-| `delete_workspace` | private | refused | — | Purge every owner's files, folders and bytes in a workspace |
+| `begin_upload` | private | — | — | Open an upload: answers its id and a short-lived upload URL |
+| `complete_upload` | private | — | — | Make the file from an upload's body: answers its record |
+| `resolve` | private | — | — | Up to 100 URIs in the caller's scope: each found, with its record and a short-lived download URL, or absent |
+| `delete_workspace` | private | — | — | Purge every owner's files, folders and bytes in a workspace |
 
 Every public tool that is not read-only is annotated `readOnlyHint: false` beside what the
 table shows. A tool that removes or relocates anything (a tag, a file, a folder, a name) is
@@ -426,7 +427,9 @@ PDF, DOCX and XLSX. An image, a font, an archive or other binary has no text.
 ## 9. Unattended calls
 
 - **Every public tool is `allowed`**: a run may read, write, file and delete its owner's files,
-  since none of them sets up work that outlives the run. **Every private tool is `refused`.**
+  since none of them sets up work that outlives the run. **A private tool is never reachable
+  from a run**, and carries no marking: a run's calls are `person`, which a private tool
+  refuses `forbidden` (§3).
 - The host stamps `unattended: true` and `runId` on every call a run makes, so a file a run
   creates carries the run. The host's own calls made for a run (`host` principal) carry `runId`
   and never `unattended`.
@@ -658,8 +661,8 @@ otherwise.
 
 The document is also held by unit tests: it compiles whole as JSON Schema 2020-12, every
 `$ref` resolves, every tool carries its markings and every public one its annotations, every
-public tool is allowed unattended and every private one refused, the private inputs carry
-`version`, transfer URLs appear only in private outputs, and nothing names a blob key or a
+public tool is allowed unattended and no private one carries an unattended marking, every
+private input is closed, transfer URLs appear only in private outputs, and nothing names a blob key or a
 storage location.
 
 TypeScript types are emitted from the document's `$defs` beside it, at

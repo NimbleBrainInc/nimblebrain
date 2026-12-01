@@ -11,8 +11,8 @@ export type Visibility = "public" | "private";
 
 /**
  * Whether a call made inside an unattended run (a call whose host context
- * carries `unattended: true`) may reach the tool. A private tool is never
- * offered to a run, so it is always `refused`.
+ * carries `unattended: true`) may reach a public tool. A private tool carries
+ * none: no run ever reaches one.
  */
 export type Unattended = "allowed" | "refused";
 
@@ -28,7 +28,8 @@ export interface ContractError {
 /** One tool's entry in the document, less its schemas. */
 export interface ContractToolEntry {
   visibility: Visibility;
-  unattended: Unattended;
+  /** Required on every public tool; absent on a private one, which no run reaches. */
+  unattended?: Unattended;
   /**
    * After a successful `person` call to this tool that states its tools, made outside
    * any run, the host records the caller's run consent for what the call saved

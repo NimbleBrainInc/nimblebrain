@@ -117,7 +117,7 @@ interface ConsentMarking {
 }
 interface ContractTool {
   visibility: "public" | "private";
-  unattended: "allowed" | "refused";
+  unattended?: "allowed" | "refused";
   consent?: ConsentMarking;
   annotations?: Record<string, boolean>;
   input: SchemaRef;
@@ -945,6 +945,17 @@ async function forbiddenCases(c: FullCtx): Promise<void> {
         expectForbidden(await person.call(tool, args[tool] ?? {}), tool);
       }
       await okCall(person, "status", { taskId });
+      const due = await host.dueAll(now, now + DAY);
+      assert(due.occurrences.length === 1, `the task's occurrence is gone or doubled`);
+    },
+  );
+  await h.run(
+    "a private tool is never reachable from a run: an unattended call is forbidden",
+    async () => {
+      const run = person.as({ unattended: true });
+      const args = privateArgs(now);
+      for (const tool of PRIVATE_TOOLS)
+        expectForbidden(await run.call(tool, args[tool] ?? {}), tool);
       const due = await host.dueAll(now, now + DAY);
       assert(due.occurrences.length === 1, `the task's occurrence is gone or doubled`);
     },

@@ -38,7 +38,10 @@ export interface ContractDefinition {
   cardinality: Cardinality;
   /** The tools the host never offers to agents, by name. */
   privateTools: string[];
-  /** The tools marked `unattended: "refused"`: no call a run makes reaches them. */
+  /**
+   * The tools no call a run makes reaches: every private tool, and each public tool marked
+   * `unattended: "refused"`.
+   */
   unattendedRefused: string[];
   /**
    * The tools carrying a `consent` marking, with its pointers: after a person's successful call
@@ -150,7 +153,11 @@ function toolSets(
   return sets;
 }
 
-/** One tool's markings, checked: visibility, unattended, and consent (only on a public tool refused unattended). */
+/**
+ * One tool's markings, checked: visibility; unattended, stated on every public tool and on no
+ * private one (no run reaches a private tool); and consent (only on a public tool refused
+ * unattended).
+ */
 function toolMarks(
   tool: string,
   spec: unknown,
@@ -171,7 +178,10 @@ function toolMarks(
   if (visibility !== "public" && visibility !== "private") {
     fail(`tools.${tool}.visibility must be "public" or "private"`);
   }
-  if (unattended !== undefined && unattended !== "allowed" && unattended !== "refused") {
+  if (visibility === "private" && unattended !== undefined) {
+    fail(`tools.${tool}.unattended is not allowed on a private tool: no run reaches one`);
+  }
+  if (visibility === "public" && unattended !== "allowed" && unattended !== "refused") {
     fail(`tools.${tool}.unattended must be "allowed" or "refused"`);
   }
   const pointers = consent === undefined ? undefined : consentPointers(tool, consent, fail);

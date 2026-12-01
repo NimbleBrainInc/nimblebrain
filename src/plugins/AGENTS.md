@@ -162,7 +162,9 @@ registry, and resolving the plugins an operator configures (ADR-0068, ADR-0076).
   at least the document's. Cardinality: a `singleton` has at most one enabled
   implementation. A document under a `v<major>` its version does not state is refused.
 - **A binding carries the contract's markings**, projected from the document: its private tools
-  (`visibility`), the tools refused unattended (`unattended: "refused"`, every private tool too),
+  (`visibility`), the tools no run reaches (every private tool, which carries no `unattended` marking, and each
+  public tool marked `unattended: "refused"`; the reader refuses a document that marks a private
+  tool or leaves a public one unmarked),
   the public tools that write (annotated `readOnlyHint: false`, announced to the caller's views
   after a successful call),
   the tools whose success records run consent with the scope and pointers each is read at

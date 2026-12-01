@@ -160,7 +160,6 @@
     },
     "begin_upload": {
       "visibility": "private",
-      "unattended": "refused",
       "input": {
         "$ref": "#/$defs/begin_upload_input"
       },
@@ -170,7 +169,6 @@
     },
     "complete_upload": {
       "visibility": "private",
-      "unattended": "refused",
       "input": {
         "$ref": "#/$defs/complete_upload_input"
       },
@@ -180,7 +178,6 @@
     },
     "resolve": {
       "visibility": "private",
-      "unattended": "refused",
       "input": {
         "$ref": "#/$defs/resolve_input"
       },
@@ -190,7 +187,6 @@
     },
     "delete_workspace": {
       "visibility": "private",
-      "unattended": "refused",
       "input": {
         "$ref": "#/$defs/delete_workspace_input"
       },

@@ -13,7 +13,7 @@ export type Visibility = "public" | "private";
 /** One tool's entry in a contract document. */
 export interface ContractTool {
   visibility: Visibility;
-  /** Whether a call made inside an unattended run may reach the tool. */
+  /** Whether a call made inside an unattended run may reach a public tool; absent on a private one, which no run reaches. */
   unattended?: "allowed" | "refused";
   /**
    * What a run consent admits, and where the host reads what it records after a successful

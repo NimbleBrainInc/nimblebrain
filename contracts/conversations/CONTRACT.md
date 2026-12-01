@@ -42,10 +42,11 @@ The key words MUST, MUST NOT, SHOULD and MAY are as in RFC 2119.
   `<tool>_output`), and the screen (§5). A server lists the definition itself as the tool's
   `inputSchema` and `outputSchema`, not the `$ref`. It MAY serve more than the contract names; a client ignores what it does not
   know.
-- **Each tool is `public` or `private`** (§3), **and `allowed` or `refused` unattended**: whether
-  a call made inside an unattended run may reach it (host-context spec, §7). The reads are
-  `allowed`. `update` is `refused`, so a run that reads untrusted content cannot rewrite the
-  titles a person sees. Every private tool is `refused`.
+- **Each tool is `public` or `private`** (§3), **and each public tool `allowed` or `refused`
+  unattended**: whether a call made inside an unattended run may reach it (host-context spec,
+  §7). The reads are `allowed`. `update` is `refused`, so a run that reads untrusted content
+  cannot rewrite the titles a person sees. A private tool carries no `unattended` marking: it
+  is never reachable from a run, whose calls are `person` and refused `forbidden` (§3).
 - **Every public tool states its MCP `annotations`** in its entry, and a server lists the tool
   with exactly those. They are stated, never derived from another marking: a client decides
   from them whether a call reads or writes. A private tool carries none; no agent sees it.
@@ -58,11 +59,11 @@ The key words MUST, MUST NOT, SHOULD and MAY are as in RFC 2119.
 | `update` | public | refused | `readOnlyHint: false`, `destructiveHint: true` | Retitle a conversation, replacing its title |
 | `stats` | public | allowed | `readOnlyHint: true` | Token usage over a period |
 | `export` | public | allowed | `readOnlyHint: true` | A conversation as Markdown or JSON |
-| `create` | private | refused | — | Create a conversation |
-| `events` | private | refused | — | One page of a conversation's stored events, in order |
-| `append_events` | private | refused | — | Append events to a conversation |
-| `delete` | private | refused | — | Delete a conversation |
-| `delete_workspace` | private | refused | — | Delete every owner's conversations in a workspace |
+| `create` | private | — | — | Create a conversation |
+| `events` | private | — | — | One page of a conversation's stored events, in order |
+| `append_events` | private | — | — | Append events to a conversation |
+| `delete` | private | — | — | Delete a conversation |
+| `delete_workspace` | private | — | — | Delete every owner's conversations in a workspace |
 
 ## 2. Scope and principal
 

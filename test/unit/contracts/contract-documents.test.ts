@@ -14,7 +14,7 @@ const ROOT = resolve(import.meta.dir, "../../..");
 
 interface ToolEntry {
   visibility: string;
-  unattended: string;
+  unattended?: string;
   consent?: { scope: string; subject: string; statedTools: string };
   annotations?: Record<string, boolean>;
   input: { $ref: string };
@@ -90,11 +90,11 @@ describe.each(Object.entries(DOCUMENTS))("the %s contract document", (_name, doc
     }
   });
 
-  test("every tool states its visibility and unattended marking, and a private tool is refused", () => {
-    for (const entry of Object.values(doc.tools)) {
+  test("every tool states its visibility, every public tool its unattended marking, and no private tool one", () => {
+    for (const [tool, entry] of Object.entries(doc.tools)) {
       expect(["public", "private"]).toContain(entry.visibility);
-      expect(["allowed", "refused"]).toContain(entry.unattended);
-      if (entry.visibility === "private") expect(entry.unattended).toBe("refused");
+      if (entry.visibility === "private") expect(entry.unattended, tool).toBeUndefined();
+      else expect(["allowed", "refused"], tool).toContain(entry.unattended);
     }
   });
 
@@ -1003,7 +1003,7 @@ describe("the emitter", () => {
 
   test("emits a well-formed source", () => {
     const ok = source(
-      { save: SAVE, poll: { visibility: "private", unattended: "refused" } },
+      { save: SAVE, poll: { visibility: "private" } },
       {
         public: { save: saveTool },
         private: { poll: tool(Type.Object({ item: Type.Unsafe({ $ref: "#/$defs/item" }) })) },
@@ -1017,7 +1017,7 @@ describe("the emitter", () => {
 
   test("refuses a consent marking on a private tool or on one an unattended run may call", () => {
     const onPrivate = source(
-      { poll: { visibility: "private", unattended: "refused", consent: CONSENT } },
+      { poll: { visibility: "private", consent: CONSENT } },
       { public: {}, private: { poll: tool() } },
     );
     expect(() => emit(onPrivate)).toThrow(/carries a consent marking/);
@@ -1043,14 +1043,25 @@ describe("the emitter", () => {
     expect(() => emit(withConsent({ ...CONSENT, scope: "" }))).toThrow(/names no scope/);
   });
 
+  test("refuses an unattended marking on a private tool, and a public tool without one", () => {
+    for (const unattended of ["refused", "allowed"] as const) {
+      const marked = source(
+        { poll: { visibility: "private", unattended } },
+        { public: {}, private: { poll: tool() } },
+      );
+      expect(() => emit(marked)).toThrow(/no run reaches a private tool/);
+    }
+    const unmarked = source(
+      { read: { visibility: "public", annotations: { readOnlyHint: true } } },
+      { public: { read: tool() }, private: {} },
+    );
+    expect(() => emit(unmarked)).toThrow(/states no unattended marking/);
+  });
+
   test("refuses annotations on a private tool", () => {
     const bad = source(
       {
-        poll: {
-          visibility: "private",
-          unattended: "refused",
-          annotations: { readOnlyHint: true },
-        },
+        poll: { visibility: "private", annotations: { readOnlyHint: true } },
       },
       { public: {}, private: { poll: tool() } },
     );
@@ -1098,7 +1109,7 @@ describe("the emitter", () => {
   test("refuses nested $defs in any tool's schema", () => {
     const nested = Type.Unsafe({ type: "object", $defs: { x: { type: "string" } } });
     const bad = source(
-      { poll: { visibility: "private", unattended: "refused" } },
+      { poll: { visibility: "private" } },
       { public: {}, private: { poll: tool(nested) } },
     );
     expect(() => emit(bad)).toThrow(/nests \$defs/);

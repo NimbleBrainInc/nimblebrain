@@ -154,7 +154,7 @@ type Obj = Record<string, unknown>;
 
 interface ContractTool {
   visibility: "public" | "private";
-  unattended: "allowed" | "refused";
+  unattended?: "allowed" | "refused";
   annotations?: Record<string, boolean>;
   input: { $ref: string };
   output: { $ref: string };
@@ -797,6 +797,14 @@ async function principalCases(c: FullCtx): Promise<void> {
           await person.call(tool, {}, { workspace: null, owner: null }),
           `${tool} no scope`,
         );
+      }
+    },
+  );
+  await h.run(
+    "a private tool is never reachable from a run: an unattended call is forbidden",
+    async () => {
+      for (const tool of PRIVATE_TOOLS) {
+        expectForbidden(await person.call(tool, {}, { unattended: true }), tool);
       }
     },
   );

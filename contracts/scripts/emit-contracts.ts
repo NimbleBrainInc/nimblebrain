@@ -21,8 +21,9 @@
  * tool schema listed with those `$defs` bundled beside it. A shared schema
  * refers to nothing.
  *
- * The emitter refuses a source whose schemas and declared tools disagree, a
- * private tool that is not `unattended: "refused"`, a `consent` on a private
+ * The emitter refuses a source whose schemas and declared tools disagree, an
+ * `unattended` marking on a private tool (no run reaches one) or a public tool
+ * without one, a `consent` on a private
  * tool or on one an unattended run may call, a consent with no `scope`, a consent whose
  * pointers name no `subject` string in the tool's output or no `statedTools` array in its
  * input, annotations on a private tool, a public tool
@@ -103,8 +104,13 @@ function checkTool(source: ContractSource, tool: string, entry: ContractToolEntr
       `${meta.contract}: the contract names ${visibility} tool "${tool}", which has no ${visibility} source`,
     );
   }
-  if (visibility === "private" && unattended !== "refused") {
-    throw new Error(`${meta.contract}: private tool "${tool}" must be unattended "refused"`);
+  if (visibility === "private" && unattended !== undefined) {
+    throw new Error(
+      `${meta.contract}: private tool "${tool}" carries an unattended marking; no run reaches a private tool`,
+    );
+  }
+  if (visibility === "public" && unattended !== "allowed" && unattended !== "refused") {
+    throw new Error(`${meta.contract}: public tool "${tool}" states no unattended marking`);
   }
   if (consent && (visibility !== "public" || unattended !== "refused")) {
     throw new Error(
@@ -232,7 +238,8 @@ export function emit(source: ContractSource): string {
   )) {
     const pair = schemas[visibility][tool];
     if (!pair) throw new Error(`${meta.contract}: no schemas for "${tool}"`);
-    const entry: Record<string, unknown> = { visibility, unattended };
+    const entry: Record<string, unknown> = { visibility };
+    if (unattended) entry.unattended = unattended;
     if (consent) entry.consent = { ...consent };
     if (annotations) entry.annotations = annotations;
     for (const kind of ["input", "output"] as const) {

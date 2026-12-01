@@ -231,7 +231,6 @@
     },
     "due": {
       "visibility": "private",
-      "unattended": "refused",
       "input": {
         "$ref": "#/$defs/due_input"
       },
@@ -241,7 +240,6 @@
     },
     "begin_run": {
       "visibility": "private",
-      "unattended": "refused",
       "input": {
         "$ref": "#/$defs/begin_run_input"
       },
@@ -251,7 +249,6 @@
     },
     "end_run": {
       "visibility": "private",
-      "unattended": "refused",
       "input": {
         "$ref": "#/$defs/end_run_input"
       },
@@ -261,7 +258,6 @@
     },
     "offer_event": {
       "visibility": "private",
-      "unattended": "refused",
       "input": {
         "$ref": "#/$defs/offer_event_input"
       },
@@ -271,7 +267,6 @@
     },
     "delete_workspace": {
       "visibility": "private",
-      "unattended": "refused",
       "input": {
         "$ref": "#/$defs/delete_workspace_input"
       },

@@ -606,6 +606,16 @@ async function fullForbidden(c: FullCtx): Promise<void> {
       expectForbidden(await anon.call("events", { id: c.id }), "events");
     }),
   );
+  await h.run("a private tool is never reachable from a run: an unattended call is forbidden", () =>
+    withConn(opts, { ...scope, principal: "person", unattended: true }, async (run) => {
+      expectForbidden(await run.call("create", {}), "create");
+      expectForbidden(await run.call("events", { id: c.id }), "events");
+      const append = { id: c.id, events: turn("intruder", "no", 100, "run_x") };
+      expectForbidden(await run.call("append_events", append), "append_events");
+      expectForbidden(await run.call("delete", { id: c.id }), "delete");
+      eq((await okCall(host, "events", { id: c.id, afterSeq: 8 })).lastSeq, 8, "lastSeq");
+    }),
+  );
   await h.run("forbidden comes before the input and the scope", async () => {
     expectForbidden(await person.call("create", { id: 42 }), "create with invalid input");
     expectForbidden(await person.call("events", { id: 42 }), "events with invalid input");

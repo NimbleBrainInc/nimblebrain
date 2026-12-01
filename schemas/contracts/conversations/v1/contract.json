@@ -88,7 +88,6 @@
     },
     "create": {
       "visibility": "private",
-      "unattended": "refused",
       "input": {
         "$ref": "#/$defs/create_input"
       },
@@ -98,7 +97,6 @@
     },
     "events": {
       "visibility": "private",
-      "unattended": "refused",
       "input": {
         "$ref": "#/$defs/events_input"
       },
@@ -108,7 +106,6 @@
     },
     "append_events": {
       "visibility": "private",
-      "unattended": "refused",
       "input": {
         "$ref": "#/$defs/append_events_input"
       },
@@ -118,7 +115,6 @@
     },
     "delete": {
       "visibility": "private",
-      "unattended": "refused",
       "input": {
         "$ref": "#/$defs/delete_input"
       },
@@ -128,7 +124,6 @@
     },
     "delete_workspace": {
       "visibility": "private",
-      "unattended": "refused",
       "input": {
         "$ref": "#/$defs/delete_workspace_input"
       },
