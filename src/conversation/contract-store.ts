@@ -114,12 +114,13 @@ export function conversationKey(scope: ContractScope, conversationId: string): s
 /**
  * One call to the bound server as the host. Resolves to the tool's
  * `structuredContent`; rejects with an error whose `code` is the contract's on
- * a tool error.
+ * a tool error. `signal` cancels it (`BoundServer.call`).
  */
 export type ContractCall = (
   tool: string,
   args: Record<string, unknown>,
   scope: ContractScope,
+  opts?: { signal?: AbortSignal },
 ) => Promise<Record<string, unknown>>;
 
 /** What the host knows of one conversation and the contract does not say. */
@@ -316,8 +317,16 @@ export interface ContractConversationsOptions {
 }
 
 export interface ContractConversations {
-  /** The store for one owner's conversations in one workspace. `onMutate` fires on every write. */
-  forScope(scope: ContractScope, onMutate?: () => void): ConversationEventStore;
+  /**
+   * The store for one owner's conversations in one workspace. `onMutate` fires on every
+   * write. `signal` (a chat turn's) cancels the store's reads; never its writes, which
+   * record the turn, its cancel included, and are bounded by their deadline.
+   */
+  forScope(
+    scope: ContractScope,
+    onMutate?: () => void,
+    signal?: AbortSignal,
+  ): ConversationEventStore;
   /** Whether `id` is one of the scope's conversations. */
   has(scope: ContractScope, id: string): Promise<boolean>;
   /** The host's facts of one of the scope's conversations, but liveness; null when absent. */
@@ -382,9 +391,10 @@ export function createContractConversations(
     tool: string,
     args: Record<string, unknown>,
     scope: ContractScope,
+    signal?: AbortSignal,
   ): Promise<Record<string, unknown>> {
     try {
-      return await serverCall(tool, args, scope);
+      return await serverCall(tool, args, scope, signal ? { signal } : undefined);
     } catch (err) {
       if (codeOf(err) !== "conversation_corrupted") throw err;
       throw new ConversationCorruptedError(
@@ -594,30 +604,35 @@ export function createContractConversations(
     scope: ContractScope,
     id: string,
     lastModel: string | null,
+    signal?: AbortSignal,
   ): Promise<string> {
     const key = conversationKey(scope, id);
     let binding = bindings.get(key);
     if (binding === undefined) {
-      binding = bindingOf(await call("events", { id, limit: 1 }, scope));
+      binding = bindingOf(await call("events", { id, limit: 1 }, scope, signal));
       remember(key, binding);
     }
     return binding ?? lastModel ?? opts.fallbackModel?.() ?? "";
   }
 
-  async function load(scope: ContractScope, id: string): Promise<Conversation | null> {
+  async function load(
+    scope: ContractScope,
+    id: string,
+    signal?: AbortSignal,
+  ): Promise<Conversation | null> {
     await settled(scope, id);
     try {
-      const out = await call("get", { id, expand: "metadata" }, scope);
+      const out = await call("get", { id, expand: "metadata" }, scope, signal);
       const meta = out.metadata as Record<string, unknown>;
       const lastModel = typeof meta.lastModel === "string" ? meta.lastModel : null;
-      const model = await boundModel(scope, id, lastModel);
+      const model = await boundModel(scope, id, lastModel, signal);
       reconciled(scope, id);
       return conversationOf(meta, scope, model);
     } catch (err) {
       if (codeOf(err) !== "conversation_not_found") throw err;
       // The public `get` answers a corrupted conversation as absent; `events`
       // tells the two apart, and throws for a corrupted one.
-      await call("events", { id, limit: 1 }, scope);
+      await call("events", { id, limit: 1 }, scope, signal);
       reconciled(scope, id);
       return null;
     }
@@ -637,6 +652,7 @@ export function createContractConversations(
     afterSeq: number,
     throughSeq?: number,
     limit = EVENTS_PAGE,
+    signal?: AbortSignal,
   ): Promise<EventRow[]> {
     const out: EventRow[] = [];
     let through = throughSeq;
@@ -645,6 +661,7 @@ export function createContractConversations(
         "events",
         { id, afterSeq, limit, ...(through !== undefined ? { throughSeq: through } : {}) },
         scope,
+        signal,
       );
       const rows = page.events as EventRow[];
       through ??= page.lastSeq as number;
@@ -663,9 +680,13 @@ export function createContractConversations(
     }
   }
 
-  async function readEvents(scope: ContractScope, id: string): Promise<ConversationEvent[]> {
+  async function readEvents(
+    scope: ContractScope,
+    id: string,
+    signal?: AbortSignal,
+  ): Promise<ConversationEvent[]> {
     await settled(scope, id);
-    const rows = await eventsIn(scope, id, 0);
+    const rows = await eventsIn(scope, id, 0, undefined, EVENTS_PAGE, signal);
     reconciled(scope, id);
     return rows.map((row) => row.event);
   }
@@ -675,14 +696,18 @@ export function createContractConversations(
    * from the tail: pages back from the last event to the last run boundary. A
    * user message after the last run means no run is open.
    */
-  async function openTrailingRun(scope: ContractScope, id: string): Promise<OpenRun | null> {
+  async function openTrailingRun(
+    scope: ContractScope,
+    id: string,
+    signal?: AbortSignal,
+  ): Promise<OpenRun | null> {
     await settled(scope, id);
-    const head = await call("events", { id, limit: 1 }, scope);
+    const head = await call("events", { id, limit: 1 }, scope, signal);
     let throughSeq = Number(head.lastSeq ?? 0);
     const ended = new Set<string>();
     while (throughSeq > 0) {
       const afterSeq = Math.max(0, throughSeq - TAIL_PAGE);
-      const rows = await eventsIn(scope, id, afterSeq, throughSeq, TAIL_PAGE);
+      const rows = await eventsIn(scope, id, afterSeq, throughSeq, TAIL_PAGE, signal);
       const found = lastRunIn(rows, ended);
       if (found !== undefined) return found;
       throughSeq = afterSeq;
@@ -690,7 +715,11 @@ export function createContractConversations(
     return null;
   }
 
-  function forScope(scope: ContractScope, onMutate?: () => void): ConversationEventStore {
+  function forScope(
+    scope: ContractScope,
+    onMutate?: () => void,
+    signal?: AbortSignal,
+  ): ConversationEventStore {
     let active: string | null = null;
     const written = <T>(p: Promise<T>): Promise<T> => p.finally(() => onMutate?.());
 
@@ -737,7 +766,7 @@ export function createContractConversations(
       },
 
       async load(id: string, access?: ConversationAccessContext) {
-        const conversation = await load(scope, id);
+        const conversation = await load(scope, id, signal);
         if (!conversation) return null;
         if (access && conversation.ownerId !== access.userId) return null;
         return conversation;
@@ -747,10 +776,10 @@ export function createContractConversations(
         await written(enqueue(scope, conversation.id, messageEvents(message)));
       },
 
-      readEvents: (id) => readEvents(scope, id),
+      readEvents: (id) => readEvents(scope, id, signal),
 
       async closeInterruptedRun(id, idle) {
-        const open = await openTrailingRun(scope, id);
+        const open = await openTrailingRun(scope, id, signal);
         if (!open || idle?.() === false) return false;
         const end: RunDoneEvent = {
           ts: new Date().toISOString(),
@@ -764,12 +793,12 @@ export function createContractConversations(
       },
 
       async history(conversation: Conversation, limit?: number): Promise<StoredMessage[]> {
-        const messages = reconstructMessages(await readEvents(scope, conversation.id));
+        const messages = reconstructMessages(await readEvents(scope, conversation.id, signal));
         return limit ? messages.slice(-limit) : messages;
       },
 
       async list(options?: ListOptions): Promise<ConversationListResult> {
-        const out = await call("list", listArgs(options), scope);
+        const out = await call("list", listArgs(options), scope, signal);
         const rows = out.conversations as Array<Record<string, unknown>>;
         return {
           conversations: rows.map((r) => summaryOf(r, scope)),

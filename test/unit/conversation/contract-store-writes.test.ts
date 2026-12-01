@@ -346,3 +346,57 @@ describe("an append names its expectedSeq and lands once", () => {
     expect(server.texts()).toEqual([]);
   });
 });
+
+describe("a chat turn's signal", () => {
+  /**
+   * A contract whose reads, when given a signal, answer only when it aborts (rejecting), as
+   * a hung server's call ends at its caller's cancel; every call's signal is recorded.
+   */
+  function hungReads() {
+    const signals: Array<{ tool: string; signal?: AbortSignal }> = [];
+    const call: ContractCall = async (tool, _args, _scope, opts) => {
+      signals.push({ tool, ...(opts?.signal ? { signal: opts.signal } : {}) });
+      const signal = opts?.signal;
+      if (signal) {
+        await new Promise((_, reject) => {
+          if (signal.aborted) reject(new Error("cancelled"));
+          signal.addEventListener("abort", () => reject(new Error("cancelled")), { once: true });
+        });
+      }
+      if (tool === "append_events") return { lastSeq: 1 };
+      if (tool === "events") return { events: [], lastSeq: 0 };
+      throw new Error(`unexpected ${tool}`);
+    };
+    return { call, signals };
+  }
+
+  test("cancels the turn's reads of its conversation in flight", async () => {
+    const { call, signals } = hungReads();
+    const turn = new AbortController();
+    const store = createContractConversations(call, { assertWorkspace: () => {} }).forScope(
+      SCOPE,
+      undefined,
+      turn.signal,
+    );
+    const reading = store.readEvents(CONV.id);
+    while (!signals.some((s) => s.tool === "events")) await Promise.resolve();
+    turn.abort();
+    await expect(reading).rejects.toThrow("cancelled");
+    expect(signals.find((s) => s.tool === "events")?.signal).toBe(turn.signal);
+  });
+
+  test("never cancels its writes: they record the turn, its cancel included", async () => {
+    const { call, signals } = hungReads();
+    const turn = new AbortController();
+    turn.abort();
+    const store = createContractConversations(call, { assertWorkspace: () => {} }).forScope(
+      SCOPE,
+      undefined,
+      turn.signal,
+    );
+    await store.append(CONV, userMessage("after the cancel"));
+    const writes = signals.filter((s) => s.tool === "append_events");
+    expect(writes).toHaveLength(1);
+    expect(writes[0]?.signal).toBeUndefined();
+  });
+});

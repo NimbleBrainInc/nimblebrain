@@ -15,6 +15,14 @@ export { FILES_CONTRACT } from "./contract.ts";
 /** The most URIs one `resolve` takes. */
 export const RESOLVE_MAX_URIS = 100;
 
+/**
+ * The deadline of the calls whose work grows with a file's bytes: `complete_upload`
+ * measures the stored body, `read` extracts its text (a PDF bounded by the plugin's own
+ * extraction limit). Every other files call takes the kernel's default for a record's
+ * read or write (`CONTRACT_CALL_DEADLINE_MS`).
+ */
+export const FILES_BYTES_DEADLINE_MS = 60_000;
+
 /** What `begin_upload` answers. */
 export interface OpenUpload {
   uploadId: string;
@@ -108,7 +116,9 @@ export function createFilesHost(server: BoundServer): FilesHost {
     },
     async completeUpload(scope, uploadId) {
       return answer<{ file: FileRecord }>(
-        await server.call("complete_upload", { uploadId }, scope),
+        await server.call("complete_upload", { uploadId }, scope, {
+          deadlineMs: FILES_BYTES_DEADLINE_MS,
+        }),
       );
     },
     async resolve(scope, uris) {
@@ -123,7 +133,11 @@ export function createFilesHost(server: BoundServer): FilesHost {
       return out;
     },
     async read(scope, id, maxBytes) {
-      return answer<ReadAnswer>(await server.call("read", { id, maxBytes }, scope));
+      return answer<ReadAnswer>(
+        await server.call("read", { id, maxBytes }, scope, {
+          deadlineMs: FILES_BYTES_DEADLINE_MS,
+        }),
+      );
     },
     async list(scope, args) {
       return answer<ListPage>(await server.call("list", args, scope));

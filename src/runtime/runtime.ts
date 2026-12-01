@@ -765,6 +765,13 @@ export type WorkspaceRestoreResult =
  */
 const SCHEDULER_STOP_GRACE_MS = 5_000;
 
+/**
+ * The deadline of one binding's `delete_workspace` in a purge: it removes everything a
+ * plugin holds for a workspace, so it is given minutes, inside the purge job's own
+ * deadline. The call is idempotent, so one that passes it is made again next pass.
+ */
+const PURGE_CALL_DEADLINE_MS = 5 * 60_000;
+
 /** The tasks contract's `offer_event` answer (`$defs/offer_event_output`). */
 type OfferEventAnswer =
   | { accepted: true; notices?: RunNotice[] }
@@ -1739,7 +1746,7 @@ export class Runtime {
     const ledger = this.getConsentLedger();
     return createRunWorker({
       server: {
-        call: (tool, args, scope) => tasks.call(tool, args, scope),
+        call: (tool, args, scope, opts) => tasks.call(tool, args, scope, opts),
         watch: (uri, scope) => tasks.watch(uri, scope),
         connection: () => tasks.connection(),
         onResourceUpdated: (listener) => tasks.source.subscribeResourceUpdated(listener),
@@ -2173,7 +2180,13 @@ export class Runtime {
     // stored there, so the workspace a request names is the one the turn runs
     // in. It is what the run is walled to AND what its prompt narrates.
     const convWsId = requireRequestWorkspace(request.workspaceId);
-    const store = await this.resolveChatStore(request.conversationId, convWsId, ownerId);
+    // The turn's reads of its conversation end with the turn (its writes do not).
+    const store = await this.resolveChatStore(
+      request.conversationId,
+      convWsId,
+      ownerId,
+      request.signal,
+    );
 
     const turnCtx = await this.buildTurnContext(requestIdentity, convWsId);
 
@@ -4926,11 +4939,18 @@ export class Runtime {
    * owner's conversation views. An append counts: it changes the
    * conversation's summary, and the relay's coalescing bounds how often a
    * streaming turn reaches those views. Throws {@link ChatDisabledError} when
-   * nothing implements the contract.
+   * nothing implements the contract. `signal`, a chat turn's, cancels the
+   * store's reads (`ContractConversations.forScope`).
    */
-  workspaceConversationStore(wsId: string, ownerId: string): ConversationEventStore {
-    return this.requireConversations().forScope({ workspaceId: wsId, ownerId }, () =>
-      this.announceIdentitySourceChange("conversations", ownerId),
+  workspaceConversationStore(
+    wsId: string,
+    ownerId: string,
+    signal?: AbortSignal,
+  ): ConversationEventStore {
+    return this.requireConversations().forScope(
+      { workspaceId: wsId, ownerId },
+      () => this.announceIdentitySourceChange("conversations", ownerId),
+      signal,
     );
   }
 
@@ -4970,10 +4990,11 @@ export class Runtime {
     conversationId: string | undefined,
     wsId: string,
     ownerId: string,
+    signal?: AbortSignal,
   ): Promise<ConversationEventStore> {
     this.requireConversations();
     if (conversationId) await this.assertConversationInWorkspace(conversationId, wsId, ownerId);
-    return this.workspaceConversationStore(wsId, ownerId);
+    return this.workspaceConversationStore(wsId, ownerId, signal);
   }
 
   /**
@@ -5263,7 +5284,12 @@ export class Runtime {
     for (const server of this._boundServers.values()) {
       if (!server.privateTools.has("delete_workspace")) continue;
       try {
-        const answer = await server.call("delete_workspace", {}, { workspaceId: wsId });
+        const answer = await server.call(
+          "delete_workspace",
+          {},
+          { workspaceId: wsId },
+          { deadlineMs: PURGE_CALL_DEADLINE_MS },
+        );
         removed[server.contract] = answer.removed as Record<string, number>;
       } catch (err) {
         throw new Error(
