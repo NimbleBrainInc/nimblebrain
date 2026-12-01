@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://schemas.nimblebrain.ai/contracts/conversations/v1/contract.json",
   "title": "Conversations contract",
-  "description": "The ai.nimblebrain.conversations contract: its identity, version, cardinality, its tools with their visibility, unattended marking, annotations and schemas, and the closed list of errors. Every tool error is a tools/call result with isError: true whose first text content is JSON {code, error}. A private tool's code is from errors.private; a public tool's code, and the answer to a tool name the server does not have, is from errors.public. code is the API; error is free text for people and models, never matched on. A request refused before any tool runs is the transport's answer and outside this list.",
+  "description": "The ai.nimblebrain.conversations contract: its identity, version, cardinality, its tools with their visibility, unattended marking, annotations and schemas, the conversation id grammar (conversation_id) and the event vocabulary (event and each event_<type>), and the closed list of errors. Every tool error is a tools/call result with isError: true whose first text content is JSON {code, error}. A private tool's code is from errors.private; a public tool's code, and the answer to a tool name the server does not have, is from errors.public. code is the API; error is free text for people and models, never matched on. A request refused before any tool runs is the transport's answer and outside this list.",
   "contract": "ai.nimblebrain.conversations",
   "version": "1.0",
   "cardinality": "singleton",
@@ -48,7 +48,7 @@
     },
     "update": {
       "visibility": "public",
-      "unattended": "allowed",
+      "unattended": "refused",
       "annotations": {
         "readOnlyHint": false,
         "destructiveHint": true
@@ -88,7 +88,6 @@
     },
     "create": {
       "visibility": "private",
-      "unattended": "refused",
       "input": {
         "$ref": "#/$defs/create_input"
       },
@@ -98,7 +97,6 @@
     },
     "events": {
       "visibility": "private",
-      "unattended": "refused",
       "input": {
         "$ref": "#/$defs/events_input"
       },
@@ -108,7 +106,6 @@
     },
     "append_events": {
       "visibility": "private",
-      "unattended": "refused",
       "input": {
         "$ref": "#/$defs/append_events_input"
       },
@@ -118,7 +115,6 @@
     },
     "delete": {
       "visibility": "private",
-      "unattended": "refused",
       "input": {
         "$ref": "#/$defs/delete_input"
       },
@@ -128,7 +124,6 @@
     },
     "delete_workspace": {
       "visibility": "private",
-      "unattended": "refused",
       "input": {
         "$ref": "#/$defs/delete_workspace_input"
       },
@@ -149,7 +144,11 @@
       },
       {
         "code": "scope_missing",
-        "meaning": "tools/call reached a public tool with no workspace or no authenticated identity in its scope."
+        "meaning": "tools/call reached a public tool with no workspace, no authenticated identity or no now in its host context. Nothing was read or written."
+      },
+      {
+        "code": "unattended_refused",
+        "meaning": "A tool marked unattended \"refused\" (update) was called with unattended: true in its host context. Nothing was read or written."
       },
       {
         "code": "invalid_input",
@@ -162,6 +161,10 @@
       {
         "code": "unknown_tool",
         "meaning": "No tool by that name, public or private."
+      },
+      {
+        "code": "internal_error",
+        "meaning": "Anything else, such as storage the implementation could not read. Nothing was written. The error text is diagnostic only."
       }
     ],
     "private": [
@@ -175,7 +178,7 @@
       },
       {
         "code": "scope_missing",
-        "meaning": "The call reached the server with no workspace or no owner in its scope. Nothing was read or written."
+        "meaning": "The call reached the server with no workspace, no owner (on any tool but delete_workspace) or no now in its host context. Nothing was read or written."
       },
       {
         "code": "conversation_not_found",
@@ -183,7 +186,11 @@
       },
       {
         "code": "conversation_exists",
-        "meaning": "create named an id already stored in the caller's scope. Nothing was written."
+        "meaning": "create named an id already stored in the caller's workspace, for any owner. Nothing was written."
+      },
+      {
+        "code": "seq_conflict",
+        "meaning": "append_events named an expectedSeq other than the conversation's last seq: another write landed first, or the batch did on an earlier try. Nothing was written. events tells which."
       },
       {
         "code": "conversation_corrupted",
@@ -195,7 +202,7 @@
       },
       {
         "code": "internal_error",
-        "meaning": "Anything else. The error text is diagnostic only."
+        "meaning": "Anything else, such as storage the implementation could not read. Nothing was written. The error text is diagnostic only."
       }
     ]
   },
@@ -214,7 +221,7 @@
           "type": "string"
         },
         "search": {
-          "description": "Substring match on title and preview.",
+          "description": "Only conversations whose title or preview match, by the implementation's text matching. It SHOULD include a case-insensitive substring match.",
           "type": "string"
         },
         "sortBy": {
@@ -223,7 +230,7 @@
             "created",
             "updated"
           ],
-          "description": "Sort field. Default: \"updated\"."
+          "description": "Sort field, newest first, ties broken by id. Default: \"updated\" (last activity). A conversation whose activity changes between pages MAY move under \"updated\": it can be repeated or skipped."
         },
         "dateFrom": {
           "description": "Filter: only conversations created on or after this ISO 8601 date.",
@@ -239,8 +246,7 @@
       "type": "object",
       "required": [
         "conversations",
-        "nextCursor",
-        "totalCount"
+        "nextCursor"
       ],
       "properties": {
         "conversations": {
@@ -256,31 +262,34 @@
               "totalOutputTokens",
               "lastModel",
               "preview",
-              "title",
-              "ownerId",
-              "workspaceId",
-              "active"
+              "title"
             ],
             "properties": {
               "id": {
                 "type": "string"
               },
               "createdAt": {
+                "description": "When create stored it: its context now.",
                 "type": "string"
               },
               "updatedAt": {
+                "description": "Its last activity: the ts of its last event, or createdAt when it has none.",
                 "type": "string"
               },
               "messageCount": {
+                "description": "User messages plus runs that have at least one llm.response.",
                 "type": "number"
               },
               "totalInputTokens": {
+                "description": "Input tokens of every llm.response and aux.usage event.",
                 "type": "number"
               },
               "totalOutputTokens": {
+                "description": "Output tokens of every llm.response and aux.usage event.",
                 "type": "number"
               },
               "lastModel": {
+                "description": "The model of the last llm.response event; null when there is none.",
                 "anyOf": [
                   {
                     "type": "string"
@@ -303,25 +312,6 @@
                     "type": "null"
                   }
                 ]
-              },
-              "ownerId": {
-                "description": "The conversation's owner; null when its header names none.",
-                "anyOf": [
-                  {
-                    "type": "string"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ]
-              },
-              "workspaceId": {
-                "description": "The workspace whose directory holds the conversation.",
-                "type": "string"
-              },
-              "active": {
-                "description": "Whether a reply is generating for it right now.",
-                "type": "boolean"
               }
             }
           }
@@ -338,6 +328,7 @@
           ]
         },
         "totalCount": {
+          "description": "The number of conversations that match the filters, on every page. The implementation MAY omit it.",
           "type": "number"
         }
       }
@@ -356,7 +347,7 @@
             "messages",
             "full"
           ],
-          "description": "How much of the conversation to return. \"metadata\" returns just metadata (no messages). \"messages\" (default) returns metadata + the most recent `limit` messages, capped by a content-size guard. \"full\" returns every message — use only when you genuinely need the entire transcript; long conversations can run hundreds of thousands of tokens."
+          "description": "How much of the conversation to return. \"metadata\" returns just metadata (no messages). \"messages\" (default) returns metadata and the most recent `limit` messages, under the implementation's size bound. \"full\" returns every message under a larger size bound; either bound keeps the newest messages and drops older ones, and says so (`truncated`)."
         },
         "limit": {
           "minimum": 0,
@@ -383,9 +374,7 @@
             "updatedAt",
             "totalInputTokens",
             "totalOutputTokens",
-            "lastModel",
-            "model",
-            "workspaceId"
+            "lastModel"
           ],
           "properties": {
             "id": {
@@ -422,28 +411,19 @@
                   "type": "null"
                 }
               ]
-            },
-            "model": {
-              "description": "The model the conversation is bound to.",
-              "type": "string"
-            },
-            "ownerId": {
-              "type": "string"
-            },
-            "workspaceId": {
-              "description": "The workspace the conversation is sealed to: the one it is stored under.",
-              "type": "string"
             }
           }
         },
         "totalMessages": {
+          "description": "Every message the conversation projects to.",
           "type": "number"
         },
         "truncated": {
-          "description": "Present, and true, when older messages were dropped.",
+          "description": "Present, and true, when the size bound dropped older messages from what expand and limit asked for.",
           "type": "boolean"
         },
         "droppedOlderMessages": {
+          "description": "How many older messages the size bound dropped.",
           "type": "number"
         },
         "truncationHint": {
@@ -543,11 +523,7 @@
                                 "type": "string"
                               },
                               "name": {
-                                "description": "Full tool name (may include \"server__tool\" prefix).",
-                                "type": "string"
-                              },
-                              "appName": {
-                                "description": "Server prefix from the name (before \"__\"), if any.",
+                                "description": "The tool's name as the run called it.",
                                 "type": "string"
                               },
                               "status": {
@@ -640,6 +616,7 @@
                 }
               },
               "timestamp": {
+                "description": "A user message's: its event's ts. An assistant message's: its run's run.done or run.error ts, the ts of the event that interrupted it, or, while the run is open, its run.start's ts.",
                 "type": "string"
               },
               "userId": {
@@ -664,11 +641,7 @@
                       "type": "string"
                     },
                     "name": {
-                      "description": "Full tool name (may include \"server__tool\" prefix).",
-                      "type": "string"
-                    },
-                    "appName": {
-                      "description": "Server prefix from the name (before \"__\"), if any.",
+                      "description": "The tool's name as the run called it.",
                       "type": "string"
                     },
                     "status": {
@@ -819,34 +792,11 @@
                 }
               },
               "pluginRequestAnswer": {
-                "type": "object",
-                "required": [
-                  "serverName",
-                  "answer"
-                ],
-                "properties": {
-                  "serverName": {
-                    "type": "string"
-                  },
-                  "answer": {
-                    "anyOf": [
-                      {
-                        "const": "use",
-                        "type": "string"
-                      },
-                      {
-                        "const": "not_now",
-                        "type": "string"
-                      }
-                    ]
-                  }
-                }
+                "description": "On a user message: the pluginRequestAnswer its user.message event carries, verbatim. The writer's own value (which prompt of the writer's the message answers); the implementation never reads it. Absent when the event carries none."
               },
               "stopReason": {
+                "description": "On every assistant message of an ended run, why it ended: its run.done stopReason, verbatim, with \"complete\" for a finished reply (and for a run.done whose stopReason is absent or not a non-empty string); \"error\" for run.error; \"interrupted\" for a run a later user.message or run.start ended with no terminal event between. Absent on user messages and only on the open run's message (the conversation's last run, with no terminal event), so its absence on an assistant message means that run is open. Whether an open run is still generating is the host's to know, not the implementation's.",
                 "type": "string"
-              },
-              "pending": {
-                "type": "boolean"
               },
               "skillsLoaded": {
                 "type": "object",
@@ -912,7 +862,7 @@
       "type": "object",
       "properties": {
         "query": {
-          "description": "Search query. Case-insensitive substring match on the title and the text of messages a person sees; tool calls, tool output, reasoning and usage are not searched.",
+          "description": "Search query, matched by the implementation's text matching against the title and the text of messages a person sees. It SHOULD include a case-insensitive substring match. Tool calls, tool output, reasoning and usage are not searched.",
           "type": "string"
         },
         "limit": {
@@ -926,11 +876,11 @@
     "search_output": {
       "type": "object",
       "required": [
-        "results",
-        "totalMatches"
+        "results"
       ],
       "properties": {
         "results": {
+          "description": "Matching conversations, most recently active first, at most limit.",
           "type": "array",
           "items": {
             "type": "object",
@@ -971,6 +921,7 @@
           }
         },
         "totalMatches": {
+          "description": "The number of conversations that match, which MAY exceed results when limit cut them. The implementation MAY omit it.",
           "type": "number"
         }
       }
@@ -1010,21 +961,27 @@
           "type": "string"
         },
         "createdAt": {
+          "description": "When create stored it: its context now.",
           "type": "string"
         },
         "updatedAt": {
+          "description": "Its last activity: the ts of its last event, or createdAt when it has none.",
           "type": "string"
         },
         "messageCount": {
+          "description": "User messages plus runs that have at least one llm.response.",
           "type": "number"
         },
         "totalInputTokens": {
+          "description": "Input tokens of every llm.response and aux.usage event.",
           "type": "number"
         },
         "totalOutputTokens": {
+          "description": "Output tokens of every llm.response and aux.usage event.",
           "type": "number"
         },
         "lastModel": {
+          "description": "The model of the last llm.response event; null when there is none.",
           "anyOf": [
             {
               "type": "string"
@@ -1084,15 +1041,17 @@
           ],
           "properties": {
             "since": {
-              "description": "ISO 8601 lower bound; \"\" for period \"all\".",
+              "description": "The period's lower bound: until less 1, 7 or 30 days for \"day\", \"week\" and \"month\"; \"\" for \"all\".",
               "type": "string"
             },
             "until": {
+              "description": "The call's context now.",
               "type": "string"
             }
           }
         },
         "totalConversations": {
+          "description": "Conversations created in the period; the totals below are theirs.",
           "type": "number"
         },
         "totalInputTokens": {
@@ -1180,23 +1139,17 @@
       }
     },
     "create_input": {
+      "additionalProperties": false,
       "type": "object",
-      "required": [
-        "model"
-      ],
       "properties": {
         "id": {
-          "pattern": "^conv_[0-9a-f]{16}$",
-          "type": "string"
+          "$ref": "#/$defs/conversation_id"
         },
-        "model": {
-          "minLength": 1,
-          "type": "string"
-        },
-        "metadata": {
-          "type": "object",
-          "patternProperties": {
-            "^(.*)$": {}
+        "events": {
+          "description": "The conversation's first events, written with it in one step: they take seq 1 to n, and the conversation exists with all of them or not at all.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/event"
           }
         }
       }
@@ -1204,7 +1157,8 @@
     "create_output": {
       "type": "object",
       "required": [
-        "conversation"
+        "conversation",
+        "lastSeq"
       ],
       "properties": {
         "conversation": {
@@ -1214,24 +1168,24 @@
             "createdAt",
             "updatedAt",
             "title",
-            "lastModel",
-            "ownerId",
-            "workspaceId",
-            "model"
+            "lastModel"
           ],
           "properties": {
             "id": {
-              "type": "string"
+              "$ref": "#/$defs/conversation_id"
             },
             "createdAt": {
+              "description": "The create call's context now.",
               "type": "string"
             },
             "updatedAt": {
+              "description": "The last event's ts when create wrote events; otherwise equal to createdAt.",
               "type": "string"
             },
             "title": {
               "anyOf": [
                 {
+                  "description": "The last metadata.title event's title; null when none.",
                   "type": "string"
                 },
                 {
@@ -1242,33 +1196,25 @@
             "lastModel": {
               "anyOf": [
                 {
+                  "description": "The last llm.response event's model; null when none.",
                   "type": "string"
                 },
                 {
                   "type": "null"
                 }
               ]
-            },
-            "ownerId": {
-              "type": "string"
-            },
-            "workspaceId": {
-              "type": "string"
-            },
-            "model": {
-              "type": "string"
-            },
-            "metadata": {
-              "type": "object",
-              "patternProperties": {
-                "^(.*)$": {}
-              }
             }
           }
+        },
+        "lastSeq": {
+          "minimum": 0,
+          "description": "The last event create wrote: the number of events, 0 when none.",
+          "type": "integer"
         }
       }
     },
     "events_input": {
+      "additionalProperties": false,
       "type": "object",
       "required": [
         "id"
@@ -1279,15 +1225,18 @@
         },
         "afterSeq": {
           "minimum": 0,
+          "description": "Answer events after this seq. Default: 0.",
           "type": "integer"
         },
         "throughSeq": {
           "minimum": 0,
+          "description": "Answer no event after this seq: the snapshot bound a reader holds.",
           "type": "integer"
         },
         "limit": {
           "minimum": 1,
           "maximum": 5000,
+          "description": "The most events to answer. Default: 1000. The implementation MAY answer fewer to bound a page's size, and never answers none while an event after afterSeq (and through throughSeq) exists.",
           "type": "integer"
         }
       }
@@ -1300,6 +1249,7 @@
       ],
       "properties": {
         "events": {
+          "description": "Events in seq order, consecutive from afterSeq + 1. Empty only when none exists after afterSeq (and through throughSeq), or the conversation is not in scope.",
           "type": "array",
           "items": {
             "type": "object",
@@ -1312,30 +1262,19 @@
                 "type": "integer"
               },
               "event": {
-                "additionalProperties": true,
-                "type": "object",
-                "required": [
-                  "ts",
-                  "type"
-                ],
-                "properties": {
-                  "ts": {
-                    "type": "string"
-                  },
-                  "type": {
-                    "type": "string"
-                  }
-                }
+                "$ref": "#/$defs/event"
               }
             }
           }
         },
         "lastSeq": {
+          "description": "The conversation's last seq now, whatever the page holds; 0 when none.",
           "type": "integer"
         }
       }
     },
     "append_events_input": {
+      "additionalProperties": false,
       "type": "object",
       "required": [
         "id",
@@ -1348,21 +1287,13 @@
         "events": {
           "type": "array",
           "items": {
-            "additionalProperties": true,
-            "type": "object",
-            "required": [
-              "ts",
-              "type"
-            ],
-            "properties": {
-              "ts": {
-                "type": "string"
-              },
-              "type": {
-                "type": "string"
-              }
-            }
+            "$ref": "#/$defs/event"
           }
+        },
+        "expectedSeq": {
+          "minimum": 0,
+          "description": "Append only when the conversation's last seq equals this, judged in the same step as the write; otherwise fail seq_conflict and write nothing. Absent: append whatever the last seq is.",
+          "type": "integer"
         }
       }
     },
@@ -1373,11 +1304,14 @@
       ],
       "properties": {
         "lastSeq": {
+          "minimum": 0,
+          "description": "The conversation's last seq after the batch: its last event's.",
           "type": "integer"
         }
       }
     },
     "delete_input": {
+      "additionalProperties": false,
       "type": "object",
       "required": [
         "id"
@@ -1400,32 +1334,485 @@
       }
     },
     "delete_workspace_input": {
+      "additionalProperties": false,
       "type": "object",
       "properties": {}
     },
     "delete_workspace_output": {
       "type": "object",
       "required": [
-        "deleted"
+        "removed"
       ],
       "properties": {
-        "deleted": {
+        "removed": {
+          "additionalProperties": false,
+          "type": "object",
+          "required": [
+            "conversations"
+          ],
+          "properties": {
+            "conversations": {
+              "minimum": 0,
+              "description": "The conversations removed, across every owner, with their events.",
+              "type": "integer"
+            }
+          }
+        }
+      }
+    },
+    "conversation_id": {
+      "pattern": "^conv_[0-9a-f]{16}$",
+      "description": "A conversation id: conv_ and 16 lowercase hexadecimal digits. Unique within a workspace, across its owners. The implementation mints one when create names none; the host MAY name one it minted itself.",
+      "type": "string"
+    },
+    "event": {
+      "additionalProperties": true,
+      "description": "A stored event. append_events checks only this shape; events returns each event as written, except that object keys MAY be reordered.",
+      "type": "object",
+      "required": [
+        "ts",
+        "type"
+      ],
+      "properties": {
+        "ts": {
+          "description": "When the event happened: an RFC 3339 instant in UTC, on the writer's clock. Ordering never comes from it; seq orders events.",
+          "type": "string"
+        },
+        "type": {
+          "description": "What happened. A type the vocabulary names (an event_<type> entry, dots as underscores) has the fields that entry lists; any other type is the writer's own and readers ignore it. Vocabulary types are unprefixed <noun>.<verb>, and a minor only ever adds such names, so every unprefixed name is reserved to the vocabulary. A writer's own types MUST carry a reverse-DNS prefix under a domain it controls (<reverse-dns>.<name>, such as com.example.note.pinned), which the vocabulary never takes; a writer MUST NOT store an unprefixed type the vocabulary does not name. append_events does not check this: an unknown unprefixed type may be a later minor's.",
+          "type": "string"
+        }
+      }
+    },
+    "event_user_message": {
+      "additionalProperties": true,
+      "description": "A person sent a message. Each one is one user message in a projection, in seq order. It also ends a run before it that has no terminal event: that run is interrupted.",
+      "type": "object",
+      "required": [
+        "ts",
+        "type",
+        "content"
+      ],
+      "properties": {
+        "ts": {
+          "description": "An RFC 3339 instant in UTC, on the writer's clock.",
+          "type": "string"
+        },
+        "type": {
+          "const": "user.message",
+          "type": "string"
+        },
+        "content": {
+          "description": "The message's parts. A part {type: \"text\", text} is text the person wrote, unless it carries attached: true (text the host added for the model, such as an attachment's extracted text), which projections leave out of the message, the preview and search.",
           "type": "array",
           "items": {
+            "additionalProperties": true,
+            "type": "object",
+            "required": [
+              "type"
+            ],
+            "properties": {
+              "type": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "userId": {
+          "description": "Who sent it.",
+          "type": "string"
+        },
+        "files": {
+          "description": "The files attached to it, shown as given.",
+          "type": "array",
+          "items": {}
+        },
+        "pluginRequestAnswer": {
+          "description": "A value the writer attached to say which prompt of its own this message answers. It is opaque: a projection never reads it and passes it through verbatim as the user message's pluginRequestAnswer."
+        }
+      }
+    },
+    "event_run_start": {
+      "additionalProperties": true,
+      "description": "A run began: the agent's reply to the turn. The events after it carrying its runId are its content, up to its run.done or run.error. A user.message or another run.start before either ends it as interrupted. Its message carries the stopReason of how it ended; a run with neither at the end of the conversation is open, and its message alone carries none.",
+      "type": "object",
+      "required": [
+        "ts",
+        "type",
+        "runId"
+      ],
+      "properties": {
+        "ts": {
+          "description": "An RFC 3339 instant in UTC, on the writer's clock.",
+          "type": "string"
+        },
+        "type": {
+          "const": "run.start",
+          "type": "string"
+        },
+        "runId": {
+          "minLength": 1,
+          "description": "The run this event belongs to: the runId of its run.start.",
+          "type": "string"
+        }
+      }
+    },
+    "event_llm_response": {
+      "additionalProperties": true,
+      "description": "One model call of a run. A run with at least one is an assistant message; its blocks follow these calls in seq order.",
+      "type": "object",
+      "required": [
+        "ts",
+        "type",
+        "runId"
+      ],
+      "properties": {
+        "ts": {
+          "description": "An RFC 3339 instant in UTC, on the writer's clock.",
+          "type": "string"
+        },
+        "type": {
+          "const": "llm.response",
+          "type": "string"
+        },
+        "runId": {
+          "minLength": 1,
+          "description": "The run this event belongs to: the runId of its run.start.",
+          "type": "string"
+        },
+        "model": {
+          "description": "The model that answered. The last one read is lastModel.",
+          "type": "string"
+        },
+        "content": {
+          "description": "The call's parts: {type: \"text\", text}, {type: \"reasoning\", text}, and {type: \"tool-call\", toolCallId, toolName, input}.",
+          "type": "array",
+          "items": {
+            "additionalProperties": true,
+            "type": "object",
+            "required": [
+              "type"
+            ],
+            "properties": {
+              "type": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "usage": {
+          "additionalProperties": true,
+          "description": "Token counts of one model call. Absent counts are 0.",
+          "type": "object",
+          "properties": {
+            "inputTokens": {
+              "type": "number"
+            },
+            "outputTokens": {
+              "type": "number"
+            },
+            "cacheReadTokens": {
+              "type": "number"
+            },
+            "cacheWriteTokens": {
+              "type": "number"
+            },
+            "reasoningTokens": {
+              "type": "number"
+            }
+          }
+        },
+        "llmMs": {
+          "description": "The call's latency in milliseconds.",
+          "type": "number"
+        }
+      }
+    },
+    "event_aux_usage": {
+      "additionalProperties": true,
+      "description": "Token usage of a model call outside any run (a title, a compaction). It counts toward a conversation's totals and belongs to no message.",
+      "type": "object",
+      "required": [
+        "ts",
+        "type"
+      ],
+      "properties": {
+        "ts": {
+          "description": "An RFC 3339 instant in UTC, on the writer's clock.",
+          "type": "string"
+        },
+        "type": {
+          "const": "aux.usage",
+          "type": "string"
+        },
+        "usage": {
+          "additionalProperties": true,
+          "description": "Token counts of one model call. Absent counts are 0.",
+          "type": "object",
+          "properties": {
+            "inputTokens": {
+              "type": "number"
+            },
+            "outputTokens": {
+              "type": "number"
+            },
+            "cacheReadTokens": {
+              "type": "number"
+            },
+            "cacheWriteTokens": {
+              "type": "number"
+            },
+            "reasoningTokens": {
+              "type": "number"
+            }
+          }
+        }
+      }
+    },
+    "event_tool_start": {
+      "additionalProperties": true,
+      "description": "A tool call of a run began.",
+      "type": "object",
+      "required": [
+        "ts",
+        "type",
+        "runId",
+        "id"
+      ],
+      "properties": {
+        "ts": {
+          "description": "An RFC 3339 instant in UTC, on the writer's clock.",
+          "type": "string"
+        },
+        "type": {
+          "const": "tool.start",
+          "type": "string"
+        },
+        "runId": {
+          "minLength": 1,
+          "description": "The run this event belongs to: the runId of its run.start.",
+          "type": "string"
+        },
+        "id": {
+          "description": "The tool call's id: an llm.response tool-call part's toolCallId.",
+          "type": "string"
+        },
+        "input": {
+          "description": "The call's arguments, as an object or its JSON text; when present it is shown in place of the tool-call part's input."
+        }
+      }
+    },
+    "event_tool_done": {
+      "additionalProperties": true,
+      "description": "A tool call of a run finished.",
+      "type": "object",
+      "required": [
+        "ts",
+        "type",
+        "runId",
+        "id"
+      ],
+      "properties": {
+        "ts": {
+          "description": "An RFC 3339 instant in UTC, on the writer's clock.",
+          "type": "string"
+        },
+        "type": {
+          "const": "tool.done",
+          "type": "string"
+        },
+        "runId": {
+          "minLength": 1,
+          "description": "The run this event belongs to: the runId of its run.start.",
+          "type": "string"
+        },
+        "id": {
+          "description": "The tool call's id: an llm.response tool-call part's toolCallId.",
+          "type": "string"
+        },
+        "ok": {
+          "description": "Whether it succeeded. Absent reads as true.",
+          "type": "boolean"
+        },
+        "ms": {
+          "description": "Its duration in milliseconds.",
+          "type": "number"
+        },
+        "output": {
+          "description": "Its text result.",
+          "type": "string"
+        },
+        "resourceUri": {
+          "description": "The UI resource it returned.",
+          "type": "string"
+        },
+        "resourceLinks": {
+          "type": "array",
+          "items": {
+            "additionalProperties": true,
+            "type": "object",
+            "required": [
+              "uri"
+            ],
+            "properties": {
+              "uri": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "mimeType": {
+                "type": "string"
+              },
+              "description": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "held": {
+          "description": "The call did not run: it was held for its tool's guidance. Projections leave it out; its re-issue is the call shown.",
+          "const": true,
+          "type": "boolean"
+        }
+      }
+    },
+    "event_skills_loaded": {
+      "additionalProperties": true,
+      "description": "The skills composed into a run's prompt. The last one of a run is its message's skillsLoaded.",
+      "type": "object",
+      "required": [
+        "ts",
+        "type",
+        "runId"
+      ],
+      "properties": {
+        "ts": {
+          "description": "An RFC 3339 instant in UTC, on the writer's clock.",
+          "type": "string"
+        },
+        "type": {
+          "const": "skills.loaded",
+          "type": "string"
+        },
+        "runId": {
+          "minLength": 1,
+          "description": "The run this event belongs to: the runId of its run.start.",
+          "type": "string"
+        },
+        "skills": {
+          "type": "array",
+          "items": {
+            "additionalProperties": true,
             "type": "object",
             "required": [
               "id",
-              "ownerId"
+              "name"
             ],
             "properties": {
               "id": {
                 "type": "string"
               },
-              "ownerId": {
+              "name": {
+                "type": "string"
+              },
+              "connector": {
+                "type": "string"
+              },
+              "scope": {
+                "type": "string"
+              },
+              "tokens": {
+                "type": "number"
+              },
+              "loadedBy": {
+                "type": "string"
+              },
+              "reason": {
                 "type": "string"
               }
             }
           }
+        },
+        "totalTokens": {
+          "type": "number"
+        }
+      }
+    },
+    "event_run_done": {
+      "additionalProperties": true,
+      "description": "A run ended.",
+      "type": "object",
+      "required": [
+        "ts",
+        "type",
+        "runId"
+      ],
+      "properties": {
+        "ts": {
+          "description": "An RFC 3339 instant in UTC, on the writer's clock.",
+          "type": "string"
+        },
+        "type": {
+          "const": "run.done",
+          "type": "string"
+        },
+        "runId": {
+          "minLength": 1,
+          "description": "The run this event belongs to: the runId of its run.start.",
+          "type": "string"
+        },
+        "stopReason": {
+          "description": "Why it ended, carried verbatim as the message's stopReason. \"complete\" is a finished reply; absent, or anything but a non-empty string, reads as \"complete\".",
+          "type": "string"
+        }
+      }
+    },
+    "event_run_error": {
+      "additionalProperties": true,
+      "description": "A run ended in an error. Its message's stopReason is \"error\".",
+      "type": "object",
+      "required": [
+        "ts",
+        "type",
+        "runId"
+      ],
+      "properties": {
+        "ts": {
+          "description": "An RFC 3339 instant in UTC, on the writer's clock.",
+          "type": "string"
+        },
+        "type": {
+          "const": "run.error",
+          "type": "string"
+        },
+        "runId": {
+          "minLength": 1,
+          "description": "The run this event belongs to: the runId of its run.start.",
+          "type": "string"
+        }
+      }
+    },
+    "event_metadata_title": {
+      "additionalProperties": true,
+      "description": "The conversation's title. The last one in seq order is the title; update writes one.",
+      "type": "object",
+      "required": [
+        "ts",
+        "type",
+        "title"
+      ],
+      "properties": {
+        "ts": {
+          "description": "An RFC 3339 instant in UTC, on the writer's clock.",
+          "type": "string"
+        },
+        "type": {
+          "const": "metadata.title",
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
         }
       }
     }

@@ -801,9 +801,9 @@ Chat is on exactly when an enabled plugin implements the conversations contract 
 
 Scheduled and unattended work is on exactly when an enabled plugin implements the tasks contract (`ai.nimblebrain.tasks`). By default that is the built-in `tasks` plugin: the runtime starts its server at boot, with its data directory at `<workDir>/plugin-data/tasks`, and runs what it says is due. Its public tools are the `tasks__*` tools, its screen is the Scheduled page in the sidebar, and its private tools are never listed or callable by agents, MCP clients or apps.
 
-- **Run grants.** When a person creates, changes or runs a task, the runtime signs a run grant for that person and workspace, and the plugin stores it with the task. Each run acts as the grant's owner, and only while they are still a member of the workspace. The grant key is an instance secret in the credential store (`nimblebrain.run_grant_key`), minted on first start; deleting it makes the next start mint another, and every task then stops running until its owner saves or runs it again.
-- **Runs go through the work queue.** The runtime asks the plugin what is due every 30 seconds and at once when the plugin says something changed, queues each run, and starts it when a [run slot](#runs) is free.
-- **Run data retention** is the plugin's: an ended run's data is deleted 180 days after it ended.
+- **Run consent.** After a person creates a task, saves it with its tools, or runs an inline one-off, the runtime records that person's consent for that workspace, task and the tools they stated, in its own store at `<workDir>/consent`. A run starts only when the task's owner has a record for it; it acts as that owner, only while they are still a member of the workspace, and reaches only tools that both the record and the task allow. Deleting a workspace's data removes its records with it.
+- **Runs go through the work queue.** The runtime asks the plugin what is due at once when the plugin says something changed, shortly before the next run the plugin expects, and at least every 10 minutes; it queues each run up to 15 minutes ahead and starts it at its time when a [run slot](#runs) is free.
+- **Run data retention** is the plugin's: an ended run's data is deleted 180 days after it ended, by a sweep the plugin runs hourly on its own clock.
 - **Turn tasks off** with `"plugins": { "tasks": false }`. No tasks tools or Scheduled page appear, nothing is polled, and a notification route that names a task is answered `tasks_unavailable`. Chat, files, apps and the `/mcp` endpoint work as before. Tasks work with chat off: a run needs no conversation.
 - **Tasks stored by a runtime before this plugin kept them** sit under `<workDir>/workspaces/<wsId>/tasks/` and are not read; the plugin keeps its own layout. To keep a task, copy its definition (`<ownerId>/<taskId>.json`: its name, prompt, schedule and tools) into `tasks__create` as its owner.
 
@@ -813,6 +813,7 @@ Files are on exactly when an enabled plugin implements the files contract (`ai.n
 
 - **The runtime owns the doors.** A chat attachment, an upload (`POST /v1/workspaces/<wsId>/resources`, which app file pickers use too) and every body the runtime serves (`GET /v1/workspaces/<wsId>/files/<id>`, `resources/read` of a `files://` URI, an image or PDF in a prompt, a connector's host-resources read) go through it. It checks a request's count, sizes and types before storing anything, and spools a multipart body to `<workDir>/tmp/intake/` while it is checked; the spool is removed when the request ends. A chat message's files are stored all or none.
 - **Bytes move by short-lived URLs** the plugin issues, never through agents or the browser. The runtime fetches them only from the plugin's own server origin, the origins listed in `transferOrigins`, and loopback for a plugin it starts; it follows no redirect, and refuses a host name that resolves to a loopback, link-local, unspecified or multicast address. A listed origin is allowed at the scheme it is listed with, `http` or `https`: the listing is the operator's decision, and so is its TLS.
+- **If the plugin ends an upload** before it completes (a restart drops the uploads it holds open), the runtime takes that file in once more from its spool, so a person's upload survives a plugin restart.
 - **Turn files off** with `"plugins": { "files": false }`. No `files__*` tools or Files page appear, an attachment or upload is refused, and every file route answers `404` with `"error": "files_disabled"`. Chat, tasks, apps and the `/mcp` endpoint work as before.
 - **Files stored by a runtime before this plugin kept them** sit under `<workDir>/workspaces/<wsId>/files/` and are not read; a link to one shows as unavailable. To keep a file, upload it again in its workspace.
 
@@ -832,7 +833,7 @@ A `required` catalog's items are installed into every workspace, one created lat
 
 ## files
 
-Limits the runtime applies when it takes files in, and the text it puts in a prompt. They apply while files are on ([Files and attachments](#files-and-attachments)).
+Limits and the type allowlist the runtime applies when it takes files in and serves them, and the text it puts in a prompt. They apply while files are on ([Files and attachments](#files-and-attachments)).
 
 ```json
 {
@@ -851,6 +852,11 @@ Limits the runtime applies when it takes files in, and the text it puts in a pro
 | `maxTotalSize` | `integer` (bytes) | 100 MB | Maximum total size of all files per message. |
 | `maxFilesPerMessage` | `integer` | 10 | Maximum number of files per chat message. |
 | `maxExtractedTextSize` | `integer` (bytes) | 200 KB | The most text of one attachment the runtime asks the files plugin for and puts in the prompt, at most 1 MB. The plugin bounds its own extraction work. |
+| `allowedTypes` | `string[]` | the types below | The runtime's own type allowlist, as bare MIME types (`text/plain`, never `text/plain; charset=utf-8`), compared without case. An attachment or upload of any other type is refused before the files plugin is asked, and the download door serves any other stored type as `application/octet-stream`. |
+
+The default `allowedTypes` is `text/plain`, `text/csv`, `text/markdown`, `text/html`, `text/xml`, `text/yaml`, `application/json`, `application/xml`, `application/yaml`, the Word (`.docx`) and Excel (`.xlsx`) types, `application/pdf`, `image/png`, `image/jpeg`, `image/gif`, `image/webp`, `image/svg+xml`, `application/zip`, `application/gzip`, `font/ttf`, `font/otf`, `font/woff`, `font/woff2` and `application/octet-stream`. A file with no type is taken in as `application/octet-stream`, and the plugin records a text type from its extension when it knows one.
+
+The files plugin keeps its own list of the types it accepts, so widening `allowedTypes` past it only moves the refusal to the plugin. An HTML or SVG file is always served under a sandboxing `Content-Security-Policy`, and the chat offers it as a download, never rendered.
 
 An upload to the workspace file store (the Files app, or an app's file picker) is not a chat message: `maxFilesPerMessage` does not apply to it. It takes up to 100 files at a time, each within `maxFileSize` and all together within `maxTotalSize`. The chat composer shows the per-message limits before you send.
 

@@ -166,7 +166,7 @@ export const mcpDoor: Scenario = {
       });
 
       await t.check("resources/read of files:// at the door gives the file", async () => {
-        const made = structured<{ id: string }>(
+        const made = structured<{ file: { id: string } }>(
           (await client.callTool({
             name: "files__create",
             arguments: {
@@ -175,7 +175,7 @@ export const mcpDoor: Scenario = {
               encoding: "text",
             },
           })) as { structuredContent?: Record<string, unknown> },
-        );
+        ).file;
         const read = await client.readResource({ uri: `files://${made.id}` });
         const content = read.contents[0] as { text?: string } | undefined;
         expectEq(content?.text, "door text", "the text");
@@ -232,7 +232,7 @@ export const mcpForgedContext: Scenario = {
         const r = await attempt(
           client,
           "files__resolve",
-          { version: "1.0", uris: [] },
+          { uris: [] },
           { [CONTEXT_KEY]: { principal: "host" } },
         );
         expect(r.isError, "refused", r.text);

@@ -18,9 +18,11 @@ How to run it standalone is in `README.md`.
   public tool's annotations from the document unchanged, inputs are validated against them
   (formats asserted), and visibility comes from it. Private answers are checked against their
   closed schemas before they leave (`server.ts`). Changing a tool's shape is a contract change.
-- **The type rules are `src/mime.ts`**: the recorded type, the extension table, the allowlist
-  and each type's kind. `test/unit/contracts/contract-documents.test.ts` holds them to the
-  tables in `CONTRACT.md` §5 and §7; change a table there first.
+- **The type rules are `src/mime.ts`, and they are this plugin's own** (CONTRACT.md §5): the
+  types it accepts, the type it records for a generic one from the extension, and each type's
+  kind, which every record carries. The contract states only the rules (a specific type is
+  recorded as given; a refused type is `type_not_allowed`), never the tables, so a change to
+  them is not a contract change. `test/unit/plugins/files-plugin.test.ts` holds them.
 - **`plugin.json` and `mcp.json` follow Agent Plugins 1.0.0**; NimbleBrain's declaration is only
   `extensions["ai.nimblebrain"].implements`. The host passes the data directory
   (`--data-dir ${PLUGIN_DATA}`).
@@ -35,11 +37,30 @@ How to run it standalone is in `README.md`.
   authenticated host transport (`src/main.ts`): stdio by construction; HTTP by
   `Authorization: Bearer $NB_FILES_TOKEN` (at least 32 characters, `host` on every tool, so
   HTTP listens on loopback and warns otherwise). It reads `principal`, `workspaceId`,
-  `ownerId`, `conversationId` and `runId`.
+  `ownerId`, `conversationId`, `runId` and `now`.
+- **Two clocks, never mixed** (CONTRACT.md §7): every instant a call records (a file's or a
+  folder's `createdAt`) is the context's `now`, and a call without it is `scope_missing`. The
+  transfer clock, `ServerOptions.now`, issues every URL's `expiresAt` and judges serving, the
+  completion window and retiring uploads, since serving a URL is outside any call.
+- **A call whose `contractVersion` this server does not meet** (another major, or a higher
+  minor; host-context §8) is refused before any tool runs: a JSON-RPC `-32602` error with
+  `data.code` `version_unsupported` (the server SDK's `refuseUnmetVersion`, thrown in `src/server.ts`).
 - **Every `tools/call` is decided in one order** (`src/server.ts`): `unknown_tool`, `forbidden`
   (private tool, principal not `host`), `invalid_input`, `scope_missing` (`delete_workspace`
-  needs a workspace; every other tool a workspace and an owner), then the tool. No public tool
-  is refused unattended.
+  needs a workspace; every other tool a workspace and an owner; every tool `now`), then the
+  tool. No public tool is refused unattended.
+- **Records state every field** (`fileRecord` in `src/query.ts`): `null` when a field has
+  nothing to say, `kind` from `src/mime.ts`, and never the owner or workspace, which are the
+  call's. `create` and `complete_upload` both answer `{ file }`. The top level is `null` in
+  every input and output; the screen's own `ROOT` becomes `null` at the wire (`wireFolderId`).
+- **Bounds the schema cannot state** are checked here: a folder path of more than 32 names,
+  a folder placed (or a subtree moved) deeper than 32 (`src/folders.ts`), a control character
+  or more than 255 characters in a folder name, a `tag` that would leave more than 50 tags.
+  Each is `invalid_input`.
+- **The per-owner quota** is `--owner-quota-bytes`, else `NB_FILES_OWNER_QUOTA_BYTES`, else
+  none: the bytes one owner's files hold in a workspace. `create` and `begin_upload` refuse a
+  body that would pass it, and `complete_upload` judges it again against the files then held
+  (open uploads reserve nothing), leaving the upload open. Each answers `quota_exceeded`.
 - **Walls**: every record carries its owner, and each workspace is its own directory. A file,
   folder or upload of another owner or workspace answers exactly as an absent one.
 - **Provenance comes from the context**: `create` and `begin_upload` record the context's
@@ -92,16 +113,18 @@ How to run it standalone is in `README.md`.
 - **The listener**: over stdio, its own `Bun.serve` bound to `127.0.0.1` on a port the OS
   picks, started before the server answers; over HTTP, the server's own origin under `/t/`
   (`--transfer-origin` names another). It answers a GET of a live download grant (200, or
-  206 with `Content-Range` for one `bytes=` range; 416 for an unsatisfiable one; 200 whole for several ranges or one it cannot parse) and a PUT of
+  206 with `Content-Range` for one `bytes=` range of any form, beyond the `bytes=a-b` the
+  contract requires; 416 for an unsatisfiable one; 200 whole for several ranges or one it
+  cannot parse) and a PUT of
   a live upload grant (204), and 404 with an empty body to everything else. It sends no CORS
   headers and logs nothing, so a token never reaches a log.
 - **Lifetimes**: a download URL lives `--download-ttl` (default and most 300 s), an upload URL
   `--upload-ttl` (default and most 900 s). A request is judged live when it begins. An upload
-  URL dies when its upload completes. A PUT longer than the declared size is refused (413) and
+  URL dies when its upload completes, so no later PUT reaches the file's body. A PUT longer than the declared size is refused (413) and
   stores nothing.
 - **Completion**: `complete_upload` measures the stored body; absent or another length is
   `upload_incomplete` and the upload stays open. It succeeds up to 300 s past `expiresAt`
-  (`COMPLETION_GRACE_MS`), and a repeat answers the first `{ uri, file }` (rebuilt from what the
+  (`COMPLETION_GRACE_MS`), and a repeat answers the first `{ file }` (rebuilt from what the
   completed upload keeps, so tags or a move since do not change it) while that file exists, in
   that same window. Past the window an upload is retired, an open one with its bytes, on the
   next call into its workspace and every minute for each workspace that is loaded or has an
@@ -115,24 +138,34 @@ How to run it standalone is in `README.md`.
 
 ## Extraction (`src/extract.ts`)
 
-Text is extracted in this process (CONTRACT.md §8): every `text/*` type, JSON, XML and YAML
-as UTF-8; PDF by page (unpdf); DOCX as Markdown (mammoth); XLSX's first sheet as CSV
-(SheetJS, pinned exact: advisories are keyed to its republished name). The bound on the text
-kept is 1 MiB (`TEXT_BOUND`), and `read` cuts it to `maxBytes` at a character boundary. Work is
-bounded before parsing: a DOCX or XLSX whose central directory declares more XML than its
-parser's budget, more than 64 MiB in all, ZIP64 or a malformed directory is refused unread; a
-PDF stops at the page its text passes the bound, at 2,000 pages, or after 5 s. One extraction
-runs at a time. A refused or failed extraction is a body with no text (`extractedText: null`,
-or `extraction_failed` for `pages`). Nothing is cached: each `read` extracts again.
-The parsers (unpdf, mammoth, SheetJS) are imported on first use, never at module load: they
-are most of the server's start time, and every boot starts it (`test/integration/bound-servers-start.test.ts`).
+Text is extracted by this plugin, never the host (CONTRACT.md §8): every `text/*` type, JSON,
+XML and YAML as UTF-8; PDF by page (unpdf); DOCX as Markdown (mammoth); XLSX's first sheet as
+CSV (SheetJS, pinned exact: advisories are keyed to its republished name). The bound on the
+text kept is 1 MiB (`TEXT_BOUND`), and `read` cuts it to `maxBytes` at a character boundary.
+Extraction reads the body from its path, so the server never holds a PDF.
+
+- **A DOCX or XLSX is bounded before parsing**, in this process: one whose central directory
+  declares more XML than its parser's budget, more than 64 MiB in all, ZIP64 or a malformed
+  directory is refused unread.
+- **A PDF is parsed in a process of its own** (`src/pdf-worker.ts`, `runPdfWorker`), since a
+  compressed stream's work cannot be told from its bytes. The server reads the child's
+  resident memory every 25 ms (`/proc` on Linux, `ps` elsewhere) and SIGKILLs it past 512 MiB
+  or past 15 s (`DEFAULT_PDF_LIMITS`); inside, it stops at the page its text passes the
+  bound, at 2,000 pages, or after 5 s. The child's stdout is its one JSON answer (the
+  parser's console goes to stderr), at most 8 MiB. A killed child is a body with no text.
+- One extraction runs at a time. A refused, killed or failed extraction is a body with no
+  text (`extractedText: null`, or `extraction_failed` for `pages`). Nothing is cached: each
+  `read` extracts again.
+- The OOXML parsers are imported on first use, never at module load, and unpdf only in the
+  PDF child: they are most of the server's start time, and every boot starts it
+  (`test/integration/bound-servers-start.test.ts`).
 
 ## The screen
 
 `ui://files/browser` (`text/html;profile=mcp-app`) serves the built `ui/dist/index.html`
 (`--screen` names another), a placeholder page when it is not built. It reads bodies through
-the host's `resources/read` of `files://`; the server advertises the `files://{id}` template
-and answers no `resources/read` of a `files://` URI itself. `list` pages by cursor, so the
+the host's `resources/read` of `files://`; the server advertises no `files://` template (the
+host does, at its doors) and answers no `resources/read` of a `files://` URI itself. `list` pages by cursor, so the
 screen keeps each page's opening cursor and walks forward to a page it has not reached
 (`ui/src/useFileList.ts`). `ui/` is its own package, installed, built, tested and
 typechecked with the platform app UIs, and built in the image. The handshake carries
@@ -147,8 +180,12 @@ SDK's `declareHostMeta`.
   skips unless given `--wait-grace`) and in public-only mode (only `no private tool is listed`
   fails, which holds a host's door), and checks the credential, the addresses and the
   handshake placement.
+  The runner is told this plugin's configuration (`--refused-type`, `--quota-bytes`), so its
+  type and quota cases run.
 - `test/unit/plugins/files-plugin.test.ts`: the store's commit point and recovery, the upload
-  windows on a set clock, the transfer handler's grammar, DOCX and XLSX extraction and its
-  budgets, internal failures.
-- `test/unit/contracts/contract-documents.test.ts` holds `src/mime.ts` to the contract's
-  tables.
+  windows on a set clock, the two clocks, the quota at completion, folder depth, the
+  transfer handler's grammar, the type rules, DOCX and XLSX extraction and its budgets,
+  internal failures.
+- `test/integration/files-pdf-extraction.test.ts`: a PDF whose stream inflates to 1 GiB is
+  killed without the server's memory moving, a child that runs past its time is killed, and
+  an honest PDF reads.

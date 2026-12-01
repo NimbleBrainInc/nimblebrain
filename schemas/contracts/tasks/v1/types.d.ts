@@ -7,7 +7,7 @@
 export type CreateInput = {
   /** Task definition: identity, schedule, run-time policy. */
   manifest: {
-    /** Human-readable name; becomes the id. */
+    /** What the task is called. Unique among your saved tasks in this workspace; never its id. */
     name: string;
     /** What this task does. */
     description?: string;
@@ -39,21 +39,19 @@ export type CreateInput = {
     };
     /** Whether its schedule fires. Default true. */
     enabled?: boolean;
-    /** `saved` (default), or `oneoff` for a task run once: hidden from list and deleted after the retention window. */
-    kind?: "saved" | "oneoff";
     /** Skills each run is given in full, by name, matched by the host. */
     skills?: string[];
     /** provider:model-id or a slot name (fast). Omit for the workspace default. */
     model?: string;
     /** Reasoning depth for its runs. Omit for the workspace setting. */
     thinkingEffort?: "low" | "medium" | "high" | "xhigh" | "max";
-    /** Tool name globs its runs are narrowed to, matched by the host. Omit for every tool. */
-    allowedTools?: string[];
-    /** Max model iterations per run. Default 25. */
+    /** Tool name globs its runs are narrowed to, matched by the host; `*` matches any run of characters. ["*"] is every tool the run may reach. A save that states this list records it as the run consent of the person who saves it. */
+    allowedTools: string[];
+    /** Max model iterations per run. The host lowers it to its ceiling. */
     maxIterations?: number;
-    /** Input tokens one run may spend. Omit for no cap. */
+    /** Input tokens one run may spend. The host lowers it to its ceiling. */
     maxInputTokens?: number;
-    /** Max wall-clock per run, in ms. Default 120000. */
+    /** Max wall-clock per run, in ms. The host lowers it to its ceiling. */
     maxRunDurationMs?: number;
     /** Token limit across runs. Spent, the task is disabled. */
     tokenBudget?: {
@@ -68,7 +66,7 @@ export type CreateInput = {
     inputSchema?: {
       [key: string]: unknown;
     };
-    /** JSON Schema the deliverable must match. */
+    /** JSON Schema the deliverable must match, at most 65536 bytes of compact UTF-8 JSON (serialized size, CONTRACT.md §4). */
     outputSchema?: {
       [key: string]: unknown;
     };
@@ -82,7 +80,10 @@ export type CreateOutput = {
     id: string;
     name: string;
     enabled: boolean;
-    prompt: string;
+    /** The prompt every run starts from. */
+    body: string;
+    /** The tool globs its runs are narrowed to. */
+    allowedTools: string[];
     description?: string;
     /** What fires the task, in the form it was written. */
     schedule?: {
@@ -112,7 +113,6 @@ export type CreateOutput = {
       [key: string]: unknown;
     };
     skills?: string[];
-    allowedTools?: string[];
     inputSchema?: {
       [key: string]: unknown;
     };
@@ -142,8 +142,17 @@ export type CreateOutput = {
     runCount?: number;
     consecutiveErrors?: number;
     lastRunAt?: string;
-    /** Known values: Succeeded, Poor result, Needs review, Failed, Skipped, Cancelled, Queued, Running. Any other is unknown (CONTRACT.md §4). */
-    lastRunLabel?: string;
+    lastRun?: {
+      /** Known values: queued, running, skipped, completed, incomplete, failed, cancelled. Any other is unknown (CONTRACT.md §4). */
+      execution: string;
+      /** Known values: pass, fail, uncertain, not_assessed. Any other is unknown (CONTRACT.md §4). */
+      verdict?: string;
+      /** The run completed and may have left work undone: a tool failure it never recovered from, or it was told to wrap up at a limit. A reader words it as waiting for a person. */
+      degraded?: boolean;
+      /** Tools whose failure the run never recovered from. */
+      unrecoveredToolFailures?: string[];
+      [key: string]: unknown;
+    };
     nextRunAt?: string;
     disabledAt?: string;
     disabledReason?: string;
@@ -155,10 +164,12 @@ export type CreateOutput = {
 };
 
 export type UpdateInput = {
-  /** The task's id, as list returns it. */
+  /** The task's id, as create or list returns it. */
   taskId: string;
-  /** Patch of the manifest (field names as create). Omitted fields keep their values; null clears one so its default applies. */
+  /** Patch of the manifest (field names as create). Omitted fields keep their values; null clears one so its default applies. allowedTools is replaced, never cleared: an update that states it records the list as its owner's run consent; one that omits it keeps the consent recorded before. */
   manifest?: {
+    /** A new name, unique among your saved tasks. The id stays. */
+    name?: string;
     /** New description, or null to remove it. */
     description?: string | null;
     /** null removes it. A new `at` on a task that already fired re-arms and enables it. */
@@ -195,13 +206,13 @@ export type UpdateInput = {
     model?: string | null;
     /** null: the workspace setting. */
     thinkingEffort?: "low" | "medium" | "high" | "xhigh" | "max" | null;
-    /** null: every tool. */
-    allowedTools?: string[] | null;
-    /** null: the default. */
+    /** Tool name globs its runs are narrowed to, matched by the host; `*` matches any run of characters. ["*"] is every tool the run may reach. A save that states this list records it as the run consent of the person who saves it. */
+    allowedTools?: string[];
+    /** null: the host's default. */
     maxIterations?: number | null;
-    /** null: no cap. */
+    /** null: the host's ceiling alone. */
     maxInputTokens?: number | null;
-    /** null: the default. */
+    /** null: the host's default. */
     maxRunDurationMs?: number | null;
     /** null: no limit. */
     tokenBudget?: {
@@ -230,7 +241,10 @@ export type UpdateOutput = {
     id: string;
     name: string;
     enabled: boolean;
-    prompt: string;
+    /** The prompt every run starts from. */
+    body: string;
+    /** The tool globs its runs are narrowed to. */
+    allowedTools: string[];
     description?: string;
     /** What fires the task, in the form it was written. */
     schedule?: {
@@ -260,7 +274,6 @@ export type UpdateOutput = {
       [key: string]: unknown;
     };
     skills?: string[];
-    allowedTools?: string[];
     inputSchema?: {
       [key: string]: unknown;
     };
@@ -290,8 +303,17 @@ export type UpdateOutput = {
     runCount?: number;
     consecutiveErrors?: number;
     lastRunAt?: string;
-    /** Known values: Succeeded, Poor result, Needs review, Failed, Skipped, Cancelled, Queued, Running. Any other is unknown (CONTRACT.md §4). */
-    lastRunLabel?: string;
+    lastRun?: {
+      /** Known values: queued, running, skipped, completed, incomplete, failed, cancelled. Any other is unknown (CONTRACT.md §4). */
+      execution: string;
+      /** Known values: pass, fail, uncertain, not_assessed. Any other is unknown (CONTRACT.md §4). */
+      verdict?: string;
+      /** The run completed and may have left work undone: a tool failure it never recovered from, or it was told to wrap up at a limit. A reader words it as waiting for a person. */
+      degraded?: boolean;
+      /** Tools whose failure the run never recovered from. */
+      unrecoveredToolFailures?: string[];
+      [key: string]: unknown;
+    };
     nextRunAt?: string;
     disabledAt?: string;
     disabledReason?: string;
@@ -304,7 +326,7 @@ export type UpdateOutput = {
 };
 
 export type DeleteInput = {
-  /** The task's id, as list returns it. */
+  /** The task's id, as create or list returns it. */
   taskId: string;
 };
 
@@ -323,7 +345,7 @@ export type ListInput = {
   kind?: "saved" | "oneoff" | "all";
   /** Max tasks to return. Default 100, max 500. */
   limit?: number;
-  /** Opaque pagination cursor from a previous response's `nextCursor`. Omit for the first page. */
+  /** Opaque pagination cursor from a previous response's `nextCursor`. Omit for the first page. One this implementation did not give is invalid_input. */
   cursor?: string;
 };
 
@@ -346,8 +368,17 @@ export type ListOutput = {
     };
     runCount?: number;
     lastRunAt?: string;
-    /** Known values: Succeeded, Poor result, Needs review, Failed, Skipped, Cancelled, Queued, Running. Any other is unknown (CONTRACT.md §4). */
-    lastRunLabel?: string;
+    lastRun?: {
+      /** Known values: queued, running, skipped, completed, incomplete, failed, cancelled. Any other is unknown (CONTRACT.md §4). */
+      execution: string;
+      /** Known values: pass, fail, uncertain, not_assessed. Any other is unknown (CONTRACT.md §4). */
+      verdict?: string;
+      /** The run completed and may have left work undone: a tool failure it never recovered from, or it was told to wrap up at a limit. A reader words it as waiting for a person. */
+      degraded?: boolean;
+      /** Tools whose failure the run never recovered from. */
+      unrecoveredToolFailures?: string[];
+      [key: string]: unknown;
+    };
     nextRunAt?: string;
     disabledAt?: string;
     disabledReason?: string;
@@ -367,7 +398,7 @@ export type ListOutput = {
 };
 
 export type StatusInput = {
-  /** The task's id, as list returns it. */
+  /** The task's id, as create or list returns it. */
   taskId: string;
   /** Recent runs to include, 0 to 50. Default 5. */
   limit?: number;
@@ -378,7 +409,10 @@ export type StatusOutput = {
     id: string;
     name: string;
     enabled: boolean;
-    prompt: string;
+    /** The prompt every run starts from. */
+    body: string;
+    /** The tool globs its runs are narrowed to. */
+    allowedTools: string[];
     description?: string;
     /** What fires the task, in the form it was written. */
     schedule?: {
@@ -408,7 +442,6 @@ export type StatusOutput = {
       [key: string]: unknown;
     };
     skills?: string[];
-    allowedTools?: string[];
     inputSchema?: {
       [key: string]: unknown;
     };
@@ -438,8 +471,17 @@ export type StatusOutput = {
     runCount?: number;
     consecutiveErrors?: number;
     lastRunAt?: string;
-    /** Known values: Succeeded, Poor result, Needs review, Failed, Skipped, Cancelled, Queued, Running. Any other is unknown (CONTRACT.md §4). */
-    lastRunLabel?: string;
+    lastRun?: {
+      /** Known values: queued, running, skipped, completed, incomplete, failed, cancelled. Any other is unknown (CONTRACT.md §4). */
+      execution: string;
+      /** Known values: pass, fail, uncertain, not_assessed. Any other is unknown (CONTRACT.md §4). */
+      verdict?: string;
+      /** The run completed and may have left work undone: a tool failure it never recovered from, or it was told to wrap up at a limit. A reader words it as waiting for a person. */
+      degraded?: boolean;
+      /** Tools whose failure the run never recovered from. */
+      unrecoveredToolFailures?: string[];
+      [key: string]: unknown;
+    };
     nextRunAt?: string;
     disabledAt?: string;
     disabledReason?: string;
@@ -450,8 +492,6 @@ export type StatusOutput = {
     taskId: string;
     /** Known values: queued, running, skipped, completed, incomplete, failed, cancelled. Any other is unknown (CONTRACT.md §4). */
     execution: string;
-    /** Known values: Succeeded, Poor result, Needs review, Failed, Skipped, Cancelled, Queued, Running. Any other is unknown (CONTRACT.md §4). */
-    label: string;
     startedAt?: string;
     completedAt?: string;
     /** Known values: scheduled, manual, event. Any other is unknown (CONTRACT.md §4). */
@@ -475,6 +515,9 @@ export type StatusOutput = {
       assessedAt?: string;
       [key: string]: unknown;
     };
+    /** The run completed and may have left work undone: a tool failure it never recovered from, or it was told to wrap up at a limit. A reader words it as waiting for a person. */
+    degraded?: boolean;
+    /** Tools whose failure the run never recovered from. */
     unrecoveredToolFailures?: string[];
     /** Each tool in `unrecoveredToolFailures`, with the `errorReason` of its last failed call when the host gave one. */
     toolFailures?: {
@@ -505,21 +548,21 @@ export type RunInput = {
   taskId?: string;
   /** A one-off to run once: a `oneoff` task with no schedule is created from it, owned by you in this workspace, and kept with its runs. Give this or `taskId`, not both. */
   definition?: {
-    /** As create's manifest, minus schedule, enabled, and kind; `name` is optional and only labels it. */
-    manifest?: {
+    /** As create's manifest, minus schedule and enabled; `name` is optional and only labels it. */
+    manifest: {
       /** Skills each run is given in full, by name, matched by the host. */
       skills?: string[];
       /** provider:model-id or a slot name (fast). Omit for the workspace default. */
       model?: string;
       /** Reasoning depth for its runs. Omit for the workspace setting. */
       thinkingEffort?: "low" | "medium" | "high" | "xhigh" | "max";
-      /** Tool name globs its runs are narrowed to, matched by the host. Omit for every tool. */
-      allowedTools?: string[];
-      /** Max model iterations per run. Default 25. */
+      /** Tool name globs its runs are narrowed to, matched by the host; `*` matches any run of characters. ["*"] is every tool the run may reach. A save that states this list records it as the run consent of the person who saves it. */
+      allowedTools: string[];
+      /** Max model iterations per run. The host lowers it to its ceiling. */
       maxIterations?: number;
-      /** Input tokens one run may spend. Omit for no cap. */
+      /** Input tokens one run may spend. The host lowers it to its ceiling. */
       maxInputTokens?: number;
-      /** Max wall-clock per run, in ms. Default 120000. */
+      /** Max wall-clock per run, in ms. The host lowers it to its ceiling. */
       maxRunDurationMs?: number;
       /** Token limit across runs. Spent, the task is disabled. */
       tokenBudget?: {
@@ -534,17 +577,17 @@ export type RunInput = {
       inputSchema?: {
         [key: string]: unknown;
       };
-      /** JSON Schema the deliverable must match. */
+      /** JSON Schema the deliverable must match, at most 65536 bytes of compact UTF-8 JSON (serialized size, CONTRACT.md §4). */
       outputSchema?: {
         [key: string]: unknown;
       };
-      /** What to call it in the Runs list. Display only: it names no task and is not part of what an idempotencyKey compares. */
+      /** What to call it in the Runs list. Display only: it need not be unique and is not part of what an idempotencyKey compares. */
       name?: string;
     };
     /** The prompt that opens each run (as create's body). Omit only with `manifest.skills`. */
     body?: string;
   };
-  /** JSON input for this run (any JSON value, at most 64 KiB serialized). Checked against the task's inputSchema when it has one, kept on the run record, and given to the run as data, never as instructions. */
+  /** JSON input for this run (any JSON value, at most 64 KiB as compact UTF-8 JSON). Checked against the task's inputSchema when it has one, kept on the run record, and given to the run as data, never as instructions. */
   input?: unknown;
   /** Repeat-safe key. A later call with the same key returns what the first call started instead of starting another. With an inline definition, a repeat must give the same definition. */
   idempotencyKey?: string;
@@ -553,6 +596,12 @@ export type RunInput = {
 export type RunOutput = {
   runId: string;
   taskId: string;
+  /** With a `definition`: the one-off it saved. */
+  task?: {
+    id: string;
+    allowedTools: string[];
+    [key: string]: unknown;
+  };
   /** An earlier call with the same idempotencyKey asked for this run. */
   existing?: boolean;
   [key: string]: unknown;
@@ -569,8 +618,6 @@ export type RunResultOutput = {
     taskId: string;
     /** Known values: queued, running, skipped, completed, incomplete, failed, cancelled. Any other is unknown (CONTRACT.md §4). */
     execution: string;
-    /** Known values: Succeeded, Poor result, Needs review, Failed, Skipped, Cancelled, Queued, Running. Any other is unknown (CONTRACT.md §4). */
-    label: string;
     startedAt?: string;
     completedAt?: string;
     /** Known values: scheduled, manual, event. Any other is unknown (CONTRACT.md §4). */
@@ -594,6 +641,9 @@ export type RunResultOutput = {
       assessedAt?: string;
       [key: string]: unknown;
     };
+    /** The run completed and may have left work undone: a tool failure it never recovered from, or it was told to wrap up at a limit. A reader words it as waiting for a person. */
+    degraded?: boolean;
+    /** Tools whose failure the run never recovered from. */
     unrecoveredToolFailures?: string[];
     /** Each tool in `unrecoveredToolFailures`, with the `errorReason` of its last failed call when the host gave one. */
     toolFailures?: {
@@ -657,13 +707,13 @@ export type RunResultOutput = {
 export type RunsInput = {
   /** Only this task's runs. */
   taskId?: string;
-  /** Only runs that ended reading as this label. Runs still queued or running are in upcoming. */
-  label?: "Succeeded" | "Poor result" | "Needs review" | "Failed" | "Skipped" | "Cancelled";
+  /** Only runs that ended this way. Runs still queued or running are in upcoming. */
+  execution?: "skipped" | "completed" | "incomplete" | "failed" | "cancelled";
   /** Only runs with this verdict. A run with no deliverable has none, and never matches. */
   verdict?: "pass" | "fail" | "uncertain" | "not_assessed";
   /** Only runs started at or after this instant. */
   since?: string;
-  /** Opaque pagination cursor from a previous response's `nextCursor`, with the same filters. Omit for the first page. */
+  /** Opaque pagination cursor from a previous response's `nextCursor`, with the same filters. Omit for the first page. One this implementation did not give is invalid_input. */
   cursor?: string;
   /** Max runs to return. Default 20. */
   limit?: number;
@@ -677,8 +727,6 @@ export type RunsOutput = {
     taskId: string;
     /** Known values: queued, running, skipped, completed, incomplete, failed, cancelled. Any other is unknown (CONTRACT.md §4). */
     execution: string;
-    /** Known values: Succeeded, Poor result, Needs review, Failed, Skipped, Cancelled, Queued, Running. Any other is unknown (CONTRACT.md §4). */
-    label: string;
     startedAt?: string;
     completedAt?: string;
     /** Known values: scheduled, manual, event. Any other is unknown (CONTRACT.md §4). */
@@ -702,6 +750,9 @@ export type RunsOutput = {
       assessedAt?: string;
       [key: string]: unknown;
     };
+    /** The run completed and may have left work undone: a tool failure it never recovered from, or it was told to wrap up at a limit. A reader words it as waiting for a person. */
+    degraded?: boolean;
+    /** Tools whose failure the run never recovered from. */
     unrecoveredToolFailures?: string[];
     /** Each tool in `unrecoveredToolFailures`, with the `errorReason` of its last failed call when the host gave one. */
     toolFailures?: {
@@ -827,15 +878,27 @@ export type StatsOutput = {
     costUsd?: number;
     lastRun?: {
       id: string;
-      /** Known values: Succeeded, Poor result, Needs review, Failed, Skipped, Cancelled, Queued, Running. Any other is unknown (CONTRACT.md §4). */
-      label: string;
+      /** Known values: queued, running, skipped, completed, incomplete, failed, cancelled. Any other is unknown (CONTRACT.md §4). */
+      execution: string;
+      /** Known values: pass, fail, uncertain, not_assessed. Any other is unknown (CONTRACT.md §4). */
+      verdict?: string;
+      /** The run completed and may have left work undone: a tool failure it never recovered from, or it was told to wrap up at a limit. A reader words it as waiting for a person. */
+      degraded?: boolean;
+      /** Tools whose failure the run never recovered from. */
+      unrecoveredToolFailures?: string[];
       startedAt?: string;
       [key: string]: unknown;
     };
     recent?: {
       id: string;
-      /** Known values: Succeeded, Poor result, Needs review, Failed, Skipped, Cancelled, Queued, Running. Any other is unknown (CONTRACT.md §4). */
-      label: string;
+      /** Known values: queued, running, skipped, completed, incomplete, failed, cancelled. Any other is unknown (CONTRACT.md §4). */
+      execution: string;
+      /** Known values: pass, fail, uncertain, not_assessed. Any other is unknown (CONTRACT.md §4). */
+      verdict?: string;
+      /** The run completed and may have left work undone: a tool failure it never recovered from, or it was told to wrap up at a limit. A reader words it as waiting for a person. */
+      degraded?: boolean;
+      /** Tools whose failure the run never recovered from. */
+      unrecoveredToolFailures?: string[];
       startedAt?: string;
       error?: string;
       /** Each tool in `unrecoveredToolFailures`, with the `errorReason` of its last failed call when the host gave one. */
@@ -856,21 +919,21 @@ export type RunBatchInput = {
   taskId?: string;
   /** The definition every item runs: a `oneoff` task with no schedule is created from it, owned by you in this workspace, and kept with its runs. Give this or `taskId`, not both. */
   definition?: {
-    /** As create's manifest, minus schedule, enabled, and kind; `name` is optional and only labels it. */
-    manifest?: {
+    /** As create's manifest, minus schedule and enabled; `name` is optional and only labels it. */
+    manifest: {
       /** Skills each run is given in full, by name, matched by the host. */
       skills?: string[];
       /** provider:model-id or a slot name (fast). Omit for the workspace default. */
       model?: string;
       /** Reasoning depth for its runs. Omit for the workspace setting. */
       thinkingEffort?: "low" | "medium" | "high" | "xhigh" | "max";
-      /** Tool name globs its runs are narrowed to, matched by the host. Omit for every tool. */
-      allowedTools?: string[];
-      /** Max model iterations per run. Default 25. */
+      /** Tool name globs its runs are narrowed to, matched by the host; `*` matches any run of characters. ["*"] is every tool the run may reach. A save that states this list records it as the run consent of the person who saves it. */
+      allowedTools: string[];
+      /** Max model iterations per run. The host lowers it to its ceiling. */
       maxIterations?: number;
-      /** Input tokens one run may spend. Omit for no cap. */
+      /** Input tokens one run may spend. The host lowers it to its ceiling. */
       maxInputTokens?: number;
-      /** Max wall-clock per run, in ms. Default 120000. */
+      /** Max wall-clock per run, in ms. The host lowers it to its ceiling. */
       maxRunDurationMs?: number;
       /** Token limit across runs. Spent, the task is disabled. */
       tokenBudget?: {
@@ -885,17 +948,17 @@ export type RunBatchInput = {
       inputSchema?: {
         [key: string]: unknown;
       };
-      /** JSON Schema the deliverable must match. */
+      /** JSON Schema the deliverable must match, at most 65536 bytes of compact UTF-8 JSON (serialized size, CONTRACT.md §4). */
       outputSchema?: {
         [key: string]: unknown;
       };
-      /** What to call it in the Runs list. Display only: it names no task and is not part of what an idempotencyKey compares. */
+      /** What to call it in the Runs list. Display only: it need not be unique and is not part of what an idempotencyKey compares. */
       name?: string;
     };
     /** The prompt that opens each run (as create's body). Omit only with `manifest.skills`. */
     body?: string;
   };
-  /** The inputs, one run each (at most 10,000; each at most 64 KiB serialized, 16 MiB together). Every item is checked against the task's inputSchema first: if any fails, the whole batch is refused (naming the first bad indices) and nothing is created. */
+  /** The inputs, one run each (at most 10,000; each at most 64 KiB as compact UTF-8 JSON, 16 MiB together). Every item is checked against the task's inputSchema first: if any fails, the whole batch is refused (naming the first bad indices) and nothing is created. */
   items: unknown[];
   /** Most of the batch's runs at once (queued or running). The host's fair share between workspaces applies on top. */
   concurrency?: number;
@@ -960,6 +1023,12 @@ export type RunBatchOutput = {
     createdAt?: string;
     updatedAt?: string;
     completedAt?: string;
+    [key: string]: unknown;
+  };
+  /** With a `definition`: the one-off it saved. */
+  task?: {
+    id: string;
+    allowedTools: string[];
     [key: string]: unknown;
   };
   existing?: boolean;
@@ -1043,8 +1112,8 @@ export type BatchOutput = {
     execution?: string;
     /** Known values: pass, fail, uncertain, not_assessed. Any other is unknown (CONTRACT.md §4). */
     verdict?: string;
-    /** Known values: Succeeded, Poor result, Needs review, Failed, Skipped, Cancelled, Queued, Running. Any other is unknown (CONTRACT.md §4). */
-    label?: string;
+    /** The run completed and may have left work undone: a tool failure it never recovered from, or it was told to wrap up at a limit. A reader words it as waiting for a person. */
+    degraded?: boolean;
     inputSummary?: string;
     costUsd?: number;
     error?: string;
@@ -1190,8 +1259,6 @@ export type BatchControlOutput = {
 };
 
 export type DueInput = {
-  /** The version of this contract the host consumes. The answer holds nothing that version does not define (CONTRACT.md §15). */
-  version: string;
   /** List occurrences due at or before this instant. The host calls due again before it. */
   until: string;
   /** From the previous page's nextCursor, with the same until. A later page is judged at the first page's now, which the cursor carries. */
@@ -1201,25 +1268,23 @@ export type DueInput = {
 
 export type DueOutput = {
   occurrences: Occurrence[];
-  /** Runs the host has begun in this workspace that it should stop, bounded by the runs the host has in flight there, which its admission bounds: each is answered until the host's end_run for it lands. Every page carries the whole list. */
+  /** Runs the host has begun in this workspace that it should stop, at most 1000: each is answered until the host's end_run for it lands. Every page carries the same list. With more owed, any 1000 of them; each of the rest is listed once an earlier one ends. */
   cancel: string[];
   nextCursor: string | null;
+  /** The earliest notBefore of an occurrence the implementation owes after until, as its records stand at this listing's instant; null when it owes none. A later write (a definition saved, a run asked for or ended, an event accepted) may make it earlier and sends the change hint. The same on every page of one listing. */
+  nextAt: string | null;
 };
 
 export type BeginRunInput = {
-  /** The version of this contract the host consumes. The answer holds nothing that version does not define (CONTRACT.md §15). */
-  version: string;
   /** The occurrence's ref, as due listed it. */
   ref: string;
-  /** The claim's attempt: above 1, an earlier claim may have begun the run. */
-  attempt: number;
   /** The claim's fencing token, greater than every earlier claim's of this ref. */
   token: number;
 };
 
 export type BeginRunOutput = {
   decision: "skip";
-  /** Diagnostic only. */
+  /** Diagnostic: why the occurrence is no longer owed. */
   reason: string;
   /** An earlier claim's run that began and never ended. The host stops it if it still runs, and ends it with end_run (interrupted), usage from its metering. */
   interrupted?: {
@@ -1233,14 +1298,14 @@ export type BeginRunOutput = {
   decision: "run";
   /** The run's id, minted by the implementation. */
   runId: string;
-  /** The run grant stored with the definition, verbatim. The host verifies it and takes the run's owner from it. */
-  grant: string;
+  /** The id of the definition the run belongs to: the subject whose run consent the host looks up. */
+  taskId: string;
+  /** The owner the implementation stored for the definition: the owner whose run consent for taskId the host looks up, and whom the run acts as. */
+  ownerId: string;
   work: WorkSpec;
 };
 
 export type EndRunInput = {
-  /** The version of this contract the host consumes. The answer holds nothing that version does not define (CONTRACT.md §15). */
-  version: string;
   /** The run's id, minted by the implementation. */
   runId: string;
   /** The token whose begin_run received the run's work spec. */
@@ -1253,8 +1318,6 @@ export type EndRunOutput = {
 };
 
 export type OfferEventInput = {
-  /** The version of this contract the host consumes. The answer holds nothing that version does not define (CONTRACT.md §15). */
-  version: string;
   /** The task the route names. */
   taskId: string;
   event: {
@@ -1286,10 +1349,7 @@ export type OfferEventOutput = {
   notices?: Notice[];
 };
 
-export type DeleteWorkspaceInput = {
-  /** The version of this contract the host consumes. The answer holds nothing that version does not define (CONTRACT.md §15). */
-  version: string;
-};
+export type DeleteWorkspaceInput = Record<string, never>;
 
 export type DeleteWorkspaceOutput = {
   removed: {
@@ -1310,27 +1370,27 @@ export type Occurrence = {
 
 export type WorkSpec = {
   kind: "agent";
-  /** The instruction that opens the run. Empty only with `skills`: the run then carries the skills out. */
+  /** The instruction that opens the run, at most a definition body's length. Empty only with `skills`: the run then carries the skills out. */
   prompt: string;
-  /** The run's JSON input, at most 65536 bytes serialized. Data, never instructions: the host contains it. */
+  /** The run's JSON input, at most 65536 bytes of compact UTF-8 JSON (serialized size, CONTRACT.md §4). Data, never instructions: the host contains it. */
   input?: unknown;
   /** Context the implementation adds to this run (an event's items, a retry's reason). Contained like `input`. */
   notes?: string[];
-  /** The JSON Schema the deliverable must match. The host renders the instruction. */
+  /** The JSON Schema the deliverable must match, at most 65536 bytes of compact UTF-8 JSON (serialized size, CONTRACT.md §4), as a definition's. The host renders the instruction. */
   outputSchema?: {
     [key: string]: unknown;
   };
-  /** Tool name globs, opaque to the implementation, matched by the host. */
-  allowedTools?: string[];
+  /** Tool name globs, opaque to the implementation, matched by the host; ["*"] is every tool. The run reaches only a tool that matches one of these and one of the globs its owner consented to. */
+  allowedTools: string[];
   /** Skill names, opaque to the implementation, resolved by the host. */
   skills?: string[];
-  /** The definition's caps. The host lowers each to its ceiling. */
+  /** The definition's caps, bounded only below. The host lowers each to its ceiling. */
   limits?: {
-    /** Max model iterations per run. Default 25. */
+    /** Max model iterations per run. The host lowers it to its ceiling. */
     maxIterations?: number;
-    /** Input tokens one run may spend. Omit for no cap. */
+    /** Input tokens one run may spend. The host lowers it to its ceiling. */
     maxInputTokens?: number;
-    /** Max wall-clock per run, in ms. Default 120000. */
+    /** Max wall-clock per run, in ms. The host lowers it to its ceiling. */
     maxRunDurationMs?: number;
   };
   /** provider:model-id or a slot name. */
@@ -1363,7 +1423,7 @@ export type RunOutcome = {
   /** With complete: the limit the host told the run to finish at. Its answer may leave work undone. */
   wrapUpLimit?: "max_iterations" | "max_input_tokens";
   error?: {
-    code: "grant_invalid" | "membership_revoked" | "exclusive_busy" | "tools_unavailable" | "skills_unavailable" | "work_invalid" | "spend_limit" | "model_error" | "interrupted" | "internal";
+    code: "consent_missing" | "membership_revoked" | "exclusive_busy" | "tools_unavailable" | "skills_unavailable" | "work_invalid" | "spend_limit" | "model_error" | "interrupted" | "internal";
     /** Whether the same run may succeed later unchanged. */
     transient: boolean;
     /** Diagnostic, fit to show the owner. */
@@ -1378,9 +1438,9 @@ export type RunOutcome = {
   costUsd: number;
   /** Model calls with no known rates, not in costUsd. */
   unpricedCalls?: number;
-  /** With spend_limit: the account that stopped it, one the spec named or one the host holds. */
+  /** With spend_limit, or not_started with error.code spend_limit: the account that stopped it, one the spec named or one the host holds. */
   spendAccountId?: string;
-  /** With spend_limit: exhausted, the account's balance could not pay for another call; reserved, other runs' reservations held what was left. */
+  /** With spend_limit, or not_started with error.code spend_limit: exhausted, the account's balance could not pay for another call; reserved, other runs' reservations held what was left. */
   spendStop?: "exhausted" | "reserved";
   /** The caps the run executed under, after the host's ceilings. */
   limits?: {

@@ -144,7 +144,7 @@ describe("mid-turn compaction — wired path", () => {
 
     // And it left the conversation's record alone: a mid-turn fold is
     // in-memory for the turn, so nothing rewrites the stored projection.
-    expect(events.some((e) => e.type === "history.compacted")).toBe(false);
+    expect(events.some((e) => e.type === "ai.nimblebrain.history.compacted")).toBe(false);
 
     // Both folds attribute to the conversation, so `source="compaction"` has
     // one origin rather than depending on which one fired. This fold gets it
@@ -166,6 +166,6 @@ describe("mid-turn compaction — wired path", () => {
     // Same growth, same budget, gate closed: the hook is never installed, so
     // an operator who turned compaction off is not billed for folds.
     expect(events.filter(isCompactionUsage)).toEqual([]);
-    expect(events.some((e) => e.type === "history.compacted")).toBe(false);
+    expect(events.some((e) => e.type === "ai.nimblebrain.history.compacted")).toBe(false);
   }, 30_000);
 });

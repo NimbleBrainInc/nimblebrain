@@ -46,8 +46,8 @@ export function StatusBadge({
 /**
  * A run's outcome as a badge: the plain word (Done, Needs you, Didn't work)
  * with the label on hover, or the label itself with `exact`, where
- * the distinction is the point (a batch's results). Nothing for a record that
- * carries no label.
+ * the distinction is the point (a batch's results). `label` is the run's
+ * derived one (`runLabel`); nothing without one (a batch item not run yet).
  */
 export function RunBadge({ label, exact = false }: { label?: string; exact?: boolean }) {
   if (!label) return null;

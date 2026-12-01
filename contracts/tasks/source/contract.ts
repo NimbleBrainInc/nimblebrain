@@ -14,12 +14,25 @@ const ADDITIVE: ToolAnnotations = { readOnlyHint: false, destructiveHint: false 
 /** Changes, stops or removes what is stored. */
 const DESTRUCTIVE: ToolAnnotations = { readOnlyHint: false, destructiveHint: true };
 
+/**
+ * What a run consent records, read from a saved definition's call: the id its result
+ * answers for the definition, and where the caller stated its tools; and what the consent
+ * admits: runs of the one definition (CONTRACT.md §9).
+ */
+const SAVED = {
+  scope: "definition",
+  subject: "/task/id",
+  statedTools: "/manifest/allowedTools",
+} as const;
+/** The same, for an inline one-off's definition. */
+const INLINE = { ...SAVED, statedTools: "/definition/manifest/allowedTools" } as const;
+
 export const CONTRACT = {
   $id: "https://schemas.nimblebrain.ai/contracts/tasks/v1/contract.json",
   title: "Tasks contract",
   description:
     "The ai.nimblebrain.tasks contract: its identity, version, cardinality, its tools with " +
-    "their visibility, unattended marking, grant marking, annotations and schemas, the schemas tools share, " +
+    "their visibility, unattended marking, consent marking, annotations and schemas, the schemas tools share, " +
     "and the closed list of errors. Every tool error is a tools/call result with isError: " +
     "true whose first text content is JSON {code, error}. A private tool's code is from " +
     "errors.private; a public tool's code, and the answer to a tool name the server does not " +
@@ -31,31 +44,36 @@ export const CONTRACT = {
   version: "1.0",
   cardinality: "singleton",
   tools: {
-    create: { visibility: "public", unattended: "refused", grant: true, annotations: ADDITIVE },
-    update: { visibility: "public", unattended: "refused", grant: true, annotations: DESTRUCTIVE },
+    create: { visibility: "public", unattended: "refused", consent: SAVED, annotations: ADDITIVE },
+    update: {
+      visibility: "public",
+      unattended: "refused",
+      consent: SAVED,
+      annotations: DESTRUCTIVE,
+    },
     delete: { visibility: "public", unattended: "refused", annotations: DESTRUCTIVE },
     list: { visibility: "public", unattended: "allowed", annotations: READ_ONLY },
     status: { visibility: "public", unattended: "allowed", annotations: READ_ONLY },
-    run: { visibility: "public", unattended: "refused", grant: true, annotations: ADDITIVE },
+    run: { visibility: "public", unattended: "refused", consent: INLINE, annotations: ADDITIVE },
     run_result: { visibility: "public", unattended: "allowed", annotations: READ_ONLY },
     runs: { visibility: "public", unattended: "allowed", annotations: READ_ONLY },
     cancel: { visibility: "public", unattended: "refused", annotations: DESTRUCTIVE },
     upcoming: { visibility: "public", unattended: "allowed", annotations: READ_ONLY },
     stats: { visibility: "public", unattended: "allowed", annotations: READ_ONLY },
-    run_batch: { visibility: "public", unattended: "refused", grant: true, annotations: ADDITIVE },
-    batch: { visibility: "public", unattended: "allowed", annotations: READ_ONLY },
-    batches: { visibility: "public", unattended: "allowed", annotations: READ_ONLY },
-    batch_control: {
+    run_batch: {
       visibility: "public",
       unattended: "refused",
-      grant: true,
-      annotations: DESTRUCTIVE,
+      consent: INLINE,
+      annotations: ADDITIVE,
     },
-    due: { visibility: "private", unattended: "refused" },
-    begin_run: { visibility: "private", unattended: "refused" },
-    end_run: { visibility: "private", unattended: "refused" },
-    offer_event: { visibility: "private", unattended: "refused" },
-    delete_workspace: { visibility: "private", unattended: "refused" },
+    batch: { visibility: "public", unattended: "allowed", annotations: READ_ONLY },
+    batches: { visibility: "public", unattended: "allowed", annotations: READ_ONLY },
+    batch_control: { visibility: "public", unattended: "refused", annotations: DESTRUCTIVE },
+    due: { visibility: "private" },
+    begin_run: { visibility: "private" },
+    end_run: { visibility: "private" },
+    offer_event: { visibility: "private" },
+    delete_workspace: { visibility: "private" },
   },
   errors: {
     public: [
@@ -66,7 +84,8 @@ export const CONTRACT = {
       },
       {
         code: "task_exists",
-        meaning: "create named a task whose id is already stored in scope. Nothing was written.",
+        meaning:
+          "create, or update renaming a task, gave a name another of the owner's saved tasks in this workspace already has. Nothing was written.",
       },
       {
         code: "run_not_found",
@@ -82,11 +101,6 @@ export const CONTRACT = {
           "The call contradicts what is stored: an idempotencyKey repeated with another definition, a run of a task that already has one running or queued, a batch action its state refuses, a budget at or below what is spent. Nothing was written.",
       },
       {
-        code: "grant_missing",
-        meaning:
-          "A tool marked grant was called with no grant in its host context. Nothing was written.",
-      },
-      {
         code: "unattended_refused",
         meaning:
           'A tool marked unattended "refused" was called with unattended: true in its host context. Nothing was read or written.',
@@ -99,7 +113,7 @@ export const CONTRACT = {
       {
         code: "invalid_input",
         meaning:
-          "The arguments do not match the tool's input schema, or a rule the schema cannot state (an unknown timezone, a cron that does not parse, an input that fails the task's inputSchema). Nothing was written.",
+          "The arguments do not match the tool's input schema, or a rule the schema cannot state (an unknown timezone, a cron that does not parse, an input that fails the task's inputSchema, a cursor this implementation did not give). Nothing was written.",
       },
       {
         code: "quota_exceeded",
@@ -137,7 +151,7 @@ export const CONTRACT = {
       },
       {
         code: "task_not_found",
-        meaning: "offer_event named a task absent from the caller's scope.",
+        meaning: "offer_event named a task absent from the caller's scope. Nothing was written.",
       },
       {
         code: "quota_exceeded",

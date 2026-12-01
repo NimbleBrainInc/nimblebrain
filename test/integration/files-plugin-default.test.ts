@@ -115,7 +115,7 @@ const model = createMockModel((options: LanguageModelV4CallOptions) => {
   }
   if (text.includes("reach a private tool")) {
     return {
-      content: [call(`p-${calls.size}`, "files__resolve", { version: "1.0", uris: ["files://x"] })],
+      content: [call(`p-${calls.size}`, "files__resolve", { uris: ["files://x"] })],
     };
   }
   return { content: [{ type: "text", text: "ok" }] };
@@ -312,7 +312,9 @@ describe("the REST and app-bridge upload", () => {
 describe("the browser download door", () => {
   it("serves the body under the host's own headers, and a single Range", async () => {
     const file = await seedPluginFile(runtime, WS, OWNER.id, {
-      filename: 'a "quoted"\r\nname.html',
+      // A filename holds no control character (CONTRACT.md §4); quotes and separators remain,
+      // and the door sanitises those.
+      filename: 'a "quoted"/\\name.html',
       mimeType: "text/html",
       body: "0123456789",
     });
@@ -373,6 +375,22 @@ describe("resources/read of files:// at the MCP door", () => {
       await elsewhere.close();
     }
   });
+
+  it("advertises files://{id} itself; the plugin's own listing has none", async () => {
+    const client = await mcpClient();
+    try {
+      const unscoped = (await client.listResourceTemplates()).resourceTemplates;
+      expect(unscoped.filter((t) => t.uriTemplate === "files://{id}")).toHaveLength(1);
+      const scoped = (
+        await client.listResourceTemplates({
+          _meta: { [RESOURCE_SOURCE_META_KEY]: "files" },
+        })
+      ).resourceTemplates;
+      expect(scoped.map((t) => t.uriTemplate)).toEqual([]);
+    } finally {
+      await client.close();
+    }
+  });
 });
 
 /** A `resources/read` of a file as the chat's resource-link view sends it. */
@@ -430,9 +448,9 @@ describe("files__create", () => {
     await runtime.chat({ identity: OWNER, workspaceId: WS, message: "please write a file" });
     // The tool result's value is the text the tool answered, itself JSON.
     const value = JSON.parse(toolResults.get("files__create") ?? '""') as string;
-    const created = JSON.parse(value || "{}") as { id?: string };
-    expect(created.id).toBeString();
-    const info = answer<{ source: string }>(await callFiles("info", { id: created.id }));
+    const created = JSON.parse(value || "{}") as { file?: { id?: string } };
+    expect(created.file?.id).toBeString();
+    const info = answer<{ source: string }>(await callFiles("info", { id: created.file?.id }));
     expect(info.source).toBe("agent");
   }, 30_000);
 
@@ -456,14 +474,14 @@ describe("files__create", () => {
   }, 30_000);
 
   it("from a task run is the run's file, which the run's result names", async () => {
-    answer(
+    const { task } = answer<{ task: { id: string } }>(
       await callTasks(runtime, OWNER, WS, "create", {
         manifest: { name: "Writer", allowedTools: ["files__*"] },
         body: "write a file",
       }),
     );
     const asked = answer<{ runId: string }>(
-      await callTasks(runtime, OWNER, WS, "run", { taskId: "writer" }),
+      await callTasks(runtime, OWNER, WS, "run", { taskId: task.id }),
     );
     const ended = await waitForRun(runtime, OWNER, WS, asked.runId, 30_000);
     expect(ended.run.execution).toBe("completed");
@@ -491,7 +509,7 @@ describe("private tools and a forged host principal reach nothing", () => {
         const refused = await client
           .callTool({
             name: "files__resolve",
-            arguments: { version: "1.0", uris: [] },
+            arguments: { uris: [] },
             _meta: meta,
           })
           .then(
@@ -588,7 +606,7 @@ describe("the door", () => {
         },
       });
       expect(made.isError).toBeFalsy();
-      const id = (made.structuredContent as { id: string }).id;
+      const id = (made.structuredContent as { file: { id: string } }).file.id;
       const served = await rest(`/v1/workspaces/${WS}/files/${id}`);
       expect((await served.arrayBuffer()).byteLength).toBe(bytes.byteLength);
     } finally {
@@ -625,7 +643,8 @@ describe("workspace delete", () => {
     ).rejects.toThrow(/workspace_deleted/);
 
     const purge = await runtime.purgeWorkspace(PURGED);
-    expect(purge).toEqual({ purged: true, connectors: [] });
+    expect(purge).toMatchObject({ purged: true, connectors: [] });
+    expect(purge.removed["ai.nimblebrain.files"]).toEqual({ files: 1, folders: 0 });
     expect(existsSync(join(PLUGIN_DATA, "workspaces", PURGED))).toBe(false);
   }, 30_000);
 });

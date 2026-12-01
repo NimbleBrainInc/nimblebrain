@@ -1,22 +1,60 @@
 import { afterEach, describe, expect, it, jest } from "bun:test";
+import { contractSchemas } from "../../../src/plugins/contract-answers.ts";
+import { loadContracts } from "../../../src/plugins/contracts.ts";
+import type {
+  RunConsent,
+  RunConsentKey,
+  RunConsents,
+} from "../../../src/providers/consent/types.ts";
 import type { Claim, EnqueueRequest, WorkQueue } from "../../../src/providers/queue/types.ts";
 import { createRunAdmission } from "../../../src/runtime/admission.ts";
-import { createRunGrants, newRunGrantKey } from "../../../src/runtime/run-grant.ts";
+import { createRunConsentLedger } from "../../../src/runtime/run-consent.ts";
 import {
   createRunWorker,
-  DUE_INTERVAL_MS,
+  DUE_BACKSTOP_MS,
+  DUE_DEADLINE_MS,
+  DUE_HORIZON_MS,
+  DUE_JITTER,
+  DUE_RETRY_MS,
   RUN_ITEM_KIND,
   type RunOutcome,
   type RunWorker,
-  TASKS_CONTRACT,
+  serializedSize,
   type TasksServer,
+  WORK_INPUT_MAX_BYTES,
+  WORK_OUTPUT_SCHEMA_MAX_BYTES,
 } from "../../../src/runtime/run-worker.ts";
 import { createSpendBalances } from "../../../src/runtime/spend.ts";
 import type { TaskRequest, TaskResult } from "../../../src/runtime/types.ts";
+import { createFakeClock, type FakeClock } from "../../../src/scheduling/fake-clock.ts";
+import { createScheduler } from "../../../src/scheduling/scheduler.ts";
+import { MIN_RUN_GAP_MS, type Scheduler } from "../../../src/scheduling/types.ts";
 import { emptyUsage } from "../../../src/usage/types.ts";
+
+/** The tasks contract's schemas: every fake answer is held to them, as `BoundServer.call` holds a server's. */
+const TASKS_DOCUMENT = loadContracts().get("ai.nimblebrain.tasks")?.document;
+if (!TASKS_DOCUMENT) throw new Error("the repository has no tasks contract document");
+const tasksAnswers = contractSchemas(TASKS_DOCUMENT);
 
 const WS = "ws-a";
 const OWNER = "user-a";
+const TASK = "task_1";
+
+/** Run consents in memory, keyed as the provider keys them: enough for the ledger's lookups. */
+function memoryConsents(): RunConsents {
+  const records = new Map<string, RunConsent>();
+  const name = (k: RunConsentKey) =>
+    JSON.stringify([k.contract, k.workspaceId, k.ownerId, k.subject]);
+  return {
+    multiProcess: false,
+    put: async (key, consent) => {
+      records.set(name(key), { tools: [...consent.tools] });
+    },
+    get: async (key) => records.get(name(key)) ?? null,
+    deleteWorkspace: async () => {},
+    close: async () => {},
+  };
+}
 
 /** An in-memory work queue: any pending item is claimable at once; settles are recorded. */
 function fakeQueue() {
@@ -90,6 +128,9 @@ function taskResult(runId: string): TaskResult {
   };
 }
 
+/** What `due` answers when nothing is owed. */
+const nothingDue = { occurrences: [], cancel: [], nextCursor: null, nextAt: null };
+
 type Handler = (args: Record<string, unknown>) => Promise<Record<string, unknown>>;
 
 /** A worker over a fake tasks server whose private calls the test answers. */
@@ -97,13 +138,25 @@ function harness(
   handlers: { begin_run: Handler; end_run?: Handler },
   opts: {
     isMember?: () => Promise<boolean>;
+    consent?: (
+      workspaceId: string,
+      ownerId: string,
+      subject: string,
+      signal: AbortSignal,
+    ) => Promise<RunConsent | null>;
     execute?: (request: TaskRequest) => Promise<TaskResult>;
     workspaceIds?: () => Promise<string[]>;
     onWorkspaceCreated?: (listener: (workspaceId: string) => void) => () => void;
+    /** The scheduler's clock and the worker's; default the process's (jest's, under fake timers). */
+    clock?: FakeClock;
+    /** What `due` answers each workspace; default nothing due and no `nextAt`. */
+    due?: (
+      workspaceId: string,
+      args: Record<string, unknown>,
+    ) => Record<string, unknown> | Promise<Record<string, unknown>>;
+    queue?: WorkQueue;
   } = {},
 ) {
-  const grants = createRunGrants(newRunGrantKey());
-  const grant = grants.sign({ contract: TASKS_CONTRACT, workspaceId: WS, ownerId: OWNER });
   const spend = createSpendBalances();
   const q = fakeQueue();
   const ends: Array<{ runId: string; outcome: RunOutcome }> = [];
@@ -112,37 +165,51 @@ function harness(
   const watches: string[] = [];
   let connection = {};
   const reconnectListeners = new Set<() => void>();
+  const hintListeners = new Set<(uri: string) => void>();
+  const answer = async (tool: string, args: Record<string, unknown>, workspaceId: string) => {
+    if (tool === "due") {
+      dues.push(workspaceId);
+      return opts.due ? opts.due(workspaceId, args) : { ...nothingDue };
+    }
+    if (tool === "begin_run") return handlers.begin_run(args);
+    if (tool === "end_run") {
+      ends.push({ runId: args.runId as string, outcome: args.outcome as RunOutcome });
+      return handlers.end_run ? handlers.end_run(args) : { notices: [] };
+    }
+    throw new Error(`unexpected call ${tool}`);
+  };
   const server: TasksServer = {
-    hostVersion: "1.0",
     async call(tool, args, scope) {
-      if (tool === "due") {
-        dues.push(scope.workspaceId);
-        return { occurrences: [], cancel: [], nextCursor: null };
-      }
-      if (tool === "begin_run") return handlers.begin_run(args);
-      if (tool === "end_run") {
-        ends.push({ runId: args.runId as string, outcome: args.outcome as RunOutcome });
-        return handlers.end_run ? handlers.end_run(args) : { notices: [] };
-      }
-      throw new Error(`unexpected call ${tool}`);
+      return tasksAnswers.answer(tool, await answer(tool, args, scope.workspaceId));
     },
     async watch(_uri, scope) {
       watches.push(scope.workspaceId);
       return async () => {};
     },
     connection: () => connection,
-    onResourceUpdated: () => () => {},
+    onResourceUpdated: (listener) => {
+      hintListeners.add(listener);
+      return () => hintListeners.delete(listener);
+    },
     onReconnected: (listener) => {
       reconnectListeners.add(listener);
       return () => reconnectListeners.delete(listener);
     },
   };
+  // On the fake clock, jitter draws its middle: every backstop is exact.
+  const scheduler = opts.clock
+    ? createScheduler({ clock: opts.clock, random: () => 0.5 })
+    : createScheduler();
+  scheduler.start();
+  schedulers.push(scheduler);
   const worker = createRunWorker({
     server,
-    queue: q.queue,
+    scheduler,
+    ...(opts.clock ? { now: opts.clock.now } : {}),
+    queue: opts.queue ?? q.queue,
     admission: createRunAdmission({ maxConcurrentRuns: 4, maxQueuedRuns: 0 }),
     spend,
-    grants,
+    consent: opts.consent ?? (async () => ({ tools: ["*"] })),
     execute: opts.execute ?? (async (request) => taskResult(request.runId ?? "run")),
     limitsOf: () => ({ maxIterations: 5, maxRunDurationMs: 600_000 }),
     isMember: opts.isMember ?? (async () => true),
@@ -158,7 +225,11 @@ function harness(
     connection = {};
     for (const listener of reconnectListeners) listener();
   };
-  return { worker, grant, spend, ends, dues, watches, reconnect, ...q };
+  /** The server sent the change hint for a workspace. */
+  const hint = (workspaceId: string) => {
+    for (const listener of hintListeners) listener(`tasks://due/${workspaceId}`);
+  };
+  return { worker, scheduler, spend, ends, dues, watches, reconnect, hint, ...q };
 }
 
 /** Let every pending microtask (and the fake queue's promises) run. */
@@ -180,6 +251,8 @@ const transportDown: Handler = async () => {
 };
 
 let current: RunWorker | null = null;
+/** Every scheduler a harness made, stopped after each test. */
+const schedulers: Scheduler[] = [];
 let faked = false;
 function useFakeTimers(): void {
   jest.useFakeTimers();
@@ -190,6 +263,7 @@ afterEach(async () => {
   // Under fake time the worker's retry waits and shutdown grace only pass when time does.
   if (faked) await advance(30_000);
   await stopping;
+  for (const scheduler of schedulers.splice(0)) await scheduler.stop(0);
   jest.useRealTimers();
   faked = false;
   current = null;
@@ -206,8 +280,9 @@ describe("run worker — exclusive keys", () => {
         begin_run: async (args) => ({
           decision: "run",
           runId: `run-${args.ref as string}`,
-          grant: h.grant,
-          work: { kind: "agent", prompt: "go", exclusiveKey: "k" },
+          taskId: TASK,
+          ownerId: OWNER,
+          work: { kind: "agent", prompt: "go", allowedTools: ["*"], exclusiveKey: "k" },
         }),
       },
       {
@@ -269,7 +344,8 @@ describe("run worker — an end that is not acknowledged", () => {
       begin_run: async () => ({
         decision: "run",
         runId: "run-a",
-        grant: h.grant,
+        taskId: TASK,
+        ownerId: OWNER,
         work: { kind: "unknown", prompt: "go" },
       }),
       end_run: async (args) => (endDown ? transportDown(args) : { notices: [] }),
@@ -291,6 +367,7 @@ describe("run worker — an end that is not acknowledged", () => {
     const account = { id: "acct", unit: "input_tokens" as const, remaining: 10 };
     let siblingSaw: number | undefined;
     let recovered = false;
+    let firstToken: number | undefined;
     const h = harness(
       {
         begin_run: async (args) => {
@@ -298,17 +375,25 @@ describe("run worker — an end that is not acknowledged", () => {
             return {
               decision: "run",
               runId: "run-b",
-              grant: h.grant,
-              work: { kind: "agent", prompt: "go", spendAccounts: [account] },
+              taskId: TASK,
+              ownerId: OWNER,
+              work: { kind: "agent", prompt: "go", allowedTools: ["*"], spendAccounts: [account] },
             };
           }
           // The first claim receives run-a; every later claim reports it interrupted.
-          return (args.attempt as number) === 1
+          firstToken ??= args.token as number;
+          return args.token === firstToken
             ? {
                 decision: "run",
                 runId: "run-a",
-                grant: h.grant,
-                work: { kind: "agent", prompt: "go", spendAccounts: [account] },
+                taskId: TASK,
+                ownerId: OWNER,
+                work: {
+                  kind: "agent",
+                  prompt: "go",
+                  allowedTools: ["*"],
+                  spendAccounts: [account],
+                },
               }
             : {
                 decision: "skip",
@@ -423,15 +508,18 @@ describe("run worker — a bound server that reconnects", () => {
   const noRun: Handler = async () => ({ decision: "skip" });
 
   it("watches every served workspace again and asks due at once", async () => {
-    const h = harness({ begin_run: noRun }, { workspaceIds: async () => [WS, "ws-b"] });
+    const clock = createFakeClock();
+    const h = harness({ begin_run: noRun }, { workspaceIds: async () => [WS, "ws-b"], clock });
     current = h.worker;
     await h.worker.start();
-    await flush();
+    await clock.flush();
     expect(h.watches.sort()).toEqual(["ws-a", "ws-b"]);
+    // Past the scheduler's floor between two runs of one workspace.
+    await clock.advance(MIN_RUN_GAP_MS);
     const duesBefore = h.dues.length;
 
     h.reconnect();
-    await flush();
+    await clock.flush();
     expect(h.watches.sort()).toEqual(["ws-a", "ws-a", "ws-b", "ws-b"]);
     expect(h.dues.length).toBe(duesBefore + 2);
   });
@@ -473,7 +561,7 @@ describe("run worker — the interval", () => {
     const before = (id: string) => h.dues.filter((d) => d === id).length;
     const atStart = { a: before(WS), later: before("ws-later") };
 
-    await advance(3 * DUE_INTERVAL_MS, 5_000);
+    await advance(3 * DUE_BACKSTOP_MS * (1 + DUE_JITTER), 30_000);
     expect(workspaceIds).toHaveBeenCalledTimes(1);
     expect(before(WS)).toBeGreaterThanOrEqual(atStart.a + 3);
     expect(before("ws-later")).toBeGreaterThanOrEqual(atStart.later + 3);
@@ -488,7 +576,620 @@ describe("run worker — the interval", () => {
     await h.worker.drop(WS);
     const atDrop = h.dues.length;
 
-    await advance(3 * DUE_INTERVAL_MS, 5_000);
+    await advance(3 * DUE_BACKSTOP_MS * (1 + DUE_JITTER), 30_000);
     expect(h.dues.length).toBe(atDrop);
+  });
+});
+
+describe("run worker — run consent", () => {
+  /** Run one item answered with `answer` under `consent`, and return its end, the door and the lookups. */
+  async function runAnswered(
+    answer: Record<string, unknown>,
+    opts: {
+      consent?: (
+        workspaceId: string,
+        ownerId: string,
+        subject: string,
+        signal: AbortSignal,
+      ) => Promise<RunConsent | null>;
+      isMember?: () => Promise<boolean>;
+    } = {},
+  ) {
+    const doors: TaskRequest[] = [];
+    const h = harness(
+      { begin_run: async () => answer },
+      {
+        ...opts,
+        execute: async (request) => {
+          doors.push(request);
+          return taskResult(request.runId ?? "run");
+        },
+      },
+    );
+    current = h.worker;
+    await h.add("r:a");
+    await h.worker.start();
+    await flush();
+    return { end: h.ends[0], doors };
+  }
+
+  const run = (work: Record<string, unknown> = {}, taskId = TASK, ownerId = OWNER) => ({
+    decision: "run",
+    runId: "run-a",
+    taskId,
+    ownerId,
+    work: { kind: "agent", prompt: "go", allowedTools: ["files__*"], ...work },
+  });
+  const consented = (tools: string[]) => async () => ({ tools });
+
+  it("looks the record up by the run's workspace and the answer's owner and taskId, and acts as that owner", async () => {
+    const asked: Array<[string, string, string]> = [];
+    const { end, doors } = await runAnswered(run({}, "task_9", "usr_owner"), {
+      consent: async (workspaceId, ownerId, subject) => {
+        asked.push([workspaceId, ownerId, subject]);
+        return { tools: ["files__*"] };
+      },
+    });
+    expect(asked).toEqual([[WS, "usr_owner", "task_9"]]);
+    expect(end?.outcome.stopReason).toBe("complete");
+    expect(doors[0]?.identity?.id).toBe("usr_owner");
+  });
+
+  it("two owners sharing a subject hold independent records, and each run acts as its own owner", async () => {
+    const ledger = createRunConsentLedger(memoryConsents());
+    const subject = "task_shared";
+    const key = (ownerId: string) => ({
+      contract: "ai.example",
+      workspaceId: WS,
+      ownerId,
+      subject,
+    });
+    await ledger.record(key("usr_a"), { tools: ["files__*"] });
+    await ledger.record(key("usr_b"), { tools: ["gmail__*"] });
+    const consent = (workspaceId: string, ownerId: string, s: string) =>
+      ledger.lookup({ contract: "ai.example", workspaceId, ownerId, subject: s });
+    const a = await runAnswered(run({ allowedTools: ["*"] }, subject, "usr_a"), { consent });
+    const b = await runAnswered(run({ allowedTools: ["*"] }, subject, "usr_b"), { consent });
+    expect(a.doors[0]?.identity?.id).toBe("usr_a");
+    expect(a.doors[0]?.consentedTools).toEqual(["files__*"]);
+    expect(b.doors[0]?.identity?.id).toBe("usr_b");
+    expect(b.doors[0]?.consentedTools).toEqual(["gmail__*"]);
+  });
+
+  it("an answer naming an owner with no record for the task ends consent_missing, never another owner's", async () => {
+    const ledger = createRunConsentLedger(memoryConsents());
+    const subject = "task_shared";
+    await ledger.record(
+      { contract: "ai.example", workspaceId: WS, ownerId: "usr_a", subject },
+      { tools: ["*"] },
+    );
+    const { end, doors } = await runAnswered(run({}, subject, "usr_mallory"), {
+      consent: (workspaceId, ownerId, s) =>
+        ledger.lookup({ contract: "ai.example", workspaceId, ownerId, subject: s }),
+    });
+    expect(end?.outcome.stopReason).toBe("not_started");
+    expect(end?.outcome.error).toMatchObject({ code: "consent_missing", transient: false });
+    expect(doors).toEqual([]);
+  });
+
+  it("hands the door both lists: the work's tools and the consent's", async () => {
+    const { doors } = await runAnswered(run({ allowedTools: ["files__*", "gmail__*"] }), {
+      consent: consented(["files__read"]),
+    });
+    expect(doors[0]?.allowedTools).toEqual(["files__*", "gmail__*"]);
+    expect(doors[0]?.consentedTools).toEqual(["files__read"]);
+  });
+
+  it('a ["*"] list on either side narrows nothing on that side', async () => {
+    const both = await runAnswered(run({ allowedTools: ["*"] }), { consent: consented(["*"]) });
+    expect(both.doors[0]?.allowedTools).toBeUndefined();
+    expect(both.doors[0]?.consentedTools).toBeUndefined();
+    const work = await runAnswered(run({ allowedTools: ["*"] }), { consent: consented(["a__*"]) });
+    expect(work.doors[0]?.allowedTools).toBeUndefined();
+    expect(work.doors[0]?.consentedTools).toEqual(["a__*"]);
+  });
+
+  it("no record ends the run not_started, consent_missing, and nothing reaches the door", async () => {
+    const { end, doors } = await runAnswered(run(), { consent: async () => null });
+    expect(end?.outcome.stopReason).toBe("not_started");
+    expect(end?.outcome.error).toMatchObject({ code: "consent_missing", transient: false });
+    expect(doors).toEqual([]);
+  });
+
+  it("a stop while the lookup waits ends the run internal and transient, never consent_missing", async () => {
+    // A transient end is the host's own fault, which never disables the task (tasks §8).
+    let waiting = false;
+    const h = harness(
+      { begin_run: async () => run() },
+      {
+        consent: (_workspaceId, _ownerId, _subject, signal) =>
+          new Promise((resolve) => {
+            waiting = true;
+            signal.addEventListener("abort", () => resolve(null), { once: true });
+          }),
+      },
+    );
+    await h.add("r:a");
+    await h.worker.start();
+    await flush();
+    expect(waiting).toBe(true);
+    await h.worker.stop();
+    const end = h.ends[0];
+    expect(end?.outcome.stopReason).toBe("not_started");
+    expect(end?.outcome.error).toMatchObject({ code: "internal", transient: true });
+  });
+
+  it("an owner who left the workspace ends the run membership_revoked, and nothing reaches the door", async () => {
+    const { end, doors } = await runAnswered(run(), { isMember: async () => false });
+    expect(end?.outcome.stopReason).toBe("not_started");
+    expect(end?.outcome.error?.code).toBe("membership_revoked");
+    expect(doors).toEqual([]);
+  });
+
+  it("work whose input is over its serialized bound ends not_started, work_invalid", async () => {
+    // Two UTF-8 bytes a character: under the bound in characters, over it in bytes.
+    const { end, doors } = await runAnswered(run({ input: "é".repeat(WORK_INPUT_MAX_BYTES / 2) }));
+    expect(end?.outcome.stopReason).toBe("not_started");
+    expect(end?.outcome.error?.code).toBe("work_invalid");
+    expect(doors).toEqual([]);
+  });
+
+  it("work whose outputSchema is over its serialized bound ends not_started, work_invalid", async () => {
+    const outputSchema = { type: "string", description: "x".repeat(WORK_OUTPUT_SCHEMA_MAX_BYTES) };
+    const { end, doors } = await runAnswered(run({ outputSchema }));
+    expect(end?.outcome.stopReason).toBe("not_started");
+    expect(end?.outcome.error?.code).toBe("work_invalid");
+    expect(doors).toEqual([]);
+  });
+
+  it("work exactly at its serialized bounds runs", async () => {
+    const input = "x".repeat(WORK_INPUT_MAX_BYTES - 2);
+    expect(serializedSize(input)).toBe(WORK_INPUT_MAX_BYTES);
+    const { doors } = await runAnswered(run({ input }), { consent: consented(["*"]) });
+    expect(doors.length).toBe(1);
+  });
+
+  it("serialized size is UTF-8 bytes of JSON with no whitespace and only required escapes", () => {
+    expect(serializedSize({ a: [1, "é"] })).toBe('{"a":[1,"é"]}'.length + 1);
+    // "/" is written as it is; a newline as its two-character escape.
+    expect(serializedSize("a/b\n")).toBe(7);
+    expect(serializedSize("\n")).toBe(4);
+  });
+
+  it("a run answer carrying a grant is outside the closed schema: work_invalid", async () => {
+    const { end, doors } = await runAnswered({ ...run(), grant: "g" });
+    expect(end?.outcome.error?.code).toBe("work_invalid");
+    expect(doors).toEqual([]);
+  });
+});
+
+/** A work queue on the fake clock: an item is claimable once its `notBefore` (or retry) has come. */
+function timedQueue(clock: FakeClock) {
+  interface Item {
+    id: string;
+    key: string;
+    payload: unknown;
+    notBefore: number;
+    token: number;
+    state: "pending" | "claimed" | "done";
+  }
+  const items: Item[] = [];
+  /** Each claim taken: the item's key and the clock's time. */
+  const claims: Array<{ key: string; at: number }> = [];
+  const queue: WorkQueue = {
+    multiProcess: false,
+    async enqueue(item: EnqueueRequest) {
+      const known = items.find((i) => i.key === item.idempotencyKey);
+      if (known) return { id: known.id, created: false };
+      const id = `item-${items.length + 1}`;
+      const notBefore = item.notBefore ? Date.parse(item.notBefore) : 0;
+      items.push({
+        id,
+        key: item.idempotencyKey ?? id,
+        payload: item.payload,
+        notBefore,
+        token: 0,
+        state: "pending",
+      });
+      return { id, created: true };
+    },
+    async claim() {
+      const item = items.find((i) => i.state === "pending" && i.notBefore <= clock.now());
+      if (!item) return null;
+      item.state = "claimed";
+      item.token++;
+      claims.push({ key: item.key, at: clock.now() });
+      return {
+        id: item.id,
+        kind: RUN_ITEM_KIND,
+        payload: item.payload,
+        attempt: item.token,
+        token: item.token,
+        leaseUntil: new Date(clock.now() + 60_000).toISOString(),
+      };
+    },
+    async extend(claim: Claim) {
+      return claim;
+    },
+    async complete(claim: Claim) {
+      const item = items.find((i) => i.id === claim.id);
+      if (item) item.state = "done";
+    },
+    async fail(claim: Claim, options) {
+      const item = items.find((i) => i.id === claim.id);
+      if (!item) return;
+      item.state = options.retryAt ? "pending" : "done";
+      if (options.retryAt) item.notBefore = Date.parse(options.retryAt);
+    },
+    async close() {},
+  };
+  return { queue, claims };
+}
+
+describe("run worker — tasks.due on the scheduler", () => {
+  const noRun: Handler = async () => ({ decision: "skip" });
+
+  it("lists each workspace served as its own slot, at start and at every backstop", async () => {
+    const clock = createFakeClock();
+    const h = harness({ begin_run: noRun }, { workspaceIds: async () => [WS, "ws-b"], clock });
+    current = h.worker;
+    await h.worker.start();
+    await clock.flush();
+    expect(h.dues.sort()).toEqual([WS, "ws-b"]);
+    await clock.advance(DUE_BACKSTOP_MS);
+    expect(h.dues.filter((d) => d === WS).length).toBe(2);
+    expect(h.dues.filter((d) => d === "ws-b").length).toBe(2);
+    const slots = h.scheduler.status().filter((s) => s.name === "tasks.due");
+    expect(slots.map((s) => [s.key, s.exclusive])).toEqual([
+      [WS, false],
+      ["ws-b", false],
+    ]);
+  });
+
+  it("never calls due twice at once for a workspace: hints during a call cause one more", async () => {
+    const clock = createFakeClock();
+    let inFlight = 0;
+    let peak = 0;
+    const releases: Array<() => void> = [];
+    const h = harness(
+      { begin_run: noRun },
+      {
+        clock,
+        due: async () => {
+          inFlight++;
+          peak = Math.max(peak, inFlight);
+          await new Promise<void>((resolve) => releases.push(resolve));
+          inFlight--;
+          return nothingDue;
+        },
+      },
+    );
+    current = h.worker;
+    await h.worker.start();
+    await clock.flush();
+    expect(h.dues).toEqual([WS]);
+    h.hint(WS);
+    h.hint(WS);
+    h.reconnect();
+    await clock.flush();
+    expect(h.dues).toEqual([WS]);
+    releases.shift()?.();
+    await clock.advance(MIN_RUN_GAP_MS);
+    expect(h.dues).toEqual([WS, WS]);
+    releases.shift()?.();
+    await clock.advance(MIN_RUN_GAP_MS);
+    expect(h.dues).toEqual([WS, WS]);
+    expect(peak).toBe(1);
+  });
+
+  it("is woken at once by the change hint and by the server's reconnect", async () => {
+    const clock = createFakeClock();
+    const h = harness({ begin_run: noRun }, { clock });
+    current = h.worker;
+    await h.worker.start();
+    await clock.flush();
+    await clock.advance(5_000);
+    h.hint(WS);
+    await clock.flush();
+    expect(h.dues.length).toBe(2);
+    await clock.advance(5_000);
+    h.reconnect();
+    await clock.flush();
+    expect(h.dues.length).toBe(3);
+  });
+
+  it("asks a dropped workspace no more, and its slot leaves the job at the next listing", async () => {
+    const clock = createFakeClock();
+    const live = [WS, "ws-b"];
+    const h = harness({ begin_run: noRun }, { workspaceIds: async () => [...live], clock });
+    current = h.worker;
+    await h.worker.start();
+    await clock.flush();
+    // Deleted: the store lists it no more, and the worker drops it.
+    live.shift();
+    await h.worker.drop(WS);
+    const atDrop = h.dues.filter((d) => d === WS).length;
+    h.hint(WS);
+    h.reconnect();
+    await clock.advance(3 * DUE_BACKSTOP_MS);
+    expect(h.dues.filter((d) => d === WS).length).toBe(atDrop);
+    expect(h.dues.filter((d) => d === "ws-b").length).toBeGreaterThanOrEqual(3);
+    const keys = h.scheduler
+      .status()
+      .filter((s) => s.name === "tasks.due")
+      .map((s) => s.key);
+    expect(keys).toEqual(["ws-b"]);
+  });
+});
+
+describe("run worker — work.claim on the scheduler", () => {
+  const SECOND = 1_000;
+
+  /** A worker whose `due` lists `occurrences` once, over a queue on the fake clock. */
+  function claimHarness(
+    begin: Handler,
+    occurrences: (start: number) => Array<{ key: string; ref: string; notBefore?: string }>,
+  ) {
+    const clock = createFakeClock();
+    const start = clock.now();
+    const timed = timedQueue(clock);
+    let listed = false;
+    const h = harness(
+      { begin_run: begin },
+      {
+        clock,
+        queue: timed.queue,
+        due: () => {
+          if (listed) return nothingDue;
+          listed = true;
+          return { ...nothingDue, occurrences: occurrences(start) };
+        },
+      },
+    );
+    current = h.worker;
+    const claimedAt = () => timed.claims.map((c) => [c.key, c.at - start] as const);
+    return { clock, start, h, claimedAt };
+  }
+
+  const at = (start: number, ms: number) => new Date(start + ms).toISOString();
+
+  it("claims an item at once when it is enqueued, and each future one at its notBefore", async () => {
+    const { clock, h, claimedAt } = claimHarness(
+      async () => ({ decision: "skip" }),
+      (start) => [
+        { key: "now", ref: "r:now" },
+        { key: "later", ref: "r:later", notBefore: at(start, 3_300) },
+        { key: "latest", ref: "r:latest", notBefore: at(start, 5_800) },
+      ],
+    );
+    await h.worker.start();
+    await clock.advance(MIN_RUN_GAP_MS);
+    // At its enqueue, or the scheduler's floor after the claim run before it.
+    expect(claimedAt().length).toBe(1);
+    expect(claimedAt()[0]?.[0]).toBe("now");
+    await clock.advance(5 * SECOND);
+    // Both future items at their exact times, before the backstop would find them:
+    // the one timer is armed at the earliest, and each run asks for the next.
+    expect(claimedAt().slice(1)).toEqual([
+      ["later", 3_300],
+      ["latest", 5_800],
+    ]);
+  });
+
+  it("claims an item whose begin_run failed again at its retry time", async () => {
+    let begins = 0;
+    const { clock, h, claimedAt } = claimHarness(
+      async () => {
+        begins++;
+        if (begins === 1) throw new Error("connection closed");
+        return { decision: "skip" };
+      },
+      (start) => [
+        { key: "a", ref: "r:a", notBefore: at(start, 2_500) },
+        // Moves the 5 s backstop off the retry's time: it runs at 10.9 s, 15.9 s, …
+        { key: "b", ref: "r:b", notBefore: at(start, 4_900) },
+      ],
+    );
+    await h.worker.start();
+    await clock.advance(40 * SECOND);
+    expect(claimedAt()).toEqual([
+      ["a", 2_500],
+      ["b", 4_900],
+      ["a", 32_500],
+    ]);
+  });
+
+  it("is woken when a run frees its slot", async () => {
+    const releases: Array<() => void> = [];
+    const clock = createFakeClock();
+    const timed = timedQueue(clock);
+    const h = harness(
+      {
+        begin_run: async (args) => ({
+          decision: "run",
+          runId: `run-${args.ref as string}`,
+          taskId: TASK,
+          ownerId: OWNER,
+          work: { kind: "agent", prompt: "go", allowedTools: ["*"] },
+        }),
+      },
+      {
+        clock,
+        queue: timed.queue,
+        execute: async (request) => {
+          await new Promise<void>((resolve) => releases.push(resolve));
+          return taskResult(request.runId ?? "run");
+        },
+      },
+    );
+    current = h.worker;
+    // Four slots; five items.
+    for (const ref of ["r:1", "r:2", "r:3", "r:4", "r:5"]) {
+      await timed.queue.enqueue({
+        scope: WS,
+        kind: RUN_ITEM_KIND,
+        payload: { workspaceId: WS, ref },
+        idempotencyKey: ref,
+      });
+    }
+    await h.worker.start();
+    await clock.flush();
+    expect(timed.claims.length).toBe(4);
+    await clock.advance(2 * SECOND);
+    releases.shift()?.();
+    await clock.flush();
+    expect(timed.claims.map((c) => c.at - timed.claims[0]!.at)).toEqual([0, 0, 0, 0, 2 * SECOND]);
+    for (const release of releases.splice(0)) release();
+    await clock.flush();
+  });
+});
+
+describe("run worker — due sleeps until nextAt", () => {
+  const noRun: Handler = async () => ({ decision: "skip" });
+  const MINUTE = 60_000;
+
+  /**
+   * A tasks implementation holding occurrences at fixed times, answering `due` as
+   * the contract says: those at or before `until` listed, the earliest after it
+   * as `nextAt`. Records each call's time and `until`.
+   */
+  function plugin(clock: FakeClock) {
+    const owed: Array<{ key: string; at: number }> = [];
+    const calls: Array<{ at: number; until: number; listed: string[] }> = [];
+    const due = (_ws: string, args: Record<string, unknown>) => {
+      const until = Date.parse(args.until as string);
+      const listed = owed.filter((o) => o.at <= until);
+      const later = owed.filter((o) => o.at > until).map((o) => o.at);
+      calls.push({ at: clock.now(), until, listed: listed.map((o) => o.key) });
+      return {
+        occurrences: listed.map((o) => ({
+          key: o.key,
+          ref: o.key,
+          notBefore: new Date(o.at).toISOString(),
+        })),
+        cancel: [],
+        nextCursor: null,
+        nextAt: later.length > 0 ? new Date(Math.min(...later)).toISOString() : null,
+      };
+    };
+    return { owed, calls, due };
+  }
+
+  it("keeps the contract's rule: the horizon outlasts the longest backstop and a call's deadline", () => {
+    expect(DUE_HORIZON_MS).toBeGreaterThan(DUE_BACKSTOP_MS * (1 + DUE_JITTER) + DUE_DEADLINE_MS);
+  });
+
+  it("asks an idle workspace at the backstop only, each call before the last one's until", async () => {
+    const clock = createFakeClock();
+    const start = clock.now();
+    const p = plugin(clock);
+    const h = harness({ begin_run: noRun }, { clock, due: p.due });
+    current = h.worker;
+    await h.worker.start();
+    await clock.advance(35 * MINUTE);
+    expect(p.calls.map((c) => (c.at - start) / MINUTE)).toEqual([0, 10, 20, 30]);
+    for (let i = 1; i < p.calls.length; i++) {
+      expect(p.calls[i]?.at).toBeLessThan(p.calls[i - 1]?.until ?? 0);
+    }
+  });
+
+  it("lists an occurrence past the horizon one horizon before it is due, ahead of the backstop", async () => {
+    const clock = createFakeClock();
+    const start = clock.now();
+    const p = plugin(clock);
+    // Due 3 minutes past the first call's horizon.
+    const dueAt = start + DUE_HORIZON_MS + 3 * MINUTE;
+    p.owed.push({ key: "s:1", at: dueAt });
+    const h = harness({ begin_run: noRun }, { clock, due: p.due });
+    current = h.worker;
+    await h.worker.start();
+    await clock.flush();
+    expect(p.calls[0]?.listed).toEqual([]);
+    await clock.advance(3 * MINUTE);
+    expect(p.calls.map((c) => [(c.at - start) / MINUTE, c.listed])).toEqual([
+      [0, []],
+      [3, ["s:1"]],
+    ]);
+    expect(p.calls[1]?.at).toBeLessThan(dueAt);
+  });
+
+  it("lists a run due in 3 minutes at once when the hint announces it, and runs it at its time", async () => {
+    const clock = createFakeClock();
+    const start = clock.now();
+    const p = plugin(clock);
+    const timed = timedQueue(clock);
+    const h = harness({ begin_run: noRun }, { clock, due: p.due, queue: timed.queue });
+    current = h.worker;
+    await h.worker.start();
+    await clock.advance(5 * MINUTE);
+    // A schedule saved now, due in 3 minutes: the save sends the hint.
+    p.owed.push({ key: "s:soon", at: clock.now() + 3 * MINUTE });
+    h.hint(WS);
+    await clock.flush();
+    expect(p.calls.map((c) => [(c.at - start) / MINUTE, c.listed])).toEqual([
+      [0, []],
+      [5, ["s:soon"]],
+    ]);
+    await clock.advance(3 * MINUTE);
+    expect(timed.claims.map((c) => [c.key, (c.at - start) / MINUTE])).toEqual([["s:soon", 8]]);
+  });
+
+  it("calls every workspace again before its last until, with more workspaces than any cap and slow calls", async () => {
+    const clock = createFakeClock();
+    // Each call takes most of its deadline; 80 workspaces at 4 at a time would
+    // wait 20 calls' time for their turn, past the horizon.
+    const CALL_MS = DUE_DEADLINE_MS - 10_000;
+    const workspaces = Array.from({ length: 80 }, (_, i) => `ws-${i}`);
+    const calls = new Map<string, Array<{ at: number; until: number }>>();
+    const h = harness(
+      { begin_run: noRun },
+      {
+        clock,
+        workspaceIds: async () => workspaces,
+        due: async (ws, args) => {
+          const list = calls.get(ws) ?? [];
+          list.push({ at: clock.now(), until: Date.parse(args.until as string) });
+          calls.set(ws, list);
+          await clock.sleep(CALL_MS, new AbortController().signal);
+          return nothingDue;
+        },
+      },
+    );
+    current = h.worker;
+    await h.worker.start();
+    await clock.advance(3 * DUE_HORIZON_MS);
+    expect([...calls.keys()].sort()).toEqual([...workspaces].sort());
+    for (const ws of workspaces) {
+      const list = calls.get(ws) ?? [];
+      for (let i = 1; i < list.length; i++) {
+        expect((list[i]?.at ?? 0) - (list[i - 1]?.at ?? 0)).toBeLessThan(DUE_HORIZON_MS);
+        expect(list[i]?.at).toBeLessThan(list[i - 1]?.until ?? 0);
+      }
+      expect(list.length).toBeGreaterThanOrEqual(4);
+    }
+  });
+
+  it("asks a workspace whose due call failed again after the retry wait, not the backstop", async () => {
+    const clock = createFakeClock();
+    const start = clock.now();
+    const times: number[] = [];
+    let down = true;
+    const h = harness(
+      { begin_run: noRun },
+      {
+        clock,
+        due: () => {
+          times.push(clock.now() - start);
+          if (down) throw new Error("connection closed");
+          return nothingDue;
+        },
+      },
+    );
+    current = h.worker;
+    await h.worker.start();
+    await clock.advance(DUE_RETRY_MS);
+    down = false;
+    await clock.advance(DUE_RETRY_MS);
+    expect(times).toEqual([0, DUE_RETRY_MS, 2 * DUE_RETRY_MS]);
   });
 });

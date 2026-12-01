@@ -26,7 +26,8 @@ either never receives or may ignore:
 - a tool, with its schemas, markings and annotations;
 - an optional input field;
 - an output field (public outputs are open, so a client ignores a field it does not know);
-- an error code, public or private;
+- an error code, public or private, with the code of an earlier minor a server answers in its
+  place to a call made at that minor (`host-context/CONTEXT.md` §8);
 - a resource;
 - a value of a public output that names one of a set, where the contract types it as a string
   whose description lists the known values (a client treats a value it does not know as
@@ -44,9 +45,10 @@ Anything an earlier reader would misread:
   made optional;
 - **a changed meaning**: what a tool does, what a field, value or error code means, or what a
   marking decides;
-- **a change to an existing tool's `visibility`, `unattended`, `grant` or `annotations`.** Each
-  decides something a host or client acts on without asking again: who may call the tool,
-  whether an unattended run may, whether a call carries a run grant, and how a client treats
+- **a change to an existing tool's `visibility`, `unattended`, `consent` or `annotations`.**
+  Each decides something a host or client acts on without asking again: who may call the tool,
+  whether an unattended run may, whether a call's success records run consent and what it
+  records, and how a client treats
   the call (whether it asks a person before it, whether it may repeat it). A host or client
   that read the earlier document would act on the old answer, so none of them changes in a
   minor.

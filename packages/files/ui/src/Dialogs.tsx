@@ -2,7 +2,7 @@ import { useApp } from "@nimblebrain/synapse/react";
 import { type ReactNode, useEffect, useState } from "react";
 import { FolderIcon } from "./icons";
 import { Overlay } from "./Overlay";
-import { type Crumb, type Folder, type ListResult, ROOT } from "./types";
+import { type Crumb, type Folder, type ListResult, ROOT, wireFolderId } from "./types";
 
 function Modal({
   title,
@@ -158,7 +158,7 @@ export function MoveDialog({
     let live = true;
     setLoading(true);
     app
-      .callTool<ListResult>("list", { folderId, limit: 1 })
+      .callTool<ListResult>("list", { folderId: wireFolderId(folderId), limit: 1 })
       .then((res) => {
         if (!live) return;
         if (res.isError) throw new Error("Couldn’t load folders");

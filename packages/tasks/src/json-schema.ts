@@ -80,8 +80,28 @@ export function parseJsonDeliverable(output: string): { value: unknown } | null 
   return null;
 }
 
+/**
+ * A JSON value's serialized size (the contract's measure, CONTRACT.md §4): the UTF-8 byte
+ * length of its JSON text with no insignificant whitespace and no escapes beyond those JSON
+ * requires, which is what `JSON.stringify` with no indent writes.
+ */
+export function serializedSize(value: unknown): number {
+  return Buffer.byteLength(JSON.stringify(value) ?? "", "utf8");
+}
+
 /** The most a run's input may be, serialized (the work spec's bound). */
 export const MAX_RUN_INPUT_BYTES = 64 * 1024;
+
+/** The most a definition's `outputSchema` may be, serialized (the contract's bound, and the work spec's). */
+export const MAX_OUTPUT_SCHEMA_BYTES = 64 * 1024;
+
+/** Why `schema` is larger than an `outputSchema` may be, serialized, or null. */
+export function outputSchemaSizeProblem(schema: Record<string, unknown>): string | null {
+  const size = serializedSize(schema);
+  return size > MAX_OUTPUT_SCHEMA_BYTES
+    ? `outputSchema is ${size} bytes serialized; it may be at most ${MAX_OUTPUT_SCHEMA_BYTES}`
+    : null;
+}
 
 /** Why `input` cannot be a run's input for a definition with `inputSchema`, or null. */
 export function runInputProblem(
@@ -94,7 +114,7 @@ export function runInputProblem(
     }
     return null;
   }
-  const size = Buffer.byteLength(JSON.stringify(input) ?? "", "utf-8");
+  const size = serializedSize(input);
   if (size > MAX_RUN_INPUT_BYTES) {
     return `input is ${size} bytes serialized; a run's input may be at most ${MAX_RUN_INPUT_BYTES}`;
   }

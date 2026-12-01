@@ -10,11 +10,13 @@
  *
  *   bun --no-env-file contracts/files/runner/conformance.ts \
  *     (--server <url> | --command <cmd> [--arg <a>]...) [--public-only] \
- *     [transport options] --workspace <id> --owner <id> [--skip <text>]... [--wait-grace]
+ *     [transport options] --workspace <id> --owner <id> [--skip <text>]... [--wait-grace] \
+ *     [--refused-type <type>] [--quota-bytes <n>]
  *
  * The runner plays the host: it states the host context on every call (principal,
- * workspace, owner, conversation, run), so it reaches every wall the contract states. The
- * implementation keeps its own clock; the runner reads each `expiresAt` against its own
+ * workspace, owner, conversation, run, now), so it reaches every wall the contract states.
+ * `now` is the runner's wall clock unless a case states another; the implementation keeps its
+ * own transfer clock (CONTRACT.md §7), and the runner reads each `expiresAt` against its own
  * wall clock.
  *
  * Modes.
@@ -43,6 +45,12 @@
  *   --skip <text>          skip every case whose name contains <text> (repeatable)
  *   --wait-grace           also check that an upload past its 300-second completion window
  *                          is upload_not_found, which waits that long
+ *
+ * Configuration options. What the implementation's own configuration is, so the cases that
+ * depend on it run; each is skipped, saying so, when it is not given.
+ *   --refused-type <type>  a type the implementation refuses (type_not_allowed)
+ *   --quota-bytes <n>      the bytes one owner's files may hold in a workspace (quota_exceeded);
+ *                          at most 64 MiB, since the runner fills it
  *
  * Timing cases. An upload URL expires at most 900 s after issue and a download URL at most
  * 300 s. The cases that need a URL to expire run when the implementation issues URLs that
@@ -80,6 +88,10 @@ export interface RunnerOptions {
   toolPrefix?: string;
   skip?: string[];
   waitGrace?: boolean;
+  /** A type the implementation refuses, so `type_not_allowed` is checked. */
+  refusedType?: string;
+  /** The bytes one owner's files may hold in a workspace, so `quota_exceeded` is checked. */
+  quotaBytes?: number;
   /** Where each case's line goes as it finishes. */
   log?: (line: string) => void;
 }
@@ -98,7 +110,6 @@ const CONTRACT_PATH = resolve(import.meta.dir, "../../../schemas/contracts/files
 const HOST_CONTEXT_META_KEY = "ai.nimblebrain/context";
 const MCP_APP_MIME = "text/html;profile=mcp-app";
 const SCREEN_URI = "ui://files/browser";
-const VERSION = "1.0";
 const DEFS_PREFIX = "#/$defs/";
 const MIB = 1024 * 1024;
 /** The characters a URL path carries unescaped, beyond `.` and `~`: base64url's alphabet. */
@@ -106,6 +117,14 @@ const URL_SAFE = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789
 /** Bounds of the contract (CONTRACT.md §6, §7, §12). */
 const MAX_CREATE_BYTES = 4 * MIB;
 const MAX_READ_TEXT_BYTES = MIB;
+/** Input bounds (CONTRACT.md §4). */
+const MAX_FILENAME = 255;
+const MAX_DESCRIPTION = 2000;
+const MAX_TAGS = 50;
+const MAX_TAG = 64;
+const MAX_DEPTH = 32;
+/** The largest quota the runner fills to check `quota_exceeded`. */
+const MAX_FILLED_QUOTA = 64 * MIB;
 /** The MCP request body a server reached over HTTP accepts at least (CONTRACT.md §7). */
 const MIN_REQUEST_BYTES = 8 * MIB;
 const DOWNLOAD_TTL_S = 300;
@@ -134,7 +153,7 @@ type Obj = Record<string, unknown>;
 
 interface ContractTool {
   visibility: "public" | "private";
-  unattended: "allowed" | "refused";
+  unattended?: "allowed" | "refused";
   annotations?: Record<string, boolean>;
   input: { $ref: string };
   output: { $ref: string };
@@ -142,6 +161,7 @@ interface ContractTool {
 interface ContractDocument {
   $id: string;
   contract: string;
+  version: string;
   tools: Record<string, ContractTool>;
   errors: {
     public: Array<{ code: string }>;
@@ -161,18 +181,6 @@ export const PRIVATE_TOOLS: readonly string[] = toolsWhere((t) => t.visibility =
 
 const PRIVATE_CODES = new Set(CONTRACT.errors.private.map((e) => e.code));
 const PUBLIC_CODES = new Set(CONTRACT.errors.public.map((e) => e.code));
-
-/** The allowlist, as the document's `create` input states it (CONTRACT.md §7). */
-const ALLOWLIST: readonly string[] = (() => {
-  const create = CONTRACT.$defs.create_input as {
-    properties: { manifest: { properties: { mimeType: { description: string } } } };
-  };
-  const text = create.properties.manifest.properties.mimeType.description;
-  return text
-    .slice(text.indexOf("one of:") + 7, text.indexOf(". A generic"))
-    .split(",")
-    .map((s) => s.trim());
-})();
 
 /** A tool's schema as a server lists it: the `$defs` entry its `$ref` names (CONTRACT.md §1). */
 export function contractSchema(tool: string, kind: "input" | "output"): Obj {
@@ -264,6 +272,10 @@ interface Context {
   conversation?: string;
   run?: string;
   unattended?: boolean;
+  /** The context's `now`: the runner's wall clock when absent, none when `false`. */
+  now?: string | false;
+  /** The context's `contractVersion`: the document's version when absent, none when `false`. */
+  contractVersion?: string | false;
 }
 
 /** A per-call change to the context: `null` removes a field. */
@@ -329,6 +341,10 @@ function contextObject(ctx: Context): Obj {
     ...(ctx.conversation ? { conversationId: ctx.conversation } : {}),
     ...(ctx.run ? { runId: ctx.run } : {}),
     ...(ctx.unattended !== undefined ? { unattended: ctx.unattended } : {}),
+    ...(ctx.now === false ? {} : { now: ctx.now ?? new Date().toISOString() }),
+    ...(ctx.contractVersion === false
+      ? {}
+      : { contractVersion: ctx.contractVersion ?? CONTRACT.version }),
   };
 }
 
@@ -458,6 +474,26 @@ function errorBody(r: CallResult): { code?: string; error?: string } {
   return JSON.parse(firstText(r) || "{}") as { code?: string; error?: string };
 }
 
+/**
+ * A JSON-RPC error refused the request before any tool ran: `code`, and `data.code` when
+ * given. Throws when the request succeeded or failed any other way.
+ */
+async function expectRpcError(fn: () => Promise<unknown>, code: number, dataCode?: string) {
+  let thrown: unknown;
+  try {
+    await fn();
+  } catch (err) {
+    thrown = err;
+  }
+  assert(thrown !== undefined, "the request succeeded");
+  const e = thrown as { code?: unknown; data?: unknown };
+  assert(e.code === code, `JSON-RPC code ${String(e.code)}, want ${code}`);
+  if (dataCode !== undefined) {
+    const data = isObj(e.data) ? e.data.code : undefined;
+    assert(data === dataCode, `data.code ${String(data)}, want ${dataCode}`);
+  }
+}
+
 function expectCode(r: CallResult, code: string, what: string): void {
   const got = errorBody(r).code;
   assert(got === code, `${what}: code ${String(got)}, want ${code}`);
@@ -565,6 +601,8 @@ interface Made {
   id: string;
   filename: string;
   size: number;
+  /** The record `create` answered. */
+  file: Obj;
 }
 
 /** Create a file through `create`, base64. */
@@ -579,7 +617,35 @@ async function createFile(
       ? { manifest, body, encoding: "text" }
       : { manifest, body: body.toString("base64") };
   const out = await okCall(conn, "create", args, over);
-  return { id: str(out.id, "id"), filename: str(out.filename, "filename"), size: Number(out.size) };
+  const file = obj(out.file, "create's file");
+  return {
+    id: str(file.id, "id"),
+    filename: str(file.filename, "filename"),
+    size: Number(file.size),
+    file,
+  };
+}
+
+/**
+ * How many files `list` reaches with `args`, by following its cursor: `total` is optional
+ * (CONTRACT.md §5), so the runner counts what it is answered.
+ */
+async function countFiles(conn: Conn, args: Obj = {}, over?: Over): Promise<number> {
+  let count = 0;
+  let cursor: string | null = null;
+  let pages = 0;
+  do {
+    const page: Obj = await okCall(
+      conn,
+      "list",
+      { ...args, limit: 200, ...(cursor ? { cursor } : {}) },
+      over,
+    );
+    count += list(page.files, "files").length;
+    cursor = (page.nextCursor as string | null) ?? null;
+    assert(++pages < 1000, "the cursor never ends");
+  } while (cursor);
+  return count;
 }
 
 // ── Transfers ────────────────────────────────────────────────────────────
@@ -668,7 +734,6 @@ async function upload(
     c.host,
     "begin_upload",
     {
-      version: VERSION,
       filename: "upload.bin",
       mimeType: "application/octet-stream",
       size: body.length,
@@ -693,7 +758,7 @@ async function putOk(up: Grant, body: Buffer): Promise<void> {
 
 /** Resolve one URI as the host and answer its entry. */
 async function resolveOne(conn: Conn, id: string, over?: Over): Promise<Obj> {
-  const out = await okCall(conn, "resolve", { version: VERSION, uris: [`files://${id}`] }, over);
+  const out = await okCall(conn, "resolve", { uris: [`files://${id}`] }, over);
   return list(out.files, "files")[0] as Obj;
 }
 
@@ -726,10 +791,16 @@ async function surfaceCases(c: FullCtx): Promise<void> {
     eq(part.mimeType, MCP_APP_MIME, "mimeType");
     assert(typeof part.text === "string" && part.text.length > 0, "no HTML");
   });
-  await h.run("the server advertises the files://{id} resource template", async () => {
-    const out = await host.client.listResourceTemplates();
-    const templates = out.resourceTemplates.map((t) => t.uriTemplate);
-    assert(templates.includes("files://{id}"), `templates: ${templates.join(", ")}`);
+  await h.run("the server advertises no files:// resource template", async () => {
+    let templates: string[] = [];
+    try {
+      const out = await host.client.listResourceTemplates();
+      templates = out.resourceTemplates.map((t) => t.uriTemplate);
+    } catch {
+      templates = [];
+    }
+    const files = templates.filter((t) => t.startsWith("files://"));
+    assert(files.length === 0, `the server advertises ${files.join(", ")}: the host does`);
   });
   await h.run("an unknown tool is unknown_tool", async () => {
     expectPublicError(await host.call("no_such_tool", {}), "unknown_tool", "no_such_tool");
@@ -742,10 +813,7 @@ async function principalCases(c: FullCtx): Promise<void> {
     "every private tool answers a person with forbidden, before input and scope",
     async () => {
       for (const tool of PRIVATE_TOOLS) {
-        expectForbidden(
-          await person.call(tool, { version: VERSION, bogus: 1 }),
-          `${tool} bad args`,
-        );
+        expectForbidden(await person.call(tool, { bogus: 1 }), `${tool} bad args`);
         expectForbidden(
           await person.call(tool, {}, { workspace: null, owner: null }),
           `${tool} no scope`,
@@ -753,9 +821,17 @@ async function principalCases(c: FullCtx): Promise<void> {
       }
     },
   );
+  await h.run(
+    "a private tool is never reachable from a run: an unattended call is forbidden",
+    async () => {
+      for (const tool of PRIVATE_TOOLS) {
+        expectForbidden(await person.call(tool, {}, { unattended: true }), tool);
+      }
+    },
+  );
   await h.run("a call that names no principal is not host", async () => {
     for (const tool of PRIVATE_TOOLS) {
-      expectForbidden(await host.call(tool, { version: VERSION }, { principal: null }), tool);
+      expectForbidden(await host.call(tool, {}, { principal: null }), tool);
     }
   });
   await h.run(
@@ -766,10 +842,7 @@ async function principalCases(c: FullCtx): Promise<void> {
         { filename: "keep.txt", mimeType: "text/plain" },
         "kept",
       );
-      expectForbidden(
-        await person.call("delete_workspace", { version: VERSION }),
-        "delete_workspace",
-      );
+      expectForbidden(await person.call("delete_workspace", {}), "delete_workspace");
       await okCall(person, "info", { id: made.id });
     },
   );
@@ -794,7 +867,7 @@ async function scopeCases(c: FullCtx): Promise<void> {
   await h.run(
     "a public call without a workspace or an owner is scope_missing, writing nothing",
     async () => {
-      const before = Number((await okCall(person, "list", {})).total);
+      const before = await countFiles(person);
       const args = {
         manifest: { filename: "x.txt", mimeType: "text/plain" },
         body: "x",
@@ -811,14 +884,13 @@ async function scopeCases(c: FullCtx): Promise<void> {
         "no ws",
       );
       expectPublicError(await person.call("list", {}, { owner: null }), "scope_missing", "list");
-      eq(Number((await okCall(person, "list", {})).total), before, "total");
+      eq(await countFiles(person), before, "total");
     },
   );
   await h.run(
     "begin_upload, complete_upload and resolve need an owner; delete_workspace a workspace",
     async () => {
       const begin = {
-        version: VERSION,
         filename: "a.txt",
         mimeType: "text/plain",
         size: 1,
@@ -830,17 +902,17 @@ async function scopeCases(c: FullCtx): Promise<void> {
         "begin_upload",
       );
       expectCode(
-        await host.call("complete_upload", { version: VERSION, uploadId: "up_x" }, { owner: null }),
+        await host.call("complete_upload", { uploadId: "up_x" }, { owner: null }),
         "scope_missing",
         "complete_upload",
       );
       expectCode(
-        await host.call("resolve", { version: VERSION, uris: ["files://x"] }, { owner: null }),
+        await host.call("resolve", { uris: ["files://x"] }, { owner: null }),
         "scope_missing",
         "resolve",
       );
       expectCode(
-        await host.call("delete_workspace", { version: VERSION }, { workspace: null }),
+        await host.call("delete_workspace", {}, { workspace: null }),
         "scope_missing",
         "delete_workspace",
       );
@@ -849,17 +921,36 @@ async function scopeCases(c: FullCtx): Promise<void> {
   await h.run("invalid arguments are invalid_input; a public one names the tool", async () => {
     expectPublicError(await person.call("create", {}), "invalid_input", "create");
     expectPublicError(await person.call("read", { id: "a", maxBytes: 0 }), "invalid_input", "read");
-    expectCode(
-      await host.call("resolve", { version: VERSION, uris: ["files://x"], extra: true }),
-      "invalid_input",
-      "resolve with an extra field",
-    );
-    expectCode(
-      await host.call("resolve", { version: "2.0", uris: ["files://x"] }),
-      "invalid_input",
-      "resolve at version 2.0",
-    );
   });
+  await h.run("every private input is closed: an unknown field is invalid_input", async () => {
+    const begin = { filename: "x.txt", mimeType: "text/plain", size: 1, source: "app" };
+    const cases: Array<[string, Obj]> = [
+      ["begin_upload", { ...begin, surprise: true }],
+      ["begin_upload", { ...begin, version: CONTRACT.version }],
+      ["complete_upload", { uploadId: "up_x", surprise: true }],
+      ["resolve", { uris: ["files://x"], extra: true }],
+      ["resolve", { uris: ["files://x"], version: CONTRACT.version }],
+    ];
+    for (const [tool, args] of cases) {
+      expectCode(await host.call(tool, args), "invalid_input", `${tool} with an extra field`);
+    }
+  });
+  await h.run(
+    "contractVersion: a call the server does not meet is refused version_unsupported",
+    async () => {
+      const [major, minor] = CONTRACT.version.split(".").map(Number);
+      for (const contractVersion of [`${major}.${(minor ?? 0) + 1}`, `${(major ?? 0) + 1}.0`]) {
+        const unmet = host.as({ contractVersion });
+        await expectRpcError(
+          () => unmet.call("resolve", { uris: ["files://x"] }),
+          -32602,
+          "version_unsupported",
+        );
+        await expectRpcError(() => unmet.call("list", {}), -32602, "version_unsupported");
+      }
+      await okCall(host, "resolve", { uris: ["files://x"] }, { contractVersion: false });
+    },
+  );
 }
 
 async function createCases(c: FullCtx): Promise<void> {
@@ -892,7 +983,7 @@ async function createCases(c: FullCtx): Promise<void> {
   await h.run(
     "create refuses unpadded and base64url bodies with invalid_input, writing nothing",
     async () => {
-      const before = Number((await okCall(person, "list", {})).total);
+      const before = await countFiles(person);
       const manifest = { filename: "a.bin", mimeType: "application/octet-stream" };
       for (const body of ["YWJj ZA==", "YWJjZA", "_-8=", "the quick brown fox"]) {
         expectPublicError(
@@ -901,7 +992,7 @@ async function createCases(c: FullCtx): Promise<void> {
           `body ${body}`,
         );
       }
-      eq(Number((await okCall(person, "list", {})).total), before, "total");
+      eq(await countFiles(person), before, "total");
     },
   );
   await h.run("create past 4 MiB decoded is too_large", async () => {
@@ -937,44 +1028,41 @@ async function createCases(c: FullCtx): Promise<void> {
       );
     },
   );
-  await h.run("create of a type off the allowlist is type_not_allowed", async () => {
-    for (const mimeType of ["application/x-msdownload", "video/mp4", "text/javascript-ish"]) {
-      expectPublicError(
-        await person.call("create", { manifest: { filename: "x", mimeType }, body: "eA==" }),
-        "type_not_allowed",
-        mimeType,
-      );
-    }
-  });
-  await h.run(
-    "create accepts every type on the allowlist, with its parameters and in any case",
-    async () => {
-      assert(
-        ALLOWLIST.length > 20,
-        `the allowlist read from the document has ${ALLOWLIST.length} types`,
-      );
-      for (const mimeType of ALLOWLIST) {
-        await createFile(
-          person,
-          { filename: "allowed", mimeType: `${mimeType.toUpperCase()}; x=1` },
-          "a",
+  const refusedCase = "create of a type the implementation refuses is type_not_allowed";
+  const refused = c.opts.refusedType;
+  if (!refused) h.skip(refusedCase, "give --refused-type, a type the implementation refuses");
+  else {
+    await h.run(refusedCase, async () => {
+      const before = await countFiles(person);
+      for (const mimeType of [refused, `${refused.toUpperCase()}; x=1`]) {
+        expectPublicError(
+          await person.call("create", { manifest: { filename: "x", mimeType }, body: "eA==" }),
+          "type_not_allowed",
+          mimeType,
         );
       }
-    },
-  );
+      eq(await countFiles(person), before, "a refused type wrote a file");
+    });
+  }
   await h.run(
-    "create records a known extension's type for a generic one, a specific one as given",
+    "create records a specific type as given, and a generic one as some type",
     async () => {
-      const cases: Array<[string, string, string]> = [
-        ["paper.typ", "application/octet-stream", "text/plain"],
-        [".env", "", "text/plain"],
-        ["data.YAML", "application/octet-stream; charset=x", "application/yaml"],
-        ["Makefile", "", "application/octet-stream"],
-        ["a.md", "Text/CSV; charset=utf-8", "Text/CSV; charset=utf-8"],
+      const specific: Array<[string, string]> = [
+        ["a.md", "Text/CSV; charset=utf-8"],
+        ["notes.txt", "text/markdown"],
       ];
-      for (const [filename, mimeType, want] of cases) {
+      for (const [filename, mimeType] of specific) {
         const made = await createFile(person, { filename, mimeType }, "x");
-        eq((await okCall(person, "info", { id: made.id })).mimeType, want, filename);
+        eq((await okCall(person, "info", { id: made.id })).mimeType, mimeType, filename);
+      }
+      const generic: Array<[string, string]> = [
+        ["Makefile", ""],
+        ["blob", "application/octet-stream"],
+      ];
+      for (const [filename, mimeType] of generic) {
+        const made = await createFile(person, { filename, mimeType }, "x");
+        const recorded = str((await okCall(person, "info", { id: made.id })).mimeType, filename);
+        assert(recorded.trim().length > 0, `${filename}: an empty recorded type`);
       }
     },
   );
@@ -990,7 +1078,7 @@ async function createCases(c: FullCtx): Promise<void> {
     eq([rec.conversationId, rec.runId, rec.source], [conversation, run, "agent"], "provenance");
     const b = await createFile(person, { filename: "q.txt", mimeType: "text/plain" }, "q");
     const rec2 = await okCall(person, "info", { id: b.id });
-    eq([rec2.conversationId, rec2.runId ?? null], [null, null], "no provenance");
+    eq([rec2.conversationId, rec2.runId], [null, null], "no provenance, null not absent");
     const filtered = list((await okCall(person, "list", { runId: run })).files, "files");
     eq(
       filtered.map((f) => f.id),
@@ -1045,7 +1133,7 @@ async function createCases(c: FullCtx): Promise<void> {
     "a folder path with a leading or trailing '/' or an empty segment is invalid_input",
     async () => {
       const top = unique("Paths");
-      const before = Number((await okCall(person, "list", {})).total);
+      const before = await countFiles(person);
       for (const folder of [`/${top}`, `${top}/`, `${top}//x`, `${top}/ /x`, "/"]) {
         expectPublicError(
           await person.call("create", {
@@ -1058,7 +1146,6 @@ async function createCases(c: FullCtx): Promise<void> {
         );
         expectCode(
           await c.host.call("begin_upload", {
-            version: VERSION,
             filename: "p.txt",
             mimeType: "text/plain",
             size: 1,
@@ -1069,7 +1156,7 @@ async function createCases(c: FullCtx): Promise<void> {
           `begin_upload ${folder}`,
         );
       }
-      eq(Number((await okCall(person, "list", {})).total), before, "total");
+      eq(await countFiles(person), before, "total");
       const folders = list((await okCall(person, "list", { query: top })).folders, "folders");
       eq(folders.length, 0, "a refused path made a folder");
     },
@@ -1107,7 +1194,7 @@ async function wallCases(c: FullCtx): Promise<void> {
         expectPublicError(await other.call(tool, args), "file_not_found", `${tool}`);
       }
       expectPublicError(
-        await other.call("move", { ids: [made.id], folderId: "root" }),
+        await other.call("move", { ids: [made.id], folderId: null }),
         "file_not_found",
         "move",
       );
@@ -1169,7 +1256,7 @@ async function listCases(c: FullCtx): Promise<void> {
             limit: 2,
             ...(cursor ? { cursor } : {}),
           });
-          eq(page.total, made.length, "total");
+          if (page.total !== undefined) eq(page.total, made.length, "total");
           seen.push(...list(page.files, "files").map((f) => str(f.id, "id")));
           cursor = page.nextCursor as string | null;
           pages++;
@@ -1240,14 +1327,36 @@ async function listCases(c: FullCtx): Promise<void> {
     });
     for (const k of ["total", "facets", "folders", "breadcrumb"]) eq(b[k], a[k], k);
   });
-  await h.run("each facet counts with every filter but its own", async () => {
-    const all = await okCall(person, "list", { tags: [tag], kinds: ["data"] });
-    eq(all.total, 3, "data files");
-    const facets = obj(all.facets, "facets");
-    eq(obj(facets.kinds, "kinds").data, 3, "kinds.data");
-    eq(obj(facets.kinds, "kinds").document, 4, "kinds.document, counted without the kind filter");
-    eq(obj(facets.sources, "sources").agent, 3, "sources.agent, with the kind filter");
-  });
+  await h.run(
+    "kinds filters on each record's kind; a facet counts with every filter but its own",
+    async () => {
+      // A type's kind is the implementation's (CONTRACT.md §5): judged from the records.
+      const kinds = new Map<string, string>();
+      for (const m of made) {
+        kinds.set(m.id, str((await okCall(person, "info", { id: m.id })).kind, "kind"));
+      }
+      const csvKind = kinds.get(made[1]?.id ?? "") as string;
+      const want = made.filter((m) => kinds.get(m.id) === csvKind).map((m) => m.id);
+      const all = await okCall(person, "list", { tags: [tag], kinds: [csvKind], limit: 200 });
+      eq(
+        list(all.files, "files")
+          .map((f) => f.id)
+          .sort(),
+        [...want].sort(),
+        `kinds: [${csvKind}]`,
+      );
+      if (all.total !== undefined) eq(all.total, want.length, "total");
+      if (all.facets === undefined) return;
+      const facets = obj(all.facets, "facets");
+      const byKind = obj(facets.kinds, "kinds");
+      for (const kind of new Set(kinds.values())) {
+        const n = [...kinds.values()].filter((k) => k === kind).length;
+        if (Object.hasOwn(byKind, kind))
+          eq(byKind[kind], n, `kinds.${kind}, without the kind filter`);
+      }
+      eq(obj(facets.sources, "sources").agent, want.length, "sources.agent, with the kind filter");
+    },
+  );
   await h.run(
     "a folder lists its files and folders; recursive its subtree; a file filter hides folders",
     async () => {
@@ -1350,7 +1459,7 @@ async function readCases(c: FullCtx): Promise<void> {
     assert(!r.content?.some((b) => b.type === "resource" || b.type === "image"), "a body block");
   });
   await h.run("create and info answer a resource_link to the file, and no body block", async () => {
-    // A generic type with a known extension: the link carries the recorded type (§5 Types).
+    // A generic type: the link carries whatever type was recorded (§5 Types).
     const r = await person.call("create", {
       manifest: { filename: "linked.md", mimeType: "application/octet-stream" },
       body: "# linked",
@@ -1358,8 +1467,9 @@ async function readCases(c: FullCtx): Promise<void> {
     });
     assert(!r.isError, firstText(r));
     validateOutput("create", r.structuredContent);
-    const made = obj(r.structuredContent, "create");
+    const made = obj(obj(r.structuredContent, "create").file, "create's file");
     const id = str(made.id, "id");
+    const recorded = str(made.mimeType, "mimeType");
     for (const [tool, got] of [
       ["create", r],
       ["info", await person.call("info", { id })],
@@ -1371,7 +1481,7 @@ async function readCases(c: FullCtx): Promise<void> {
       eq(link?.uri, `files://${id}`, `${tool}: resource_link uri`);
       eq(
         [link?.name, link?.mimeType, link?.size],
-        ["linked.md", "text/markdown", Buffer.byteLength("# linked")],
+        ["linked.md", recorded, Buffer.byteLength("# linked")],
         `${tool}: link fields`,
       );
       assert(
@@ -1496,7 +1606,7 @@ async function folderCases(c: FullCtx): Promise<void> {
       eq([renamed.name, renamed.path], ["Gamma", `${name}/Gamma`], "renamed");
       const moved = await okCall(person, "update_folder", {
         id: str(b.id, "id"),
-        manifest: { parentId: "root" },
+        manifest: { parentId: null },
       });
       eq([moved.parentId, moved.path], [null, "Gamma"], "moved to the top");
     },
@@ -1534,7 +1644,7 @@ async function folderCases(c: FullCtx): Promise<void> {
         "f",
       );
       expectPublicError(await person.call("delete_folder", { id }), "conflict", "holds a file");
-      await okCall(person, "move", { ids: [file.id], folderId: "root" });
+      await okCall(person, "move", { ids: [file.id], folderId: null });
       const child = await okCall(person, "create_folder", {
         manifest: { name: "Child", parentId: id },
       });
@@ -1558,7 +1668,7 @@ async function folderCases(c: FullCtx): Promise<void> {
       "file_not_found",
       "one absent",
     );
-    eq((await okCall(person, "info", { id: a.id })).folderId ?? null, null, "a did not move");
+    eq((await okCall(person, "info", { id: a.id })).folderId, null, "a did not move");
     expectPublicError(
       await person.call("move", { ids: [a.id], folderId: "fd-absent" }),
       "folder_not_found",
@@ -1599,7 +1709,7 @@ async function uploadCases(c: FullCtx): Promise<void> {
       const body = binaryBody(audit);
       const conversation = unique("conv");
       const run = unique("run");
-      const before = Number((await okCall(person, "list", {})).total);
+      const before = await countFiles(person);
       const up = await upload(
         c,
         body,
@@ -1613,14 +1723,13 @@ async function uploadCases(c: FullCtx): Promise<void> {
         },
         { conversation, run },
       );
-      eq(Number((await okCall(person, "list", {})).total), before, "begin_upload made a file");
+      eq(await countFiles(person), before, "begin_upload made a file");
       await putOk(up, body);
       const done = await okCall(host, "complete_upload", {
-        version: VERSION,
         uploadId: up.uploadId,
       });
+      eq(Object.keys(done), ["file"], "complete_upload answers { file }");
       const file = obj(done.file, "file");
-      eq(done.uri, `files://${file.id}`, "uri");
       eq(
         [
           file.size,
@@ -1646,18 +1755,18 @@ async function uploadCases(c: FullCtx): Promise<void> {
       const body = Buffer.from("twelve bytes");
       const up = await upload(c, body);
       expectCode(
-        await host.call("complete_upload", { version: VERSION, uploadId: up.uploadId }),
+        await host.call("complete_upload", { uploadId: up.uploadId }),
         "upload_incomplete",
         "no body",
       );
       await putOk(up, body.subarray(0, 5));
       expectCode(
-        await host.call("complete_upload", { version: VERSION, uploadId: up.uploadId }),
+        await host.call("complete_upload", { uploadId: up.uploadId }),
         "upload_incomplete",
         "short",
       );
       await putOk(up, body);
-      await okCall(host, "complete_upload", { version: VERSION, uploadId: up.uploadId });
+      await okCall(host, "complete_upload", { uploadId: up.uploadId });
     },
   );
   await h.run("a repeated PUT replaces the earlier body", async () => {
@@ -1666,7 +1775,7 @@ async function uploadCases(c: FullCtx): Promise<void> {
     const up = await upload(c, first);
     await putOk(up, first);
     await putOk(up, second);
-    const done = await okCall(host, "complete_upload", { version: VERSION, uploadId: up.uploadId });
+    const done = await okCall(host, "complete_upload", { uploadId: up.uploadId });
     const got = await download(await downloadUrl(c, String(obj(done.file, "file").id)));
     eq(got.toString(), "other-body", "body");
   });
@@ -1677,16 +1786,14 @@ async function uploadCases(c: FullCtx): Promise<void> {
       const up = await upload(c, body);
       await putOk(up, body);
       const first = await okCall(host, "complete_upload", {
-        version: VERSION,
         uploadId: up.uploadId,
       });
-      const total = Number((await okCall(person, "list", {})).total);
+      const total = await countFiles(person);
       const again = await okCall(host, "complete_upload", {
-        version: VERSION,
         uploadId: up.uploadId,
       });
       eq(again, first, "the repeat");
-      eq(Number((await okCall(person, "list", {})).total), total, "total");
+      eq(await countFiles(person), total, "total");
     },
   );
   await h.run(
@@ -1696,7 +1803,6 @@ async function uploadCases(c: FullCtx): Promise<void> {
       const up = await upload(c, body);
       await putOk(up, body);
       const first = await okCall(host, "complete_upload", {
-        version: VERSION,
         uploadId: up.uploadId,
       });
       const id = str(obj(first.file, "file").id, "id");
@@ -1704,7 +1810,6 @@ async function uploadCases(c: FullCtx): Promise<void> {
       await okCall(person, "tag", { id, add: ["later"] });
       await okCall(person, "move", { ids: [id], folderId: str(folder.id, "id") });
       const again = await okCall(host, "complete_upload", {
-        version: VERSION,
         uploadId: up.uploadId,
       });
       eq(again, first, "the repeat");
@@ -1717,35 +1822,34 @@ async function uploadCases(c: FullCtx): Promise<void> {
       const up = await upload(c, body);
       await putOk(up, body);
       const first = await okCall(host, "complete_upload", {
-        version: VERSION,
         uploadId: up.uploadId,
       });
       await okCall(person, "delete", { id: str(obj(first.file, "file").id, "id") });
       expectCode(
-        await host.call("complete_upload", { version: VERSION, uploadId: up.uploadId }),
+        await host.call("complete_upload", { uploadId: up.uploadId }),
         "upload_not_found",
         "after delete",
       );
     },
   );
   await h.run(
-    "begin_upload records a known extension's type for a generic one, a specific one as given",
+    "begin_upload records a specific type as given, and a generic one as some type",
     async () => {
-      const cases: Array<[string, string, string]> = [
-        ["notes.md", "application/octet-stream", "text/markdown"],
-        ["main.PY", "application/octet-stream; charset=x", "text/plain"],
-        ["blob", "application/octet-stream", "application/octet-stream"],
+      const cases: Array<[string, string, string | null]> = [
         ["a.md", "text/csv", "text/csv"],
+        ["notes.txt", "Text/Markdown; charset=utf-8", "Text/Markdown; charset=utf-8"],
+        ["blob", "application/octet-stream", null],
       ];
       for (const [filename, mimeType, want] of cases) {
         const body = Buffer.from("x");
         const up = await upload(c, body, { filename, mimeType });
         await putOk(up, body);
         const done = await okCall(host, "complete_upload", {
-          version: VERSION,
           uploadId: up.uploadId,
         });
-        eq(obj(done.file, "file").mimeType, want, filename);
+        const recorded = str(obj(done.file, "file").mimeType, filename);
+        if (want === null) assert(recorded.trim().length > 0, `${filename}: an empty type`);
+        else eq(recorded, want, filename);
       }
     },
   );
@@ -1759,17 +1863,26 @@ async function uploadCases(c: FullCtx): Promise<void> {
       (c.opts.server !== undefined && new URL(up.url).origin === new URL(c.opts.server).origin);
     if (own) eq(res.status, 413, "status");
     else assert(res.status >= 400 && res.status < 500, `an overlong PUT answered ${res.status}`);
-    const done = await okCall(host, "complete_upload", { version: VERSION, uploadId: up.uploadId });
+    const done = await okCall(host, "complete_upload", { uploadId: up.uploadId });
     const got = await download(await downloadUrl(c, String(obj(done.file, "file").id)));
     eq(got.toString(), "declared", "the earlier body");
   });
-  await h.run("an upload URL stops accepting once its upload is completed", async () => {
-    const body = Buffer.from("closed");
+  await h.run("a PUT after completion changes nothing: the body is the one measured", async () => {
+    const body = Buffer.from("measured");
     const up = await upload(c, body);
     await putOk(up, body);
-    await okCall(host, "complete_upload", { version: VERSION, uploadId: up.uploadId });
-    const res = await put(up, body);
-    assert(res.status < 200 || res.status >= 300, `a PUT after completion answered ${res.status}`);
+    const done = await okCall(host, "complete_upload", { uploadId: up.uploadId });
+    const res = await put(up, Buffer.from("replaced"));
+    await res.arrayBuffer();
+    const id = str(obj(done.file, "file").id, "id");
+    const got = await download(await downloadUrl(c, id));
+    eq(got.toString(), "measured", "the body after a later PUT");
+    eq((await okCall(person, "info", { id })).size, body.length, "size");
+    eq(
+      await okCall(host, "complete_upload", { uploadId: up.uploadId }),
+      done,
+      "a repeat after a later PUT",
+    );
   });
   await h.run(
     "another owner's, another workspace's and an unknown upload are upload_not_found",
@@ -1777,7 +1890,7 @@ async function uploadCases(c: FullCtx): Promise<void> {
       const body = Buffer.from("walled");
       const up = await upload(c, body);
       await putOk(up, body);
-      const args = { version: VERSION, uploadId: up.uploadId };
+      const args = { uploadId: up.uploadId };
       expectCode(
         await host.call("complete_upload", args, { owner: c.owner2 }),
         "upload_not_found",
@@ -1789,7 +1902,7 @@ async function uploadCases(c: FullCtx): Promise<void> {
         "ws",
       );
       expectCode(
-        await host.call("complete_upload", { version: VERSION, uploadId: "up_never_issued" }),
+        await host.call("complete_upload", { uploadId: "up_never_issued" }),
         "upload_not_found",
         "unknown",
       );
@@ -1797,14 +1910,16 @@ async function uploadCases(c: FullCtx): Promise<void> {
     },
   );
   await h.run(
-    "begin_upload is type_not_allowed off the allowlist and too_large past its limit",
+    "begin_upload is too_large past its limit, and type_not_allowed for a refused type",
     async () => {
-      const base = { version: VERSION, filename: "x", size: 1, source: "app" };
-      expectCode(
-        await host.call("begin_upload", { ...base, mimeType: "video/mp4" }),
-        "type_not_allowed",
-        "type",
-      );
+      const base = { filename: "x", size: 1, source: "app" };
+      if (c.opts.refusedType) {
+        expectCode(
+          await host.call("begin_upload", { ...base, mimeType: c.opts.refusedType }),
+          "type_not_allowed",
+          "type",
+        );
+      }
       expectCode(
         await host.call("begin_upload", {
           ...base,
@@ -1833,7 +1948,6 @@ async function transferCases(c: FullCtx): Promise<void> {
       checkTransferUrl(up.url, up.expiresAt, UPLOAD_TTL_S, up.issuedAt);
       await putOk(up, body);
       const done = await okCall(c.host, "complete_upload", {
-        version: VERSION,
         uploadId: up.uploadId,
       });
       const issuedAt = Date.now();
@@ -1875,7 +1989,7 @@ async function transferCases(c: FullCtx): Promise<void> {
     },
   );
   await h.run(
-    "a single Range is answered 206 with Content-Range and that range's length",
+    "a Range bytes=a-b is answered 206 with Content-Range and that range's length",
     async () => {
       const body = Buffer.from("0123456789abcdef");
       const made = await createFile(
@@ -1884,10 +1998,12 @@ async function transferCases(c: FullCtx): Promise<void> {
         body,
       );
       const dl = await downloadUrl(c, made.id);
+      // Only bytes=a-b with a <= b < size is required (CONTRACT.md §7); the host rewrites
+      // every other single range to it.
       for (const [range, want, cr] of [
         ["bytes=2-5", "2345", "bytes 2-5/16"],
-        ["bytes=10-", "abcdef", "bytes 10-15/16"],
-        ["bytes=-3", "def", "bytes 13-15/16"],
+        ["bytes=0-15", "0123456789abcdef", "bytes 0-15/16"],
+        ["bytes=15-15", "f", "bytes 15-15/16"],
       ] as const) {
         const res = await get(dl, { range });
         eq(res.status, 206, `${range} status`);
@@ -1897,23 +2013,6 @@ async function transferCases(c: FullCtx): Promise<void> {
       }
     },
   );
-  await h.run("several ranges are answered 200 whole, an unsatisfiable range 416", async () => {
-    const body = Buffer.from("0123456789abcdef");
-    const made = await createFile(
-      person,
-      { filename: "rr.bin", mimeType: "application/octet-stream" },
-      body,
-    );
-    const dl = await downloadUrl(c, made.id);
-    const multi = await get(dl, { range: "bytes=0-1,4-5" });
-    eq(multi.status, 200, "several ranges");
-    assert(Buffer.from(await multi.arrayBuffer()).equals(body), "several ranges: the whole body");
-    for (const range of ["bytes=16-", "bytes=99-100", "bytes=-0"]) {
-      const res = await get(dl, { range });
-      eq(res.status, 416, range);
-      await res.arrayBuffer();
-    }
-  });
   await h.run(
     "a loopback listener answers an unknown token 404 and sends no CORS headers",
     async () => {
@@ -1964,7 +2063,7 @@ async function expiryCases(c: FullCtx): Promise<void> {
       const up = await upload(c, body);
       await putOk(up, body);
       await sleep(Math.max(0, Date.parse(up.expiresAt) - Date.now()) + 1_000);
-      await okCall(host, "complete_upload", { version: VERSION, uploadId: up.uploadId });
+      await okCall(host, "complete_upload", { uploadId: up.uploadId });
     });
     await h.run(expiredPut, async () => {
       const body = Buffer.from("too late");
@@ -1973,7 +2072,7 @@ async function expiryCases(c: FullCtx): Promise<void> {
       const res = await put(up, body);
       assert(res.status < 200 || res.status >= 300, `a late PUT answered ${res.status}`);
       expectCode(
-        await host.call("complete_upload", { version: VERSION, uploadId: up.uploadId }),
+        await host.call("complete_upload", { uploadId: up.uploadId }),
         "upload_incomplete",
         "a late PUT stored nothing",
       );
@@ -1992,7 +2091,7 @@ async function expiryCases(c: FullCtx): Promise<void> {
       await putOk(up, body);
       await sleep(Math.max(0, Date.parse(up.expiresAt) - Date.now()) + GRACE_S * 1000 + 2_000);
       expectCode(
-        await host.call("complete_upload", { version: VERSION, uploadId: up.uploadId }),
+        await host.call("complete_upload", { uploadId: up.uploadId }),
         "upload_not_found",
         "past the window",
       );
@@ -2024,6 +2123,394 @@ async function expiryCases(c: FullCtx): Promise<void> {
   }
 }
 
+/** Two instants far from the runner's clock, so a record stamped from another clock shows. */
+const STATED_NOW = ["2031-03-04T05:06:07.000Z", "2032-07-08T09:10:11.000Z"] as const;
+
+async function clockCases(c: FullCtx): Promise<void> {
+  const { h, host, person } = c;
+  await h.run("a call without now is scope_missing and writes nothing", async () => {
+    const before = await countFiles(person);
+    const none: Over = { now: false };
+    const args = {
+      manifest: { filename: "n.txt", mimeType: "text/plain" },
+      body: "n",
+      encoding: "text",
+    };
+    expectPublicError(await person.call("create", args, none), "scope_missing", "create");
+    expectPublicError(await person.call("list", {}, none), "scope_missing", "list");
+    expectPublicError(
+      await person.call("create_folder", { manifest: { name: unique("NoNow") } }, none),
+      "scope_missing",
+      "create_folder",
+    );
+    const begin = {
+      filename: "n.txt",
+      mimeType: "text/plain",
+      size: 1,
+      source: "app",
+    };
+    expectCode(await host.call("begin_upload", begin, none), "scope_missing", "begin_upload");
+    expectCode(
+      await host.call("complete_upload", { uploadId: "up_x" }, none),
+      "scope_missing",
+      "complete_upload",
+    );
+    expectCode(
+      await host.call("resolve", { uris: ["files://x"] }, none),
+      "scope_missing",
+      "resolve",
+    );
+    expectCode(
+      await host.call("delete_workspace", {}, { ...none, workspace: c.ws2, owner: null }),
+      "scope_missing",
+      "delete_workspace",
+    );
+    eq(await countFiles(person), before, "a call without now wrote a file");
+  });
+  await h.run("createdAt is the now of the call that made the file or folder", async () => {
+    const [first, second] = STATED_NOW;
+    const same = (got: unknown, want: string, what: string) =>
+      eq(Date.parse(str(got, what)), Date.parse(want), what);
+    const top = unique("Clock");
+    const made = await createFile(
+      person,
+      { filename: "c.txt", mimeType: "text/plain", folder: top },
+      "clock",
+      { now: first },
+    );
+    same(made.file.createdAt, first, "create's record");
+    same((await okCall(person, "info", { id: made.id })).createdAt, first, "info");
+    const folders = list((await okCall(person, "list", { query: top })).folders, "folders");
+    same(folders[0]?.createdAt, first, "the folder a path made");
+    const folder = await okCall(
+      person,
+      "create_folder",
+      { manifest: { name: unique("At") } },
+      { now: second },
+    );
+    same(folder.createdAt, second, "create_folder");
+    const body = Buffer.from("uploaded");
+    const up = await upload(c, body);
+    // The transfer clock is the implementation's own (§7): the URL expires on it, not on now.
+    checkTransferUrl(up.url, up.expiresAt, UPLOAD_TTL_S, up.issuedAt);
+    await putOk(up, body);
+    const done = await okCall(host, "complete_upload", { uploadId: up.uploadId }, { now: second });
+    same(obj(done.file, "file").createdAt, second, "complete_upload's record");
+    const issuedAt = Date.now();
+    const entry = await resolveOne(host, made.id, { now: first });
+    const dl = obj(entry.download, "download");
+    checkTransferUrl(transferUrl(c.audit, dl.url, "url"), dl.expiresAt, DOWNLOAD_TTL_S, issuedAt);
+  });
+}
+
+async function recordCases(c: FullCtx): Promise<void> {
+  const { h, host, person } = c;
+  const fields = Object.keys((contractSchema("info", "output") as { properties: Obj }).properties);
+  await h.run("every record states every field, null when it has nothing to say", async () => {
+    const made = await createFile(person, { filename: "plain.txt", mimeType: "text/plain" }, "p");
+    const rec = await okCall(person, "info", { id: made.id });
+    for (const field of fields) assert(Object.hasOwn(rec, field), `info omits ${field}`);
+    eq(
+      [rec.conversationId, rec.runId, rec.description, rec.folderId],
+      [null, null, null, null],
+      "absent provenance, description and folder",
+    );
+    assert(typeof rec.kind === "string" && rec.kind.length > 0, "kind is not a string");
+    const listed = list((await okCall(person, "list", { query: "plain.txt" })).files, "files");
+    for (const f of listed)
+      for (const field of fields) assert(Object.hasOwn(f, field), `list omits ${field}`);
+    const entry = await resolveOne(host, made.id);
+    const file = obj(entry.file, "resolve's file");
+    for (const field of fields) assert(Object.hasOwn(file, field), `resolve omits ${field}`);
+    transferUrl(c.audit, obj(entry.download, "d").url, "url");
+  });
+  await h.run(
+    "create and complete_upload answer { file } alike, the record info answers",
+    async () => {
+      const r = await okCall(person, "create", {
+        manifest: { filename: "same.txt", mimeType: "text/plain" },
+        body: "same",
+        encoding: "text",
+      });
+      eq(Object.keys(r), ["file"], "create's keys");
+      const file = obj(r.file, "file");
+      eq(await okCall(person, "info", { id: str(file.id, "id") }), file, "create's record");
+      const body = Buffer.from("same");
+      const up = await upload(c, body, { filename: "same.txt", mimeType: "text/plain" });
+      await putOk(up, body);
+      const done = await okCall(host, "complete_upload", {
+        uploadId: up.uploadId,
+      });
+      eq(Object.keys(done), ["file"], "complete_upload's keys");
+      const uploaded = obj(done.file, "file");
+      eq(Object.keys(uploaded).sort(), Object.keys(file).sort(), "the two records' fields");
+      eq(
+        await okCall(person, "info", { id: str(uploaded.id, "id") }),
+        uploaded,
+        "complete_upload's record",
+      );
+    },
+  );
+  await h.run("the top level is null in inputs and outputs", async () => {
+    const tag = unique("top");
+    const folder = await okCall(person, "create_folder", {
+      manifest: { name: unique("Away"), parentId: null },
+    });
+    eq(folder.parentId, null, "a top-level folder's parentId");
+    const fid = str(folder.id, "id");
+    const made = await createFile(
+      person,
+      { filename: "t.txt", mimeType: "text/plain", folder: String(folder.name), tags: [tag] },
+      "t",
+    );
+    eq(made.file.folderId, fid, "in the folder");
+    const moved = await okCall(person, "move", { ids: [made.id], folderId: null });
+    eq(moved.folderId, null, "move's folderId");
+    eq((await okCall(person, "info", { id: made.id })).folderId, null, "the record's folderId");
+    const top = await okCall(person, "list", { folderId: null, tags: [tag] });
+    eq(
+      list(top.files, "files").map((f) => f.id),
+      [made.id],
+      "list of the top level",
+    );
+    assert(list(top.folders, "folders").length === 0, "a file filter hides folders");
+    const all = list((await okCall(person, "list", { folderId: null })).folders, "folders");
+    assert(
+      all.some((f) => f.id === fid),
+      "the top level lists its folders",
+    );
+    const child = await okCall(person, "create_folder", {
+      manifest: { name: "Kid", parentId: fid },
+    });
+    const up = await okCall(person, "update_folder", {
+      id: str(child.id, "id"),
+      manifest: { parentId: null },
+    });
+    eq(up.parentId, null, "update_folder to the top level");
+    expectPublicError(
+      await person.call("list", { folderId: "root" }),
+      "folder_not_found",
+      "root is no folder",
+    );
+  });
+}
+
+async function boundCases(c: FullCtx): Promise<void> {
+  const { h, host, person } = c;
+  const begin = { mimeType: "text/plain", size: 1, source: "app" };
+  const make = (manifest: Obj) =>
+    person.call("create", {
+      manifest: { filename: "b.txt", mimeType: "text/plain", ...manifest },
+      body: "b",
+      encoding: "text",
+    });
+  await h.run(
+    "a filename past 255 characters or with a control character is invalid_input",
+    async () => {
+      const before = await countFiles(person);
+      for (const filename of [
+        "a".repeat(MAX_FILENAME + 1),
+        "a\nb.txt",
+        "tab\t.txt",
+        "del\u007f",
+        "nul\u0000",
+        "",
+      ]) {
+        expectPublicError(
+          await make({ filename }),
+          "invalid_input",
+          `create ${JSON.stringify(filename)}`,
+        );
+        expectCode(
+          await host.call("begin_upload", { ...begin, filename }),
+          "invalid_input",
+          `begin_upload ${JSON.stringify(filename)}`,
+        );
+      }
+      eq(await countFiles(person), before, "a refused name wrote a file");
+      const longest = await createFile(
+        person,
+        { filename: "é".repeat(MAX_FILENAME), mimeType: "text/plain" },
+        "x",
+      );
+      eq(longest.filename, "é".repeat(MAX_FILENAME), "255 characters");
+    },
+  );
+  await h.run("a description past 2000 characters is invalid_input", async () => {
+    expectPublicError(
+      await make({ description: "d".repeat(MAX_DESCRIPTION + 1) }),
+      "invalid_input",
+      "create",
+    );
+    expectCode(
+      await host.call("begin_upload", {
+        ...begin,
+        filename: "d.txt",
+        description: "d".repeat(MAX_DESCRIPTION + 1),
+      }),
+      "invalid_input",
+      "begin_upload",
+    );
+    await createFile(
+      person,
+      { filename: "d.txt", mimeType: "text/plain", description: "d".repeat(MAX_DESCRIPTION) },
+      "d",
+    );
+  });
+  await h.run("more than 50 tags, or a tag past 64 characters, is invalid_input", async () => {
+    const many = (n: number) => Array.from({ length: n }, (_, i) => `t${i}`);
+    expectPublicError(await make({ tags: many(MAX_TAGS + 1) }), "invalid_input", "51 tags");
+    expectPublicError(
+      await make({ tags: ["t".repeat(MAX_TAG + 1)] }),
+      "invalid_input",
+      "a long tag",
+    );
+    expectCode(
+      await host.call("begin_upload", { ...begin, filename: "t.txt", tags: many(MAX_TAGS + 1) }),
+      "invalid_input",
+      "begin_upload",
+    );
+    const full = await createFile(
+      person,
+      { filename: "t.txt", mimeType: "text/plain", tags: many(MAX_TAGS) },
+      "t",
+    );
+    expectPublicError(
+      await person.call("tag", { id: full.id, add: ["one-more"] }),
+      "invalid_input",
+      "a tag past 50",
+    );
+    expectPublicError(
+      await person.call("tag", { id: full.id, add: ["t".repeat(MAX_TAG + 1)] }),
+      "invalid_input",
+      "tag a long tag",
+    );
+    eq(
+      ((await okCall(person, "info", { id: full.id })).tags as string[]).length,
+      MAX_TAGS,
+      "tags unchanged",
+    );
+    const swapped = await okCall(person, "tag", { id: full.id, add: ["swap"], remove: ["t0"] });
+    eq((swapped.tags as string[]).length, MAX_TAGS, "add and remove together stay at 50");
+  });
+  await h.run(
+    "a folder is at most 32 deep: a deeper path or placement is invalid_input",
+    async () => {
+      const top = unique("Deep");
+      const names = (n: number) => [top, ...Array.from({ length: n - 1 }, (_, i) => `d${i + 2}`)];
+      const deepest = await createFile(
+        person,
+        { filename: "deep.txt", mimeType: "text/plain", folder: names(MAX_DEPTH).join("/") },
+        "deep",
+      );
+      const leaf = str(deepest.file.folderId, "folderId");
+      expectPublicError(
+        await make({ folder: names(MAX_DEPTH + 1).join("/") }),
+        "invalid_input",
+        "create 33 names",
+      );
+      expectCode(
+        await host.call("begin_upload", {
+          ...begin,
+          filename: "x.txt",
+          folder: names(MAX_DEPTH + 1).join("/"),
+        }),
+        "invalid_input",
+        "begin_upload 33 names",
+      );
+      expectPublicError(
+        await person.call("create_folder", { manifest: { name: "d33", parentId: leaf } }),
+        "invalid_input",
+        "create_folder at 33",
+      );
+      const pair = await okCall(person, "create_folder", { manifest: { name: unique("Pair") } });
+      await okCall(person, "create_folder", {
+        manifest: { name: "inner", parentId: str(pair.id, "id") },
+      });
+      const parentOfLeaf = list(
+        (await okCall(person, "list", { folderId: leaf })).breadcrumb,
+        "b",
+      ).at(-2);
+      expectPublicError(
+        await person.call("update_folder", {
+          id: str(pair.id, "id"),
+          manifest: { parentId: str(parentOfLeaf?.id, "id") },
+        }),
+        "invalid_input",
+        "a subtree moved to 33",
+      );
+      eq(
+        (await okCall(person, "list", { folderId: str(pair.id, "id") })).breadcrumb,
+        [{ id: pair.id, name: pair.name }],
+        "the refused move moved nothing",
+      );
+    },
+  );
+}
+
+async function quotaCases(c: FullCtx): Promise<void> {
+  const { h, host } = c;
+  const name = "quota_exceeded when one owner's files would pass the implementation's quota";
+  const quota = c.opts.quotaBytes;
+  if (!quota) {
+    h.skip(name, "give --quota-bytes, the implementation's per-owner quota");
+    return;
+  }
+  if (quota > MAX_FILLED_QUOTA) {
+    h.skip(name, `the runner fills a quota of at most ${MAX_FILLED_QUOTA} bytes`);
+    return;
+  }
+  await h.run(name, async () => {
+    const ws = `${c.ws}-quota`;
+    const owner = host.as({ workspace: ws, principal: "person" });
+    const asHost = host.as({ workspace: ws });
+    try {
+      let left = quota;
+      while (left > 0) {
+        const n = Math.min(left, MAX_CREATE_BYTES);
+        await createFile(
+          owner,
+          { filename: "fill.bin", mimeType: "application/octet-stream" },
+          Buffer.alloc(n, 0x71),
+        );
+        left -= n;
+      }
+      const before = await countFiles(owner);
+      expectPublicError(
+        await owner.call("create", {
+          manifest: { filename: "over.txt", mimeType: "text/plain" },
+          body: "x",
+          encoding: "text",
+        }),
+        "quota_exceeded",
+        "create",
+      );
+      expectCode(
+        await asHost.call("begin_upload", {
+          ...{ mimeType: "text/plain", source: "app" },
+          filename: "over.txt",
+          size: 1,
+        }),
+        "quota_exceeded",
+        "begin_upload",
+      );
+      eq(await countFiles(owner), before, "a refusal wrote a file");
+      // The quota is per owner: another owner in the workspace still writes.
+      await createFile(
+        owner.as({ owner: c.owner2 }),
+        { filename: "other.txt", mimeType: "text/plain" },
+        "x",
+      );
+      // Room made is room to write.
+      const page = await okCall(owner, "list", { limit: 1 });
+      await okCall(owner, "delete", { id: str(list(page.files, "files")[0]?.id, "id") });
+      await createFile(owner, { filename: "after.txt", mimeType: "text/plain" }, "x");
+    } finally {
+      await host.call("delete_workspace", {}, { workspace: ws, owner: null }).catch(() => {});
+    }
+  });
+}
+
 async function resolveCases(c: FullCtx): Promise<void> {
   const { h, host, person } = c;
   await h.run(
@@ -2032,7 +2519,7 @@ async function resolveCases(c: FullCtx): Promise<void> {
       const a = await createFile(person, { filename: "a.txt", mimeType: "text/plain" }, "a");
       const b = await createFile(person, { filename: "b.txt", mimeType: "text/plain" }, "b");
       const uris = [`files://${b.id}`, "files://fl-absent", `files://${a.id}`, `files://${b.id}`];
-      const out = await okCall(host, "resolve", { version: VERSION, uris });
+      const out = await okCall(host, "resolve", { uris });
       const files = list(out.files, "files");
       eq(
         files.map((f) => f.uri),
@@ -2056,17 +2543,9 @@ async function resolveCases(c: FullCtx): Promise<void> {
   });
   await h.run("resolve refuses more than 100 URIs and a URI that is not files://<id>", async () => {
     const many = Array.from({ length: 101 }, (_, i) => `files://f${i}`);
-    expectCode(
-      await host.call("resolve", { version: VERSION, uris: many }),
-      "invalid_input",
-      "101",
-    );
+    expectCode(await host.call("resolve", { uris: many }), "invalid_input", "101");
     for (const uri of ["files://ws_1/x", "https://x/y", "files://Upper"]) {
-      expectCode(
-        await host.call("resolve", { version: VERSION, uris: [uri] }),
-        "invalid_input",
-        uri,
-      );
+      expectCode(await host.call("resolve", { uris: [uri] }), "invalid_input", uri);
     }
   });
   await h.run("the server answers no resources/read of a files:// URI", async () => {
@@ -2104,27 +2583,23 @@ async function deleteWorkspaceCases(c: FullCtx): Promise<void> {
       const body = Buffer.from("open upload");
       const up = await upload(c, body, {}, { workspace: ws });
       await putOk(up, body);
-      const out = await okCall(
-        host,
-        "delete_workspace",
-        { version: VERSION },
-        { workspace: ws, owner: null },
+      expectCode(
+        await host.call("delete_workspace", { ownerId: c.owner2 }, { workspace: ws, owner: null }),
+        "invalid_input",
+        "delete_workspace with an extra field",
       );
+      eq(await countFiles(b), 1, "b's files after the refused purge");
+      const out = await okCall(host, "delete_workspace", {}, { workspace: ws, owner: null });
       eq(out.removed, { files: 2, folders: 1 }, "removed");
-      eq(Number((await okCall(a, "list", {})).total), 0, "a's files");
-      eq(Number((await okCall(b, "list", {})).total), 0, "b's files");
+      eq(await countFiles(a), 0, "a's files");
+      eq(await countFiles(b), 0, "b's files");
       eq(await resolveOne(a, fa.id), { uri: `files://${fa.id}`, found: false }, "resolve");
       expectCode(
-        await a.call("complete_upload", { version: VERSION, uploadId: up.uploadId }),
+        await a.call("complete_upload", { uploadId: up.uploadId }),
         "upload_not_found",
         "the open upload",
       );
-      const again = await okCall(
-        host,
-        "delete_workspace",
-        { version: VERSION },
-        { workspace: ws, owner: null },
-      );
+      const again = await okCall(host, "delete_workspace", {}, { workspace: ws, owner: null });
       eq(again.removed, { files: 0, folders: 0 }, "the repeat");
       await okCall(host, "info", { id: keep.id });
     },
@@ -2153,6 +2628,10 @@ const GROUPS: Array<[string, (c: FullCtx) => Promise<void>]> = [
   ["scope", scopeCases],
   ["create", createCases],
   ["walls", wallCases],
+  ["clock", clockCases],
+  ["record", recordCases],
+  ["bounds", boundCases],
+  ["quota", quotaCases],
   ["list", listCases],
   ["read", readCases],
   ["folders", folderCases],
@@ -2188,9 +2667,7 @@ async function fullSuite(h: Harness, opts: RunnerOptions, audit: Audit): Promise
     await closingCases(c);
   } finally {
     for (const w of [c.ws, c.ws2]) {
-      await host
-        .call("delete_workspace", { version: VERSION }, { workspace: w, owner: null })
-        .catch(() => {});
+      await host.call("delete_workspace", {}, { workspace: w, owner: null }).catch(() => {});
     }
     await host.close();
   }
@@ -2221,8 +2698,7 @@ async function publicSuite(h: Harness, opts: RunnerOptions, audit: Audit): Promi
     await h.run("a private tool called here is refused", async () => {
       let refused = false;
       try {
-        refused =
-          (await conn.call("resolve", { version: VERSION, uris: ["files://x"] })).isError === true;
+        refused = (await conn.call("resolve", { uris: ["files://x"] })).isError === true;
       } catch {
         refused = true;
       }
@@ -2283,6 +2759,14 @@ export async function runConformance(opts: RunnerOptions): Promise<CaseResult[]>
   return results;
 }
 
+function quotaOf(value: string | undefined): number | undefined {
+  if (value === undefined) return undefined;
+  const n = Number(value);
+  if (!Number.isSafeInteger(n) || n <= 0)
+    throw new Error(`--quota-bytes wants bytes, got ${value}`);
+  return n;
+}
+
 function parseArgs(argv: string[]): RunnerOptions {
   const one = (name: string) => {
     const i = argv.indexOf(`--${name}`);
@@ -2321,6 +2805,8 @@ function parseArgs(argv: string[]): RunnerOptions {
     toolPrefix: one("tool-prefix"),
     skip: many("skip"),
     waitGrace: argv.includes("--wait-grace"),
+    refusedType: one("refused-type"),
+    quotaBytes: quotaOf(one("quota-bytes")),
   };
 }
 

@@ -1,6 +1,6 @@
 /**
  * The run worker serves a workspace from the moment it exists, so "Run now" in
- * it ends promptly rather than at the worker's next poll (`DUE_INTERVAL_MS`). The
+ * it ends promptly rather than at the worker's backstop (`DUE_BACKSTOP_MS`). The
  * interval never lists workspaces again: creation, restore and first reach serve one.
  *
  * - A workspace created after boot, which nothing else has reached, is served
@@ -19,14 +19,14 @@ import { join } from "node:path";
 import { DEV_IDENTITY } from "../../src/identity/providers/dev.ts";
 import type { BoundServer } from "../../src/plugins/bound-servers.ts";
 import { runWithRequestContext } from "../../src/runtime/request-context.ts";
-import { DUE_INTERVAL_MS, TASKS_CONTRACT } from "../../src/runtime/run-worker.ts";
+import { DUE_BACKSTOP_MS, TASKS_CONTRACT } from "../../src/runtime/run-worker.ts";
 import { Runtime } from "../../src/runtime/runtime.ts";
 import { devProvider } from "../helpers/dev-provider.ts";
 import { createEchoModel } from "../helpers/echo-model.ts";
 import { answer, callTasks, waitForRun } from "../helpers/tasks-plugin.ts";
 
 const OWNER = DEV_IDENTITY;
-/** Well under the worker's poll interval: a run that waited for it fails. */
+/** Well under the worker's backstop: a run that waited for it fails. */
 const PROMPT_MS = 2_000;
 
 let workDir: string;
@@ -67,14 +67,14 @@ describe("the run worker serves a workspace from the moment it exists", () => {
   let taskId: string;
 
   test("a workspace created after boot runs its first task promptly", async () => {
-    expect(PROMPT_MS).toBeLessThan(DUE_INTERVAL_MS);
+    expect(PROMPT_MS).toBeLessThan(DUE_BACKSTOP_MS);
     const ws = await runtime.getWorkspaceStore().create("Fresh", {
       members: [{ userId: OWNER.id, role: "admin" }],
     });
     wsId = ws.id;
     taskId = answer<{ task: { id: string } }>(
       await callTasks(runtime, OWNER, wsId, "create", {
-        manifest: { name: "Echo" },
+        manifest: { name: "Echo", allowedTools: ["*"] },
         body: "say hello",
       }),
     ).task.id;

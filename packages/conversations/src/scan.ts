@@ -73,8 +73,8 @@ export function isStoredEvent(v: unknown): v is { ts: string; type: string } {
 }
 
 /**
- * Line 1 as a header. A file whose line 1 is not one (no id, creation time, model or owner)
- * is corrupt.
+ * Line 1 as a header. A file whose line 1 is not one (no id, creation time or owner) is
+ * corrupt.
  */
 export function parseHeader(line: string): ConversationHeader {
   let raw: Record<string, unknown>;
@@ -87,21 +87,15 @@ export function parseHeader(line: string): ConversationHeader {
   const str = (k: string) => (typeof raw[k] === "string" && raw[k] !== "" ? raw[k] : undefined);
   const id = str("id");
   const createdAt = str("createdAt");
-  const model = str("model");
   const ownerId = str("ownerId");
   if (!id || !createdAt) throw new CorruptConversationError("the header has no id or createdAt");
-  if (!model) throw new CorruptConversationError("the header has no model");
   if (!ownerId) throw new CorruptConversationError("the header has no ownerId");
   return {
     id,
     createdAt,
     updatedAt: str("updatedAt") ?? createdAt,
-    model,
     ownerId,
     lastModel: typeof raw.lastModel === "string" ? raw.lastModel : null,
-    ...(raw.metadata && typeof raw.metadata === "object"
-      ? { metadata: raw.metadata as Record<string, unknown> }
-      : {}),
   };
 }
 
@@ -191,8 +185,10 @@ export async function scanFile(path: string, prior?: Scan): Promise<Scan | null>
   let handle: FileHandle;
   try {
     handle = await open(path, "r");
-  } catch {
-    return null;
+  } catch (err) {
+    // Only a file that does not exist is absent; any other failure is the caller's error.
+    if ((err as NodeJS.ErrnoException | null)?.code === "ENOENT") return null;
+    throw err;
   }
   try {
     const { ino, size } = await handle.stat();

@@ -1,7 +1,7 @@
 import { useApp, useDataSync, useSendMessage, useTrail } from "@nimblebrain/synapse/react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { describeMessage } from "../lib/describe.ts";
-import { savedTaskOf, withSavedTask } from "../lib/saved-task.ts";
+import { savedTaskOf, switchManifest, withSavedTask } from "../lib/saved-task.ts";
 import { viewerTimezone } from "../lib/schedule-zone.ts";
 import type { TaskRun, TaskSummary } from "../types.ts";
 import { useTool } from "../useTool.ts";
@@ -56,6 +56,7 @@ export function TasksUI() {
   const listTool = useTool<string>("list");
   const runTool = useTool<string>("run");
   const updateTool = useTool<string>("update");
+  const statusTool = useTool<string>("status");
   const deleteTool = useTool<string>("delete");
   const app = useApp();
   const sendMessage = useSendMessage();
@@ -173,11 +174,24 @@ export function TasksUI() {
     }
   }
 
-  /** Turn a task on or off; resolves whether it saved. A failure is shown as the notice, so no caller handles it. */
+  /**
+   * Turn a task on or off; resolves whether it saved. A failure is shown as the notice, so no
+   * caller handles it. Turning one on states its tools, as they stand, so the save records
+   * its owner's run consent: a task turned off for want of consent runs again only after such
+   * a save.
+   */
   async function setEnabled(task: TaskRef, enabled: boolean): Promise<boolean> {
     mark(task.id, enabled ? "resuming" : "pausing");
     try {
-      const res = await updateTool.call({ taskId: task.id, manifest: { enabled } });
+      const tools = enabled
+        ? (
+            asDict((await statusTool.call({ taskId: task.id, limit: 0 })).data).task as
+              | { allowedTools?: string[] }
+              | undefined
+          )?.allowedTools
+        : undefined;
+      const manifest = switchManifest(enabled, tools);
+      const res = await updateTool.call({ taskId: task.id, manifest });
       // One task changed, so its row takes the saved state; reloading every
       // task, the stats, and the queue here would repeat the read the server's
       // change announcement already makes.

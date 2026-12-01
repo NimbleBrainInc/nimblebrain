@@ -9,6 +9,17 @@ export const FILE_URI_SCHEME = "files";
 const FILE_URI_PREFIX = `${FILE_URI_SCHEME}://`;
 
 /**
+ * The template every door that answers `resources/read` of `files://`
+ * advertises (CONTRACT.md §10.4). The host's, never the implementation's: the
+ * files plugin advertises no `files://` template, since it reads none.
+ */
+export const FILE_URI_TEMPLATE = {
+  uriTemplate: `${FILE_URI_PREFIX}{id}`,
+  name: "file",
+  description: "One of your files in this workspace, by id.",
+} as const;
+
+/**
  * A file id as the contract states it: minted by the implementation, at most 64
  * characters. The one validator for "is this a servable file id".
  */

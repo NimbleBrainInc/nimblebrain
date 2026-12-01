@@ -6,24 +6,16 @@ import { type TSchema, Type } from "@sinclair/typebox";
 import Ajv2020 from "ajv/dist/2020.js";
 import addFormats from "ajv-formats";
 import ts from "typescript";
-import { ALLOWED_MIME_TYPES, FILE_KINDS } from "../../../contracts/files/source/public.ts";
 import type { ContractSource } from "../../../contracts/scripts/contract-source.ts";
 import { emit } from "../../../contracts/scripts/emit-contracts.ts";
 import { emitTypes, tsType, typeName } from "../../../contracts/scripts/emit-types.ts";
-import {
-  ALLOWED_TYPES as PLUGIN_ALLOWED_TYPES,
-  EXTENSION_MIME as PLUGIN_EXTENSION_MIME,
-  fileKind as pluginFileKind,
-  recordedType as pluginRecordedType,
-} from "../../../packages/files/src/mime.ts";
-import { FILE_TYPE_ALLOWLIST } from "../../../src/files/mime.ts";
 
 const ROOT = resolve(import.meta.dir, "../../..");
 
 interface ToolEntry {
   visibility: string;
-  unattended: string;
-  grant?: boolean;
+  unattended?: string;
+  consent?: { scope: string; subject: string; statedTools: string };
   annotations?: Record<string, boolean>;
   input: { $ref: string };
   output: { $ref: string };
@@ -51,6 +43,8 @@ const DOCUMENTS = {
 };
 
 const SHARED_DEFS = ["notice", "occurrence", "run_outcome", "work_spec"];
+/** Every schema a document shares: the tasks contract's, and the conversations contract's id grammar and event. */
+const SHARED_REFS = [...SHARED_DEFS, "conversation_id", "event"];
 
 function compiler() {
   const ajv = new Ajv2020({ strict: false });
@@ -86,21 +80,21 @@ describe.each(Object.entries(DOCUMENTS))("the %s contract document", (_name, doc
         if (entry.visibility === "public") expect(refsOf(schema)).toEqual([]);
         for (const ref of refsOf(schema)) {
           const name = ref.replace("#/$defs/", "");
-          expect(SHARED_DEFS).toContain(name);
+          expect(SHARED_REFS).toContain(name);
           expect(doc.$defs[name]).toBeDefined();
         }
       }
     }
-    for (const name of SHARED_DEFS) {
+    for (const name of SHARED_REFS) {
       if (doc.$defs[name]) expect(refsOf(doc.$defs[name])).toEqual([]);
     }
   });
 
-  test("every tool states its visibility and unattended marking, and a private tool is refused", () => {
-    for (const entry of Object.values(doc.tools)) {
+  test("every tool states its visibility, every public tool its unattended marking, and no private tool one", () => {
+    for (const [tool, entry] of Object.entries(doc.tools)) {
       expect(["public", "private"]).toContain(entry.visibility);
-      expect(["allowed", "refused"]).toContain(entry.unattended);
-      if (entry.visibility === "private") expect(entry.unattended).toBe("refused");
+      if (entry.visibility === "private") expect(entry.unattended, tool).toBeUndefined();
+      else expect(["allowed", "refused"], tool).toContain(entry.unattended);
     }
   });
 
@@ -117,12 +111,54 @@ describe.each(Object.entries(DOCUMENTS))("the %s contract document", (_name, doc
     }
   });
 
-  test("a grant sits only on a public tool refused to unattended runs", () => {
+  test("a consent marking sits only on a public tool refused to unattended runs", () => {
     for (const entry of Object.values(doc.tools)) {
-      if (entry.grant === undefined) continue;
-      expect(entry.grant).toBe(true);
+      if (entry.consent === undefined) continue;
+      expect(Object.keys(entry.consent).sort()).toEqual(["scope", "statedTools", "subject"]);
+      expect(entry.consent.scope).toBe("definition");
       expect(entry.visibility).toBe("public");
       expect(entry.unattended).toBe("refused");
+    }
+  });
+
+  test("every private input is closed at every level it defines, and carries no version", () => {
+    const open = (node: unknown, at: string): string[] => {
+      if (Array.isArray(node)) return node.flatMap((n, i) => open(n, `${at}/${i}`));
+      if (node === null || typeof node !== "object") return [];
+      const obj = node as Record<string, unknown>;
+      const here = obj.type === "object" && obj.additionalProperties !== false ? [at || "/"] : [];
+      return [...here, ...Object.entries(obj).flatMap(([k, v]) => open(v, `${at}/${k}`))];
+    };
+    for (const [tool, entry] of Object.entries(doc.tools)) {
+      if (entry.visibility !== "private") continue;
+      const input = doc.$defs[`${tool}_input`];
+      expect({ tool, open: open(input, "") }).toEqual({ tool, open: [] });
+      expect(Object.keys((input?.properties ?? {}) as object), tool).not.toContain("version");
+    }
+  });
+
+  test("serves the workspace purge: private delete_workspace({}) answering removed counts", () => {
+    expect(doc.tools.delete_workspace?.visibility).toBe("private");
+    const ajv = compiler();
+    ajv.addSchema(doc);
+    const at = (key: string) => {
+      const v = ajv.getSchema(`${doc.$id}#/$defs/${key}`);
+      if (!v) throw new Error(`no ${key}`);
+      return v;
+    };
+    expect(at("delete_workspace_input")({})).toBe(true);
+    expect(at("delete_workspace_input")({ ownerId: "u" })).toBe(false);
+    const removed = doc.$defs.delete_workspace_output?.properties as Record<string, unknown>;
+    expect(Object.keys(removed)).toEqual(["removed"]);
+    const kinds = (removed.removed as { properties: Record<string, { type: string }> }).properties;
+    expect(Object.keys(kinds).length).toBeGreaterThan(0);
+    const zero = Object.fromEntries(Object.keys(kinds).map((k) => [k, 0]));
+    const output = at("delete_workspace_output");
+    expect(output({ removed: zero })).toBe(true);
+    for (const [kind, schema] of Object.entries(kinds)) {
+      expect({ kind, type: schema.type }).toEqual({ kind, type: "integer" });
+      expect(output({ removed: { ...zero, [kind]: -1 } })).toBe(false);
+      expect(output({ removed: { ...zero, [kind]: ["id"] } })).toBe(false);
     }
   });
 
@@ -135,6 +171,45 @@ describe.each(Object.entries(DOCUMENTS))("the %s contract document", (_name, doc
     for (const error of [...doc.errors.public, ...doc.errors.private]) {
       expect(Object.keys(error).sort()).toEqual(["code", "meaning"]);
     }
+  });
+});
+
+describe("the conversations contract document", () => {
+  const doc = DOCUMENTS.conversations;
+  const ajv = compiler();
+  ajv.addSchema(doc);
+  const schema = (key: string) => {
+    const v = ajv.getSchema(`${doc.$id}#/$defs/${key}`);
+    if (!v) throw new Error(`no ${key}`);
+    return v;
+  };
+  const event = { ts: "2030-01-01T00:00:00.000Z", type: "user.message" };
+
+  test("create takes its first events and answers the last seq they took", () => {
+    const input = schema("create_input");
+    expect(input({})).toBe(true);
+    expect(input({ events: [event] })).toBe(true);
+    expect(input({ events: [{ type: "user.message" }] })).toBe(false);
+    const conversation = {
+      id: "conv_0123456789abcdef",
+      createdAt: event.ts,
+      updatedAt: event.ts,
+      title: null,
+      lastModel: null,
+    };
+    expect(schema("create_output")({ conversation, lastSeq: 1 })).toBe(true);
+    expect(schema("create_output")({ conversation })).toBe(false);
+    expect(schema("create_output")({ conversation, lastSeq: -1 })).toBe(false);
+  });
+
+  test("append_events takes an optional expectedSeq, and seq_conflict is a private error", () => {
+    const input = schema("append_events_input");
+    expect(input({ id: "conv_0123456789abcdef", events: [event] })).toBe(true);
+    expect(input({ id: "conv_0123456789abcdef", events: [event], expectedSeq: 0 })).toBe(true);
+    expect(input({ id: "conv_0123456789abcdef", events: [], expectedSeq: -1 })).toBe(false);
+    expect(input({ id: "conv_0123456789abcdef", events: [], expectedSeq: 1.5 })).toBe(false);
+    expect(doc.errors.private.map((e) => e.code)).toContain("seq_conflict");
+    expect(doc.errors.public.map((e) => e.code)).not.toContain("seq_conflict");
   });
 });
 
@@ -205,14 +280,90 @@ describe("the tasks contract document", () => {
     expect(hint("destructiveHint", true)).toEqual(["batch_control", "cancel", "delete", "update"]);
   });
 
-  test("stamps a grant on the tools that save or start work", () => {
-    expect(names((t) => t.grant === true)).toEqual([
-      "batch_control",
-      "create",
-      "run",
-      "run_batch",
-      "update",
-    ]);
+  test("marks consent on the tools that save a definition, read at pointers their schemas hold", () => {
+    expect(names((t) => t.consent !== undefined)).toEqual(["create", "run", "run_batch", "update"]);
+    /** The property schema a pointer names, walking `properties`. */
+    const at = (schema: unknown, pointer: string) =>
+      pointer
+        .slice(1)
+        .split("/")
+        .reduce<Record<string, unknown> | undefined>(
+          (node, key) =>
+            (node?.properties as Record<string, Record<string, unknown>> | undefined)?.[key],
+          schema as Record<string, unknown>,
+        );
+    for (const tool of names((t) => t.consent !== undefined)) {
+      const consent = doc.tools[tool]?.consent as NonNullable<ToolEntry["consent"]>;
+      const output = doc.$defs[`${tool}_output`];
+      expect(at(output, consent.subject)?.type, tool).toBe("string");
+      expect(at(doc.$defs[`${tool}_input`], consent.statedTools)?.type, tool).toBe("array");
+    }
+    expect(doc.tools.create?.consent).toEqual({
+      scope: "definition",
+      subject: "/task/id",
+      statedTools: "/manifest/allowedTools",
+    });
+    expect(doc.tools.run?.consent?.statedTools).toBe("/definition/manifest/allowedTools");
+  });
+
+  test("a saved definition's result names its id and tools; a run by id names none", () => {
+    const task = {
+      id: "task_1",
+      name: "T",
+      enabled: true,
+      body: "Go.",
+      allowedTools: ["*"],
+    };
+    expect(schema("create_output")({ task })).toBe(true);
+    const { allowedTools: _tools, ...untooled } = task;
+    expect(schema("create_output")({ task: untooled })).toBe(false);
+    expect(schema("run_output")({ runId: "run_1", taskId: "task_1" })).toBe(true);
+    const inline = { id: "oneoff_1", allowedTools: ["files__*"] };
+    expect(schema("run_output")({ runId: "run_1", taskId: "oneoff_1", task: inline })).toBe(true);
+  });
+
+  test('allowedTools is required on every definition, and ["*"] is one', () => {
+    const create = schema("create_input");
+    expect(create({ manifest: { name: "N", allowedTools: ["*"] }, body: "Go." })).toBe(true);
+    expect(create({ manifest: { name: "N" }, body: "Go." })).toBe(false);
+    expect(create({ manifest: { name: "N", allowedTools: [] }, body: "Go." })).toBe(false);
+    const run = schema("run_input");
+    expect(run({ definition: { manifest: { allowedTools: ["*"] }, body: "Go." } })).toBe(true);
+    expect(run({ definition: { body: "Go." } })).toBe(false);
+    expect(run({ definition: { manifest: {}, body: "Go." } })).toBe(false);
+    const update = schema("update_input");
+    expect(update({ taskId: "t", manifest: { allowedTools: ["files__*"] } })).toBe(true);
+    expect(update({ taskId: "t", manifest: { allowedTools: null } })).toBe(false);
+    expect(update({ taskId: "t", manifest: { name: "Renamed" } })).toBe(true);
+    expect(
+      create({ manifest: { name: "N", allowedTools: ["*"], kind: "oneoff" }, body: "Go." }),
+    ).toBe(false);
+  });
+
+  test("bounds a definition's name, description and body, and caps only from below", () => {
+    const create = schema("create_input");
+    const make = (manifest: object, body = "Go.") => ({
+      manifest: { name: "N", allowedTools: ["*"], ...manifest },
+      body,
+    });
+    expect(create(make({ name: "n".repeat(200) }))).toBe(true);
+    expect(create(make({ name: "n".repeat(201) }))).toBe(false);
+    expect(create(make({ description: "d".repeat(2000) }))).toBe(true);
+    expect(create(make({ description: "d".repeat(2001) }))).toBe(false);
+    expect(create(make({}, "b".repeat(65536)))).toBe(true);
+    expect(create(make({}, "b".repeat(65537)))).toBe(false);
+    for (const cap of ["maxIterations", "maxInputTokens", "maxRunDurationMs"]) {
+      expect(create(make({ [cap]: 1 }))).toBe(true);
+      expect(create(make({ [cap]: 10_000_000 }))).toBe(true);
+      expect(create(make({ [cap]: 0 }))).toBe(false);
+    }
+  });
+
+  test("runs filters on execution and verdict, never on a label", () => {
+    const input = schema("runs_input");
+    expect(input({ execution: "incomplete", verdict: "fail" })).toBe(true);
+    expect(input({ execution: "running" })).toBe(false);
+    expect(input({ label: "Needs review" })).toBe(false);
   });
 
   test("has the private tools of the run flow", () => {
@@ -225,20 +376,20 @@ describe("the tasks contract document", () => {
     ]);
   });
 
-  test("every private input carries the host's version", () => {
+  test("no private input carries a version: it travels in the host context", () => {
     for (const tool of names((t) => t.visibility === "private")) {
-      expect((doc.$defs[`${tool}_input`]?.required as string[]) ?? []).toContain("version");
+      const props = (doc.$defs[`${tool}_input`]?.properties ?? {}) as Record<string, unknown>;
+      expect({ tool, version: "version" in props }).toEqual({ tool, version: false });
     }
     const due = schema("due_input");
     const at = "2026-01-01T09:00:00.000Z";
-    expect(due({ version: "1.0", until: at })).toBe(true);
-    expect(due({ version: "2.0", until: at })).toBe(false);
-    expect(due({ until: at })).toBe(false);
+    expect(due({ until: at })).toBe(true);
+    expect(due({ version: "1.0", until: at })).toBe(false);
   });
 
   test("no private input takes a now: every call is judged at its context's", () => {
     const at = "2026-01-01T09:00:00.000Z";
-    expect(schema("due_input")({ version: "1.0", now: at, until: at })).toBe(false);
+    expect(schema("due_input")({ now: at, until: at })).toBe(false);
     for (const tool of names((t) => t.visibility === "private")) {
       const props = (doc.$defs[`${tool}_input`]?.properties ?? {}) as Record<string, unknown>;
       expect({ tool, now: "now" in props }).toEqual({ tool, now: false });
@@ -247,14 +398,23 @@ describe("the tasks contract document", () => {
 
   test("due answers occurrences that name no owner and the runs to cancel, closed", () => {
     const due = schema("due_output");
-    const page = { occurrences: [{ key: "k", ref: "r" }], cancel: ["run_1"], nextCursor: null };
+    const page = {
+      occurrences: [{ key: "k", ref: "r" }],
+      cancel: ["run_1"],
+      nextCursor: null,
+      nextAt: null,
+    };
     expect(due(page)).toBe(true);
+    expect(due({ ...page, nextAt: "2026-01-01T09:00:00.000Z" })).toBe(true);
+    const { nextAt: _nextAt, ...withoutNextAt } = page;
+    expect(due(withoutNextAt)).toBe(false);
     const { cancel: _cancel, ...withoutCancel } = page;
     expect(due(withoutCancel)).toBe(false);
     expect(due({ ...page, occurrences: [{ key: "k", ref: "r", ownerId: "u" }] })).toBe(false);
     expect(due({ ...page, more: true })).toBe(false);
-    const cancel = Array.from({ length: 1001 }, (_, i) => `run_${i}`);
+    const cancel = Array.from({ length: 1000 }, (_, i) => `run_${i}`);
     expect(due({ ...page, cancel })).toBe(true);
+    expect(due({ ...page, cancel: [...cancel, "run_1000"] })).toBe(false);
   });
 
   test("every private output is closed", () => {
@@ -264,23 +424,62 @@ describe("the tasks contract document", () => {
     expect(schema("delete_workspace_output")({ removed: { ...removed, keys: 0 } })).toBe(false);
   });
 
-  test("begin_run answers a skip, or a run with its id and grant beside the work", () => {
+  test("begin_run answers a skip, or a run with its id, its task's id and owner beside the work", () => {
     const output = schema("begin_run_output");
     expect(output({ decision: "skip", reason: "disabled" })).toBe(true);
     const interrupted = { runId: "run_1", token: 2 };
     const notice = { id: "n1", title: "Run lost", body: "", level: "attention" };
     expect(output({ decision: "skip", reason: "lost", interrupted, notices: [notice] })).toBe(true);
     expect(output({ decision: "skip", reason: "x", grant: "g" })).toBe(false);
-    const work = { kind: "agent", prompt: "Summarize." };
-    const run = { decision: "run", runId: "run_1", grant: "g", work };
+    const work = { kind: "agent", prompt: "Summarize.", allowedTools: ["*"] };
+    const run = { decision: "run", runId: "run_1", taskId: "task_1", ownerId: "usr_1", work };
     expect(output(run)).toBe(true);
+    const { taskId: _taskId, ...withoutTask } = run;
+    expect(output(withoutTask)).toBe(false);
+    const { ownerId: _ownerId, ...withoutOwner } = run;
+    expect(output(withoutOwner)).toBe(false);
+    expect(output({ ...run, ownerId: "" })).toBe(false);
+    const { allowedTools: _allowed, ...untooled } = work;
+    expect(output({ ...run, work: untooled })).toBe(false);
+    const begin = schema("begin_run_input");
+    expect(begin({ ref: "r", token: 1 })).toBe(true);
+    expect(begin({ ref: "r", attempt: 1, token: 1 })).toBe(false);
     expect(output({ ...run, work: { ...work, kind: "call" } })).toBe(false);
     expect(output({ ...run, work: { ...work, extra: 1 } })).toBe(false);
     expect(output({ ...run, work: { ...work, runId: "run_1" } })).toBe(false);
-    const { grant: _grant, ...withoutGrant } = run;
-    expect(output(withoutGrant)).toBe(false);
+    expect(output({ ...run, grant: "g" })).toBe(false);
     const account = { id: "a", unit: "usd", remaining: -1 };
     expect(output({ ...run, work: { ...work, spendAccounts: [account] } })).toBe(false);
+  });
+
+  test("bounds the work spec's prompt, skills and outputSchema, and an offered event's text", () => {
+    const work = schema("work_spec");
+    const spec = { kind: "agent", prompt: "p", allowedTools: ["*"] };
+    expect(work({ ...spec, prompt: "p".repeat(65536) })).toBe(true);
+    expect(work({ ...spec, prompt: "p".repeat(65537) })).toBe(false);
+    expect(work({ ...spec, skills: ["s".repeat(256)] })).toBe(true);
+    expect(work({ ...spec, skills: ["s".repeat(257)] })).toBe(false);
+    expect(work({ ...spec, skills: ["a", "b", "c", "d", "e", "f"] })).toBe(false);
+    expect(JSON.stringify(doc.$defs.work_spec)).toContain(
+      "at most 65536 bytes of compact UTF-8 JSON",
+    );
+    const offer = schema("offer_event_input");
+    const event = {
+      id: "e1",
+      source: "s",
+      name: "n",
+      level: "info",
+      title: "t",
+      receivedAt: "2026-01-01T09:00:00.000Z",
+    };
+    expect(offer({ taskId: "t", event })).toBe(true);
+    for (const field of ["title", "subject", "body"]) {
+      expect(offer({ taskId: "t", event: { ...event, [field]: "x".repeat(8000) } })).toBe(true);
+      expect({
+        field,
+        ok: offer({ taskId: "t", event: { ...event, [field]: "x".repeat(8001) } }),
+      }).toEqual({ field, ok: false });
+    }
   });
 
   describe("the outcome", () => {
@@ -331,6 +530,12 @@ describe("the tasks contract document", () => {
       expect(outcome({ ...base, stopReason: "spend_limit", ...spend })).toBe(true);
       expect(outcome({ ...base, ...spend })).toBe(false);
       expect(outcome({ ...base, stopReason: "timeout", spendStop: "reserved" })).toBe(false);
+      const refused = { code: "spend_limit", transient: false };
+      const notStarted = { ...base, stopReason: "not_started", error: refused };
+      expect(outcome(notStarted)).toBe(true);
+      expect(outcome({ ...notStarted, ...spend })).toBe(true);
+      const other = { code: "consent_missing", transient: false };
+      expect(outcome({ ...notStarted, error: other, ...spend })).toBe(false);
     });
   });
 
@@ -355,7 +560,10 @@ describe("the tasks contract document", () => {
 
   test("a schedule is exactly one of its forms, and a cron names its timezone", () => {
     const create = schema("create_input");
-    const make = (s: object) => ({ manifest: { name: "Daily", schedule: s }, body: "Go." });
+    const make = (s: object) => ({
+      manifest: { name: "Daily", schedule: s, allowedTools: ["*"] },
+      body: "Go.",
+    });
     expect(create(make({ cron: "0 7 * * 1-5", timezone: "Pacific/Honolulu" }))).toBe(true);
     expect(create(make({ cron: "0 7 * * 1-5" }))).toBe(false);
     expect(create(make({ at: "2026-01-01T09:00:00Z" }))).toBe(true);
@@ -368,7 +576,13 @@ describe("the tasks contract document", () => {
 
   test("a read returns the schedule as one open object", () => {
     const status = schema("status_output");
-    const task = { id: "t", name: "T", enabled: true, prompt: "Go." };
+    const task = {
+      id: "t",
+      name: "T",
+      enabled: true,
+      body: "Go.",
+      allowedTools: ["*"],
+    };
     const read = (schedule: object) => status({ task: { ...task, schedule }, recentRuns: [] });
     expect(read({ cron: "0 7 * * *", timezone: "UTC" })).toBe(true);
     expect(read({ intervalMs: 60000, rrule: "FREQ=DAILY" })).toBe(true);
@@ -393,17 +607,23 @@ describe("the tasks contract document", () => {
   });
 
   test("a public output needs only its core", () => {
-    const run = { id: "run_1", taskId: "t", execution: "completed", label: "Succeeded" };
+    const run = { id: "run_1", taskId: "t", execution: "completed" };
     const ended = { ...run, startedAt: "a", completedAt: "b" };
     const runs = schema("runs_output");
     expect(runs({ runs: [ended], nextCursor: null })).toBe(true);
     expect(runs({ runs: [ended] })).toBe(false);
     expect(runs({ runs: [run], nextCursor: null })).toBe(false);
-    const queued = { ...run, execution: "queued", label: "Queued" };
+    const queued = { ...run, execution: "queued" };
     expect(runs({ runs: [queued], nextCursor: "opaque" })).toBe(true);
     expect(schema("run_output")({ runId: "run_1", taskId: "t" })).toBe(true);
     expect(schema("run_output")({ runId: "run_1" })).toBe(false);
-    const task = { id: "t", name: "T", enabled: true, prompt: "Go." };
+    const task = {
+      id: "t",
+      name: "T",
+      enabled: true,
+      body: "Go.",
+      allowedTools: ["*"],
+    };
     expect(schema("create_output")({ task })).toBe(true);
     const counts = Object.fromEntries(
       ["pending", "queued", "running", "pass", "fail", "uncertain"]
@@ -414,11 +634,12 @@ describe("the tasks contract document", () => {
     expect(schema("batch_output")({ batch })).toBe(true);
   });
 
-  test("no public output carries a grant", () => {
-    for (const [tool, entry] of Object.entries(doc.tools)) {
-      if (entry.visibility !== "public") continue;
-      expect(JSON.stringify(doc.$defs[`${tool}_output`])).not.toContain('"grant"');
+  test("no tool carries run consent, a grant or a revision", () => {
+    const text = JSON.stringify(doc.$defs);
+    for (const word of ['"grant"', '"revision"', "store_grant", "grant_stale"]) {
+      expect(text).not.toContain(word);
     }
+    expect(Object.keys(doc.tools)).not.toContain("store_grant");
   });
 });
 
@@ -443,9 +664,12 @@ describe("the files contract document", () => {
     size: 1024,
     tags: [],
     source: "chat",
+    kind: "document",
     conversationId: null,
+    runId: null,
     createdAt: "2026-01-01T09:00:00.000Z",
     description: null,
+    folderId: null,
   };
   const uri = `files://${file.id}`;
 
@@ -481,7 +705,7 @@ describe("the files contract document", () => {
       "delete_workspace",
       "resolve",
     ]);
-    expect(names((t) => t.grant === true)).toEqual([]);
+    expect(names((t) => t.consent !== undefined)).toEqual([]);
   });
 
   test("annotates every public tool, and no private one", () => {
@@ -502,16 +726,16 @@ describe("the files contract document", () => {
     }
   });
 
-  test("every private input carries the host's version and is closed", () => {
+  test("every private input is closed and carries no version", () => {
     for (const tool of names((t) => t.visibility === "private")) {
       const input = doc.$defs[`${tool}_input`];
-      expect((input?.required as string[]) ?? []).toContain("version");
+      expect(Object.keys((input?.properties ?? {}) as object)).not.toContain("version");
       expect(input?.additionalProperties).toBe(false);
     }
     const ws = schema("delete_workspace_input");
-    expect(ws({ version: "1.0" })).toBe(true);
-    expect(ws({ version: "2.0" })).toBe(false);
-    expect(ws({ version: "1.0", ownerId: "u" })).toBe(false);
+    expect(ws({})).toBe(true);
+    expect(ws({ version: "1.0" })).toBe(false);
+    expect(ws({ ownerId: "u" })).toBe(false);
   });
 
   const at = "2026-01-01T09:05:00.000Z";
@@ -519,7 +743,6 @@ describe("the files contract document", () => {
   test("begin_upload takes a declared body and a door, and answers an upload URL", () => {
     const input = schema("begin_upload_input");
     const call = {
-      version: "1.0",
       filename: "report.pdf",
       mimeType: "application/pdf",
       size: 1024,
@@ -558,23 +781,99 @@ describe("the files contract document", () => {
     expect(output({ ...answer, path: "/var/files/x" })).toBe(false);
   });
 
-  test("complete_upload takes the upload id and answers the URI and the record", () => {
+  test("complete_upload takes the upload id and answers the record, as create does", () => {
     const input = schema("complete_upload_input");
-    expect(input({ version: "1.0", uploadId: "up_1" })).toBe(true);
-    expect(input({ version: "1.0" })).toBe(false);
-    expect(input({ version: "1.0", uploadId: "up_1", size: 1 })).toBe(false);
+    expect(input({ uploadId: "up_1" })).toBe(true);
+    expect(input({})).toBe(false);
+    expect(input({ uploadId: "up_1", size: 1 })).toBe(false);
     const output = schema("complete_upload_output");
-    expect(output({ uri, file })).toBe(true);
-    expect(output({ uri: "files://ws_1/x", file })).toBe(false);
-    expect(output({ uri, file, url: "https://store.example/x" })).toBe(false);
+    expect(output({ file })).toBe(true);
+    expect(output({ uri, file })).toBe(false);
+    expect(output({ file, url: "https://store.example/x" })).toBe(false);
+    expect(schema("create_output")({ file })).toBe(true);
+    const shape = (key: string) => {
+      const def = doc.$defs[key] as { properties: Record<string, unknown>; required: string[] };
+      return { properties: Object.keys(def.properties), required: def.required };
+    };
+    expect(shape("create_output")).toEqual(shape("complete_upload_output"));
+    expect(doc.$defs.create_output?.properties).toEqual(
+      doc.$defs.complete_upload_output?.properties,
+    );
+  });
+
+  test("a file record states every field, null when it has nothing to say", () => {
+    const record = doc.$defs.info_output as {
+      properties: Record<string, unknown>;
+      required: string[];
+    };
+    expect([...record.required].sort()).toEqual(Object.keys(record.properties).sort());
+    expect(Object.keys(record.properties)).not.toContain("ownerId");
+    expect(Object.keys(record.properties)).not.toContain("workspaceId");
+    for (const field of Object.keys(file)) {
+      const { [field]: _gone, ...without } = file as Record<string, unknown>;
+      expect(schema("info_output")(without), field).toBe(false);
+    }
+    for (const field of ["conversationId", "runId", "description", "folderId"]) {
+      expect(schema("info_output")({ ...file, [field]: null }), field).toBe(true);
+    }
+  });
+
+  test("a record carries its kind as an open string", () => {
+    expect(schema("info_output")({ ...file, kind: "spreadsheet" })).toBe(true);
+    expect(schema("info_output")({ ...file, kind: 1 })).toBe(false);
+    const kind = doc.$defs.info_output?.properties as Record<string, { description?: string }>;
+    for (const value of ["image", "font", "data", "document", "other"]) {
+      expect(kind.kind?.description).toContain(value);
+    }
+  });
+
+  test("the top level is null in inputs and outputs, never an id", () => {
+    expect(schema("move_input")({ ids: [file.id], folderId: null })).toBe(true);
+    expect(schema("list_input")({ folderId: null })).toBe(true);
+    expect(schema("create_folder_input")({ manifest: { name: "A", parentId: null } })).toBe(true);
+    expect(schema("update_folder_input")({ id: "fd_1", manifest: { parentId: null } })).toBe(true);
+    expect(schema("info_output")({ ...file, folderId: null })).toBe(true);
+    expect(JSON.stringify(doc)).not.toContain("root");
+  });
+
+  test("filenames, descriptions, tags and folder names are bounded", () => {
+    const create = schema("create_input");
+    const make = (manifest: Record<string, unknown>) =>
+      create({ manifest: { filename: "a.txt", mimeType: "text/plain", ...manifest }, body: "" });
+    expect(make({ filename: "a".repeat(255) })).toBe(true);
+    expect(make({ filename: "a".repeat(256) })).toBe(false);
+    expect(make({ filename: "" })).toBe(false);
+    expect(make({ filename: "a\nb.txt" })).toBe(false);
+    expect(make({ filename: "a\u007fb.txt" })).toBe(false);
+    expect(make({ filename: "a\u0000b.txt" })).toBe(false);
+    expect(make({ filename: "résumé ✓.txt" })).toBe(true);
+    expect(make({ description: "d".repeat(2000) })).toBe(true);
+    expect(make({ description: "d".repeat(2001) })).toBe(false);
+    expect(make({ tags: Array.from({ length: 50 }, (_, i) => `t${i}`) })).toBe(true);
+    expect(make({ tags: Array.from({ length: 51 }, (_, i) => `t${i}`) })).toBe(false);
+    expect(make({ tags: ["t".repeat(64)] })).toBe(true);
+    expect(make({ tags: ["t".repeat(65)] })).toBe(false);
+    const begin = schema("begin_upload_input");
+    const call = { filename: "a.bin", mimeType: "x/y", size: 1, source: "app" };
+    expect(begin({ ...call, filename: "a\tb" })).toBe(false);
+    expect(begin({ ...call, filename: "a".repeat(256) })).toBe(false);
+    expect(begin({ ...call, description: "d".repeat(2001) })).toBe(false);
+    expect(begin({ ...call, tags: Array.from({ length: 51 }, (_, i) => `t${i}`) })).toBe(false);
+    const tag = schema("tag_input");
+    expect(tag({ id: file.id, add: ["t".repeat(65)] })).toBe(false);
+    expect(tag({ id: file.id, add: Array.from({ length: 51 }, (_, i) => `t${i}`) })).toBe(false);
+    const folder = schema("create_folder_input");
+    expect(folder({ manifest: { name: "a\rb" } })).toBe(false);
+    expect(folder({ manifest: { name: "a/b" } })).toBe(false);
+    expect(JSON.stringify(doc.$defs.create_input)).toContain("At most 32 names");
   });
 
   test("resolve answers each URI found, with a download URL, or absent", () => {
     const input = schema("resolve_input");
-    expect(input({ version: "1.0", uris: [uri] })).toBe(true);
-    expect(input({ version: "1.0", uris: [] })).toBe(false);
-    expect(input({ version: "1.0", uris: Array(101).fill(uri) })).toBe(false);
-    expect(input({ version: "1.0", uris: ["https://example.com/x"] })).toBe(false);
+    expect(input({ uris: [uri] })).toBe(true);
+    expect(input({ uris: [] })).toBe(false);
+    expect(input({ uris: Array(101).fill(uri) })).toBe(false);
+    expect(input({ uris: ["https://example.com/x"] })).toBe(false);
     const output = schema("resolve_output");
     const download = { url: "https://store.example/obj?sig=x", expiresAt: at };
     const found = { uri, found: true, file, download };
@@ -612,15 +911,17 @@ describe("the files contract document", () => {
     }
   });
 
-  test("list pages by an opaque cursor, with total and facets", () => {
+  test("list pages by an opaque cursor, with total and facets optional", () => {
     const input = doc.$defs.list_input?.properties as Record<string, unknown>;
     expect(input.cursor).toBeDefined();
     expect(input.offset).toBeUndefined();
     expect(schema("list_input")({ cursor: "opaque", limit: 50 })).toBe(true);
     expect(schema("list_input")({ cursor: "" })).toBe(false);
     expect(doc.$defs.list_output?.required).toEqual(
-      expect.arrayContaining(["files", "total", "facets", "nextCursor"]),
+      expect.arrayContaining(["files", "folders", "breadcrumb", "nextCursor"]),
     );
+    expect(doc.$defs.list_output?.required).not.toContain("total");
+    expect(doc.$defs.list_output?.required).not.toContain("facets");
     const zero = { image: 0, document: 0, data: 0, font: 0, other: 0 };
     const page = {
       files: [],
@@ -632,6 +933,8 @@ describe("the files contract document", () => {
     expect(schema("list_output")({ ...page, nextCursor: null })).toBe(true);
     expect(schema("list_output")({ ...page, nextCursor: "c" })).toBe(true);
     expect(schema("list_output")(page)).toBe(false);
+    const { total: _total, facets: _facets, ...uncounted } = page;
+    expect(schema("list_output")({ ...uncounted, nextCursor: null })).toBe(true);
   });
 
   test("search takes an integer limit from 1 to 200", () => {
@@ -672,22 +975,22 @@ describe("the files contract document", () => {
     expect(output(paged)).toBe(true);
   });
 
-  test("create keeps today's input shape, and lists the allowlist in its type", () => {
+  test("create keeps today's input shape, and names no type policy", () => {
     const create = schema("create_input");
     const manifest = { filename: "notes.md", mimeType: "text/markdown", folder: "Reports/Q3" };
     expect(create({ manifest, body: "# Notes", encoding: "text" })).toBe(true);
     expect(create({ manifest, body: "aGk=" })).toBe(true);
     expect(create({ manifest, body: "x", encoding: "hex" })).toBe(false);
     expect(create({ manifest: { filename: "a" }, body: "x" })).toBe(false);
-    const allowlist = JSON.stringify(doc.$defs.create_input);
+    // Which types an implementation accepts is its configuration (CONTRACT.md §5).
+    const text = JSON.stringify(doc);
     for (const type of ["text/markdown", "application/pdf", "image/svg+xml", "font/woff2"]) {
-      expect(allowlist).toContain(type);
+      expect(text).not.toContain(type);
     }
   });
 
   test("a folder id is the implementation's, by grammar", () => {
     const move = schema("move_input");
-    expect(move({ ids: [file.id], folderId: "root" })).toBe(true);
     expect(move({ ids: [file.id], folderId: "fd_0123456789abcdef01234567" })).toBe(true);
     expect(move({ ids: [file.id], folderId: "folder-1" })).toBe(true);
     expect(move({ ids: [file.id], folderId: "../up" })).toBe(false);
@@ -733,72 +1036,16 @@ describe("the files contract document", () => {
   });
 });
 
-describe("the files contract's type tables", () => {
+describe("the files contract's type policy", () => {
   const spec = readFileSync(resolve(ROOT, "contracts/files/CONTRACT.md"), "utf-8");
-  const types = spec.slice(spec.indexOf("**Types.**"), spec.indexOf("**Outputs.**"));
-  /** Each `| `key` | `a`, `b` |` row of the section, as [key, values]. */
-  const rows = (keys: readonly string[]) =>
-    [...types.matchAll(/^\s*\| `([^`]+)` \| (.+) \|$/gm)]
-      .filter((m) => keys.includes(m[1] ?? ""))
-      .map((m) => [m[1] ?? "", [...(m[2] ?? "").matchAll(/`([^`]+)`/g)].map((v) => v[1])] as const);
 
-  const extensionTable = () => {
-    const table: Record<string, string> = {};
-    for (const [type, exts] of rows([...new Set(Object.values(PLUGIN_EXTENSION_MIME))])) {
-      for (const ext of exts) if (ext) table[ext] = type;
-    }
-    return table;
-  };
-  const kindTable = () => {
-    const table = new Map<string, string>();
-    for (const [kind, mimes] of rows(FILE_KINDS)) {
-      for (const mime of mimes) if (mime) table.set(mime, kind);
-    }
-    return table;
-  };
-
-  // The type rules are the implementation's: the files plugin is held to the tables.
-  const implementations = [
-    {
-      name: "the files plugin",
-      extensions: PLUGIN_EXTENSION_MIME,
-      recorded: pluginRecordedType,
-      kind: pluginFileKind,
-    },
-  ];
-
-  for (const impl of implementations) {
-    test(`the extension table is ${impl.name}'s extension map`, () => {
-      expect(extensionTable()).toEqual(impl.extensions);
-    });
-
-    test(`the recorded type follows the stated rules in ${impl.name}`, () => {
-      const recorded = (name: string, type: string | undefined) => impl.recorded(name, type);
-      expect(recorded("a.TYP", "")).toBe("text/plain");
-      expect(recorded(".env", "application/octet-stream; charset=x")).toBe("text/plain");
-      expect(recorded("Makefile", undefined)).toBe("application/octet-stream");
-      expect(recorded("a.", "")).toBe("application/octet-stream");
-      expect(recorded("a.bin", "")).toBe("application/octet-stream");
-      expect(recorded("a.md", " Text/CSV; charset=utf-8 ")).toBe("Text/CSV; charset=utf-8");
-    });
-
-    test(`the kind table classifies every allowlisted type as ${impl.name} does`, () => {
-      const table = kindTable();
-      expect([...table.keys()].sort()).toEqual([...ALLOWED_MIME_TYPES].sort());
-      for (const [mime, kind] of table) {
-        expect<string>(impl.kind(mime)).toBe(kind);
-        expect<string>(impl.kind(`${mime.toUpperCase()}; charset=utf-8`)).toBe(kind);
-      }
-    });
-  }
-
-  test("the files plugin's allowlist is the document's", () => {
-    expect([...PLUGIN_ALLOWED_TYPES].sort()).toEqual([...ALLOWED_MIME_TYPES].sort());
-  });
-
-  // The host checks the allowlist itself before it opens any upload (§7, §10.2).
-  test("the allowlist the host's intake checks is the document's", () => {
-    expect([...FILE_TYPE_ALLOWLIST].sort()).toEqual([...ALLOWED_MIME_TYPES].sort());
+  // Which types an implementation accepts, how it infers one and which kind a type has are
+  // its own (CONTRACT.md §5): the spec states the rules and no table of types.
+  test("the spec states no type table", () => {
+    expect(spec).not.toMatch(/^\s*\| `[a-z]+\/[a-z0-9.+-]+` \|/m);
+    expect(spec).not.toMatch(/^\s*\| `(image|font|data|document|other)` \|/m);
+    expect(spec).not.toContain("`font/woff2`");
+    expect(spec).toContain("Which types it accepts is its configuration");
   });
 });
 
@@ -809,13 +1056,24 @@ describe("the host context schema", () => {
     ),
   );
 
-  test("accepts an optional grant and unattended flag", () => {
-    expect(validate({ principal: "person", workspaceId: "ws_1", ownerId: "u", grant: "g" })).toBe(
-      true,
-    );
+  test("accepts an optional unattended flag, and carries no grant", () => {
     expect(validate({ principal: "person", unattended: true })).toBe(true);
-    expect(validate({ principal: "person", grant: "" })).toBe(false);
     expect(validate({ principal: "person", unattended: "yes" })).toBe(false);
+    const schema = JSON.parse(
+      readFileSync(resolve(ROOT, "schemas/host-context/v1/host-context.schema.json"), "utf-8"),
+    ) as { properties: Record<string, unknown> };
+    expect(Object.keys(schema.properties)).not.toContain("grant");
+  });
+
+  test("accepts an optional contractVersion, major.minor", () => {
+    expect(validate({ principal: "host", contractVersion: "1.0" })).toBe(true);
+    expect(validate({ principal: "person", contractVersion: "12.34" })).toBe(true);
+    for (const v of ["1", "1.0.0", "01.0", "1.01", "v1.0", "", 1]) {
+      expect({ v, ok: validate({ principal: "host", contractVersion: v }) }).toEqual({
+        v,
+        ok: false,
+      });
+    }
   });
 
   test("accepts an optional runId, on a run's calls and on the host's own", () => {
@@ -828,7 +1086,8 @@ describe("the host context schema", () => {
 });
 
 describe("the emitter", () => {
-  const tool = (input: TSchema = Type.Object({}), output: TSchema = Type.Object({})) => ({
+  const CLOSED = { additionalProperties: false } as const;
+  const tool = (input: TSchema = Type.Object({}, CLOSED), output: TSchema = Type.Object({})) => ({
     input,
     output,
   });
@@ -851,47 +1110,113 @@ describe("the emitter", () => {
     shared,
   });
 
+  const CONSENT = { scope: "definition", subject: "/saved/id", statedTools: "/tools" };
+  const Tools = Type.Array(Type.String());
+  const saveTool = tool(
+    Type.Object({ tools: Tools }),
+    Type.Object({ saved: Type.Object({ id: Type.String(), tools: Tools }) }),
+  );
+  const SAVE = {
+    visibility: "public",
+    unattended: "refused",
+    consent: CONSENT,
+    annotations: { readOnlyHint: false, destructiveHint: false },
+  } as const;
+
   test("emits a well-formed source", () => {
     const ok = source(
+      { save: SAVE, poll: { visibility: "private" } },
       {
-        save: {
-          visibility: "public",
-          unattended: "refused",
-          grant: true,
-          annotations: { readOnlyHint: false, destructiveHint: false },
+        public: { save: saveTool },
+        private: {
+          poll: tool(Type.Object({ item: Type.Unsafe({ $ref: "#/$defs/item" }) }, CLOSED)),
         },
-        poll: { visibility: "private", unattended: "refused" },
-      },
-      {
-        public: { save: tool() },
-        private: { poll: tool(Type.Object({ item: Type.Unsafe({ $ref: "#/$defs/item" }) })) },
       },
       { item: Type.Object({ id: Type.String() }) },
     );
-    expect(JSON.parse(emit(ok)).$defs.item).toBeDefined();
+    const emitted = JSON.parse(emit(ok));
+    expect(emitted.$defs.item).toBeDefined();
+    expect(emitted.tools.save.consent).toEqual(CONSENT);
   });
 
-  test("refuses a grant on a private tool or on one an unattended run may call", () => {
+  test("refuses a consent marking on a private tool or on one an unattended run may call", () => {
     const onPrivate = source(
-      { poll: { visibility: "private", unattended: "refused", grant: true } },
+      { poll: { visibility: "private", consent: CONSENT } },
       { public: {}, private: { poll: tool() } },
     );
-    expect(() => emit(onPrivate)).toThrow(/carries a grant/);
+    expect(() => emit(onPrivate)).toThrow(/carries a consent marking/);
     const onAllowed = source(
-      { read: { visibility: "public", unattended: "allowed", grant: true } },
+      { read: { visibility: "public", unattended: "allowed", consent: CONSENT } },
       { public: { read: tool() }, private: {} },
     );
-    expect(() => emit(onAllowed)).toThrow(/carries a grant/);
+    expect(() => emit(onAllowed)).toThrow(/carries a consent marking/);
+  });
+
+  test("refuses a consent marking whose pointers name nothing its schemas hold", () => {
+    const withConsent = (consent: typeof CONSENT) =>
+      source({ save: { ...SAVE, consent } }, { public: { save: saveTool }, private: {} });
+    expect(() => emit(withConsent({ ...CONSENT, subject: "/saved/missing" }))).toThrow(
+      /consent\.subject/,
+    );
+    expect(() => emit(withConsent({ ...CONSENT, subject: "/saved/tools" }))).toThrow(
+      /consent\.subject/,
+    );
+    expect(() => emit(withConsent({ ...CONSENT, statedTools: "/other" }))).toThrow(
+      /consent\.statedTools/,
+    );
+    expect(() => emit(withConsent({ ...CONSENT, scope: "" }))).toThrow(/names no scope/);
+  });
+
+  test("refuses an unattended marking on a private tool, and a public tool without one", () => {
+    for (const unattended of ["refused", "allowed"] as const) {
+      const marked = source(
+        { poll: { visibility: "private", unattended } },
+        { public: {}, private: { poll: tool() } },
+      );
+      expect(() => emit(marked)).toThrow(/no run reaches a private tool/);
+    }
+    const unmarked = source(
+      { read: { visibility: "public", annotations: { readOnlyHint: true } } },
+      { public: { read: tool() }, private: {} },
+    );
+    expect(() => emit(unmarked)).toThrow(/states no unattended marking/);
+  });
+
+  test("refuses a private input that is not closed, at any level it defines", () => {
+    const top = source(
+      { poll: { visibility: "private" } },
+      { public: {}, private: { poll: tool(Type.Object({ id: Type.String() })) } },
+    );
+    expect(() => emit(top)).toThrow(/poll's input is not closed at \//);
+    const inner = source(
+      { poll: { visibility: "private" } },
+      {
+        public: {},
+        private: { poll: tool(Type.Object({ at: Type.Object({ x: Type.String() }) }, CLOSED)) },
+      },
+    );
+    expect(() => emit(inner)).toThrow(/poll's input is not closed at \/properties\/at/);
+    const untyped = source(
+      { poll: { visibility: "private" } },
+      {
+        public: {},
+        private: {
+          poll: tool(
+            Type.Object(
+              { at: Type.Unsafe<{ x?: string }>({ properties: { x: Type.String() } }) },
+              CLOSED,
+            ),
+          ),
+        },
+      },
+    );
+    expect(() => emit(untyped)).toThrow(/poll's input is not closed at \/properties\/at/);
   });
 
   test("refuses annotations on a private tool", () => {
     const bad = source(
       {
-        poll: {
-          visibility: "private",
-          unattended: "refused",
-          annotations: { readOnlyHint: true },
-        },
+        poll: { visibility: "private", annotations: { readOnlyHint: true } },
       },
       { public: {}, private: { poll: tool() } },
     );
@@ -937,9 +1262,13 @@ describe("the emitter", () => {
   });
 
   test("refuses nested $defs in any tool's schema", () => {
-    const nested = Type.Unsafe({ type: "object", $defs: { x: { type: "string" } } });
+    const nested = Type.Unsafe({
+      type: "object",
+      additionalProperties: false,
+      $defs: { x: { type: "string" } },
+    });
     const bad = source(
-      { poll: { visibility: "private", unattended: "refused" } },
+      { poll: { visibility: "private" } },
       { public: {}, private: { poll: tool(nested) } },
     );
     expect(() => emit(bad)).toThrow(/nests \$defs/);

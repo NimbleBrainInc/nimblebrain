@@ -17,6 +17,7 @@ import { CONVERSATION_ID_RE } from "../conversation/types.ts";
 import type { FilesHost, OwnerScope } from "../files/host.ts";
 import {
   attachmentParts,
+  type FileChecks,
   fileRefusal,
   type IntakeBody,
   IntakeError,
@@ -103,9 +104,17 @@ function intakeFailed(unavailable: boolean, errors: string[]): Response {
     : apiError(400, "file_upload_error", "File upload failed", { errors });
 }
 
-/** A fresh conversation id, in the shape the conversations contract takes. */
+/**
+ * A fresh conversation id, checked against the grammar the conversations
+ * contract's document states (`CONVERSATION_ID_RE`), so an id minted here is
+ * one its `create` takes.
+ */
 export function mintConversationId(): string {
-  return `conv_${randomBytes(8).toString("hex")}`;
+  const id = `conv_${randomBytes(8).toString("hex")}`;
+  if (!CONVERSATION_ID_RE.test(id)) {
+    throw new Error(`a minted conversation id does not match ${CONVERSATION_ID_RE.source}`);
+  }
+  return id;
 }
 
 /** What a chat turn's attachments add to its request. */
@@ -139,7 +148,7 @@ export async function takeInTurnAttachments(
   ];
   if (errors.length === 0) {
     for (const body of bodies) {
-      const why = fileRefusal(body, config.maxFileSize);
+      const why = fileRefusal(body, config);
       if (why) errors.push(why);
     }
   }
@@ -239,13 +248,13 @@ async function takeInEach(
   scope: OwnerScope,
   bodies: readonly IntakeBody[],
   meta: IntakeMeta,
-  maxFileSize: number,
+  checks: FileChecks,
 ): Promise<{ files: FileRecord[]; errors: string[]; unavailable: boolean }> {
   const files: FileRecord[] = [];
   const errors: string[] = [];
   let unavailable = false;
   for (const body of bodies) {
-    const why = fileRefusal(body, maxFileSize);
+    const why = fileRefusal(body, checks);
     if (why) {
       errors.push(why);
       continue;
@@ -308,7 +317,7 @@ export async function handleUpload(
         tags: meta.tags,
         ...(meta.description ? { description: meta.description } : {}),
       },
-      config.maxFileSize,
+      config,
     );
     if (files.length === 0) {
       return unavailable
@@ -336,7 +345,13 @@ export async function handleFileDownload(
     ownerId: runtime.resolveRequestUserId(opts.identity),
   };
   try {
-    return await serveFileDownload(host, scope, opts.fileId, request.headers.get("range"));
+    return await serveFileDownload(
+      host,
+      scope,
+      opts.fileId,
+      request.headers.get("range"),
+      runtime.getFilesConfig().allowedTypes,
+    );
   } catch (err) {
     log.warn("[files] resolving a download failed", {
       fileId: opts.fileId,

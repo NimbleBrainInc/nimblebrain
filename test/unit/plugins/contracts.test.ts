@@ -12,29 +12,6 @@ import {
   versionMeets,
 } from "../../../src/plugins/contracts.ts";
 
-const SINGLETON: ContractDefinition = {
-  id: "ai.example.records",
-  version: "1.2",
-  cardinality: "singleton",
-  privateTools: ["append"],
-  unattendedRefused: ["append"],
-  grantTools: [],
-  writeTools: [],
-};
-const ADDITIVE: ContractDefinition = {
-  id: "ai.example.tools",
-  version: "1.0",
-  cardinality: "additive",
-  privateTools: [],
-  unattendedRefused: [],
-  grantTools: [],
-  writeTools: [],
-};
-const REGISTRY: ContractRegistry = new Map([
-  [SINGLETON.id, SINGLETON],
-  [ADDITIVE.id, ADDITIVE],
-]);
-
 /** A contract document, as `schemas/contracts/<name>/v<major>/contract.json` holds it. */
 function doc(over: Record<string, unknown> = {}): Record<string, unknown> {
   return {
@@ -42,12 +19,40 @@ function doc(over: Record<string, unknown> = {}): Record<string, unknown> {
     contract: "ai.example.records",
     version: "1.2",
     cardinality: "singleton",
-    tools: { list: { visibility: "public" }, append: { visibility: "private" } },
+    tools: {
+      list: { visibility: "public", unattended: "allowed" },
+      append: { visibility: "private" },
+    },
     errors: { public: [], private: [] },
     $defs: {},
     ...over,
   };
 }
+
+const SINGLETON: ContractDefinition = {
+  id: "ai.example.records",
+  version: "1.2",
+  cardinality: "singleton",
+  privateTools: ["append"],
+  unattendedRefused: ["append"],
+  consents: {},
+  writeTools: [],
+  document: doc(),
+};
+const ADDITIVE: ContractDefinition = {
+  id: "ai.example.tools",
+  version: "1.0",
+  cardinality: "additive",
+  privateTools: [],
+  unattendedRefused: [],
+  consents: {},
+  writeTools: [],
+  document: doc({ contract: "ai.example.tools", version: "1.0", cardinality: "additive" }),
+};
+const REGISTRY: ContractRegistry = new Map([
+  [SINGLETON.id, SINGLETON],
+  [ADDITIVE.id, ADDITIVE],
+]);
 
 const records = (version = "1.2") => ({ contract: SINGLETON.id, version, server: "store" });
 const tools = { contract: ADDITIVE.id, version: "1.0", server: "app" };
@@ -75,11 +80,17 @@ describe("loadContracts", () => {
     ]);
   });
 
-  test("reads the tasks contract's markings: refused unattended and grant-marked tools", () => {
+  test("reads the tasks contract's markings: refused unattended and consent-marked tools", () => {
     const tasks = loadContracts().get("ai.nimblebrain.tasks");
-    expect(tasks?.grantTools.sort()).toEqual(
-      ["batch_control", "create", "run", "run_batch", "update"].sort(),
+    expect(Object.keys(tasks?.consents ?? {}).sort()).toEqual(
+      ["create", "run", "run_batch", "update"].sort(),
     );
+    expect(tasks?.consents.create).toEqual({
+      scope: "definition",
+      subject: "/task/id",
+      statedTools: "/manifest/allowedTools",
+    });
+    expect(tasks?.consents.run?.statedTools).toBe("/definition/manifest/allowedTools");
     expect(tasks?.unattendedRefused.sort()).toEqual(
       [
         "batch_control",
@@ -98,12 +109,12 @@ describe("loadContracts", () => {
     );
   });
 
-  test("a private tool is refused unattended whatever the document says", () => {
+  test("every private tool is refused unattended, and carries no marking", () => {
     const def = parseContractDefinition(
       doc({
         tools: {
           list: { visibility: "public", unattended: "allowed" },
-          append: { visibility: "private", unattended: "allowed" },
+          append: { visibility: "private" },
         },
       }),
       "f.json",
@@ -111,13 +122,55 @@ describe("loadContracts", () => {
     expect(def.unattendedRefused).toEqual(["append"]);
   });
 
-  test("refuses a grant on a tool that is not public and refused unattended", () => {
+  test("refuses an unattended marking on a private tool, and a public tool without one", () => {
+    for (const unattended of ["allowed", "refused"]) {
+      expect(() =>
+        parseContractDefinition(
+          doc({ tools: { append: { visibility: "private", unattended } } }),
+          "f.json",
+        ),
+      ).toThrow(/unattended is not allowed on a private tool/);
+    }
+    expect(() =>
+      parseContractDefinition(doc({ tools: { list: { visibility: "public" } } }), "f.json"),
+    ).toThrow(/unattended must be "allowed" or "refused"/);
+  });
+
+  test("refuses a consent marking on a tool that is not public and refused unattended", () => {
+    const consent = { scope: "definition", subject: "/task/id", statedTools: "/tools" };
     expect(() =>
       parseContractDefinition(
-        doc({ tools: { list: { visibility: "public", unattended: "allowed", grant: true } } }),
+        doc({ tools: { list: { visibility: "public", unattended: "allowed", consent } } }),
         "f.json",
       ),
-    ).toThrow(/grant is allowed only on a public tool refused unattended/);
+    ).toThrow(/consent is allowed only on a public tool refused unattended/);
+  });
+
+  test("refuses a consent marking with no scope", () => {
+    for (const scope of [undefined, "", 7]) {
+      const consent = { scope, subject: "/task/id", statedTools: "/s" };
+      expect(() =>
+        parseContractDefinition(
+          doc({ tools: { save: { visibility: "public", unattended: "refused", consent } } }),
+          "f.json",
+        ),
+      ).toThrow(/consent must name its scope/);
+    }
+  });
+
+  test("refuses a consent marking that is not two JSON Pointers", () => {
+    for (const consent of [
+      { scope: "definition", subject: "/task/id" },
+      { scope: "definition", subject: "task.id", statedTools: "/s" },
+      { scope: "definition", statedTools: "/s" },
+    ]) {
+      expect(() =>
+        parseContractDefinition(
+          doc({ tools: { save: { visibility: "public", unattended: "refused", consent } } }),
+          "f.json",
+        ),
+      ).toThrow(/consent must name subject and statedTools as JSON Pointers/);
+    }
   });
 
   test("reads <name>/v<major>/contract.json, and refuses a major the version does not state", () => {
@@ -210,8 +263,9 @@ describe("checkContracts", () => {
         hostVersion: "1.2",
         privateTools: ["append"],
         unattendedRefused: ["append"],
-        grantTools: [],
+        consents: {},
         writeTools: [],
+        document: SINGLETON.document,
       },
       ...["a", "b"].map((plugin) => ({
         contract: ADDITIVE.id,
@@ -221,8 +275,9 @@ describe("checkContracts", () => {
         hostVersion: "1.0",
         privateTools: [],
         unattendedRefused: [],
-        grantTools: [],
+        consents: {},
         writeTools: [],
+        document: ADDITIVE.document,
       })),
     ]);
   });

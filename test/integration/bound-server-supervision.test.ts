@@ -4,7 +4,7 @@
  *
  * - Killed, the tasks server comes back on its own; the run worker watches its change
  *   hint again and asks `due` at once, so "Run now" ends promptly on the new process,
- *   well inside the worker's poll interval (`DUE_INTERVAL_MS`).
+ *   well inside the worker's backstop (`DUE_BACKSTOP_MS`).
  * - Killed again at once, it waits longer before its restart (`restartDelayMs`).
  * - Killed and then shut down before its restart, it stays down.
  * - Shut down while its restart is stopping or starting it, it stays down.
@@ -16,14 +16,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DEV_IDENTITY } from "../../src/identity/providers/dev.ts";
 import { type BoundServer, restartDelayMs } from "../../src/plugins/bound-servers.ts";
-import { DUE_INTERVAL_MS, TASKS_CONTRACT } from "../../src/runtime/run-worker.ts";
+import { DUE_BACKSTOP_MS, TASKS_CONTRACT } from "../../src/runtime/run-worker.ts";
 import { Runtime } from "../../src/runtime/runtime.ts";
+import { MIN_RUN_GAP_MS } from "../../src/scheduling/types.ts";
 import { devProvider } from "../helpers/dev-provider.ts";
 import { createEchoModel } from "../helpers/echo-model.ts";
 import { answer, callTasks, waitForRun } from "../helpers/tasks-plugin.ts";
 
 const OWNER = DEV_IDENTITY;
-/** Well under the worker's poll interval: a run that waited for it fails. */
+/** Well under the worker's backstop: a run that waited for it fails. */
 const PROMPT_MS = 2_000;
 
 async function boot(workDir: string): Promise<Runtime> {
@@ -82,13 +83,13 @@ describe("a bound server that exits", () => {
   }, 30_000);
 
   test("is restarted, and the run worker watches again and runs a task promptly", async () => {
-    expect(PROMPT_MS).toBeLessThan(DUE_INTERVAL_MS);
+    expect(PROMPT_MS).toBeLessThan(DUE_BACKSTOP_MS);
     const ws = await runtime.getWorkspaceStore().create("Supervised", {
       members: [{ userId: OWNER.id, role: "admin" }],
     });
     const taskId = answer<{ task: { id: string } }>(
       await callTasks(runtime, OWNER, ws.id, "create", {
-        manifest: { name: "Echo" },
+        manifest: { name: "Echo", allowedTools: ["*"] },
         body: "say hello",
       }),
     ).task.id;
@@ -123,8 +124,9 @@ describe("a bound server that exits", () => {
   test("waits longer before each restart when it exits again at once", async () => {
     const server = tasksServer(runtime);
     // A reconnect wakes the worker, whose calls would start a dead server themselves;
-    // let them settle, so only the supervisor brings it back.
-    const settled = () => Bun.sleep(300);
+    // let them settle, so only the supervisor brings it back. The scheduler runs a
+    // woken workspace no sooner than its floor after its last run.
+    const settled = () => Bun.sleep(MIN_RUN_GAP_MS + 300);
     // The test above was this connection's first exit; this one is the second in a row.
     await settled();
     const second = await killAndWaitForReconnect(server);

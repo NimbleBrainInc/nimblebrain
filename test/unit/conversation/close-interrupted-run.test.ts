@@ -51,7 +51,7 @@ async function displayed(id: string) {
     createStore(dir),
     "get",
     { id, expand: "full" },
-    { principal: "person", workspaceId: WS, ownerId: OWNER },
+    { principal: "person", workspaceId: WS, ownerId: OWNER, now: new Date().toISOString() },
   );
   return (
     got.structuredContent as {
@@ -81,7 +81,13 @@ describe("closeInterruptedRun", () => {
     const tools = Array.from(
       { length: 450 },
       (_, i) =>
-        ({ ts, type: "tool.progress", runId: "r1", id: "t", message: `${i}` }) as ConversationEvent,
+        ({
+          ts,
+          type: "ai.nimblebrain.tool.progress",
+          runId: "r1",
+          id: "t",
+          message: `${i}`,
+        }) as ConversationEvent,
     );
     const { store, id } = await seeded([user("go"), start("r1"), reply("r1", "partial"), ...tools]);
     expect(await store.closeInterruptedRun(id)).toBe(true);
@@ -97,6 +103,46 @@ describe("closeInterruptedRun", () => {
     expect(await closed.store.closeInterruptedRun(closed.id)).toBe(false);
     const asked = await seeded([user("a"), start("r1"), done("r1"), user("next")]);
     expect(await asked.store.closeInterruptedRun(asked.id)).toBe(false);
+  });
+
+  // A page stops before the event that would carry it past EVENTS_PAGE_BYTES, so the
+  // tail window arrives in more than one page: the boundary past the first one still counts.
+  const big = (mib: number) => "x".repeat(mib * 1024 * 1024);
+
+  test("sees a run's end that a size-bounded page left for the next one", async () => {
+    const progress = {
+      ts,
+      type: "ai.nimblebrain.tool.progress",
+      runId: "r1",
+      id: "t",
+      message: big(2),
+    } as ConversationEvent;
+    const { store, id } = await seeded([
+      user("go"),
+      start("r1"),
+      reply("r1", big(3)),
+      progress,
+      done("r1"),
+    ]);
+    expect(await store.closeInterruptedRun(id)).toBe(false);
+    expect((await store.readEvents(id)).at(-1)).toMatchObject({ type: "run.done", runId: "r1" });
+  });
+
+  test("sees an open run that a size-bounded page left for the next one", async () => {
+    const { store, id } = await seeded([
+      user("one"),
+      start("r1"),
+      reply("r1", big(3)),
+      done("r1"),
+      user(big(2)),
+      start("r2"),
+    ]);
+    expect(await store.closeInterruptedRun(id)).toBe(true);
+    expect((await store.readEvents(id)).at(-1)).toMatchObject({
+      type: "run.done",
+      runId: "r2",
+      stopReason: "interrupted",
+    });
   });
 
   test("writes nothing when a turn began while the tail was read", async () => {

@@ -10,7 +10,7 @@
  * (`schemas/contracts/<short-name>/v<major>/contract.json`). Each is authored in
  * `contracts/<short-name>/source/`, whose `index.ts` exports a `ContractSource`:
  * the identity, version, cardinality, each tool's visibility, unattended
- * marking, grant and annotations, the errors, the tools' TypeBox schemas by visibility, and
+ * marking, consent marking and annotations, the errors, the tools' TypeBox schemas by visibility, and
  * the named schemas tools share.
  *
  * Each tool's input and output schema sits in `$defs` under `<tool>_input` and
@@ -21,9 +21,12 @@
  * tool schema listed with those `$defs` bundled beside it. A shared schema
  * refers to nothing.
  *
- * The emitter refuses a source whose schemas and declared tools disagree, a
- * private tool that is not `unattended: "refused"`, a `grant` on a private
- * tool or on one an unattended run may call, annotations on a private tool, a public tool
+ * The emitter refuses a source whose schemas and declared tools disagree, an
+ * `unattended` marking on a private tool (no run reaches one) or a public tool
+ * without one, a private input that is not closed, a `consent` on a private
+ * tool or on one an unattended run may call, a consent with no `scope`, a consent whose
+ * pointers name no `subject` string in the tool's output or no `statedTools` array in its
+ * input, annotations on a private tool, a public tool
  * that does not state its annotations (`readOnlyHint`, and `destructiveHint` when it writes),
  * a `$ref` in a public tool's schema (public schemas are whole, for every MCP
  * client), a `$ref` that names no shared schema, and a nested `$defs` in any
@@ -43,6 +46,7 @@ import { SOURCE as CONVERSATIONS } from "../conversations/source/index.ts";
 import { SOURCE as FILES } from "../files/source/index.ts";
 import { SOURCE as TASKS } from "../tasks/source/index.ts";
 import type {
+  ConsentMarking,
   ContractSource,
   ContractToolEntry,
   ToolAnnotations,
@@ -93,27 +97,127 @@ function sharedName(ref: string, shared: Record<string, unknown>): string | unde
 /** Throw when one tool's entry breaks a rule of the document. */
 function checkTool(source: ContractSource, tool: string, entry: ContractToolEntry): void {
   const { meta, schemas } = source;
-  const { visibility, unattended, grant, annotations } = entry;
+  const { visibility, unattended, consent, annotations } = entry;
   const pair = schemas[visibility][tool];
   if (!pair) {
     throw new Error(
       `${meta.contract}: the contract names ${visibility} tool "${tool}", which has no ${visibility} source`,
     );
   }
-  if (visibility === "private" && unattended !== "refused") {
-    throw new Error(`${meta.contract}: private tool "${tool}" must be unattended "refused"`);
-  }
-  if (grant && (visibility !== "public" || unattended !== "refused")) {
+  if (visibility === "private" && unattended !== undefined) {
     throw new Error(
-      `${meta.contract}: "${tool}" carries a grant, which only a public tool refused to unattended runs may`,
+      `${meta.contract}: private tool "${tool}" carries an unattended marking; no run reaches a private tool`,
     );
   }
+  if (visibility === "public" && unattended !== "allowed" && unattended !== "refused") {
+    throw new Error(`${meta.contract}: public tool "${tool}" states no unattended marking`);
+  }
+  if (visibility === "private") checkClosed(meta.contract, `${tool}'s input`, pair.input);
+  if (consent && (visibility !== "public" || unattended !== "refused")) {
+    throw new Error(
+      `${meta.contract}: "${tool}" carries a consent marking, which only a public tool refused to unattended runs may`,
+    );
+  }
+  if (consent) checkConsent(meta.contract, tool, consent, pair);
   if (annotations && visibility !== "public") {
     throw new Error(`${meta.contract}: private tool "${tool}" carries annotations`);
   }
   if (visibility === "public") checkAnnotations(meta.contract, tool, annotations);
   for (const kind of ["input", "output"] as const) {
     checkToolSchema(source, `${tool}'s ${kind}`, visibility, pair[kind]);
+  }
+}
+
+/**
+ * Throw unless every object a private input defines is closed (`additionalProperties: false`),
+ * so a field the contract does not define is refused, never ignored (host-context §9). A shared
+ * schema the input names by `$ref` is checked where it is defined, not here: one the contract
+ * defines open on purpose (a writer's own data, such as a stored event) stays open.
+ */
+function checkClosed(contract: string, what: string, schema: unknown): void {
+  const visit = (node: unknown, at: string): void => {
+    if (Array.isArray(node)) {
+      for (const [i, n] of node.entries()) visit(n, `${at}/${i}`);
+      return;
+    }
+    if (!isMap(node)) return;
+    if (isOpenObject(node)) {
+      throw new Error(`${contract}: private ${what} is not closed at ${at || "/"}`);
+    }
+    for (const [path, child] of subschemas(node, at)) visit(child, path);
+  };
+  visit(JSON.parse(JSON.stringify(schema)), "");
+}
+
+function isMap(v: unknown): v is Record<string, unknown> {
+  return v !== null && typeof v === "object" && !Array.isArray(v);
+}
+
+/**
+ * Whether a schema node is an object schema that admits fields it does not define. A node
+ * that defines `properties` is an object schema whether or not it states `type`.
+ */
+function isOpenObject(node: Record<string, unknown>): boolean {
+  const isObject = node.type === "object" || (node.type === undefined && isMap(node.properties));
+  return isObject && node.additionalProperties !== false;
+}
+
+/**
+ * The values under a schema node to visit, with their paths. `properties` maps names to
+ * schemas: each value is a schema, the map itself is not, so a field named like a keyword is
+ * never read as one.
+ */
+function subschemas(node: Record<string, unknown>, at: string): Array<[string, unknown]> {
+  const out: Array<[string, unknown]> = [];
+  for (const [k, v] of Object.entries(node)) {
+    if (k === "properties" && isMap(v)) {
+      for (const [name, prop] of Object.entries(v)) out.push([`${at}/properties/${name}`, prop]);
+    } else {
+      out.push([`${at}/${k}`, v]);
+    }
+  }
+  return out;
+}
+
+/** The property schema a JSON Pointer names, walking `properties` from `schema`; undefined when it names none. */
+function schemaAt(schema: unknown, pointer: string): Record<string, unknown> | undefined {
+  if (!pointer.startsWith("/")) return undefined;
+  let at = schema as Record<string, unknown> | undefined;
+  for (const raw of pointer.slice(1).split("/")) {
+    const key = raw.replaceAll("~1", "/").replaceAll("~0", "~");
+    const props = at?.properties as Record<string, unknown> | undefined;
+    at = props && Object.hasOwn(props, key) ? (props[key] as Record<string, unknown>) : undefined;
+    if (!at) return undefined;
+  }
+  return at;
+}
+
+/**
+ * Throw unless a consent marking names a scope and its pointers name what the host reads:
+ * `subject` a string in the tool's output, `statedTools` an array in its input.
+ */
+function checkConsent(
+  contract: string,
+  tool: string,
+  consent: ConsentMarking,
+  pair: { input: unknown; output: unknown },
+): void {
+  const input = JSON.parse(JSON.stringify(pair.input));
+  const output = JSON.parse(JSON.stringify(pair.output));
+  if (typeof consent.scope !== "string" || consent.scope.length === 0) {
+    throw new Error(`${contract}: "${tool}"'s consent names no scope`);
+  }
+  const want: Array<["subject" | "statedTools", unknown, string]> = [
+    ["subject", output, "string"],
+    ["statedTools", input, "array"],
+  ];
+  for (const [key, schema, type] of want) {
+    const at = schemaAt(schema, consent[key]);
+    if (at?.type !== type) {
+      throw new Error(
+        `${contract}: "${tool}"'s consent.${key} (${consent[key]}) names no ${type} in its ${schema === input ? "input" : "output"}`,
+      );
+    }
   }
 }
 
@@ -181,11 +285,14 @@ export function emit(source: ContractSource): string {
   const { meta, schemas, shared = {} } = source;
   const tools: Record<string, unknown> = {};
   const defs: Record<string, unknown> = {};
-  for (const [tool, { visibility, unattended, grant, annotations }] of Object.entries(meta.tools)) {
+  for (const [tool, { visibility, unattended, consent, annotations }] of Object.entries(
+    meta.tools,
+  )) {
     const pair = schemas[visibility][tool];
     if (!pair) throw new Error(`${meta.contract}: no schemas for "${tool}"`);
-    const entry: Record<string, unknown> = { visibility, unattended };
-    if (grant) entry.grant = true;
+    const entry: Record<string, unknown> = { visibility };
+    if (unattended) entry.unattended = unattended;
+    if (consent) entry.consent = { ...consent };
     if (annotations) entry.annotations = annotations;
     for (const kind of ["input", "output"] as const) {
       const key = defKey(tool, kind);

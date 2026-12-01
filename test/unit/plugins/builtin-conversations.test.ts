@@ -38,9 +38,17 @@ describe("the built-in conversations plugin", () => {
         server: "conversations",
         hostVersion: "1.0",
         privateTools: ["create", "events", "append_events", "delete", "delete_workspace"],
-        unattendedRefused: ["create", "events", "append_events", "delete", "delete_workspace"],
-        grantTools: [],
+        unattendedRefused: [
+          "update",
+          "create",
+          "events",
+          "append_events",
+          "delete",
+          "delete_workspace",
+        ],
+        consents: {},
         writeTools: ["update"],
+        document: loadContracts().get("ai.nimblebrain.conversations")?.document,
       },
     ]);
   });

@@ -102,7 +102,7 @@ registry, and resolving the plugins an operator configures (ADR-0068, ADR-0076).
   is written again from the artifact at the record's digest. Artifacts are fetched only for connectors being adopted, a few at
   a time and a bounded number per boot.
 - **Required items are kept by the kernel** (`src/tools/plugin-required.ts`, run by
-  `Runtime.reconcileRequiredPlugins`; with a required catalog, by the scheduler job `plugins.required`, keyed per workspace: at boot, on `WorkspaceStore.onCreated`, and on an interval; with none, once at boot).
+  `Runtime.reconcileRequiredPlugins`; timed by `scheduleRequiredReconcile` in the same file: with a required catalog, the scheduler job `plugins.required`, keyed per workspace: at boot, on `WorkspaceStore.onCreated`, and on an interval; with none, once at boot).
   Each pass installs or updates, as the workspace's owner, every entry of every readable `required`
   catalog through the one install path, with `kernelConnectorOps` (admitted by policy, past the
   allow-list) in place of a person's ops, and uninstalls a `required` record its catalog no longer
@@ -162,12 +162,16 @@ registry, and resolving the plugins an operator configures (ADR-0068, ADR-0076).
   at least the document's. Cardinality: a `singleton` has at most one enabled
   implementation. A document under a `v<major>` its version does not state is refused.
 - **A binding carries the contract's markings**, projected from the document: its private tools
-  (`visibility`), the tools refused unattended (`unattended: "refused"`, every private tool too),
+  (`visibility`), the tools no run reaches (every private tool, which carries no `unattended` marking, and each
+  public tool marked `unattended: "refused"`; the reader refuses a document that marks a private
+  tool or leaves a public one unmarked),
   the public tools that write (annotated `readOnlyHint: false`, announced to the caller's views
   after a successful call),
-  the tools that take a run grant (`grant: true`, refused at load on any other than a public tool
-  refused unattended), and the version the kernel consumes (`hostVersion`, sent as `version` on
-  a private call). Which tools carry which marking is the contract's decision, never the
+  the tools whose success records run consent with the scope and pointers each is read at
+  (`consents`, from a `consent` marking; refused at load on any other than a public tool
+  refused unattended, or with no scope), and
+  the version the kernel consumes (`hostVersion`, stamped as the host context's
+  `contractVersion` on every request to the server). Which tools carry which marking is the contract's decision, never the
   plugin's.
 - **The kernel never names a plugin.** A kernel feature that needs a capability names the
   contract and asks for its binding; nothing here branches on a plugin's name.
@@ -189,6 +193,16 @@ registry, and resolving the plugins an operator configures (ADR-0068, ADR-0076).
   `files.maxFileSize` (`filesServerEnv`, `src/files/contract.ts`); the files server takes
   `--max-file-bytes` over it, and it over its own 25 MiB default. A binding whose server the operator placed
   at a `url` is refused at boot until the kernel holds a host credential for it.
+- **The kernel holds every answer to the contract, whoever implements it**
+  (`contract-answers.ts`). `BoundServer.call` checks a tool's `structuredContent` against
+  `tools.<tool>.output` in the document the binding was made under, compiled once per document
+  and keyed by tool, never by plugin; a tool the document gives no output passes as it is. An
+  answer outside its schema throws `AnswerInvalidError` (`answer_invalid`), which its caller
+  handles as a failed call, and is logged with the contract, the tool and the first schema
+  error (its place and rule), never the answer. A check the schema cannot state (a `seq` that
+  must advance, a URI that must match the one asked) is the caller's, through `refuseAnswer`,
+  with the same code and log. Never cast an answer before it has passed here: a server in
+  another language never ran our SDK's checks.
 - **One connection per bound server, one `McpSource` (mode `plugin`).** Agents (the
   ToolRouter), the `/mcp/<wsId>` door and the app bridge reach the server through that
   source; the kernel's contract client (`BoundServer.call`) uses the same connection. Every
@@ -200,11 +214,13 @@ registry, and resolving the plugins an operator configures (ADR-0068, ADR-0076).
   block for a plugin's server, and `getPlacements()` returns its placements through
   `sanitizePlacements`, the check every connector's placements pass. No placement is
   hard-coded in the kernel.
-- **Facts only the host knows are laid over a bound server's results** (`ResultOverlays`, by
-  contract, passed to `startBoundServers`): the runtime overlays `active` on every relayed
-  conversations `list`. An overlay also sees each person's call as it passes, which is where
-  the runtime records a files `create` made in a run and reports a tasks `create`
-  (`automation.created`); the kernel's own `host` calls never reach one. The overlay renders the text content again from the overlaid result.
+- **An overlay sees each person's call as it passes** (`ResultOverlays`, by contract, passed to
+  `startBoundServers`), which is where the runtime records a files `create` made in a run and
+  reports a tasks `create` (`automation.created`); the kernel's own `host` calls never reach
+  one. An overlay that changes a result renders the text content again from it. Host facts a
+  contract's outputs leave out (whether a reply is generating, a conversation's bound model)
+  are not overlaid on what agents and the `/mcp` door read: the REST door adds them in its own
+  answer (`src/conversation/AGENTS.md`).
 - **The kernel announces its own writes.** A write through the contract store fires the
   source's `notifications/resources/list_changed` to its subscribers for the owner, as an
   in-process app's server would, so the owner's views refresh.
@@ -221,18 +237,37 @@ registry, and resolving the plugins an operator configures (ADR-0068, ADR-0076).
 - **The send stamps `now`, the host's clock read once per request** (`stamped`), on every
   request, host or person, replacing any value a caller supplied. A contract decision
   assigned to the call's `now` is taken on it, so no caller can move a plugin's clock.
+- **The send stamps `contractVersion`**, the binding's `hostVersion`, on every request, host
+  or person (host-context §8). No input carries a version.
 - **The principal comes from the call path, not from data.** `host` only inside
   `BoundServer.call` and `BoundServer.watch`, whose scope lives in a module-private
   `AsyncLocalStorage` nothing exports (a host scope may name the turn's conversation or the
   run it is made for); every other request presents `person`, with the workspace, signed-in
   identity, turn conversation and run id from the request context. Do not export
   that scope or add a second way to present `host`.
-- **The send stamps `unattended` and `grant` from the same facts** (`contextFor`). A `person`
-  request made inside an unattended run (`RequestContext.unattended`) carries `unattended: true`.
-  A `person` `tools/call` to a grant-marked tool, with a workspace and an owner and outside any
-  run, carries the host's run grant for them, signed by the runtime's grant key
-  (`src/runtime/run-grant.ts`). A host call, any other tool, and an unattended call never carry
-  one, so no run obtains authority for another; a value a caller put in `_meta` is overwritten.
+- **The send stamps `unattended`.** A `person` request made inside an unattended run
+  (`RequestContext.unattended`) carries `unattended: true`; a value a caller put in `_meta` is
+  overwritten. No run consent travels in the context.
+- **The same transport records run consent, after the call** (`stamped` with
+  `ConsentRecording`, host-context §6). A `person` `tools/call` to a consent-marked tool, with
+  a workspace and an owner and outside any run (`consentCall`), is remembered by request id
+  and is in flight in the runtime's consent ledger (`src/runtime/run-consent.ts`) from its
+  send. Its answer, when it succeeded, reaches the caller only once the host has written the
+  record (`consentRecord`: the arguments state a non-empty array of non-empty strings at
+  `statedTools`, and the result holds a non-empty string at `subject`; the record is
+  `(contract, workspaceId, ownerId, subject) → { tools: stated }`) in the `RunConsents`
+  provider. The stated tools are recorded, never the result's, so a server cannot widen them. A
+  call that states no tools (a rename) or a result naming no subject (a run by id) records
+  nothing and leaves the record before. The owner is the call's stamped caller and part of the
+  key, so two owners who name one subject hold two records. Writes are not ordered: a record is a replace, and a
+  run reaches only tools in both its record and its work, so a reordered save can only leave a
+  run narrower than its owner stated. A failed write is logged and the answer still delivered;
+  a cancelled or timed-out call stops holding runs at once but stays pending, so a success the
+  server sent before it saw the cancel still records; a closed connection settles and drops
+  its pending calls. Binding refuses a marking whose scope
+  `KNOWN_CONSENT_SCOPES` lacks (`bindConsent`). It keys on the document's markings and never
+  names a contract or a plugin. A host call, any other tool, and an unattended call never
+  record one, so no run obtains authority for another.
 - **Refused-unattended tools are refused by the source** (`refusedUnattended`): a call made
   inside an unattended run to one answers `unattended_refused` before the server sees it, and
   `Runtime.listRunTools` leaves them out of a run's tools (`Runtime.isUnattendedRefused`, which
@@ -244,8 +279,9 @@ registry, and resolving the plugins an operator configures (ADR-0068, ADR-0076).
   watcher watches again when `BoundServer.connection()` changes, and learns of the change from
   `BoundServer.onReconnected`, raised on every new connection after the first, whatever
   restarted it (the supervisor, a call's lazy restart, an agent call's recovery).
-- **A purge calls `delete_workspace` on every binding whose contract marks it private**
-  (`BoundServer.privateTools`), never on a binding named in code (`src/workspace/AGENTS.md`).
+- **A purge calls `delete_workspace({})` on every binding whose contract marks it private**
+  (`BoundServer.privateTools`), never on a binding named in code, and reads its
+  `{ removed: { <kind>: integer } }` answer (host-context §10, `src/workspace/AGENTS.md`).
 - **Private tools are hidden by the source** (`hiddenTools`, from the binding's
   `privateTools`): left out of `tools/list` and so of every agent listing and the door, and
   refused by `execute` and `startToolAsTask`. That is tidiness; the server's `forbidden` is

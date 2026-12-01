@@ -18,7 +18,8 @@ let createRoot: typeof ReactDOMClient.createRoot;
 const DETAIL: TaskDetail = {
   id: "berlin-digest",
   name: "Berlin digest",
-  prompt: "Summarize the morning's email.",
+  allowedTools: ["*"],
+  body: "Summarize the morning's email.",
   schedule: { cron: "0 9 * * *", timezone: "Europe/Berlin" },
   scheduleHuman: "Every day at 9:00 AM Europe/Berlin",
   enabled: true,
@@ -91,6 +92,16 @@ function button(container: HTMLElement, text: string): HTMLButtonElement {
   return b as HTMLButtonElement;
 }
 
+/** The checkbox whose label reads `text`. */
+function checkbox(container: HTMLElement, text: string): HTMLInputElement {
+  const label = [...container.querySelectorAll("label")].find(
+    (l) => l.textContent?.trim() === text,
+  );
+  const box = label?.querySelector('input[type="checkbox"]');
+  if (!box) throw new Error(`no "${text}" checkbox`);
+  return box as HTMLInputElement;
+}
+
 /** The cron schedule a save sent, as `create` / `update` take it. */
 function savedSchedule(tool: "create" | "update"): Record<string, unknown> | undefined {
   const args = sent[tool]?.at(-1);
@@ -132,10 +143,54 @@ test("a new schedule is read on the viewer's clock", async () => {
   );
   const prompt = container.querySelector("textarea") as HTMLTextAreaElement;
   await act(async () => type(prompt, "Summarize the morning's email."));
+  await act(async () => checkbox(container, "All tools").click());
   await act(async () => button(container, "Save").click());
 
   const viewer = Intl.DateTimeFormat().resolvedOptions().timeZone;
   expect(savedSchedule("create")).toMatchObject({ cron: "0 9 * * *", timezone: viewer });
   expect(container.textContent).toContain(`Times are in ${viewer}.`);
+  await act(async () => root.unmount());
+});
+
+test("a new task with no tools chosen is refused on the form, and nothing is sent", async () => {
+  const before = sent.create?.length ?? 0;
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  await act(async () =>
+    root.render(createElement(editor.TaskEditor, { onSaved: () => {}, onCancel: () => {} })),
+  );
+  const prompt = container.querySelector("textarea") as HTMLTextAreaElement;
+  await act(async () => type(prompt, "Summarize the morning's email."));
+  await act(async () => button(container, "Save").click());
+
+  expect(container.textContent).toContain("Name the tools its runs may use, or tick All tools.");
+  expect(sent.create?.length ?? 0).toBe(before);
+  await act(async () => root.unmount());
+});
+
+test("an edit of the prompt alone still sends the task's tools", async () => {
+  stored = { ...DETAIL, allowedTools: ["gmail__*", "files__read"] };
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  await act(async () =>
+    root.render(
+      createElement(editor.TaskEditor, {
+        taskId: "berlin-digest",
+        onSaved: () => {},
+        onCancel: () => {},
+      }),
+    ),
+  );
+  const prompt = container.querySelector("textarea") as HTMLTextAreaElement;
+  await act(async () => type(prompt, "Summarize the evening's email."));
+  await act(async () => button(container, "Save changes").click());
+
+  expect(sent.update?.at(-1)).toEqual({
+    taskId: "berlin-digest",
+    manifest: { allowedTools: ["gmail__*", "files__read"] },
+    body: "Summarize the evening's email.",
+  });
   await act(async () => root.unmount());
 });

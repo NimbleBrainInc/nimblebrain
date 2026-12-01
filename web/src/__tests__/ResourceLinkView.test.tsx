@@ -166,6 +166,49 @@ describe("ResourceLinkView — non-PDF binary fallback", () => {
   });
 });
 
+describe("ResourceLinkView — a blob URL never carries a type that runs script", () => {
+  /** The Blob each object URL was minted from, in order. */
+  function captureBlobs(): Blob[] {
+    const blobs: Blob[] = [];
+    URL.createObjectURL = ((obj: Blob) => {
+      blobs.push(obj);
+      return `blob:http://localhost/fake-${blobs.length}`;
+    }) as typeof URL.createObjectURL;
+    return blobs;
+  }
+
+  for (const [mimeType, body] of [
+    ["text/html", { text: "<script>alert(1)</script>" }],
+    ["text/html; charset=utf-8", { text: "<script>alert(1)</script>" }],
+    ["image/svg+xml", { blob: btoa("<svg onload='alert(1)'/>") }],
+    ["application/xhtml+xml", { blob: btoa("<html/>") }],
+  ] as const) {
+    test(`a ${mimeType} resource's blob URL is application/octet-stream`, async () => {
+      const blobs = captureBlobs();
+      readResourceMock.mockImplementation(async () => ({
+        contents: [{ uri: "files://fl_x", mimeType, ...body }],
+      }));
+      mounted = await mount({ appName: "files", uri: "files://fl_x", name: "x", mimeType });
+      expect(blobs).toHaveLength(1);
+      expect(blobs[0]?.type).toBe("application/octet-stream");
+      expect(mounted.container.getElementsByTagName("img").length).toBe(0);
+      expect(mounted.container.getElementsByTagName("iframe").length).toBe(0);
+    });
+  }
+
+  test("a raster image and a PDF keep their type, for the <img> and the viewer", async () => {
+    for (const mimeType of ["image/png", "application/pdf"]) {
+      const blobs = captureBlobs();
+      readResourceMock.mockImplementation(async () => ({
+        contents: [{ uri: "files://fl_y", mimeType, blob: FAKE_BYTES_B64 }],
+      }));
+      mounted?.unmount();
+      mounted = await mount({ appName: "files", uri: "files://fl_y", mimeType });
+      expect(blobs[0]?.type).toBe(mimeType);
+    }
+  });
+});
+
 describe("ResourceLinkView — image rendering", () => {
   test("image/* result renders an <img>, never an iframe", async () => {
     readResourceMock.mockImplementation(async () => ({

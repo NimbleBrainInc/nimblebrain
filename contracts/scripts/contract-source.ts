@@ -11,8 +11,8 @@ export type Visibility = "public" | "private";
 
 /**
  * Whether a call made inside an unattended run (a call whose host context
- * carries `unattended: true`) may reach the tool. A private tool is never
- * offered to a run, so it is always `refused`.
+ * carries `unattended: true`) may reach a public tool. A private tool carries
+ * none: no run ever reaches one.
  */
 export type Unattended = "allowed" | "refused";
 
@@ -28,13 +28,15 @@ export interface ContractError {
 /** One tool's entry in the document, less its schemas. */
 export interface ContractToolEntry {
   visibility: Visibility;
-  unattended: Unattended;
+  /** Required on every public tool; absent on a private one, which no run reaches. */
+  unattended?: Unattended;
   /**
-   * The host stamps a run grant into the host context of a `person` call to
-   * this tool (`contracts/host-context/CONTEXT.md`). Only on a public tool
-   * marked `unattended: "refused"`, so no run ever receives one.
+   * After a successful `person` call to this tool that states its tools, made outside
+   * any run, the host records the caller's run consent for what the call saved
+   * (`contracts/host-context/CONTEXT.md` §6). Only on a public tool marked
+   * `unattended: "refused"`, so no run ever causes one.
    */
-  grant?: true;
+  consent?: ConsentMarking;
   /**
    * The MCP tool annotations an implementation lists for this tool, stated
    * where the document can be checked against what a server lists. Required on
@@ -43,6 +45,20 @@ export interface ContractToolEntry {
    * private one, which is never listed to an agent.
    */
   annotations?: ToolAnnotations;
+}
+
+/**
+ * What a run consent admits, and where the host reads what it records, as JSON Pointers
+ * (RFC 6901). `scope` names what the consent admits (`definition`: runs of the one
+ * definition `subject` names; host-context §6). `subject` points into the call's
+ * `structuredContent`: the id of what the consent admits runs of (a string).
+ * `statedTools` points into the call's arguments: where the caller states the tool globs
+ * those runs may call (an array of strings). Consent is recorded only when both hold a value.
+ */
+export interface ConsentMarking {
+  scope: string;
+  subject: string;
+  statedTools: string;
 }
 
 /** The MCP tool annotations a contract may require of a public tool. */

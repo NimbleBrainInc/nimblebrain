@@ -16,7 +16,7 @@ in `README.md`.
   package. Biome refuses any other import that leaves the package.
 - **The contract document is the interface.** `tools/list` serves each tool's schemas from the
   document unchanged, inputs are validated against them (formats asserted), and visibility,
-  unattended and grant marking come from it. Private answers are checked against their closed
+  unattended and consent marking come from it. Private answers are checked against their closed
   schemas before they leave (`server.ts`). Changing a tool's shape is a contract change.
 - **`plugin.json` and `mcp.json` follow Agent Plugins 1.0.0**; NimbleBrain's declaration is only
   `extensions["ai.nimblebrain"].implements`. Trust, presence and location are the operator's.
@@ -34,13 +34,15 @@ in `README.md`.
   authenticated host transport (`src/main.ts`): stdio by construction; HTTP by
   `Authorization: Bearer $NB_TASKS_TOKEN` (at least 32 characters, `host` on every tool, so
   HTTP listens on loopback and warns otherwise).
+- **A call whose `contractVersion` this server does not meet** (another major, or a higher
+  minor; host-context §8) is refused before any tool runs: a JSON-RPC `-32602` error with
+  `data.code` `version_unsupported` (the server SDK's `refuseUnmetVersion`, thrown in `src/server.ts`).
 - **Every `tools/call` is decided in one order** (`src/server.ts`): `unknown_tool`, `forbidden`
   (private tool, principal not `host`), `unattended_refused` (public tool marked refused, call
-  with `unattended: true`), `invalid_input`, `scope_missing` (public tools and `offer_event`
-  need a workspace and an owner; the other private tools a workspace; every tool the
-  context's `now`), `grant_missing` (any
-  tool marked `grant: true` called with no grant), then the tool. A private tool called by the
-  host with `unattended: true` runs: the contract has no private code for it.
+  with `unattended: true`), `invalid_input`, `scope_missing` (public tools and
+  `offer_event` need a workspace and an owner; the other private tools a workspace; every tool
+  the context's `now`), then the tool. A private tool called by the host with
+  `unattended: true` runs: the contract has no private code for it.
 - **Errors are `{ code, error }`**; `code` is the contract's, and the text is this server's own
   (`LEADS` in `src/contract.ts`), which nothing asserts.
   An unexpected failure answers `internal_error` (private) or a JSON-RPC internal error
@@ -48,7 +50,7 @@ in `README.md`.
 
 ## The clock rule
 
-The plugin reads no clock. Every instant it decides on or records is the call's context
+No call reads a clock. Every instant a call decides on or records is the call's context
 `now` (`Caller.now`, `src/public.ts`; a call without one is `scope_missing`) or an argument:
 `due`'s `until`, an outcome's `startedAt`/`endedAt`, an event's `receivedAt`, a read's
 `since`. `createdAt`/`updatedAt`/`requestedAt`, `upcoming`'s window and `stats`' default
@@ -56,7 +58,8 @@ The plugin reads no clock. Every instant it decides on or records is the call's 
 its cursor carries. A schedule check that needs no clock (an unknown timezone, a cron that
 matches no date) is decided at write time, and so is a once at or before the call's `now`. A
 once's lateness is decided only on the `due` that would produce it: whether the host was
-down at its time is knowable only there.
+down at its time is knowable only there. Retention is the one decision outside any call: it
+runs on this process's own timer and clock (`startRetention`, `src/server.ts`; see Storage).
 
 ## How the run flow is kept (`src/flow.ts`)
 
@@ -70,9 +73,12 @@ down at its time is knowable only there.
   `ONCE_GRACE_MS` (1 h) before its `now` (recorded skipped: missed; never listed), and lists
   occurrences at or before `until`, ordered by (`notBefore`, key),
   paged by a cursor that encodes that position and the first page's `now`. `cancel` is every begun run asked to stop whose
-  `end_run` has not landed, whole on every page. Retention runs on the first page only.
+  `end_run` has not landed, whole on every page. `nextAt` is the earliest occurrence it owes
+  after `until`, the same on every page. It writes only when it anchors or retires an
+  occurrence (a schedule placed, a once marked listed or missed); otherwise the store's
+  unchanged-state check writes nothing.
 - **Fencing** (`state.fences`, per ref): the highest token and what it was answered. The same
-  token repeats the answer (a run's grant and work spec are read back from the answer blob); a
+  token repeats the answer (a run's task id and work spec are read back from the answer blob); a
   lower one is `token_stale`; a higher one after a run was answered marks that run
   interrupted, provisionally, and answers skip with `interrupted: { runId, token }`, the token
   that received its work. Every later claim answers the same `interrupted` until that run's
@@ -91,14 +97,16 @@ down at its time is knowable only there.
   per token cap, `task-batch:<batch id>` in USD), `exclusiveKey: task:<uid>` (none for a batch
   run) and the trigger. No prompt text wraps any of it.
 - **`end_run`** derives the record from the outcome (`src/runs.ts`): its start (the outcome's,
-  except an `interrupted` close keeps the `begin_run`'s context `now`, since that host never saw the run), status, execution and
-  label, unrecovered tool failures, the output-schema verdict; then the task's state: run count,
+  except an `interrupted` close keeps the `begin_run`'s context `now`, since that host never saw the run), status, execution,
+  unrecovered tool failures, the output-schema verdict; then the task's state: run count,
   budget window usage, last run, the failure streak (backoff, auto-disable, the one run-failed
   notice per stretch), a once retired, the next occurrence; then the batch's item.
-- **Grants**: stored with the definition on `create`; `update`, `run`, `run_batch` and
-  `batch_control` replace it with the call's; `delete` drops it with the definition. It
-  leaves the plugin only in `begin_run`'s run answer; views are built field by field
-  (`src/views.ts`) and notices carry ids only.
+- **Run consent is the host's** (CONTRACT.md §9): the consent-marked tools (`create`,
+  `update`, an inline `run` or `run_batch`) answer the task's id at the document's pointer
+  (`task.id`; `savedOneoff`, `src/public.ts`), and the plugin keeps nothing for consent. A
+  saved definition's work is listed at once, and `begin_run` answers the task's stored owner
+  as `ownerId` and the work's `allowedTools` as last saved; the host looks up that owner's
+  record for the task and narrows each run to both lists.
 - **The change hint** `tasks://due/<workspaceId>`: the store raises a change after any
   committed call that alters what `due` answers (a definition saved or deleted, a run asked
   for or cancelled, a batch moved, an event accepted, a run ended), and the transport sends
@@ -110,8 +118,7 @@ down at its time is knowable only there.
 
 ## Storage (`src/store.ts`)
 
-- **Layout:** `<data>/workspaces/<workspaceId>/state.json` (definitions with their grants,
-  open runs, fences, batches and their items, idempotency keys, and the ended-runs log's file
+- **Layout:** `<data>/workspaces/<workspaceId>/state.json` (definitions, open runs, fences, batches and their items, idempotency keys, and the ended-runs log's file
   and committed length), `runs-<n>.jsonl` (ended runs, one record per line),
   `blobs/<name>.json` (write-once: a run's input, the answer `begin_run` gave, a run's result,
   a batch's inputs).
@@ -133,10 +140,14 @@ down at its time is knowable only there.
 - **One process owns a data directory.** All I/O is synchronous, so one process's calls never
   interleave; two processes on one directory are not serialized. The workspace id is the only
   path segment taken from a call.
-- **Retention** (`--retention-days`, default 180) is judged on the first `due` page's `now`: ended runs and
-  their blobs, fences and keys; skip fences and event dedup entries as old; one-offs with no
-  runs left whose first `due` (`seenAt`) is older. Never an open run, a run of a running or
-  paused batch, or a one-off a batch names. Batches are kept.
+- **Retention** (`--retention-days`, default 180) runs on its own hourly timer, on this
+  process's clock, over every workspace the store holds (`startRetention`, `retain` in
+  `src/flow.ts`): ended runs and their blobs, fences and keys; skip fences and event dedup
+  entries as old; one-offs with no runs left last saved (`updatedAt`) before the cutoff. Never an
+  open run, a run of a running or paused batch, or a one-off a batch names. Batches are kept.
+- **Owner-keyed state never reaches a prototype.** `state.tasks` is keyed by the caller's owner
+  id, so it is read with `own` and written with `setOwn` (`src/records.ts`): an owner named
+  `__proto__` or `constructor` is a record like any other.
 
 ## The screen
 
@@ -152,8 +163,22 @@ the sidebar placement (`HOST_META`), through the server SDK's `declareHostMeta`.
 - **Judging is not here** (CONTRACT.md §15): no criteria, judge, `assess`, `judges`, person's
   verdict or `onPoorResult`. A deliverable that fails its output schema reads `Poor result` and
   raises a notice.
-- **`run` answers at once** with `{ runId, taskId }`; the run is queued and followed with
-  `run_result`. No queue position, no synchronous wait, no MCP Tasks handle.
+- **Ids are minted** (`task_<16 hex>`, a one-off `oneoff_<hex>`, its hex from the hash of
+  its owner, tool and idempotency key when it has one), never derived from the name. An id
+  derived from caller input hashes the owner too, so two owners' tasks never share an id; the
+  host keys run consent by owner and task, so consent does not depend on it. A saved task's name is unique per
+  owner (`savedTaskNamed`): `create` and a rename to a taken name answer `task_exists`, so a
+  model retrying a lost `create` saves one task.
+- **`allowedTools` is required** on every definition (`["*"]` is every tool) and an update
+  replaces it, never clears it: the host records the list as saved as its owner's consent.
+- **Limits of its own** answer `quota_exceeded`: 1,000 saved tasks per owner
+  (`MAX_SAVED_TASKS`) and 20 open (running or paused) batches per owner (`MAX_OPEN_BATCHES`).
+- **`delete` cancels the task's open runs**: its running or paused batches are cancelled, a
+  queued run ends cancelled, a begun one is asked to stop (listed in `due`'s `cancel`).
+- **A cursor it did not give** (`list`, `runs`) answers `invalid_input`.
+- **`run` answers at once** with `{ runId, taskId }` (and `task` for an inline definition); the
+  run is queued and followed with `run_result`. No queue position, no synchronous wait, no MCP
+  Tasks handle.
 - **`run` refuses a task that already has a run** (`activeRunOf`, `src/records.ts`): one
   outside a batch running, or a `run` still queued, is `conflict` naming it, so the caller
   learns at once. The claim's `Already running` skip stays as the backstop for what the
@@ -166,9 +191,11 @@ the sidebar placement (`HOST_META`), through the server SDK's `declareHostMeta`.
   (the host was down) is missed.
 - **Budget windows are UTC calendar days and months.** A spent window refuses every claim
   (recorded skipped), whatever triggered it.
-- **`grant_invalid` and `membership_revoked` disable the definition at once** with a notice; a
-  grant-marked call re-stamps it and `enabled: true` turns it back on.
-- **Every auto-disable raises a notice** (failure streak, budget, grant, fire ceiling).
+- **`consent_missing` and `membership_revoked` disable the definition at once** with a notice;
+  the owner's next `update` that states `allowedTools` records consent again and
+  `enabled: true` turns it back on. The screen's switch states the task's tools when it turns one on, and its editor
+  always saves them, with "All tools" an explicit choice (`["*"]`), never an empty field.
+- **Every auto-disable raises a notice** (failure streak, budget, consent, fire ceiling).
 - **The fire ceiling is judged when an event arrives**, on the offer's context `now`, and refuses that event
   (`denied`, `event_fire_ceiling`).
 - **Event runs carry their events as `notes`** (data); the host frames them.
@@ -188,13 +215,13 @@ the sidebar placement (`HOST_META`), through the server SDK's `declareHostMeta`.
   never its last run, next occurrence or failure streak. A batch's default concurrency is 2.
 - **`delete` of an absent task answers `deleted: false`**; `cancel` of an unknown run is
   `run_not_found`, of an ended one `cancelled: false`.
-- **Retention is the server's flag** (`--retention-days`, default 180); the built-in binding
-  runs the default.
+- **Retention is the server's flag** (`--retention-days`, default 180), judged on its own
+  clock; the built-in binding runs the default.
 
 ## Tests
 
 - `test/integration/tasks-plugin-default.test.ts` boots the runtime with its defaults and
-  drives the plugin through the kernel: grants, run now, schedules, cancel, events, batches,
+  drives the plugin through the kernel: run consent, run now, schedules, cancel, events, batches,
   notices, forged authority, unattended refusal, the public-only runner at `/mcp/<wsId>`, and
   workspace delete; `test/integration/tasks-off.test.ts` covers tasks off and chat off.
 - `test/integration/tasks-plugin-conformance.test.ts` runs the contract's runner
@@ -203,7 +230,7 @@ the sidebar placement (`HOST_META`), through the server SDK's `declareHostMeta`.
   host's door, not an implementation), and checks the credential, the address, stdio and the
   handshake placement.
 - `test/unit/plugins/tasks-plugin.test.ts`: the store's commit point and recovery, the
-  failure policy, once schedules, budget windows, a batch's budget stops, retention's guards,
-  internal failures.
+  failure policy, once schedules, budget windows, a batch's budget stops, retention on its own
+  timer and its guards, internal failures, and that nothing waits on the host's consent.
 - `test/unit/plugins/server-sdk-handshake.test.ts` guards `declareHostMeta` against an MCP SDK
   that renames the members it wraps.

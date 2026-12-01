@@ -1,7 +1,7 @@
 /**
  * The tasks plugin (`packages/tasks/`) on what the black-box runner cannot drive: the
- * store's commit point and crash recovery, the failure policy (streak, backoff, grant
- * refusals), once schedules, budget windows, a batch's budget stops, retention's guards,
+ * store's commit point and crash recovery, the failure policy (streak, backoff, the
+ * host's consent and membership refusals), once schedules, budget windows, a batch's budget stops, retention's guards,
  * and internal failures carrying no detail of the medium. Calls go through the server's
  * own dispatch (`callTool`), in process, with a host clock the test sets.
  */
@@ -28,12 +28,18 @@ import {
   windowEnd,
   windowOf,
 } from "../../../packages/tasks/src/schedule.ts";
-import { callTool, DEFAULT_RETENTION_MS } from "../../../packages/tasks/src/server.ts";
+import {
+  callTool,
+  DEFAULT_RETENTION_MS,
+  startRetention,
+} from "../../../packages/tasks/src/server.ts";
 import { Store } from "../../../packages/tasks/src/store.ts";
+import { consentRecord } from "../../../src/plugins/bound-servers.ts";
+import { createFilesystemRunConsents } from "../../../src/providers/consent/filesystem.ts";
+import { createRunConsentLedger } from "../../../src/runtime/run-consent.ts";
 
 const WS = "ws_t1t1t1t1t1t1t1t1";
 const OWNER = "usr_tasks";
-const GRANT = "grant-opaque-1";
 const T0 = Date.parse("2031-03-01T00:00:00.000Z");
 const MIN = 60_000;
 const HOUR = 3_600_000;
@@ -54,6 +60,7 @@ beforeEach(() => {
   store = new Store(dir);
   token = 1;
   clock = T0;
+  ids.clear();
 });
 
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
@@ -64,17 +71,53 @@ type Result = {
   content: Array<{ text: string }>;
 };
 
+/** Each task this test saved, by its name in kebab case: ids are the plugin's to mint. */
+const ids = new Map<string, string>();
+const aliasOf = (name: string) =>
+  name
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+/** The id of the task this test saved as `name`. */
+const idOf = (name: string) => ids.get(aliasOf(name)) ?? name;
+
+/**
+ * A call as the host makes it: a person's names a saved task by the name this test gave it,
+ * and a definition with no tools runs with every tool.
+ */
 async function call(
   tool: string,
   args: Record<string, unknown>,
   principal: "host" | "person" = "person",
 ) {
-  const now = iso(clock);
-  const ctx =
-    principal === "host"
-      ? { principal, workspaceId: WS, now }
-      : { principal, workspaceId: WS, ownerId: OWNER, grant: GRANT, now };
-  return (await callTool({ store }, tool, args, ctx)) as Result;
+  const ctx = (who: "host" | "person") =>
+    who === "host"
+      ? { principal: who, workspaceId: WS, now: iso(clock) }
+      : { principal: who, workspaceId: WS, ownerId: OWNER, now: iso(clock) };
+  const given = principal === "person" ? asHostWould(tool, args) : args;
+  const r = (await callTool({ store }, tool, given, ctx(principal))) as Result;
+  const task = (r.structuredContent as { task?: { id?: string } } | undefined)?.task;
+  if (principal === "person" && !r.isError && task?.id && tool === "create") {
+    ids.set(aliasOf(String((given.manifest as Answer).name)), task.id);
+  }
+  return r;
+}
+
+function asHostWould(tool: string, args: Record<string, unknown>): Record<string, unknown> {
+  const out: Answer = { ...args };
+  if (typeof out.taskId === "string") out.taskId = idOf(out.taskId);
+  if (tool === "create" && out.manifest && !("allowedTools" in out.manifest)) {
+    out.manifest = { ...out.manifest, allowedTools: ["*"] };
+  }
+  if ((tool === "run" || tool === "run_batch") && out.definition) {
+    const manifest = out.definition.manifest ?? {};
+    out.definition = {
+      ...out.definition,
+      manifest: "allowedTools" in manifest ? manifest : { ...manifest, allowedTools: ["*"] },
+    };
+  }
+  return out;
 }
 
 async function ok(
@@ -87,14 +130,19 @@ async function ok(
   return r.structuredContent as Answer;
 }
 
+/** Run retention once, as its timer does, with the implementation's clock at `now`. */
+function retainAt(now: number): void {
+  startRetention(store, DEFAULT_RETENTION_MS, HOUR, () => now)();
+}
+
 function due(now: number, until = now) {
   clock = now;
-  return ok("due", { version: "1.0", until: iso(until) }, "host");
+  return ok("due", { until: iso(until) }, "host");
 }
 
 async function begin(ref: string, now: number) {
   clock = now;
-  return ok("begin_run", { version: "1.0", ref, attempt: 1, token: token++ }, "host");
+  return ok("begin_run", { ref, token: token++ }, "host");
 }
 
 function outcome(start: number, extra: Record<string, unknown> = {}) {
@@ -113,7 +161,7 @@ function outcome(start: number, extra: Record<string, unknown> = {}) {
 
 async function end(begun: Answer, out: Record<string, unknown>) {
   const t = Number(begun.__token ?? token - 1);
-  return ok("end_run", { version: "1.0", runId: begun.runId, token: t, outcome: out }, "host");
+  return ok("end_run", { runId: begun.runId, token: t, outcome: out }, "host");
 }
 
 /** Run a requested run of `taskId` through due, begin and end; the end's answer. */
@@ -133,7 +181,7 @@ describe("the store", () => {
     const again = await call("create", { manifest: { name: "Keep" }, body: "p" });
     expect(JSON.parse(again.content[0]!.text).code).toBe("task_exists");
     const listed = await ok("list", {});
-    expect(listed.tasks.map((t: { id: string }) => t.id)).toEqual(["keep"]);
+    expect(listed.tasks.map((t: { id: string }) => t.id)).toEqual([idOf("keep")]);
   });
 
   const wsDir = () => join(dir, "workspaces", WS);
@@ -173,7 +221,7 @@ describe("the store", () => {
     await ok("create", { manifest: { name: "Old" }, body: "p" });
     await runOnce("old", T0, outcome(T0));
     const before = logOf();
-    await due(T0 + 100 * 365 * 24 * HOUR);
+    retainAt(T0 + 100 * 365 * 24 * HOUR);
     expect(logOf()).not.toBe(before);
     store = new Store(dir);
     expect((await ok("runs", { taskId: "old" })).runs).toEqual([]);
@@ -271,6 +319,19 @@ describe("allowedTools that name only tools a run can never call", () => {
   });
 });
 
+describe("an outputSchema's size", () => {
+  test("a definition's outputSchema over 64 KiB serialized is invalid_input, so every work spec fits", async () => {
+    const big = { type: "object", description: "d".repeat(64 * 1024) };
+    const r = await call("create", { manifest: { name: "Large", outputSchema: big }, body: "p" });
+    expect(r.isError).toBe(true);
+    const body = JSON.parse(r.content[0]?.text ?? "{}") as { code: string; error: string };
+    expect(body.code).toBe("invalid_input");
+    expect(body.error).toContain("outputSchema");
+    const fits = { type: "object", description: "d".repeat(1000) };
+    await ok("create", { manifest: { name: "Fits", outputSchema: fits }, body: "p" });
+  });
+});
+
 describe("a run's tool failures", () => {
   test("keep each tool's last failure reason on the run and in stats", async () => {
     await ok("create", { manifest: { name: "Author" }, body: "p" });
@@ -288,13 +349,17 @@ describe("a run's tool failures", () => {
       }),
     );
     const [run] = (await ok("runs", { taskId: "author" })).runs;
-    expect(run.label).toBe("Needs review");
+    expect(run.label).toBeUndefined();
+    expect(run.execution).toBe("completed");
+    expect(run.degraded).toBe(true);
     expect(run.toolFailures).toEqual([
       { name: "tasks__create", errorReason: "denied" },
       { name: "gmail__send", errorReason: "tool_error" },
     ]);
     const stats = (await ok("stats", {})).tasks[0];
     expect(stats.recent[0].toolFailures).toEqual(run.toolFailures);
+    expect(stats.recent[0]).toMatchObject({ execution: "completed", degraded: true });
+    expect(stats.recent[0].label).toBeUndefined();
   });
 });
 
@@ -326,26 +391,31 @@ describe("the failure policy", () => {
     expect((await ok("status", { taskId: "outage" })).task.enabled).toBe(true);
   });
 
-  test("grant_invalid disables the definition at once; a grant-marked update re-enables it", async () => {
-    await ok("create", { manifest: { name: "Signed" }, body: "p" });
-    const answer = await runOnce(
-      "signed",
-      T0,
-      outcome(T0, {
-        output: "",
-        stopReason: "not_started",
-        error: { code: "grant_invalid", transient: false },
-        usage: { inputTokens: 0, outputTokens: 0 },
-        costUsd: 0,
-      }),
-    );
-    expect(answer.notices[0].id).toMatch(/^task-disabled:/);
-    expect(JSON.stringify(answer.notices)).not.toContain("Signed");
-    expect((await ok("status", { taskId: "signed" })).task.enabled).toBe(false);
-    expect(
-      (await ok("update", { taskId: "signed", manifest: { enabled: true } })).task.enabled,
-    ).toBe(true);
-  });
+  for (const code of ["consent_missing", "membership_revoked"]) {
+    test(`${code} disables the definition at once with a notice; an update with its tools re-enables it`, async () => {
+      await ok("create", { manifest: { name: "Signed" }, body: "p" });
+      const answer = await runOnce(
+        "signed",
+        T0,
+        outcome(T0, {
+          output: "",
+          stopReason: "not_started",
+          error: { code, transient: false },
+          usage: { inputTokens: 0, outputTokens: 0 },
+          costUsd: 0,
+        }),
+      );
+      expect(answer.notices[0].id).toMatch(/^task-disabled:/);
+      expect(JSON.stringify(answer.notices)).not.toContain("Signed");
+      const disabled = (await ok("status", { taskId: "signed" })).task;
+      expect(disabled.enabled).toBe(false);
+      expect(disabled.consecutiveErrors ?? 0).toBe(0);
+      expect(
+        (await ok("update", { taskId: "signed", manifest: { allowedTools: ["*"], enabled: true } }))
+          .task.enabled,
+      ).toBe(true);
+    });
+  }
 
   test("exclusive_busy never counts toward the streak", async () => {
     await ok("create", { manifest: { name: "Busy" }, body: "p" });
@@ -602,6 +672,16 @@ describe("a batch's budget stops", () => {
 });
 
 describe("retention", () => {
+  test("is no call's decision: due removes nothing however old; its own timer does", async () => {
+    await ok("create", { manifest: { name: "Aged" }, body: "p" });
+    await runOnce("aged", T0, outcome(T0));
+    const far = T0 + 100 * 365 * 24 * HOUR;
+    await due(far);
+    expect((await ok("runs", { taskId: "aged" })).runs).toHaveLength(1);
+    retainAt(far);
+    expect((await ok("runs", { taskId: "aged" })).runs).toEqual([]);
+  });
+
   test("never removes a run of a batch that is not settled", async () => {
     await ok("create", { manifest: { name: "Held" }, body: "p" });
     const { batch } = await ok("run_batch", { taskId: "held", items: [1, 2], concurrency: 1 });
@@ -609,9 +689,38 @@ describe("retention", () => {
     const begun = await begin(occ.ref, T0);
     await end(begun, outcome(T0));
     await ok("batch_control", { batchId: batch.id, action: "pause" });
-    await due(T0 + 100 * 365 * 24 * HOUR);
+    retainAt(T0 + 100 * 365 * 24 * HOUR);
     expect((await ok("run_result", { runId: begun.runId })).run.id).toBe(begun.runId);
     expect(DEFAULT_RETENTION_MS).toBe(180 * 24 * HOUR);
+  });
+});
+
+describe("limits of the plugin's own", () => {
+  test("a run_batch past 20 open batches is quota_exceeded and writes nothing", async () => {
+    await ok("create", { manifest: { name: "Many" }, body: "p" });
+    for (let i = 0; i < 20; i++) await ok("run_batch", { taskId: "many", items: [i] });
+    const refused = await call("run_batch", { taskId: "many", items: [20] });
+    expect(JSON.parse(refused.content[0]?.text ?? "{}").code).toBe("quota_exceeded");
+    expect((await ok("batches", { limit: 100 })).batches).toHaveLength(20);
+  });
+
+  test("an owner named like an object key keeps its own tasks, walled from another", async () => {
+    const as = (ownerId: string) => ({
+      principal: "person" as const,
+      workspaceId: WS,
+      ownerId,
+      now: iso(clock),
+    });
+    const create = { manifest: { name: "Mine", allowedTools: ["*"] }, body: "p" };
+    for (const owner of ["__proto__", "constructor"]) {
+      const made = (await callTool({ store }, "create", create, as(owner))) as Result;
+      expect(made.isError).toBeFalsy();
+      const listed = (await callTool({ store }, "list", {}, as(owner))) as Result;
+      expect((listed.structuredContent as Answer).tasks).toHaveLength(1);
+    }
+    const other = (await callTool({ store }, "list", {}, as(OWNER))) as Result;
+    expect((other.structuredContent as Answer).tasks).toEqual([]);
+    expect(({} as Record<string, unknown>).Mine).toBeUndefined();
   });
 });
 
@@ -621,15 +730,17 @@ describe("an internal failure", () => {
   afterEach(() => spy?.mockRestore());
 
   test("answers without the medium's detail; the log has it", async () => {
-    // The workspace directory is a file, so nothing can be stored under it.
-    mkdirSync(join(dir, "workspaces"), { recursive: true });
+    await ok("create", { manifest: { name: "Held" }, body: "p" });
+    const { runId } = await ok("run", { taskId: "held" });
+    // The workspace directory becomes a file, so nothing more can be stored under it.
+    rmSync(join(dir, "workspaces", WS), { recursive: true, force: true });
     writeFileSync(join(dir, "workspaces", WS), "not a directory");
     logged = [];
     spy = spyOn(process.stderr, "write").mockImplementation((chunk: unknown) => {
       logged.push(String(chunk));
       return true;
     });
-    const priv = await call("due", { version: "1.0", until: iso(T0) }, "host");
+    const priv = await call("begin_run", { ref: `r:${runId}`, token: 1 }, "host");
     expect(JSON.parse(priv.content[0]!.text).code).toBe("internal_error");
     expect(priv.content[0]!.text).not.toContain(dir);
     let thrown: unknown;
@@ -648,9 +759,9 @@ describe("the clock", () => {
   const codeOf = (r: Result) => JSON.parse(r.content[0]?.text ?? "{}").code;
 
   test("a call with no now, or a now that names no date, reads and writes nothing", async () => {
-    const person = { principal: "person" as const, workspaceId: WS, ownerId: OWNER, grant: GRANT };
+    const person = { principal: "person" as const, workspaceId: WS, ownerId: OWNER };
     const host = { principal: "host" as const, workspaceId: WS };
-    const create = { manifest: { name: "Never" }, body: "p" };
+    const create = { manifest: { name: "Never", allowedTools: ["*"] }, body: "p" };
     expect(codeOf((await callTool({ store }, "create", create, person)) as Result)).toBe(
       "scope_missing",
     );
@@ -658,7 +769,7 @@ describe("the clock", () => {
     expect(codeOf((await callTool({ store }, "create", create, monthless)) as Result)).toBe(
       "scope_missing",
     );
-    const due = { version: "1.0", until: iso(T0) };
+    const due = { until: iso(T0) };
     expect(codeOf((await callTool({ store }, "due", due, host)) as Result)).toBe("scope_missing");
     expect((await ok("list", {})).tasks).toEqual([]);
   });
@@ -680,23 +791,122 @@ describe("the clock", () => {
     await ok("run", { taskId: "a" });
     await ok("run", { taskId: "b" });
     clock = T0;
-    const first = await ok("due", { version: "1.0", until: iso(T0 + HOUR), limit: 1 }, "host");
+    const first = await ok("due", { until: iso(T0 + HOUR), limit: 1 }, "host");
     expect(first.nextCursor).toBeString();
     // Saved between the pages: the next page anchors it, at the listing's one instant.
     clock = T0 + 5 * MIN;
     await ok("create", { manifest: { name: "Tick", schedule: { intervalMs: HOUR } }, body: "p" });
     const later = await ok(
       "due",
-      { version: "1.0", until: iso(T0 + HOUR), limit: 10, cursor: first.nextCursor },
+      { until: iso(T0 + HOUR), limit: 10, cursor: first.nextCursor },
       "host",
     );
     const tick = later.occurrences.find((o: { ref: string }) => o.ref.startsWith("s:"));
     expect(tick.notBefore).toBe(iso(T0));
-    const forged = await call(
-      "due",
-      { version: "1.0", until: iso(T0), cursor: "bm90LWEtY3Vyc29y" },
-      "host",
-    );
+    const forged = await call("due", { until: iso(T0), cursor: "bm90LWEtY3Vyc29y" }, "host");
     expect(codeOf(forged)).toBe("invalid_input");
+  });
+});
+
+describe("run consent is the host's (CONTRACT.md §9)", () => {
+  /** The first occurrence `due` lists whose ref names the run. */
+  async function listed(runId: string, now: number) {
+    return (await due(now)).occurrences.find((o: { ref: string }) =>
+      o.ref.startsWith(`r:${runId}`),
+    );
+  }
+
+  test("a definition saved with its tools is listed at once; its run answers its owner and no grant", async () => {
+    const { runId, taskId } = await ok("run", {
+      definition: { body: "once", manifest: { name: "One-off", allowedTools: ["files__*"] } },
+    });
+    const occurrence = await listed(runId, T0);
+    expect(occurrence.ref).toBe(`r:${runId}`);
+    const begun = await begin(occurrence.ref, T0);
+    expect(begun).toEqual({ decision: "run", runId, taskId, ownerId: OWNER, work: begun.work });
+    expect(begun.work.allowedTools).toEqual(["files__*"]);
+    // A repeat of the same claim answers the same owner.
+    const again = await ok("begin_run", { ref: occurrence.ref, token: token - 1 }, "host");
+    expect(again.ownerId).toBe(OWNER);
+  });
+
+  test("an update of its tools while a run is queued: the queued claim runs with the new tools", async () => {
+    await ok("create", { manifest: { name: "Report", allowedTools: ["files__*"] }, body: "p" });
+    const { runId } = await ok("run", { taskId: "report" });
+    const old = await listed(runId, T0);
+    await ok("update", { taskId: "report", manifest: { allowedTools: ["gmail__*"] } });
+    expect((await listed(runId, T0)).ref).toBe(old.ref);
+    const begun = await begin(old.ref, T0);
+    expect(begun).toMatchObject({ decision: "run", runId });
+    expect(begun.work.allowedTools).toEqual(["gmail__*"]);
+  });
+
+  test("a restart keeps a definition's work runnable: nothing waits on the host", async () => {
+    await ok("create", {
+      manifest: { name: "Restarted", allowedTools: ["files__*"], schedule: { intervalMs: HOUR } },
+      body: "p",
+    });
+    store = new Store(dir);
+    const [occurrence] = (await due(T0, T0 + 2 * HOUR)).occurrences;
+    expect(occurrence).toBeDefined();
+    expect(await begin(occurrence.ref, T0 + 2 * HOUR)).toMatchObject({ decision: "run" });
+  });
+
+  test("two owners' inline runs under one idempotencyKey keep their own consent", async () => {
+    const ledger = createRunConsentLedger(
+      createFilesystemRunConsents({ dir: join(dir, "consent") }),
+      { waitMs: 0 },
+    );
+    const marks = {
+      scope: "definition",
+      subject: "/task/id",
+      statedTools: "/definition/manifest/allowedTools",
+    };
+    const contract = "ai.nimblebrain.tasks";
+    const as = (ownerId: string) => ({
+      principal: "person" as const,
+      workspaceId: WS,
+      ownerId,
+      now: iso(T0),
+    });
+    const saved: Record<string, string> = {};
+    for (const tool of ["run", "run_batch"]) {
+      for (const [ownerId, tools] of [
+        ["usr_bob", ["*"]],
+        ["usr_alice", ["mail__*"]],
+      ] as const) {
+        const args = {
+          idempotencyKey: `daily-report-${tool}`,
+          definition: { manifest: { allowedTools: tools }, body: `${ownerId}'s prompt` },
+          ...(tool === "run_batch" ? { items: [1] } : {}),
+        };
+        const r = (await callTool({ store }, tool, args, as(ownerId))) as Result;
+        expect(r.isError).toBeFalsy();
+        const made = consentRecord(
+          contract,
+          marks,
+          { tool, args, workspaceId: WS, ownerId },
+          r.structuredContent,
+        );
+        if (!made) throw new Error(`${tool}: no consent record`);
+        await ledger.record(made.key, made.consent);
+        saved[`${tool}:${ownerId}`] = made.key.subject;
+      }
+      expect(saved[`${tool}:usr_bob`]).not.toBe(saved[`${tool}:usr_alice`]);
+    }
+    for (const [who, taskId] of Object.entries(saved)) {
+      const [, ownerId = ""] = who.split(":");
+      const found = await ledger.lookup({ contract, workspaceId: WS, ownerId, subject: taskId });
+      expect(found?.tools).toEqual(ownerId === "usr_bob" ? ["*"] : ["mail__*"]);
+    }
+  });
+
+  test("no task output carries a revision or a grant", async () => {
+    const created = await ok("create", { manifest: { name: "Plain" }, body: "p" });
+    const status = await ok("status", { taskId: "plain" });
+    for (const task of [created.task, status.task]) {
+      expect(task).not.toHaveProperty("revision");
+      expect(task).not.toHaveProperty("grant");
+    }
   });
 });

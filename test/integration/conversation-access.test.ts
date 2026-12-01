@@ -415,7 +415,7 @@ describe("HTTP — a conversation that is not the caller's in the path's workspa
     const storeB = (await runtime.resolveConversationStore(wsB, aliceConvInB, ALICE.id))!;
     storeB.appendEvent(aliceConvInB, {
       ts: new Date().toISOString(),
-      type: "skill.suppression",
+      type: "ai.nimblebrain.skill.suppression",
       runId: "run_mute",
       skillName: "muted-skill",
       suppressed: true,
@@ -430,7 +430,7 @@ describe("HTTP — a conversation that is not the caller's in the path's workspa
     // skills__loading_log with an explicit id: rows in B, none from A.
     storeB.appendEvent(aliceConvInB, {
       ts: new Date().toISOString(),
-      type: "skill.activated",
+      type: "ai.nimblebrain.skill.activated",
       runId: "run_mute",
       toolCallId: "call_1",
       skillName: "activated-skill",

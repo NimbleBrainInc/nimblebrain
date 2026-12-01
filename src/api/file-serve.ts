@@ -50,21 +50,25 @@ const HEADER_SAFE_TYPE = new RegExp(
 
 /**
  * The type a body is served under: the record's when its bare type is on the
- * allowlist (CONTRACT.md §5 compares types without parameters), else
- * octet-stream. A record keeps its parameters (`text/plain;charset=utf-8`),
+ * host's serving allowlist (`files.allowedTypes`, compared without parameters),
+ * else octet-stream. A record keeps its parameters (`text/plain;charset=utf-8`),
  * and they are served with it; the type crosses into a header only when it is
  * tokens throughout.
  */
-export function servedType(mimeType: string): string {
+export function servedType(mimeType: string, allowed: readonly string[]): string {
   const type = mimeType.trim();
-  return HEADER_SAFE_TYPE.test(type) && isAllowedType(type) ? type : "application/octet-stream";
+  return HEADER_SAFE_TYPE.test(type) && isAllowedType(type, allowed)
+    ? type
+    : "application/octet-stream";
 }
 
 /**
- * One `bytes=a-b`, `bytes=a-` or `bytes=-n` range of a `size`-byte body, or
- * null when the header asks for none this door honours (several ranges, another
- * unit), which is answered with the whole body; `"unsatisfiable"` for a range
- * past the end.
+ * One `bytes=a-b`, `bytes=a-` or `bytes=-n` range of a `size`-byte body,
+ * resolved from the record's size to the `a ≤ b < size` the download URL must
+ * answer (CONTRACT.md §7), so the URL is only ever sent `bytes=a-b`. Null when
+ * the header asks for none this door honours (several ranges, another unit),
+ * which is answered with the whole body; `"unsatisfiable"` for a range past the
+ * end, which this door answers 416 itself.
  */
 export function parseRange(
   header: string | null,
@@ -93,13 +97,14 @@ export async function serveFileDownload(
   scope: OwnerScope,
   fileId: string,
   rangeHeader: string | null,
+  allowedTypes: readonly string[],
 ): Promise<Response> {
   const [answer] = await host.resolve(scope, [fileIdToUri(fileId)]);
   if (!answer?.found) return apiError(404, "not_found", "File not found");
   const { file } = answer;
   const range = parseRange(rangeHeader, file.size);
   const headers: Record<string, string> = {
-    "Content-Type": servedType(file.mimeType),
+    "Content-Type": servedType(file.mimeType, allowedTypes),
     "X-Content-Type-Options": "nosniff",
     "Content-Security-Policy": FILE_BYTES_CSP,
     "Content-Disposition": contentDisposition(file.filename),

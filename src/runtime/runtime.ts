@@ -10,6 +10,7 @@ import type {
 import { MetricsEventSink } from "../adapters/metrics-events.ts";
 import { NoopEventSink } from "../adapters/noop-events.ts";
 import { WorkspaceLogSink } from "../adapters/workspace-log-sink.ts";
+import { registerJobNextRunGauge } from "../api/metrics.ts";
 import type { ConversationStreamEvents, TurnFrame } from "../api/schemas/events.ts";
 import { loadBrand } from "../brand/index.ts";
 import { listedServerRecords } from "../catalogs/listed-records.ts";
@@ -67,7 +68,7 @@ import {
   type ContractScope,
   conversationKey,
   createContractConversations,
-  overlayListActive,
+  withRestHostFacts,
 } from "../conversation/contract-store.ts";
 import {
   CONVERSATION_ID_RE,
@@ -236,9 +237,10 @@ import type {
 } from "../prompt/compose.ts";
 import { composeSystemSegments } from "../prompt/compose.ts";
 import { renderUnattendedPrompt } from "../prompt/unattended-work.ts";
+import type { RunConsents } from "../providers/consent/types.ts";
 import type { WorkQueue } from "../providers/queue/types.ts";
 import { createScheduler } from "../scheduling/scheduler.ts";
-import type { JobHandle, Scheduler } from "../scheduling/types.ts";
+import type { Scheduler } from "../scheduling/types.ts";
 import {
   type ActivatableSkill,
   collectActivatableSkills,
@@ -320,9 +322,9 @@ import { McpSource } from "../tools/mcp-source.ts";
 import { adoptExistingInstalls } from "../tools/plugin-adopt.ts";
 import { ungrantedPluginGuidance } from "../tools/plugin-request.ts";
 import {
-  REQUIRED_CONCURRENCY,
   type RequiredReconcileResult,
   reconcileRequiredPlugins,
+  scheduleRequiredReconcile,
 } from "../tools/plugin-required.ts";
 import { SharedSourceRef, type ToolRegistry } from "../tools/registry.ts";
 import { isReservedResourceScheme, readableRecordTemplates } from "../tools/resource-schemes.ts";
@@ -336,7 +338,7 @@ import {
   READ_RESOURCE_TOOL,
   RECORD_READ_MAX_CHARS,
 } from "../tools/system-tools.ts";
-import { isToolAllowedForRun, unmatchedAllowedTools } from "../tools/tool-pattern.ts";
+import { runToolFilter, unmatchedAllowedTools } from "../tools/tool-pattern.ts";
 import type { ResourceData, Tool, ToolSource } from "../tools/types.ts";
 import { toToolSchema } from "../tools/types.ts";
 import { ledgerUsageByRun } from "../usage/aggregate.ts";
@@ -346,6 +348,7 @@ import { clearUsageLedger, recordLlmCall, setUsageLedger } from "../usage/record
 import type { TokenUsage } from "../usage/types.ts";
 import { canWriteWorkspaceScoped } from "../workspace/authz.ts";
 import { assertWorkspaceRootExists, WorkspaceContext } from "../workspace/context.ts";
+import { schedulePurgeReconcile } from "../workspace/purge-reconcile.ts";
 import type { Workspace } from "../workspace/types.ts";
 import {
   WorkspaceNotFoundError,
@@ -381,13 +384,8 @@ import {
   runWithRequestContext,
 } from "./request-context.ts";
 import { type BufferedRunEvent, RunBus } from "./run-bus.ts";
+import { createRunConsentLedger, openRunConsents, type RunConsentLedger } from "./run-consent.ts";
 import { type RunDeadline, runDeadline } from "./run-deadline.ts";
-import {
-  createRunGrants,
-  newRunGrantKey,
-  RUN_GRANT_KEY_CREDENTIAL,
-  type RunGrants,
-} from "./run-grant.ts";
 import {
   createRunKey,
   parseRunKeyRing,
@@ -616,25 +614,6 @@ async function readRunKeyRingJson(
   return stored ? stored.reveal() : null;
 }
 
-/**
- * The installation's run-grant key: one instance-scope secret in the credential
- * store (`RUN_GRANT_KEY_CREDENTIAL`), so a sealing backend holds it sealed like
- * any other. Minted on first boot when absent. Deleting it makes the next boot
- * mint another, and every stored grant then fails until it is re-stamped.
- */
-async function loadRunGrants(store: CredentialStore): Promise<RunGrants> {
-  const scope = { kind: "instance" } as const;
-  const read = { caller: "runtime", purpose: "run grants" };
-  let stored = (await store.get(scope, RUN_GRANT_KEY_CREDENTIAL, read))?.reveal();
-  if (!stored) {
-    await store.put(scope, RUN_GRANT_KEY_CREDENTIAL, newRunGrantKey());
-    stored = (await store.get(scope, RUN_GRANT_KEY_CREDENTIAL, read))?.reveal();
-  }
-  if (!stored)
-    throw new Error(`[runtime] the credential store did not keep ${RUN_GRANT_KEY_CREDENTIAL}`);
-  return createRunGrants(stored);
-}
-
 /** Where each enabled system plugin lives. */
 function systemPluginRoots(resolved: ResolvedPlugins | null): string[] {
   return (resolved?.plugins ?? []).filter((plugin) => plugin.system).map((plugin) => plugin.root);
@@ -751,6 +730,11 @@ export interface WorkspacePurgeResult {
   purged: boolean;
   /** One entry per connector the workspace held, in teardown order. */
   connectors: ConnectorTeardownOutcome[];
+  /**
+   * What each bound contract's `delete_workspace` answered it removed, by contract and kind
+   * (`contracts/host-context/CONTEXT.md` §10). Empty when the purge stopped at a plugin.
+   */
+  removed: Record<string, Record<string, number>>;
   /** Why the purge stopped, when it did: a plugin's `delete_workspace` failed, or the kernel's own removal. */
   error?: string;
 }
@@ -774,19 +758,6 @@ export type WorkspaceRestoreResult =
   | { restored: true; workspace: Workspace }
   | { restored: false; reason: "not_found" | "purging" };
 
-/** How often the purge reconcile runs after the one at boot. */
-const WORKSPACE_PURGE_INTERVAL_MS = 60 * 60_000;
-
-/**
- * How long one purge pass may take before its run counts as an overrun. The
- * purge ignores the abort: every step is idempotent, so it finishes, and the
- * overrun only marks a pass that took this long.
- */
-const WORKSPACE_PURGE_DEADLINE_MS = 30 * 60_000;
-
-/** How long one workspace's required reconcile may take before its run counts as an overrun. */
-const REQUIRED_RECONCILE_DEADLINE_MS = 10 * 60_000;
-
 /**
  * How long `shutdown` waits for the scheduler's runs in flight to settle
  * before it stops the services they use. Inside the server's 10 s shutdown
@@ -794,11 +765,16 @@ const REQUIRED_RECONCILE_DEADLINE_MS = 10 * 60_000;
  */
 const SCHEDULER_STOP_GRACE_MS = 5_000;
 
-/**
- * How often the required reconcile runs on its own: it notices a required
- * catalog's listing that could not be read before, and retries what failed.
- */
-const REQUIRED_RECONCILE_INTERVAL_MS = 5 * 60_000;
+/** The tasks contract's `offer_event` answer (`$defs/offer_event_output`). */
+type OfferEventAnswer =
+  | { accepted: true; notices?: RunNotice[] }
+  | {
+      accepted: false;
+      outcome: "skipped" | "denied";
+      classification: string;
+      reason: string;
+      notices?: RunNotice[];
+    };
 
 /**
  * What narrows who may call a connector's tools: the catalog's `adminTools`,
@@ -926,8 +902,10 @@ export class Runtime {
   private readonly _filesWritten = new Map<string, Array<{ uri: string; name: string }>>();
   /** The run worker over {@link _tasks}: what turns the tasks contract's due work into runs. */
   private _runWorker: RunWorker | null = null;
-  /** Signs the run grant a person's call to a grant-marked contract tool carries. */
-  private _runGrants: RunGrants | null = null;
+  /** The run consents (`src/providers/consent/`); see {@link getRunConsents}. */
+  private _runConsents?: RunConsents;
+  /** The kernel's side of run consent over {@link _runConsents}; see {@link getConsentLedger}. */
+  private _consentLedger?: RunConsentLedger;
   /** The last delete, restore or purge queued for each workspace (`oneAtATime`). */
   private readonly _tombstoneOps = new Map<string, Promise<void>>();
   /**
@@ -1203,6 +1181,7 @@ export class Runtime {
     // once; a job registered later in the boot starts from its registration.
     const scheduler = createScheduler();
     scheduler.start();
+    registerJobNextRunGauge(() => scheduler.status());
     const gatewayProviders = gateway ? watchGatewayProviders(gateway, scheduler) : null;
 
     // Install the durable half of the spend chokepoint. Module-level in
@@ -1613,10 +1592,17 @@ export class Runtime {
       await rt._runWorker?.start();
       // Deleted workspaces whose window has passed are purged now and on an
       // interval: their purge needs the bound plugins and the connector machinery.
-      rt.startPurgeReconcile();
+      schedulePurgeReconcile(scheduler, () => rt.purgeDeletedWorkspaces());
       // Every workspace holds every required catalog's items (ADR-0076): now,
       // for each workspace created later, and on an interval.
-      rt.startRequiredReconcile();
+      scheduleRequiredReconcile(scheduler, {
+        anyRequired: rt._catalogListings.catalogs().some((c) => c.policy === "required"),
+        workspaceIds: async () => (await rt._workspaceStore.list()).map((ws) => ws.id),
+        onWorkspaceCreated: (listener) => {
+          rt._workspaceStore.onCreated((ws) => listener(ws.id));
+        },
+        reconcile: (wsIds) => rt.reconcileRequiredPlugins(wsIds ? { wsIds } : {}),
+      });
 
       rt._bootReady.resolve();
       return rt;
@@ -1626,6 +1612,7 @@ export class Runtime {
       await stopBoundServers(rt._boundServers).catch(() => {});
       // Release the queue's lock, so a boot retried in this process can take it.
       await rt._workQueue?.close().catch(() => {});
+      await rt._runConsents?.close().catch(() => {});
       throw err;
     }
   }
@@ -1641,21 +1628,7 @@ export class Runtime {
     events: EventSink,
   ): Promise<McpSource[]> {
     if (resolved) {
-      // `active` on a relayed conversations `list` is the host's fact (the run bus's).
       const overlays = new Map([
-        [
-          CONVERSATIONS_CONTRACT,
-          (tool: string, result: ToolResult) => {
-            // The relayed `list` was made in this request's scope, so its rows
-            // are that scope's conversations.
-            const ctx = getRequestContext();
-            const workspaceId = ctx?.workspaceId;
-            const ownerId = ctx?.identity?.id;
-            return overlayListActive(tool, result, (id) =>
-              workspaceId && ownerId ? this.isTurnActive({ workspaceId, ownerId }, id) : false,
-            );
-          },
-        ],
         // A person's successful `create` on the tasks contract is an automation
         // made: `automation.created`, seen here as it passes. Only a person's
         // call reaches an overlay (the kernel's own calls do not), and a run
@@ -1690,15 +1663,11 @@ export class Runtime {
               : null,
         ],
       ]);
-      // A grant-marked contract tool needs the key its grants are signed with.
-      const signs = resolved.bindings.some((b) => b.grantTools.length > 0);
-      if (signs) this._runGrants = await loadRunGrants(this.getCredentialStore());
-      const grants = this._runGrants;
       this._boundServers = await startBoundServers(
         resolved,
         events,
         overlays,
-        grants ? (claims) => grants.sign(claims) : undefined,
+        this.getConsentLedger(),
         guards,
         // The operator's per-file limit is the files server's too, by the host's launch convention.
         new Map([[FILES_CONTRACT, filesServerEnv(this.getFilesConfig().maxFileSize)]]),
@@ -1716,6 +1685,7 @@ export class Runtime {
       const workspacesDir = this._workspaceStore.getWorkspacesDir();
       this._conversations = createContractConversations(conversations.call, {
         logLevel: this.config.logging?.level ?? "normal",
+        fallbackModel: () => this.getDefaultModel(),
         // Identity and scope are the kernel's: the plugin creates storage for any
         // workspace the kernel stamps, so the kernel stamps only a live one.
         assertWorkspace: ({ workspaceId }) => {
@@ -1731,9 +1701,9 @@ export class Runtime {
       this._files = createFilesHost(files);
     }
     const tasks = this._boundServers.get(TASKS_CONTRACT);
-    if (tasks && this._runGrants) {
+    if (tasks) {
       this._tasks = tasks;
-      this._runWorker = this.createTasksRunWorker(tasks, this._runGrants);
+      this._runWorker = this.createTasksRunWorker(tasks);
     }
     return [...this._boundServers.values()].map((server) => server.source);
   }
@@ -1762,23 +1732,25 @@ export class Runtime {
 
   /**
    * The run worker over the bound tasks server (`run-worker.ts`): it asks the
-   * server what is due, runs each occurrence through the door as the grant's
-   * owner, reports how it ended, and delivers the notices it is answered.
+   * server what is due, runs each occurrence through the door as the owner its
+   * run consent names, reports how it ended, and delivers the notices it is answered.
    */
-  private createTasksRunWorker(tasks: BoundServer, grants: RunGrants): RunWorker {
+  private createTasksRunWorker(tasks: BoundServer): RunWorker {
+    const ledger = this.getConsentLedger();
     return createRunWorker({
       server: {
-        hostVersion: tasks.hostVersion,
         call: (tool, args, scope) => tasks.call(tool, args, scope),
         watch: (uri, scope) => tasks.watch(uri, scope),
         connection: () => tasks.connection(),
         onResourceUpdated: (listener) => tasks.source.subscribeResourceUpdated(listener),
         onReconnected: (listener) => tasks.onReconnected(listener),
       },
+      scheduler: this.getScheduler(),
       queue: this.getWorkQueue(),
       admission: this.getRunAdmission(),
       spend: this.getSpendBalances(),
-      grants,
+      consent: (workspaceId, ownerId, subject, signal) =>
+        ledger.lookup({ contract: TASKS_CONTRACT, workspaceId, ownerId, subject }, signal),
       execute: (request) => this.executeTask(request),
       limitsOf: (limits) =>
         effectiveRunLimits(limits ?? {}, this.getRunsConfig(), this.getMaxIterations()),
@@ -1905,6 +1877,32 @@ export class Runtime {
   }
 
   /**
+   * A tool result the REST door relays, with the host's facts added when it is
+   * the conversations contract's `list` or `get` (`withRestHostFacts`): whether
+   * a turn is running, the model a conversation is bound to, and its open run's
+   * state. The contract's outputs carry none of them, and the agent-facing
+   * doors relay them as the server answered. `scope` is the request's.
+   */
+  async withRestHostFacts(
+    source: string,
+    tool: string,
+    result: ToolResult,
+    scope: ContractScope,
+  ): Promise<ToolResult> {
+    const conversations = this._conversations;
+    if (!conversations || source !== CONTRACT_SOURCE_NAMES.get(CONVERSATIONS_CONTRACT)) {
+      return result;
+    }
+    return withRestHostFacts(tool, result, {
+      isActive: (id) => this.isTurnActive(scope, id),
+      of: async (id) => {
+        const known = await conversations.hostFacts(scope, id);
+        return known ? { ...known, active: this.isTurnActive(scope, id) } : null;
+      },
+    });
+  }
+
+  /**
    * Close the conversation's last run as interrupted when it has a start, no
    * end, and no turn is running for the conversation here: the process that
    * ran it stopped mid-turn. A viewer opening the conversation calls it, so
@@ -2007,7 +2005,6 @@ export class Runtime {
       // delegating to `chat()`, so without this a detached conversation would
       // reach `_chatInner` already existing and unpinned.
       model: this.resolveRequestModelString(request.model),
-      ...(request.metadata ? { metadata: request.metadata } : {}),
       ...(request.newConversationId ? { id: request.newConversationId } : {}),
     });
 
@@ -2193,7 +2190,6 @@ export class Runtime {
       workspaceId: convWsId,
       // The conversation's model binding, fixed for its whole life.
       model: this.resolveRequestModelString(request.model),
-      ...(request.metadata ? { metadata: request.metadata } : {}),
       ...(request.newConversationId ? { id: request.newConversationId } : {}),
     });
 
@@ -2352,6 +2348,7 @@ export class Runtime {
         content: [{ type: "text", text: renderUnattendedPrompt(request) }],
         userId: requestIdentity.id,
         ...(request.allowedTools ? { allowedTools: request.allowedTools } : {}),
+        ...(request.consentedTools ? { consentedTools: request.consentedTools } : {}),
         ...(request.skills?.length ? { skills: request.skills } : {}),
       },
       budget: {
@@ -2404,16 +2401,17 @@ export class Runtime {
 
   /**
    * Record a successful `create` on the files contract made inside a run: its
-   * `files://<id>` and the `filename` from the call's own output. No other
-   * tool's output is read for files.
+   * `files://<file.id>` and the `file.filename` from the call's own output
+   * (`{ file }`). No other tool's output is read for files.
    */
   private recordFileWritten(tool: string, result: ToolResult): void {
     const runId = getRequestContext()?.runId;
     if (tool !== "create" || result.isError || !runId) return;
-    const out = (result.structuredContent ?? {}) as { id?: unknown; filename?: unknown };
-    if (typeof out.id !== "string" || typeof out.filename !== "string") return;
+    const out = (result.structuredContent ?? {}) as { file?: { id?: unknown; filename?: unknown } };
+    const file = out.file;
+    if (typeof file?.id !== "string" || typeof file.filename !== "string") return;
     const written = this._filesWritten.get(runId) ?? [];
-    written.push({ uri: fileIdToUri(out.id), name: out.filename });
+    written.push({ uri: fileIdToUri(file.id), name: file.filename });
     this._filesWritten.set(runId, written);
   }
 
@@ -2683,7 +2681,7 @@ export class Runtime {
       identityId: ownerId,
       workspaceId: spec.workspaceId,
       perCallWorkspaceMap,
-      allowedTools: spec.input.allowedTools,
+      runTools: spec.input,
       attended,
     });
 
@@ -3015,14 +3013,14 @@ export class Runtime {
     }
 
     // ── The tool set ────────────────────────────────────────────────────────
-    // An unattended run's `allowedTools` bounds what its router reaches (see
-    // `_buildIdentityToolRouter`), so the same predicate bounds what it is
-    // shown; otherwise the model is offered tools every call to which is refused.
+    // An unattended run's `allowedTools`, within its owner's consent, bounds what
+    // its router reaches (see `_buildIdentityToolRouter`), so the same predicate
+    // bounds what it is shown; otherwise the model is offered tools every call to
+    // which is refused.
+    const runToolAllowed = attended ? undefined : runToolFilter(spec.input);
     const runAllowedTools = attended ? undefined : spec.input.allowedTools;
     const listedTools = await this.listRunTools(spec.workspaceId, identity, attended);
-    const allTools = runAllowedTools
-      ? listedTools.filter((t) => isToolAllowedForRun(t.name, runAllowedTools))
-      : listedTools;
+    const allTools = listedTools.filter((t) => runToolAllowed?.(t.name) ?? true);
     if (runAllowedTools?.length) {
       await this.assertDeclaredToolsReachable(spec.workspaceId, identity.id, runAllowedTools);
     }
@@ -3461,8 +3459,7 @@ export class Runtime {
   /**
    * Resolve (owning) or create the conversation for a chat turn.
    *
-   * Enforces the ownerId privacy gate and preserves request metadata onto a
-   * resumed conversation. The disambiguation between "doesn't exist" (→ create)
+   * Enforces the ownerId privacy gate. The disambiguation between "doesn't exist" (→ create)
    * and "exists but isn't yours" (→ throw) matters: silently creating a new
    * conversation for a foreign id would mask a takeover attempt as a normal flow.
    *
@@ -3493,11 +3490,6 @@ export class Runtime {
       conversation = existing;
     } else {
       conversation = await store.create(makeCreateOpts());
-    }
-
-    // Preserve metadata on resumed conversations (don't overwrite).
-    if (request.metadata && !conversation.metadata) {
-      conversation.metadata = request.metadata;
     }
     return { conversation, resumed };
   }
@@ -3746,22 +3738,22 @@ export class Runtime {
     identityId: string;
     workspaceId: string;
     perCallWorkspaceMap: Map<string, string>;
-    allowedTools: string[] | undefined;
+    /** The run's tool lists (`allowedTools`, `consentedTools`). */
+    runTools: { allowedTools?: string[]; consentedTools?: string[] };
     attended: boolean;
   }): ToolRouter {
     const { identityId, workspaceId, perCallWorkspaceMap, attended } = opts;
-    // An unattended run's `allowedTools` is its owner's limit, so it bounds what
-    // the run can reach. A chat's only sets the turn-start tools: the person is
-    // present, and a hidden tool stays promotable through `nb__manage_tools`.
-    const allowedTools = attended ? undefined : opts.allowedTools;
+    // An unattended run's tools are its owner's limit, so they bound what the run
+    // can reach (`runToolFilter`). A chat's `allowedTools` only sets the turn-start
+    // tools: the person is present, and a hidden tool stays promotable through
+    // `nb__manage_tools`.
+    const isToolAllowed = attended ? undefined : runToolFilter(opts.runTools);
     return new IdentityToolRouter({
       identityId,
       workspaceId,
       runtime: this,
       caller: attended ? "chat" : "task",
-      ...(allowedTools
-        ? { isToolAllowed: (name: string) => isToolAllowedForRun(name, allowedTools) }
-        : {}),
+      ...(isToolAllowed ? { isToolAllowed } : {}),
       onWorkspaceDispatch: (callId, wsId) => {
         perCallWorkspaceMap.set(callId, wsId);
       },
@@ -5181,7 +5173,7 @@ export class Runtime {
   /**
    * The purge reconcile: purge every deleted workspace whose window has passed,
    * and every directory an earlier release archived as long ago. Runs at boot
-   * and every {@link WORKSPACE_PURGE_INTERVAL_MS}. Idempotent, and a purge that
+   * as the job `workspace.purge` (`src/workspace/purge-reconcile.ts`). Idempotent, and a purge that
    * stopped halfway (a crash, a plugin's error) is finished by a later pass.
    */
   async purgeDeletedWorkspaces(now: Date = new Date()): Promise<Map<string, WorkspacePurgeResult>> {
@@ -5220,24 +5212,26 @@ export class Runtime {
     if (!tombstone) {
       // Nothing deleted to purge: done already, or never deleted.
       return (await this._workspaceStore.get(wsId))
-        ? { purged: false, connectors: [], error: "the workspace is not deleted" }
-        : { purged: true, connectors: [] };
+        ? { purged: false, connectors: [], removed: {}, error: "the workspace is not deleted" }
+        : { purged: true, connectors: [], removed: {} };
     }
+    let removed: Record<string, Record<string, number>>;
     try {
-      await this.purgeWorkspacePlugins(wsId);
+      removed = await this.purgeWorkspacePlugins(wsId);
     } catch (err) {
       const error = err instanceof Error ? err.message : String(err);
       log.warn("[workspace] purge stopped at a plugin; the next pass retries it", {
         workspaceId: wsId,
         error,
       });
-      return { purged: false, connectors: [], error };
+      return { purged: false, connectors: [], removed: {}, error };
     }
     const connectors = await this.purgeWorkspaceConnectors(wsId);
     try {
       const scope = { kind: "workspace", wsId } as const;
       const credentials = this.getCredentialStore();
       for (const { key } of await credentials.list(scope)) await credentials.delete(scope, key);
+      await this.getRunConsents().deleteWorkspace(wsId);
       await this._workspaceStore.remove(wsId);
     } catch (err) {
       const error = err instanceof Error ? err.message : String(err);
@@ -5245,35 +5239,39 @@ export class Runtime {
         workspaceId: wsId,
         error,
       });
-      return { purged: false, connectors, error };
+      return { purged: false, connectors, removed, error };
     }
-    log.info("[workspace] purged a deleted workspace", { workspaceId: wsId });
-    return { purged: true, connectors };
+    log.info("[workspace] purged a deleted workspace", { workspaceId: wsId, removed });
+    return { purged: true, connectors, removed };
   }
 
   /**
-   * Call `delete_workspace` on every bound plugin whose contract makes it a
+   * Call `delete_workspace({})` on every bound plugin whose contract makes it a
    * private tool, as `host` walled to the workspace alone (no owner: the call
-   * is the host's and crosses every owner). The conversation writes this
-   * process still holds for the workspace settle first. Throws on the first
-   * error; each call is idempotent, so the next pass repeats them all.
+   * is the host's and crosses every owner; `contracts/host-context/CONTEXT.md`
+   * §10). The conversation writes this process still holds for the workspace
+   * settle first. Answers each contract's removed counts. Throws on the first
+   * error; an answer outside `delete_workspace`'s output schema (`{ removed: {
+   * <kind>: integer ≥ 0 } }`) is one (`BoundServer.call`). Each call is
+   * idempotent, so the next pass repeats them all.
    */
-  private async purgeWorkspacePlugins(wsId: string): Promise<void> {
+  private async purgeWorkspacePlugins(
+    wsId: string,
+  ): Promise<Record<string, Record<string, number>>> {
     await this._conversations?.settle(wsId);
+    const removed: Record<string, Record<string, number>> = {};
     for (const server of this._boundServers.values()) {
       if (!server.privateTools.has("delete_workspace")) continue;
       try {
-        await server.call(
-          "delete_workspace",
-          { version: server.hostVersion },
-          { workspaceId: wsId },
-        );
+        const answer = await server.call("delete_workspace", {}, { workspaceId: wsId });
+        removed[server.contract] = answer.removed as Record<string, number>;
       } catch (err) {
         throw new Error(
           `${server.contract} delete_workspace: ${err instanceof Error ? err.message : String(err)}`,
         );
       }
     }
+    return removed;
   }
 
   /**
@@ -5370,26 +5368,6 @@ export class Runtime {
         });
       });
     }
-  }
-
-  /**
-   * The purge reconcile as the job `workspace.purge`: at boot, then every
-   * {@link WORKSPACE_PURGE_INTERVAL_MS}. Exclusive, since two processes would
-   * purge one store; every step is idempotent, so a pass the deadline marks
-   * still finishes.
-   */
-  private startPurgeReconcile(): void {
-    this.getScheduler().register({
-      name: "workspace.purge",
-      atBoot: true,
-      every: WORKSPACE_PURGE_INTERVAL_MS,
-      jitter: 0,
-      deadlineMs: WORKSPACE_PURGE_DEADLINE_MS,
-      exclusive: true,
-      run: async () => {
-        await this.purgeDeletedWorkspaces();
-      },
-    });
   }
 
   /** The options every start of installed workspace connectors uses, at boot and after. */
@@ -6095,37 +6073,6 @@ export class Runtime {
     return pass;
   }
 
-  /**
-   * Keep every workspace holding every required catalog's items. With a
-   * required catalog, the job `plugins.required` does it: keyed by workspace,
-   * at boot, for each workspace created later (a wake), and every
-   * {@link REQUIRED_RECONCILE_INTERVAL_MS} per workspace, {@link REQUIRED_CONCURRENCY}
-   * workspaces at a time. Exclusive, since two processes would install into
-   * one store. With none, one pass at boot alone: it removes what a required
-   * catalog dropped from the configuration left behind.
-   */
-  private startRequiredReconcile(): void {
-    const anyRequired = this._catalogListings.catalogs().some((c) => c.policy === "required");
-    if (!anyRequired) {
-      void this.reconcileRequiredPlugins().catch(() => {});
-      return;
-    }
-    const handle: JobHandle = this.getScheduler().register({
-      name: "plugins.required",
-      atBoot: true,
-      every: REQUIRED_RECONCILE_INTERVAL_MS,
-      jitter: 0,
-      deadlineMs: REQUIRED_RECONCILE_DEADLINE_MS,
-      exclusive: true,
-      keys: async () => (await this._workspaceStore.list()).map((ws) => ws.id),
-      concurrency: REQUIRED_CONCURRENCY,
-      run: async ({ key }) => {
-        if (key) await this.reconcileRequiredPlugins({ wsIds: [key] });
-      },
-    });
-    this._workspaceStore.onCreated((ws) => handle.wake({ key: ws.id }));
-  }
-
   /** The process's one scheduler (`src/scheduling/`). Every periodic job registers here. */
   getScheduler(): Scheduler {
     if (!this._scheduler) throw new Error("[runtime] the scheduler exists once the runtime starts");
@@ -6305,7 +6252,9 @@ export class Runtime {
    * Offer one routed notification to the task a route names: the tasks
    * contract's private `offer_event`, as `host`, walled to the workspace and the
    * route's author (the task's owner). The event carries its presentation only,
-   * never the connector's data. Any notices the answer carries are delivered.
+   * never the connector's data. Any notices the answer carries are delivered;
+   * the answer holds to `offer_event`'s output schema (`BoundServer.call`), so
+   * they keep the contract's bounds. One outside it throws `answer_invalid`.
    * With no tasks plugin bound the route is answered `tasks_unavailable`.
    */
   async offerTaskEvent(req: TaskEventOffer): Promise<TaskEventAnswer> {
@@ -6319,10 +6268,9 @@ export class Runtime {
     }
     const { item } = req;
     const presentation = notificationPresentation(item.envelope);
-    const answer = await this._tasks.call(
+    const structured = await this._tasks.call(
       "offer_event",
       {
-        version: this._tasks.hostVersion,
         taskId: req.taskId,
         event: {
           id: item.envelope.eventId,
@@ -6337,16 +6285,13 @@ export class Runtime {
       },
       { workspaceId: req.wsId, ownerId: req.ownerId },
     );
-    const notices = Array.isArray(answer.notices) ? (answer.notices as RunNotice[]) : [];
+    // biome-ignore lint/plugin/double-cast: `BoundServer.call` checked the answer against `offer_event`'s output schema, which this type states
+    const answer = structured as unknown as OfferEventAnswer;
+    const notices = answer.notices ?? [];
     if (notices.length > 0) this.deliverContractNotices(TASKS_CONTRACT, req.wsId, notices);
-    if (answer.accepted === true) return { accepted: true };
-    return {
-      accepted: false,
-      outcome: answer.outcome === "skipped" ? "skipped" : "denied",
-      classification: typeof answer.classification === "string" ? answer.classification : "refused",
-      reason:
-        typeof answer.reason === "string" ? answer.reason : "the task refused the notification",
-    };
+    if (answer.accepted) return { accepted: true };
+    const { outcome, classification, reason } = answer;
+    return { accepted: false, outcome, classification, reason };
   }
 
   /**
@@ -7262,6 +7207,22 @@ export class Runtime {
     return this._workQueue;
   }
 
+  /**
+   * The run consents (`src/providers/consent/`, `<workDir>/consent`): the kernel's own record
+   * of who set up each piece of unattended work and the tools its runs may call. Closed at
+   * shutdown with the work queue. Created on first use.
+   */
+  getRunConsents(): RunConsents {
+    this._runConsents ??= openRunConsents(this.getWorkDir());
+    return this._runConsents;
+  }
+
+  /** The ledger over {@link getRunConsents}: the bound servers write through it, the run worker reads. */
+  getConsentLedger(): RunConsentLedger {
+    this._consentLedger ??= createRunConsentLedger(this.getRunConsents());
+    return this._consentLedger;
+  }
+
   /** Get the resolved work directory path. */
   getWorkDir(): string {
     return resolveWorkDir(this.config);
@@ -7438,6 +7399,9 @@ export class Runtime {
     // Every item still in the queue stays on disk for the next process.
     await this._workQueue?.close();
     this._workQueue = undefined;
+    await this._runConsents?.close();
+    this._runConsents = undefined;
+    this._consentLedger = undefined;
     // Release the ledger last: a turn aborted just above can still be inside a
     // `doStream()` that has already spent, and that call is recordable until it
     // returns. Ownership-checked, so a sibling runtime that installed its own

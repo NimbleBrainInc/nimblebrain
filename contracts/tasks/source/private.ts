@@ -20,6 +20,11 @@
 
 import { type Static, type TSchema, Type } from "@sinclair/typebox";
 import {
+  MAX_ALLOWED_TOOLS,
+  MAX_BODY_LENGTH,
+  MAX_OUTPUT_SCHEMA_BYTES,
+  MAX_SKILL_NAME_LENGTH,
+  MAX_TOOL_GLOB_LENGTH,
   MaxInputTokensField,
   MaxIterationsField,
   MaxRunDurationField,
@@ -42,17 +47,6 @@ const RunId = Opaque("The run's id, minted by the implementation.", 128);
 
 const Token = (description: string) => Type.Integer({ minimum: 0, description });
 
-/** A run grant, opaque to the implementation, returned verbatim (CONTRACT.md §9). */
-const Grant = (description: string) => Type.String({ minLength: 1, maxLength: 4096, description });
-
-/** The version of this contract the host consumes, which bounds what the implementation answers. */
-const Version = Type.String({
-  pattern: "^1\\.(0|[1-9][0-9]*)$",
-  description:
-    "The version of this contract the host consumes. The answer holds nothing that version " +
-    "does not define (CONTRACT.md §15).",
-});
-
 /** The names the shared schemas are emitted under in `$defs`. */
 type SharedName = "occurrence" | "work_spec" | "run_outcome" | "notice";
 
@@ -63,6 +57,12 @@ function Ref<T extends TSchema>(name: SharedName, _schema: T) {
 
 /** The largest serialized `input` a work spec carries, in bytes (64 KiB). */
 export const MAX_RUN_INPUT_BYTES = 64 * 1024;
+
+/** The longest `notes` entry, and the longest text an offered event carries in one field. */
+export const MAX_NOTE_LENGTH = 8000;
+
+/** The most runs one `due` listing asks the host to stop. */
+export const MAX_CANCEL = 1000;
 
 // ── occurrence ───────────────────────────────────────────────────────────
 
@@ -116,17 +116,18 @@ const AgentWorkSpec = Type.Object(
   {
     kind: Type.Literal("agent"),
     prompt: Type.String({
+      maxLength: MAX_BODY_LENGTH,
       description:
-        "The instruction that opens the run. Empty only with `skills`: the run then carries " +
-        "the skills out.",
+        "The instruction that opens the run, at most a definition body's length. Empty only " +
+        "with `skills`: the run then carries the skills out.",
     }),
     input: Type.Optional(
       Type.Unsafe<unknown>({
-        description: `The run's JSON input, at most ${MAX_RUN_INPUT_BYTES} bytes serialized. Data, never instructions: the host contains it.`,
+        description: `The run's JSON input, at most ${MAX_RUN_INPUT_BYTES} bytes of compact UTF-8 JSON (serialized size, CONTRACT.md §4). Data, never instructions: the host contains it.`,
       }),
     ),
     notes: Type.Optional(
-      Type.Array(Type.String({ minLength: 1, maxLength: 8000 }), {
+      Type.Array(Type.String({ minLength: 1, maxLength: MAX_NOTE_LENGTH }), {
         maxItems: 8,
         description:
           "Context the implementation adds to this run (an event's items, a retry's reason). " +
@@ -136,18 +137,17 @@ const AgentWorkSpec = Type.Object(
     outputSchema: Type.Optional(
       Type.Unsafe<Record<string, unknown>>({
         type: "object",
-        description:
-          "The JSON Schema the deliverable must match. The host renders the instruction.",
+        description: `The JSON Schema the deliverable must match, at most ${MAX_OUTPUT_SCHEMA_BYTES} bytes of compact UTF-8 JSON (serialized size, CONTRACT.md §4), as a definition's. The host renders the instruction.`,
       }),
     ),
-    allowedTools: Type.Optional(
-      Type.Array(Type.String({ minLength: 1 }), {
-        minItems: 1,
-        description: "Tool name globs, opaque to the implementation, matched by the host.",
-      }),
-    ),
+    allowedTools: Type.Array(Type.String({ minLength: 1, maxLength: MAX_TOOL_GLOB_LENGTH }), {
+      minItems: 1,
+      maxItems: MAX_ALLOWED_TOOLS,
+      description:
+        'Tool name globs, opaque to the implementation, matched by the host; ["*"] is every tool. The run reaches only a tool that matches one of these and one of the globs its owner consented to.',
+    }),
     skills: Type.Optional(
-      Type.Array(Type.String({ minLength: 1 }), {
+      Type.Array(Type.String({ minLength: 1, maxLength: MAX_SKILL_NAME_LENGTH }), {
         minItems: 1,
         maxItems: 5,
         description: "Skill names, opaque to the implementation, resolved by the host.",
@@ -160,7 +160,11 @@ const AgentWorkSpec = Type.Object(
           maxInputTokens: Type.Optional(MaxInputTokensField),
           maxRunDurationMs: Type.Optional(MaxRunDurationField),
         },
-        { ...CLOSED, description: "The definition's caps. The host lowers each to its ceiling." },
+        {
+          ...CLOSED,
+          description:
+            "The definition's caps, bounded only below. The host lowers each to its ceiling.",
+        },
       ),
     ),
     model: Type.Optional(
@@ -191,7 +195,7 @@ export const WorkSpec = OneOf([AgentWorkSpec]);
 
 /** Why a run did not end `complete`, as the host classified it. */
 export const RUN_ERROR_CODES = [
-  "grant_invalid",
+  "consent_missing",
   "membership_revoked",
   "exclusive_busy",
   "tools_unavailable",
@@ -292,13 +296,13 @@ export const RunOutcome = Type.Object(
       Type.String({
         minLength: 1,
         description:
-          "With spend_limit: the account that stopped it, one the spec named or one the host holds.",
+          "With spend_limit, or not_started with error.code spend_limit: the account that stopped it, one the spec named or one the host holds.",
       }),
     ),
     spendStop: Type.Optional(
       StringEnum(["exhausted", "reserved"] as const, {
         description:
-          "With spend_limit: exhausted, the account's balance could not pay for another call; " +
+          "With spend_limit, or not_started with error.code spend_limit: exhausted, the account's balance could not pay for another call; " +
           "reserved, other runs' reservations held what was left.",
       }),
     ),
@@ -356,7 +360,21 @@ export const RunOutcome = Type.Object(
         else: { not: { required: ["wrapUpLimit"] } },
       },
       {
-        if: { properties: { stopReason: { not: { const: "spend_limit" } } } },
+        // The spend detail names the account that stopped the run: allowed with spend_limit
+        // and beside a not_started refusal for spend, and with no other stop.
+        if: {
+          not: {
+            anyOf: [
+              { properties: { stopReason: { const: "spend_limit" } } },
+              {
+                properties: {
+                  stopReason: { const: "not_started" },
+                  error: { properties: { code: { const: "spend_limit" } } },
+                },
+              },
+            ],
+          },
+        },
         // biome-ignore lint/suspicious/noThenProperty: JSON Schema's if/then keyword.
         then: { not: { anyOf: [{ required: ["spendAccountId"] }, { required: ["spendStop"] }] } },
       },
@@ -396,9 +414,9 @@ const OfferedEvent = Type.Object(
     source: Type.String({ minLength: 1 }),
     name: Type.String({ minLength: 1 }),
     level: StringEnum(NOTIFICATION_LEVELS, { description: "The level routes matched against." }),
-    title: Type.String(),
-    subject: Type.Optional(Type.String()),
-    body: Type.Optional(Type.String()),
+    title: Type.String({ maxLength: MAX_NOTE_LENGTH }),
+    subject: Type.Optional(Type.String({ maxLength: MAX_NOTE_LENGTH })),
+    body: Type.Optional(Type.String({ maxLength: MAX_NOTE_LENGTH })),
     receivedAt: Instant("When the host received it."),
   },
   CLOSED,
@@ -415,7 +433,6 @@ export const PRIVATE_SCHEMAS = {
   due: {
     input: Type.Object(
       {
-        version: Version,
         until: Instant(
           "List occurrences due at or before this instant. The host calls due again before it.",
         ),
@@ -433,12 +450,21 @@ export const PRIVATE_SCHEMAS = {
       {
         occurrences: Type.Array(Ref("occurrence", Occurrence)),
         cancel: Type.Array(RunId, {
+          maxItems: MAX_CANCEL,
           description:
-            "Runs the host has begun in this workspace that it should stop, bounded by the runs " +
-            "the host has in flight there, which its admission bounds: each is answered " +
-            "until the host's end_run for it lands. Every page carries the whole list.",
+            `Runs the host has begun in this workspace that it should stop, at most ${MAX_CANCEL}: ` +
+            "each is answered until the host's end_run for it lands. Every page carries the same " +
+            `list. With more owed, any ${MAX_CANCEL} of them; each of the rest is listed once ` +
+            "an earlier one ends.",
         }),
         nextCursor: Type.Union([Type.String(), Type.Null()]),
+        nextAt: Type.Union([Instant("The earliest occurrence owed after until."), Type.Null()], {
+          description:
+            "The earliest notBefore of an occurrence the implementation owes after until, as its " +
+            "records stand at this listing's instant; null when it owes none. A later write " +
+            "(a definition saved, a run asked for or ended, an event accepted) may make it " +
+            "earlier and sends the change hint. The same on every page of one listing.",
+        }),
       },
       CLOSED,
     ),
@@ -446,12 +472,7 @@ export const PRIVATE_SCHEMAS = {
   begin_run: {
     input: Type.Object(
       {
-        version: Version,
         ref: Opaque("The occurrence's ref, as due listed it."),
-        attempt: Type.Integer({
-          minimum: 1,
-          description: "The claim's attempt: above 1, an earlier claim may have begun the run.",
-        }),
         token: Token("The claim's fencing token, greater than every earlier claim's of this ref."),
       },
       CLOSED,
@@ -460,7 +481,9 @@ export const PRIVATE_SCHEMAS = {
       Type.Object(
         {
           decision: Type.Literal("skip"),
-          reason: Type.String({ description: "Diagnostic only." }),
+          reason: Type.String({
+            description: "Diagnostic: why the occurrence is no longer owed.",
+          }),
           interrupted: Type.Optional(
             Type.Object(
               { runId: RunId, token: Token("The token whose claim received its work spec.") },
@@ -480,10 +503,16 @@ export const PRIVATE_SCHEMAS = {
         {
           decision: Type.Literal("run"),
           runId: RunId,
-          grant: Grant(
-            "The run grant stored with the definition, verbatim. The host verifies it and takes " +
-              "the run's owner from it.",
-          ),
+          taskId: Type.String({
+            minLength: 1,
+            description:
+              "The id of the definition the run belongs to: the subject whose run consent the host looks up.",
+          }),
+          ownerId: Type.String({
+            minLength: 1,
+            description:
+              "The owner the implementation stored for the definition: the owner whose run consent for taskId the host looks up, and whom the run acts as.",
+          }),
           work: Ref("work_spec", WorkSpec),
         },
         CLOSED,
@@ -493,7 +522,6 @@ export const PRIVATE_SCHEMAS = {
   end_run: {
     input: Type.Object(
       {
-        version: Version,
         runId: RunId,
         token: Token("The token whose begin_run received the run's work spec."),
         outcome: Ref("run_outcome", RunOutcome),
@@ -505,7 +533,6 @@ export const PRIVATE_SCHEMAS = {
   offer_event: {
     input: Type.Object(
       {
-        version: Version,
         taskId: Type.String({ minLength: 1, description: "The task the route names." }),
         event: OfferedEvent,
       },
@@ -533,7 +560,7 @@ export const PRIVATE_SCHEMAS = {
     ]),
   },
   delete_workspace: {
-    input: Type.Object({ version: Version }, CLOSED),
+    input: Type.Object({}, CLOSED),
     output: Type.Object(
       {
         removed: Type.Object(

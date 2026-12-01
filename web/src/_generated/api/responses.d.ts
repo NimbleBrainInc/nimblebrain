@@ -108,17 +108,17 @@ export interface FileRecord {
     id: string;
     filename: string;
     mimeType: string;
+    /** Known values: `image`, `document`, `data`, `font`, `other`. */
+    kind: string;
     size: number;
     tags: string[];
     /** Known values: `chat`, `agent`, `app`, `manual`. */
     source: string;
     conversationId: string | null;
-    runId?: string | null;
+    runId: string | null;
     createdAt: string;
     description: string | null;
-    folderId?: string | null;
-    ownerId?: string;
-    workspaceId?: string;
+    folderId: string | null;
 }
 /** The limits a chat message's attachments are held to. */
 export interface FileLimits {

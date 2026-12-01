@@ -17,7 +17,8 @@ let createRoot: typeof ReactDOMClient.createRoot;
 const DETAIL: TaskDetail = {
   id: "brief",
   name: "Brief",
-  prompt: "Write a brief on the company.",
+  allowedTools: ["*"],
+  body: "Write a brief on the company.",
   scheduleHuman: "Manual only",
   enabled: true,
   runCount: 0,

@@ -299,6 +299,8 @@ export interface RuntimeConfig {
     maxTotalSize?: number;
     maxFilesPerMessage?: number;
     maxExtractedTextSize?: number;
+    /** The host's type allowlist (bare types): what its intake takes in and its door serves as itself. */
+    allowedTypes?: string[];
   };
 }
 
@@ -356,8 +358,6 @@ export interface ChatRequest {
   contentParts?: ContentPart[];
   /** File references for conversation metadata (stored alongside the message). */
   fileRefs?: FileReference[];
-  /** Arbitrary metadata stored in the conversation's JSONL first line. Pass-through, no validation. */
-  metadata?: Record<string, unknown>;
   /**
    * Set by a client when this message answers a plugin request card: stored
    * with the message so a client shows it as that answer. The model reads only
@@ -538,6 +538,11 @@ export interface TaskRequest {
   spendAccounts?: SpendAccount[];
   /** Glob patterns filtering which tools are available. Matches use the same logic as chat. */
   allowedTools?: string[];
+  /**
+   * The tool globs the run's owner consented to (run consent). A tool the run reaches matches
+   * one of these as well as one of `allowedTools`. Absent = no narrowing beyond `allowedTools`.
+   */
+  consentedTools?: string[];
   /**
    * Skills, by catalog name, the run is given in full in its system prompt,
    * before its first model call. A name the workspace does not offer refuses the

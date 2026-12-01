@@ -7,7 +7,7 @@
 import { type Input, privateError } from "./contract.ts";
 import { ensureFolderPath, pathSegments } from "./folders.ts";
 import { isAllowed, recordedType } from "./mime.ts";
-import type { Caller, Env } from "./public.ts";
+import { type Caller, type Env, quotaRoom } from "./public.ts";
 import { fileRecord } from "./query.ts";
 import { type FileRow, mintId, type UploadRow, type WorkspaceState } from "./store.ts";
 import type { Transfers } from "./transfer.ts";
@@ -39,6 +39,10 @@ export function beginUpload(env: PrivateEnv, caller: Caller, args: Input<"begin_
   if (args.size > env.maxFileBytes) {
     throw privateError("too_large", `${args.size} bytes is over the ${env.maxFileBytes} limit`);
   }
+  const room = env.store.view(caller.workspaceId, (s) =>
+    quotaRoom(env, s, caller.ownerId, args.size),
+  );
+  if (!room.fits) throw quotaExceeded(room, args.size);
   let folder: string | null = null;
   if (args.folder !== undefined && args.folder !== "") {
     try {
@@ -73,6 +77,12 @@ export function beginUpload(env: PrivateEnv, caller: Caller, args: Input<"begin_
   };
 }
 
+const quotaExceeded = (room: { used: number; quota: number | null }, size: number) =>
+  privateError(
+    "quota_exceeded",
+    `the owner's files hold ${room.used} bytes of ${room.quota}; ${size} more do not fit`,
+  );
+
 const uploadNotFound = (id: string) =>
   privateError("upload_not_found", `no open upload ${id} in scope`);
 
@@ -88,7 +98,7 @@ function repeatAnswer(state: WorkspaceState, caller: Caller, uploadId: string, n
   const row = Object.hasOwn(state.files, done.fileId) ? state.files[done.fileId] : undefined;
   if (!row || row.ownerId !== caller.ownerId) throw uploadNotFound(uploadId);
   const first = { ...row, tags: done.tags, folderId: done.folderId };
-  return { uri: `files://${row.id}`, file: fileRecord(first, caller.workspaceId) };
+  return { file: fileRecord(first) };
 }
 
 /** The measured length of the upload's stored body, or `upload_incomplete`. */
@@ -114,7 +124,10 @@ export function completeUpload(env: PrivateEnv, caller: Caller, args: Input<"com
   }
   const size = measured(env, workspaceId, upload);
   const answer = env.store.mutate(workspaceId, (tx) => {
-    const createdAt = iso(now);
+    // The window is the transfer clock's (`now`); the record's time is the call's.
+    const createdAt = caller.now;
+    const room = quotaRoom(env, tx.state, caller.ownerId, size);
+    if (!room.fits) throw quotaExceeded(room, size);
     const segments = upload.folder ? pathSegments("begin_upload", upload.folder) : [];
     const row: FileRow = {
       id: mintId("fl"),
@@ -139,7 +152,7 @@ export function completeUpload(env: PrivateEnv, caller: Caller, args: Input<"com
     };
     tx.adoptUploadBody(upload.id, row.id);
     tx.dropUploadBody(upload.id);
-    return { uri: `files://${row.id}`, file: fileRecord(row, workspaceId) };
+    return { file: fileRecord(row) };
   });
   env.store.closeUpload(workspaceId, upload.id);
   env.transfers.revokeUpload(workspaceId, upload.id);
@@ -156,7 +169,7 @@ export function resolveUris(env: PrivateEnv, caller: Caller, args: Input<"resolv
       return {
         uri,
         found: true as const,
-        file: fileRecord(row, caller.workspaceId),
+        file: fileRecord(row),
         download: {
           url: env.transfers.issueDownload(caller.workspaceId, caller.ownerId, row.id, expiresAt),
           expiresAt: iso(expiresAt),

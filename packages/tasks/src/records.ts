@@ -19,14 +19,59 @@ export function newUid(): string {
   return randomBytes(8).toString("hex");
 }
 
+/**
+ * A saved task's id, minted when it is created: in the grammar every contract's ids share
+ * (`^[a-z0-9][a-z0-9_-]{0,63}$`) and never derived from its name.
+ */
+export function newTaskId(): string {
+  return `task_${randomBytes(8).toString("hex")}`;
+}
+
+/**
+ * A one-off's id: derived from the hash of its owner's idempotency key when it has one, else
+ * fresh. The owner is in what is hashed, so no two owners' one-offs share an id.
+ */
+export function oneoffId(keyHash?: string): string {
+  return `oneoff_${keyHash ?? randomBytes(8).toString("hex")}`;
+}
+
+/**
+ * The value at `key` of a map keyed by caller input, only when the map holds it itself. A key
+ * such as `__proto__` or `constructor` names a property of every object, never a record.
+ */
+export function own<T>(map: Record<string, T>, key: string): T | undefined {
+  return Object.hasOwn(map, key) ? map[key] : undefined;
+}
+
+/** Set `key` of a map keyed by caller input as an own property, whatever the key. */
+export function setOwn<T>(map: Record<string, T>, key: string, value: T): void {
+  Object.defineProperty(map, key, { value, enumerable: true, writable: true, configurable: true });
+}
+
+/** The owner's tasks by id (empty when the owner has none). */
+export function ownerTasks(state: WorkspaceState, ownerId: string): Record<string, TaskDef> {
+  return own(state.tasks, ownerId) ?? {};
+}
+
 /** The owner's task by id, or undefined. */
 export function findTask(
   state: WorkspaceState,
   ownerId: string,
   taskId: string,
 ): TaskDef | undefined {
-  const tasks = state.tasks[ownerId];
-  return tasks && Object.hasOwn(tasks, taskId) ? tasks[taskId] : undefined;
+  return own(ownerTasks(state, ownerId), taskId);
+}
+
+/** The owner's saved task named `name`, other than `exceptId`. */
+export function savedTaskNamed(
+  state: WorkspaceState,
+  ownerId: string,
+  name: string,
+  exceptId?: string,
+): TaskDef | undefined {
+  return Object.values(ownerTasks(state, ownerId)).find(
+    (t) => t.kind === "saved" && t.name === name && t.id !== exceptId,
+  );
 }
 
 export function allTasks(state: WorkspaceState): TaskDef[] {
@@ -39,14 +84,14 @@ export function taskByUid(state: WorkspaceState, uid: string): TaskDef | undefin
 }
 
 export function putTask(state: WorkspaceState, task: TaskDef): void {
-  const byId = state.tasks[task.ownerId] ?? {};
-  byId[task.id] = task;
-  state.tasks[task.ownerId] = byId;
+  const byId = own(state.tasks, task.ownerId) ?? {};
+  setOwn(byId, task.id, task);
+  setOwn(state.tasks, task.ownerId, byId);
 }
 
 export function removeTask(state: WorkspaceState, task: TaskDef): void {
-  const byId = state.tasks[task.ownerId];
-  if (!byId) return;
+  const byId = own(state.tasks, task.ownerId);
+  if (!byId || !Object.hasOwn(byId, task.id)) return;
   delete byId[task.id];
   if (Object.keys(byId).length === 0) delete state.tasks[task.ownerId];
 }

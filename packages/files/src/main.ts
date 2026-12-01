@@ -10,6 +10,9 @@
  *   [--max-file-bytes <n>]           the largest upload begin_upload accepts (default
  *                                    $NB_FILES_MAX_FILE_BYTES, which a host that starts the
  *                                    server sets to its own limit, else 25 MiB)
+ *   [--owner-quota-bytes <n>]        the bytes one owner's files may hold in a workspace;
+ *                                    past it a write is quota_exceeded (default
+ *                                    $NB_FILES_OWNER_QUOTA_BYTES, else no bound)
  *   [--upload-ttl <seconds>]         how long an upload URL lives (default and most 900)
  *   [--download-ttl <seconds>]       how long a download URL lives (default and most 300)
  *   [--screen <file>]                the built screen HTML (default: ui/dist/index.html here)
@@ -42,6 +45,8 @@ import { TRANSFER_PREFIX, Transfers } from "./transfer.ts";
 export const TOKEN_ENV = "NB_FILES_TOKEN";
 /** Where a host that starts the server passes its per-file limit: the host's launch convention. */
 export const MAX_FILE_BYTES_ENV = "NB_FILES_MAX_FILE_BYTES";
+/** Where an operator sets the per-owner quota when the server is started for them. */
+export const OWNER_QUOTA_ENV = "NB_FILES_OWNER_QUOTA_BYTES";
 export const MCP_PATH = "/mcp";
 /** The shortest host credential HTTP mode accepts: the token is `host` on every tool. */
 export const MIN_TOKEN_LENGTH = 32;
@@ -192,13 +197,13 @@ function seconds(argv: string[], name: string, most: number): number | undefined
   return n * 1000;
 }
 
-/** The per-file limit: `--max-file-bytes`, else the host's {@link MAX_FILE_BYTES_ENV}, else none (the default). */
-function fileLimit(argv: string[]): number | undefined {
-  const raw = arg(argv, "max-file-bytes") ?? process.env[MAX_FILE_BYTES_ENV];
-  if (raw === undefined) return undefined;
+/** A positive byte count from `--<name>`, else the variable `env`, else none. */
+function bytesOption(argv: string[], name: string, env: string): number | undefined {
+  const raw = arg(argv, name) ?? process.env[env];
+  if (raw === undefined || raw === "") return undefined;
   const n = Number(raw);
   if (!(Number.isInteger(n) && n > 0)) {
-    fail(`--max-file-bytes (or ${MAX_FILE_BYTES_ENV}) wants a positive number of bytes`);
+    fail(`--${name} (or ${env}) wants a positive number of bytes`);
   }
   return n;
 }
@@ -207,11 +212,13 @@ export async function main(argv: string[]): Promise<void> {
   const dataDir = arg(argv, "data-dir");
   if (!dataDir) fail("--data-dir <dir> is required");
   const screenPath = arg(argv, "screen") ?? resolve(import.meta.dir, "../ui/dist/index.html");
-  const maxFileBytes = fileLimit(argv);
+  const maxFileBytes = bytesOption(argv, "max-file-bytes", MAX_FILE_BYTES_ENV);
+  const ownerQuotaBytes = bytesOption(argv, "owner-quota-bytes", OWNER_QUOTA_ENV);
   const opts: PluginOptions = {
     dataDir,
     screenPath,
     maxFileBytes,
+    ownerQuotaBytes,
     uploadTtlMs: seconds(argv, "upload-ttl", 900),
     downloadTtlMs: seconds(argv, "download-ttl", 300),
   };

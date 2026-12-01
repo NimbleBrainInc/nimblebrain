@@ -80,8 +80,31 @@ const DateTime = (description?: string) =>
 
 const TaskIdField = Type.String({
   minLength: 1,
-  description: "The task's id, as list returns it.",
+  description: "The task's id, as create or list returns it.",
 });
+
+/** The longest a task's name, description and body may be (CONTRACT.md §4). */
+export const MAX_NAME_LENGTH = 200;
+export const MAX_DESCRIPTION_LENGTH = 2000;
+export const MAX_BODY_LENGTH = 65536;
+/** The largest serialized `outputSchema` a definition holds, in bytes (64 KiB). */
+export const MAX_OUTPUT_SCHEMA_BYTES = 64 * 1024;
+/** The longest skill name a definition names. */
+export const MAX_SKILL_NAME_LENGTH = 256;
+
+const NameField = Type.String({
+  minLength: 1,
+  maxLength: MAX_NAME_LENGTH,
+  description:
+    "What the task is called. Unique among your saved tasks in this workspace; never its id.",
+});
+
+const DescriptionField = Type.String({
+  maxLength: MAX_DESCRIPTION_LENGTH,
+  description: "What this task does.",
+});
+
+const BodyField = (description: string) => Type.String({ maxLength: MAX_BODY_LENGTH, description });
 
 const RunIdField = Type.String({
   minLength: 1,
@@ -216,31 +239,40 @@ const TokenBudget = Type.Object(
 );
 
 const InputSchemaField = jsonSchemaField("JSON Schema each run's `input` must match.");
-const OutputSchemaField = jsonSchemaField("JSON Schema the deliverable must match.");
+const OutputSchemaField = jsonSchemaField(
+  `JSON Schema the deliverable must match, at most ${MAX_OUTPUT_SCHEMA_BYTES} bytes of compact UTF-8 JSON (serialized size, CONTRACT.md §4).`,
+);
 
+// A run's caps. The host lowers each to its own ceiling (CONTRACT.md §7), so the contract
+// bounds them only below.
 export const MaxIterationsField = Type.Integer({
   minimum: 1,
-  maximum: 50,
-  description: "Max model iterations per run. Default 25.",
+  description: "Max model iterations per run. The host lowers it to its ceiling.",
 });
 export const MaxInputTokensField = Type.Integer({
-  minimum: 1000,
-  maximum: 1000000,
-  description: "Input tokens one run may spend. Omit for no cap.",
+  minimum: 1,
+  description: "Input tokens one run may spend. The host lowers it to its ceiling.",
 });
 export const MaxRunDurationField = Type.Integer({
-  minimum: 10000,
-  maximum: 600000,
-  description: "Max wall-clock per run, in ms. Default 120000.",
+  minimum: 1,
+  description: "Max wall-clock per run, in ms. The host lowers it to its ceiling.",
 });
 
-const AllowedToolsField = Type.Array(Type.String({ minLength: 1 }), {
-  minItems: 1,
-  description:
-    "Tool name globs its runs are narrowed to, matched by the host. Omit for every tool.",
-});
+/** The most entries an `allowedTools` list holds, and the longest entry (CONTRACT.md §4). */
+export const MAX_ALLOWED_TOOLS = 100;
+export const MAX_TOOL_GLOB_LENGTH = 256;
 
-const SkillsField = Type.Array(Type.String({ minLength: 1 }), {
+const AllowedToolsField = Type.Array(
+  Type.String({ minLength: 1, maxLength: MAX_TOOL_GLOB_LENGTH }),
+  {
+    minItems: 1,
+    maxItems: MAX_ALLOWED_TOOLS,
+    description:
+      'Tool name globs its runs are narrowed to, matched by the host; `*` matches any run of characters. ["*"] is every tool the run may reach. A save that states this list records it as the run consent of the person who saves it.',
+  },
+);
+
+const SkillsField = Type.Array(Type.String({ minLength: 1, maxLength: MAX_SKILL_NAME_LENGTH }), {
   minItems: 1,
   maxItems: 5,
   description: "Skills each run is given in full, by name, matched by the host.",
@@ -262,7 +294,7 @@ const DefinitionFields = {
   skills: Type.Optional(SkillsField),
   model: Type.Optional(ModelField),
   thinkingEffort: Type.Optional(ThinkingEffortField),
-  allowedTools: Type.Optional(AllowedToolsField),
+  allowedTools: AllowedToolsField,
   maxIterations: Type.Optional(MaxIterationsField),
   maxInputTokens: Type.Optional(MaxInputTokensField),
   maxRunDurationMs: Type.Optional(MaxRunDurationField),
@@ -273,22 +305,16 @@ const DefinitionFields = {
 
 const CreateManifest = Type.Object(
   {
-    name: Type.String({ minLength: 1, description: "Human-readable name; becomes the id." }),
-    description: Type.Optional(Type.String({ description: "What this task does." })),
+    name: NameField,
+    description: Type.Optional(DescriptionField),
     schedule: Type.Optional(ScheduleInput),
     enabled: Type.Optional(
       Type.Boolean({ description: "Whether its schedule fires. Default true." }),
     ),
-    kind: Type.Optional(
-      StringEnum(["saved", "oneoff"] as const, {
-        description:
-          "`saved` (default), or `oneoff` for a task run once: hidden from list and deleted after the retention window.",
-      }),
-    ),
     ...DefinitionFields,
   },
   {
-    required: ["name"],
+    required: ["name", "allowedTools"],
     additionalProperties: false,
     description: "Task definition: identity, schedule, run-time policy.",
   },
@@ -296,7 +322,14 @@ const CreateManifest = Type.Object(
 
 const UpdateManifest = Type.Object(
   {
-    description: clearable(Type.String(), "New description, or null to remove it."),
+    name: Type.Optional(
+      Type.String({
+        minLength: 1,
+        maxLength: MAX_NAME_LENGTH,
+        description: "A new name, unique among your saved tasks. The id stays.",
+      }),
+    ),
+    description: clearable(DescriptionField, "New description, or null to remove it."),
     schedule: clearable(
       ScheduleInput,
       "null removes it. A new `at` on a task that already fired re-arms and enables it.",
@@ -307,10 +340,10 @@ const UpdateManifest = Type.Object(
     skills: clearable(SkillsField, "null: none."),
     model: clearable(ModelField, "null: the workspace default."),
     thinkingEffort: clearable(ThinkingEffortField, "null: the workspace setting."),
-    allowedTools: clearable(AllowedToolsField, "null: every tool."),
-    maxIterations: clearable(MaxIterationsField, "null: the default."),
-    maxInputTokens: clearable(MaxInputTokensField, "null: no cap."),
-    maxRunDurationMs: clearable(MaxRunDurationField, "null: the default."),
+    allowedTools: Type.Optional(AllowedToolsField),
+    maxIterations: clearable(MaxIterationsField, "null: the host's default."),
+    maxInputTokens: clearable(MaxInputTokensField, "null: the host's ceiling alone."),
+    maxRunDurationMs: clearable(MaxRunDurationField, "null: the host's default."),
     tokenBudget: clearable(TokenBudget, "null: no limit."),
     inputSchema: clearable(InputSchemaField, "null: any input."),
     outputSchema: clearable(OutputSchemaField, "null: not checked."),
@@ -319,7 +352,9 @@ const UpdateManifest = Type.Object(
     additionalProperties: false,
     description:
       "Patch of the manifest (field names as create). Omitted fields keep their values; null " +
-      "clears one so its default applies.",
+      "clears one so its default applies. allowedTools is replaced, never cleared: an update " +
+      "that states it records the list as its owner's run consent; one that omits it keeps the " +
+      "consent recorded before.",
   },
 );
 
@@ -327,32 +362,29 @@ const UpdateManifest = Type.Object(
 function inlineDefinition(what: string) {
   return Type.Object(
     {
-      manifest: Type.Optional(
-        Type.Object(
-          {
-            ...DefinitionFields,
-            name: Type.Optional(
-              Type.String({
-                minLength: 1,
-                maxLength: 120,
-                description:
-                  "What to call it in the Runs list. Display only: it names no task and is not " +
-                  "part of what an idempotencyKey compares.",
-              }),
-            ),
-          },
-          {
-            additionalProperties: false,
-            description:
-              "As create's manifest, minus schedule, enabled, and kind; `name` is optional and only labels it.",
-          },
-        ),
+      manifest: Type.Object(
+        {
+          ...DefinitionFields,
+          name: Type.Optional(
+            Type.String({
+              minLength: 1,
+              maxLength: MAX_NAME_LENGTH,
+              description:
+                "What to call it in the Runs list. Display only: it need not be unique and is " +
+                "not part of what an idempotencyKey compares.",
+            }),
+          ),
+        },
+        {
+          additionalProperties: false,
+          description:
+            "As create's manifest, minus schedule and enabled; `name` is optional and only labels it.",
+        },
       ),
       body: Type.Optional(
-        Type.String({
-          description:
-            "The prompt that opens each run (as create's body). Omit only with `manifest.skills`.",
-        }),
+        BodyField(
+          "The prompt that opens each run (as create's body). Omit only with `manifest.skills`.",
+        ),
       ),
     },
     {
@@ -378,9 +410,7 @@ const IdempotencyKeyField = Type.String({
 export const TasksCreateInput = Type.Object(
   {
     manifest: CreateManifest,
-    body: Type.String({
-      description: "The prompt every run starts from: the job, and where to deliver its result.",
-    }),
+    body: BodyField("The prompt every run starts from: the job, and where to deliver its result."),
   },
   { additionalProperties: false },
 );
@@ -389,9 +419,7 @@ export const TasksUpdateInput = Type.Object(
   {
     taskId: TaskIdField,
     manifest: Type.Optional(UpdateManifest),
-    body: Type.Optional(
-      Type.String({ description: "New prompt. Omit to keep the current prompt." }),
-    ),
+    body: Type.Optional(BodyField("New prompt. Omit to keep the current prompt.")),
   },
   { additionalProperties: false },
 );
@@ -419,7 +447,7 @@ export const TasksListInput = Type.Object(
     cursor: Type.Optional(
       Type.String({
         description:
-          "Opaque pagination cursor from a previous response's `nextCursor`. Omit for the first page.",
+          "Opaque pagination cursor from a previous response's `nextCursor`. Omit for the first page. One this implementation did not give is invalid_input.",
       }),
     ),
   },
@@ -454,26 +482,15 @@ const EXECUTIONS = [
 /** The executions of a run that has ended. */
 const ENDED_EXECUTIONS = ["skipped", "completed", "incomplete", "failed", "cancelled"] as const;
 
-/** The labels an ended run reads as. */
-const ENDED_LABELS = [
-  "Succeeded",
-  "Poor result",
-  "Needs review",
-  "Failed",
-  "Skipped",
-  "Cancelled",
-] as const;
-
 /** The verdicts a run's assessment can hold. `uncertain` is reserved for judging (CONTRACT.md §15). */
 const ASSESSMENT_VERDICTS = ["pass", "fail", "uncertain", "not_assessed"] as const;
 
 export const TasksRunsInput = Type.Object(
   {
     taskId: Type.Optional(Type.String({ minLength: 1, description: "Only this task's runs." })),
-    label: Type.Optional(
-      StringEnum(ENDED_LABELS, {
-        description:
-          "Only runs that ended reading as this label. Runs still queued or running are in upcoming.",
+    execution: Type.Optional(
+      StringEnum(ENDED_EXECUTIONS, {
+        description: "Only runs that ended this way. Runs still queued or running are in upcoming.",
       }),
     ),
     verdict: Type.Optional(
@@ -487,7 +504,7 @@ export const TasksRunsInput = Type.Object(
       Type.String({
         description:
           "Opaque pagination cursor from a previous response's `nextCursor`, with the same " +
-          "filters. Omit for the first page.",
+          "filters. Omit for the first page. One this implementation did not give is invalid_input.",
       }),
     ),
     limit: Type.Optional(
@@ -543,7 +560,7 @@ export const TasksRunInput = Type.Object(
     definition: Type.Optional(inlineDefinition("A one-off to run once")),
     input: Type.Optional(
       AnyJson(
-        "JSON input for this run (any JSON value, at most 64 KiB serialized). Checked against " +
+        "JSON input for this run (any JSON value, at most 64 KiB as compact UTF-8 JSON). Checked against " +
           "the task's inputSchema when it has one, kept on the run record, and given to the run " +
           "as data, never as instructions.",
       ),
@@ -573,7 +590,7 @@ export const TasksRunBatchInput = Type.Object(
       minItems: 1,
       maxItems: 10000,
       description:
-        "The inputs, one run each (at most 10,000; each at most 64 KiB serialized, 16 MiB " +
+        "The inputs, one run each (at most 10,000; each at most 64 KiB as compact UTF-8 JSON, 16 MiB " +
         "together). Every item is checked against the task's inputSchema first: if any fails, " +
         "the whole batch is refused (naming the first bad indices) and nothing is created.",
     }),
@@ -716,8 +733,24 @@ export const TasksBatchesInput = Type.Object(
 
 const RUN_TRIGGERS = ["scheduled", "manual", "event"] as const;
 
-const TaskRunLabel = OpenString([...ENDED_LABELS, "Queued", "Running"] as const);
 const TaskRunExecution = OpenString(EXECUTIONS);
+const TaskRunVerdict = OpenString(ASSESSMENT_VERDICTS);
+const UnrecoveredToolFailures = Type.Array(Type.String(), {
+  description: "Tools whose failure the run never recovered from.",
+});
+const Degraded = Type.Boolean({
+  description:
+    "The run completed and may have left work undone: a tool failure it never recovered from, " +
+    "or it was told to wrap up at a limit. A reader words it as waiting for a person.",
+});
+
+/** How the task's last run (not a batch's) ended: what a reader words it from. */
+const LastRunOutcome = Type.Object({
+  execution: TaskRunExecution,
+  verdict: Type.Optional(TaskRunVerdict),
+  degraded: Type.Optional(Degraded),
+  unrecoveredToolFailures: Type.Optional(UnrecoveredToolFailures),
+});
 
 const TaskTokenBudget = Type.Object({
   maxInputTokens: Type.Optional(Type.Number()),
@@ -725,12 +758,15 @@ const TaskTokenBudget = Type.Object({
   period: Type.Optional(OpenString(["daily", "monthly"] as const)),
 });
 
-/** A stored task, as create, update and status return it. Never carries its run grant. */
+/** A stored task, as create, update and status return it. */
 const TaskRecord = Type.Object({
   id: Type.String(),
   name: Type.String(),
   enabled: Type.Boolean(),
-  prompt: Type.String(),
+  body: Type.String({ description: "The prompt every run starts from." }),
+  allowedTools: Type.Array(Type.String(), {
+    description: "The tool globs its runs are narrowed to.",
+  }),
   description: Type.Optional(Type.String()),
   schedule: Type.Optional(ScheduleOutput),
   scheduleHuman: Type.Optional(
@@ -741,7 +777,6 @@ const TaskRecord = Type.Object({
     Type.Object({ at: Type.String(), outcome: OpenString(["ran", "missed"] as const) }),
   ),
   skills: Type.Optional(Type.Array(Type.String())),
-  allowedTools: Type.Optional(Type.Array(Type.String())),
   inputSchema: Type.Optional(JsonObject),
   outputSchema: Type.Optional(JsonObject),
   maxIterations: Type.Optional(Type.Number()),
@@ -760,7 +795,7 @@ const TaskRecord = Type.Object({
   runCount: Type.Optional(Type.Number()),
   consecutiveErrors: Type.Optional(Type.Number()),
   lastRunAt: Type.Optional(Type.String()),
-  lastRunLabel: Type.Optional(TaskRunLabel),
+  lastRun: Type.Optional(LastRunOutcome),
   nextRunAt: Type.Optional(Type.String()),
   disabledAt: Type.Optional(Type.String()),
   disabledReason: Type.Optional(Type.String()),
@@ -780,7 +815,7 @@ const TaskSummary = Type.Object({
   ),
   runCount: Type.Optional(Type.Number()),
   lastRunAt: Type.Optional(Type.String()),
-  lastRunLabel: Type.Optional(TaskRunLabel),
+  lastRun: Type.Optional(LastRunOutcome),
   nextRunAt: Type.Optional(Type.String()),
   disabledAt: Type.Optional(Type.String()),
   disabledReason: Type.Optional(Type.String()),
@@ -823,7 +858,6 @@ const TaskRunView = Type.Object(
     id: Type.String(),
     taskId: Type.String(),
     execution: TaskRunExecution,
-    label: TaskRunLabel,
     startedAt: Type.Optional(Type.String()),
     completedAt: Type.Optional(Type.String()),
     trigger: Type.Optional(OpenString(RUN_TRIGGERS)),
@@ -831,7 +865,8 @@ const TaskRunView = Type.Object(
     transient: Type.Optional(Type.Boolean()),
     resultPreview: Type.Optional(Type.String()),
     assessment: Type.Optional(TaskRunAssessment),
-    unrecoveredToolFailures: Type.Optional(Type.Array(Type.String())),
+    degraded: Type.Optional(Degraded),
+    unrecoveredToolFailures: Type.Optional(UnrecoveredToolFailures),
     toolFailures: Type.Optional(TaskRunToolFailures),
     inputTokens: Type.Optional(Type.Number()),
     outputTokens: Type.Optional(Type.Number()),
@@ -953,7 +988,7 @@ const TaskBatchItemView = Type.Object({
   previousRunIds: Type.Optional(Type.Array(Type.String())),
   execution: Type.Optional(TaskRunExecution),
   verdict: Type.Optional(OpenString(ASSESSMENT_VERDICTS)),
-  label: Type.Optional(TaskRunLabel),
+  degraded: Type.Optional(Degraded),
   inputSummary: Type.Optional(Type.String()),
   costUsd: Type.Optional(Type.Number()),
   error: Type.Optional(Type.String()),
@@ -1019,9 +1054,20 @@ export const TasksRunsOutput = Type.Object({
  * `run` answers at once: the run is asked for, and its id is the handle. Its
  * state is read with `run_result`.
  */
+/**
+ * The one-off an inline `definition` saved: its id, which the host records the run consent
+ * for (CONTRACT.md §9), and the tool globs it runs with. Present exactly when the call gave a
+ * `definition`.
+ */
+const InlineTask = Type.Object(
+  { id: Type.String(), allowedTools: Type.Array(Type.String()) },
+  { description: "With a `definition`: the one-off it saved." },
+);
+
 export const TasksRunOutput = Type.Object({
   runId: Type.String(),
   taskId: Type.String(),
+  task: Type.Optional(InlineTask),
   existing: Type.Optional(
     Type.Boolean({
       description: "An earlier call with the same idempotencyKey asked for this run.",
@@ -1049,6 +1095,7 @@ export const TasksCancelOutput = Type.Object({
 
 export const TasksRunBatchOutput = Type.Object({
   batch: TaskBatchView,
+  task: Type.Optional(InlineTask),
   existing: Type.Optional(Type.Boolean()),
   message: Message,
 });
@@ -1143,7 +1190,10 @@ export const TasksStatsOutput = Type.Object({
       lastRun: Type.Optional(
         Type.Object({
           id: Type.String(),
-          label: TaskRunLabel,
+          execution: TaskRunExecution,
+          verdict: Type.Optional(TaskRunVerdict),
+          degraded: Type.Optional(Degraded),
+          unrecoveredToolFailures: Type.Optional(UnrecoveredToolFailures),
           startedAt: Type.Optional(Type.String()),
         }),
       ),
@@ -1151,7 +1201,10 @@ export const TasksStatsOutput = Type.Object({
         Type.Array(
           Type.Object({
             id: Type.String(),
-            label: TaskRunLabel,
+            execution: TaskRunExecution,
+            verdict: Type.Optional(TaskRunVerdict),
+            degraded: Type.Optional(Degraded),
+            unrecoveredToolFailures: Type.Optional(UnrecoveredToolFailures),
             startedAt: Type.Optional(Type.String()),
             error: Type.Optional(Type.String()),
             toolFailures: Type.Optional(TaskRunToolFailures),

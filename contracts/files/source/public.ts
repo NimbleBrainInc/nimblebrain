@@ -46,7 +46,7 @@ const Nullable = <T extends TSchema>(t: T, options: { description?: string } = {
 
 // ── Shared fields ────────────────────────────────────────────────────────
 
-/** The coarse kinds `list` filters and counts by, from a file's MIME type. */
+/** The coarse kinds of a file's type: a record's `kind`, which `list` filters and counts by (CONTRACT.md §5). */
 export const FILE_KINDS = ["image", "document", "data", "font", "other"] as const;
 
 /** Where a file came from. `agent` is `create`'s; the others are the host's doors (`begin_upload`). */
@@ -58,83 +58,102 @@ export const ID_PATTERN = "^[a-z0-9][a-z0-9_-]{0,63}$";
 /** The largest body `create` stores, decoded, in bytes (4 MiB; CONTRACT.md §7). */
 export const MAX_CREATE_BYTES = 4 * 1024 * 1024;
 
-/**
- * The types a file may have, in 1.0: every door's intake and `create` accept
- * these and refuse any other (`type_not_allowed`). A type is compared with its
- * parameters (`;charset=…`) stripped and case-folded (CONTRACT.md §7).
- */
-export const ALLOWED_MIME_TYPES = [
-  "text/plain",
-  "text/csv",
-  "text/markdown",
-  "text/html",
-  "text/xml",
-  "text/yaml",
-  "application/json",
-  "application/xml",
-  "application/yaml",
-  "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-  "application/pdf",
-  "image/png",
-  "image/jpeg",
-  "image/gif",
-  "image/webp",
-  "image/svg+xml",
-  "application/zip",
-  "application/gzip",
-  "font/ttf",
-  "font/otf",
-  "font/woff",
-  "font/woff2",
-  "application/octet-stream",
-] as const;
-
 /** The most pages one `read` extracts (CONTRACT.md §8). */
 export const MAX_READ_PAGES = 10;
 
 /** The most UTF-8 bytes of text one `read` answers, in `extractedText` or across `pages` (1 MiB). */
 export const MAX_READ_TEXT_BYTES = 1024 * 1024;
 
+/** The longest filename, in characters (CONTRACT.md §4). */
+export const MAX_FILENAME_LENGTH = 255;
+/** The longest description, in characters. */
+export const MAX_DESCRIPTION_LENGTH = 2000;
+/** The most tags one file carries, and the longest tag, in characters. */
+export const MAX_TAGS = 50;
+export const MAX_TAG_LENGTH = 64;
+/** The most folder names a folder path holds: the deepest a folder may be (CONTRACT.md §4). */
+export const MAX_FOLDER_DEPTH = 32;
+
+/** No control character: U+0000 to U+001F and U+007F. */
+const NO_CONTROL_PATTERN = "^[^\\u0000-\\u001f\\u007f]+$";
+
+/** A filename: 1 to 255 characters, none a control character (CONTRACT.md §4). */
+export const FilenameField = (description = "The file's name.") =>
+  Type.String({
+    minLength: 1,
+    maxLength: MAX_FILENAME_LENGTH,
+    pattern: NO_CONTROL_PATTERN,
+    description: `${description} 1 to ${MAX_FILENAME_LENGTH} characters, no control characters.`,
+  });
+
+/** A file's description: at most 2000 characters. */
+export const DescriptionField = (description = "A description of the file.") =>
+  Type.String({
+    maxLength: MAX_DESCRIPTION_LENGTH,
+    description: `${description} At most ${MAX_DESCRIPTION_LENGTH} characters.`,
+  });
+
+/** A list of tags: at most 50, each at most 64 characters. */
+export const TagsField = (description: string) =>
+  Type.Array(Type.String({ maxLength: MAX_TAG_LENGTH }), {
+    maxItems: MAX_TAGS,
+    description: `${description} At most ${MAX_TAGS} tags, each at most ${MAX_TAG_LENGTH} characters.`,
+  });
+
+/** A folder path, as `create`'s `manifest.folder` and `begin_upload`'s `folder` take it (CONTRACT.md §4). */
+export const FolderPathField = (description: string) =>
+  Type.String({
+    description:
+      `${description} Folder names joined by '/', top first; "" is the top level. At most ` +
+      `${MAX_FOLDER_DEPTH} names. A leading or trailing '/', an empty segment or more than ` +
+      `${MAX_FOLDER_DEPTH} names is invalid_input.`,
+  });
+
 const FileIdField = (description = "File ID.") => Type.String({ description });
 
-const FolderIdField = (description: string) =>
-  Type.String({ pattern: "^(root|[a-z0-9][a-z0-9_-]{0,63})$", description });
-
 const FolderIdOnly = Type.String({ pattern: ID_PATTERN, description: "Folder ID." });
+
+/** A folder by id, or null for the top level, which is no folder (CONTRACT.md §4). */
+const FolderOrTop = (description: string) =>
+  Nullable(Type.String({ pattern: ID_PATTERN }), { description });
 
 const FolderNameField = Type.String({
   minLength: 1,
   maxLength: 255,
-  pattern: "^[^/\\\\]+$",
-  description: "Folder name. No '/' or '\\'; unique among the folders beside it.",
+  pattern: "^[^/\\\\\\u0000-\\u001f\\u007f]+$",
+  description:
+    "Folder name. No '/', '\\' or control character; unique among the folders beside it.",
 });
 
 // ── Records ──────────────────────────────────────────────────────────────
 
-/** A file's record, as `list`, `search`, `info` and the private `complete_upload` and `resolve` answer it. */
+/**
+ * A file's record, as `list`, `search`, `info`, `create` and the private `complete_upload` and
+ * `resolve` answer it. Every field is present; one with nothing to say is `null`.
+ */
 export const FileRecord = Type.Object({
   id: Type.String({ description: "The file's id: its URI is files://<id>." }),
   filename: Type.String(),
-  mimeType: Type.String(),
+  mimeType: Type.String({ description: "The type recorded for the file (CONTRACT.md §5)." }),
+  kind: OpenString(FILE_KINDS, {
+    description: "The coarse class of the file's type, the implementation's (CONTRACT.md §5).",
+  }),
   size: Type.Integer({ minimum: 0, description: "The body's size in bytes." }),
   tags: Type.Array(Type.String()),
   source: OpenString(FILE_SOURCES, { description: "Where the file came from." }),
   conversationId: Nullable(Type.String(), {
     description: "The conversation the file was attached in or written by, or null.",
   }),
-  runId: Type.Optional(
-    Nullable(Type.String(), { description: "The unattended run that wrote the file, or null." }),
-  ),
-  createdAt: Type.String({ description: "When the record was made (RFC 3339)." }),
+  runId: Nullable(Type.String(), {
+    description: "The unattended run that wrote the file, or null.",
+  }),
+  createdAt: Type.String({
+    description: "When the record was made (RFC 3339): the now of the call that made it.",
+  }),
   description: Nullable(Type.String()),
-  folderId: Type.Optional(
-    Nullable(Type.String(), { description: "The file's folder, or null at the top level." }),
-  ),
-  ownerId: Type.Optional(Type.String({ description: "Advisory: the owner the file belongs to." })),
-  workspaceId: Type.Optional(
-    Type.String({ description: "Advisory: the workspace the file belongs to." }),
-  ),
+  folderId: Nullable(Type.String(), {
+    description: "The file's folder, or null at the top level.",
+  }),
 });
 export type FileRecord = Static<typeof FileRecord>;
 
@@ -163,8 +182,8 @@ function CountsBy<const T extends readonly string[]>(keys: T) {
 
 const ListInput = Type.Object({
   folderId: Type.Optional(
-    FolderIdField(
-      'Folder to list, by id; "root" for the top level. Omit to list files across every folder. ' +
+    FolderOrTop(
+      "Folder to list, by id; null for the top level. Omit to list files across every folder. " +
         "When set, the result also holds the folders inside it.",
     ),
   ),
@@ -181,8 +200,7 @@ const ListInput = Type.Object({
   ),
   kinds: Type.Optional(
     Type.Array(StringEnum(FILE_KINDS), {
-      description:
-        "Keep only files of these kinds, judged from the MIME type (CONTRACT.md §5, Types).",
+      description: "Keep only files whose record's `kind` is one of these (CONTRACT.md §5).",
     }),
   ),
   sources: Type.Optional(
@@ -242,13 +260,25 @@ const ListInput = Type.Object({
 
 const ListOutput = Type.Object({
   files: Type.Array(ListedFile),
-  total: Type.Integer({ description: "Every match, across pages." }),
+  total: Type.Optional(
+    Type.Integer({
+      description: "Every match, across pages. An implementation that cannot count omits it.",
+    }),
+  ),
   folders: Type.Array(ListedFolder),
   breadcrumb: Type.Array(Type.Object({ id: Type.String(), name: Type.String() })),
-  facets: Type.Object({
-    kinds: CountsBy(FILE_KINDS),
-    sources: CountsBy(FILE_SOURCES),
-  }),
+  facets: Type.Optional(
+    Type.Object(
+      {
+        kinds: CountsBy(FILE_KINDS),
+        sources: CountsBy(FILE_SOURCES),
+      },
+      {
+        description:
+          "The matches counted by each value, with every filter but its own. An implementation that cannot count omits it.",
+      },
+    ),
+  ),
   nextCursor: Nullable(Type.String(), {
     description: "Pass as `cursor` for the next page; null on the last.",
   }),
@@ -333,22 +363,18 @@ const CreateInput = Type.Object(
   {
     manifest: Type.Object(
       {
-        filename: Type.String({ description: "Filename (e.g. 'logo.png')." }),
+        filename: FilenameField("Filename (e.g. 'logo.png')."),
         folder: Type.Optional(
-          Type.String({
-            description:
-              "Folder path to put the file in, '/'-separated (e.g. 'Reports/Q3'). Folders that do not exist are created. Omit, or \"\", for the top level. A leading or trailing '/' or an empty segment is invalid_input.",
-          }),
+          FolderPathField(
+            "Folder path to put the file in (e.g. 'Reports/Q3'). Folders that do not exist are created. Omit for the top level.",
+          ),
         ),
         mimeType: Type.String({
-          description: `MIME type (e.g. 'image/png'), one of: ${ALLOWED_MIME_TYPES.join(", ")}. A generic or empty type for a known text extension is read as that extension's text type (CONTRACT.md §5, Types).`,
+          description:
+            "MIME type (e.g. 'image/png'). A generic or empty type may be recorded as one the implementation infers from the filename (CONTRACT.md §5, Types). A type the implementation does not accept is type_not_allowed.",
         }),
-        tags: Type.Optional(
-          Type.Array(Type.String(), { description: "Optional tags for categorization." }),
-        ),
-        description: Type.Optional(
-          Type.String({ description: "Optional description of the file." }),
-        ),
+        tags: Type.Optional(TagsField("Optional tags for categorization.")),
+        description: Type.Optional(DescriptionField("Optional description of the file.")),
       },
       { required: ["filename", "mimeType"] },
     ),
@@ -365,20 +391,18 @@ const CreateInput = Type.Object(
   { required: ["manifest", "body"] },
 );
 
-const CreateOutput = Type.Object({
-  id: Type.String({ description: "The new file's id: its URI is files://<id>." }),
-  filename: Type.String(),
-  size: Type.Integer({ minimum: 0 }),
-  folderId: Nullable(Type.String(), {
-    description: "The stored file's folder, or `null` at the top level.",
-  }),
-});
+/** `create`'s answer, the same shape as `complete_upload`'s: the new record, URI files://<file.id>. */
+const CreateOutput = Type.Object({ file: FileRecord });
 
 const TagInput = Type.Object(
   {
     id: FileIdField(),
-    add: Type.Optional(Type.Array(Type.String(), { description: "Tags to add." })),
-    remove: Type.Optional(Type.Array(Type.String(), { description: "Tags to remove." })),
+    add: Type.Optional(
+      TagsField(
+        `Tags to add. A file that would carry more than ${MAX_TAGS} tags is invalid_input.`,
+      ),
+    ),
+    remove: Type.Optional(TagsField("Tags to remove.")),
   },
   { required: ["id"] },
 );
@@ -390,7 +414,7 @@ const MoveInput = Type.Object(
       maxItems: 200,
       description: "The files to move.",
     }),
-    folderId: FolderIdField('A folder id, or "root" for the top level.'),
+    folderId: FolderOrTop("A folder id, or null for the top level."),
   },
   { required: ["ids", "folderId"] },
 );
@@ -400,7 +424,9 @@ const CreateFolderInput = Type.Object(
     manifest: Type.Object(
       {
         name: FolderNameField,
-        parentId: Type.Optional(FolderIdField('A folder id, or "root" for the top level.')),
+        parentId: Type.Optional(
+          FolderOrTop("The folder to create it in, or null (or omitted) for the top level."),
+        ),
       },
       { required: ["name"] },
     ),
@@ -414,9 +440,14 @@ const UpdateFolderInput = Type.Object(
     manifest: Type.Object(
       {
         name: Type.Optional(FolderNameField),
-        parentId: Type.Optional(FolderIdField('A folder id, or "root" for the top level.')),
+        parentId: Type.Optional(
+          FolderOrTop("The folder to move it into, or null for the top level."),
+        ),
       },
-      { description: "The fields to change: `name` renames, `parentId` moves." },
+      {
+        description:
+          "The fields to change: `name` renames, `parentId` moves. An omitted field is unchanged.",
+      },
     ),
   },
   { required: ["id", "manifest"] },

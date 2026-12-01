@@ -168,7 +168,7 @@ describe("a person's own apps announce their writes to that person", () => {
           encoding: "text",
         },
       });
-      const { id } = created.structuredContent as { id: string };
+      const { id } = (created.structuredContent as { file: { id: string } }).file;
       // Let the create's coalescing window close, so what arrives next is the delete's.
       await new Promise((resolve) => setTimeout(resolve, 400));
 
@@ -201,6 +201,7 @@ describe("a person's own apps announce their writes to that person", () => {
           manifest: {
             name: "weekly-digest",
             schedule: { intervalMs: 7 * 24 * 60 * 60 * 1000 },
+            allowedTools: ["*"],
           },
           body: "Summarize the week.",
         },

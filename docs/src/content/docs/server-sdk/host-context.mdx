@@ -30,9 +30,9 @@ Believe the context only from an authenticated host transport: stdio, which the 
 | `owner_id` | `ownerId` | The verified identity whose records the call reads and writes |
 | `conversation_id` | `conversationId` | The conversation the call is made inside, during a chat turn |
 | `run_id` | `runId` | The unattended run the call is made inside, or that a host call is made for |
-| `grant` | `grant` | The run grant, on a person's call to a tool its contract marks `grant: true`. Opaque: store it and return it verbatim. It is left out of the `repr` |
 | `unattended` | `unattended` | `True` when the call is made inside an unattended run, with no person present |
 | `now` | `now` | The host's clock when it sent the request, in UTC (`Z`) |
+| `contract_version` | `contractVersion` | The version of the server's contract the host binds it under, `major.minor`. The server answers nothing that version does not define, and refuses a call whose version it does not meet before any tool runs: `contract_version_met(own, context)` decides it, and the refusal is a `-32602` error whose `data.code` is `VERSION_UNSUPPORTED` |
 
 Every attribute but `principal` is `None` when the host did not stamp it. The host leaves out a dimension it cannot verify; it never guesses one.
 
@@ -42,7 +42,7 @@ The reader accepts exactly what the published schema, [`host-context/v1`](https:
 
 - no `ai.nimblebrain/context` key, or a value that is not an object;
 - no `principal`, or one other than `host` or `person`;
-- a known field of the wrong type or form: an empty or non-string id, an empty grant or one over 4,096 characters, a non-boolean `unattended`, or a `now` that is not a UTC instant (`2026-01-01T12:00:00Z`, up to nine fractional digits).
+- a known field of the wrong type or form: an empty or non-string id, a non-boolean `unattended`, a `now` that is not a UTC instant (`2026-01-01T12:00:00Z`, up to nine fractional digits), or a `contractVersion` that is not `major.minor`.
 
 One malformed field makes the whole context `None`, never a context with that field dropped. Fields the schema does not name are ignored, since version 1 only adds optional fields.
 

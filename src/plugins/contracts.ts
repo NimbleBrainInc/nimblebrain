@@ -38,12 +38,30 @@ export interface ContractDefinition {
   cardinality: Cardinality;
   /** The tools the host never offers to agents, by name. */
   privateTools: string[];
-  /** The tools marked `unattended: "refused"`: no call a run makes reaches them. */
+  /**
+   * The tools no call a run makes reaches: every private tool, and each public tool marked
+   * `unattended: "refused"`.
+   */
   unattendedRefused: string[];
-  /** The tools marked `grant: true`: a person's call to one carries a run grant. */
-  grantTools: string[];
+  /**
+   * The tools carrying a `consent` marking, with its pointers: after a person's successful call
+   * to one that states its tools, the host records run consent for what its result names.
+   */
+  consents: Record<string, ConsentPointers>;
   /** The public tools annotated `readOnlyHint: false`: a call to one changes what its caller's views show. */
   writeTools: string[];
+  /** The document as published: the source of each tool's answer schema (`contract-answers.ts`). */
+  document: Readonly<Record<string, unknown>>;
+}
+
+/**
+ * What a run consent admits (`scope`) and where the host reads what it records (host-context
+ * §6), as JSON Pointers: `subject` into the call's result, `statedTools` into its arguments.
+ */
+export interface ConsentPointers {
+  scope: string;
+  subject: string;
+  statedTools: string;
 }
 
 /** The contracts this kernel consumes, by name. */
@@ -108,21 +126,22 @@ export function parseContractDefinition(raw: unknown, file: string): ContractDef
     version: obj.version as string,
     cardinality: obj.cardinality as Cardinality,
     ...toolSets(tools as Record<string, unknown>, fail),
+    document: obj,
   };
 }
 
 /**
  * The document's tools by marking: private, refused unattended (every private
- * tool too), grant-marked, and the public tools whose annotations say they write.
+ * tool too), consent-marked, and the public tools whose annotations say they write.
  */
 function toolSets(
   tools: Record<string, unknown>,
   fail: (what: string) => never,
-): Pick<ContractDefinition, "privateTools" | "unattendedRefused" | "grantTools" | "writeTools"> {
+): Pick<ContractDefinition, "privateTools" | "unattendedRefused" | "consents" | "writeTools"> {
   const sets = {
     privateTools: [] as string[],
     unattendedRefused: [] as string[],
-    grantTools: [] as string[],
+    consents: {} as Record<string, ConsentPointers>,
     writeTools: [] as string[],
   };
   for (const [tool, spec] of Object.entries(tools)) {
@@ -131,13 +150,17 @@ function toolSets(
     if (marks.visibility === "private" || marks.unattended === "refused") {
       sets.unattendedRefused.push(tool);
     }
-    if (marks.grant) sets.grantTools.push(tool);
+    if (marks.consent) sets.consents[tool] = marks.consent;
     if (marks.visibility === "public" && marks.writes) sets.writeTools.push(tool);
   }
   return sets;
 }
 
-/** One tool's markings, checked: visibility, unattended, and grant (only on a public tool refused unattended). */
+/**
+ * One tool's markings, checked: visibility; unattended, stated on every public tool and on no
+ * private one (no run reaches a private tool); and consent (only on a public tool refused
+ * unattended).
+ */
 function toolMarks(
   tool: string,
   spec: unknown,
@@ -145,33 +168,55 @@ function toolMarks(
 ): {
   visibility: "public" | "private";
   unattended?: "allowed" | "refused";
-  grant: boolean;
+  consent?: ConsentPointers;
   writes: boolean;
 } {
   const marks = (spec ?? {}) as {
     visibility?: unknown;
     unattended?: unknown;
-    grant?: unknown;
+    consent?: unknown;
     annotations?: { readOnlyHint?: unknown } | null;
   };
-  const { visibility, unattended, grant } = marks;
+  const { visibility, unattended, consent } = marks;
   if (visibility !== "public" && visibility !== "private") {
     fail(`tools.${tool}.visibility must be "public" or "private"`);
   }
-  if (unattended !== undefined && unattended !== "allowed" && unattended !== "refused") {
+  if (visibility === "private" && unattended !== undefined) {
+    fail(`tools.${tool}.unattended is not allowed on a private tool: no run reaches one`);
+  }
+  if (visibility === "public" && unattended !== "allowed" && unattended !== "refused") {
     fail(`tools.${tool}.unattended must be "allowed" or "refused"`);
   }
-  if (grant !== undefined && typeof grant !== "boolean")
-    fail(`tools.${tool}.grant must be a boolean`);
-  if (grant === true && (visibility !== "public" || unattended !== "refused")) {
-    fail(`tools.${tool}.grant is allowed only on a public tool refused unattended`);
+  const pointers = consent === undefined ? undefined : consentPointers(tool, consent, fail);
+  if (pointers && (visibility !== "public" || unattended !== "refused")) {
+    fail(`tools.${tool}.consent is allowed only on a public tool refused unattended`);
   }
   return {
     visibility: visibility as "public" | "private",
     ...(unattended !== undefined ? { unattended: unattended as "allowed" | "refused" } : {}),
-    grant: grant === true,
+    ...(pointers ? { consent: pointers } : {}),
     writes: marks.annotations?.readOnlyHint === false,
   };
+}
+
+/**
+ * A tool's `consent` marking, checked: a scope and two JSON Pointers. Whether this host knows
+ * the scope is the bind's check (`startBoundServer`), so a registry reads any document.
+ */
+function consentPointers(
+  tool: string,
+  consent: unknown,
+  fail: (what: string) => never,
+): ConsentPointers {
+  const { scope, subject, statedTools } = (consent ?? {}) as Record<string, unknown>;
+  const isPointer = (p: unknown): p is string => typeof p === "string" && p.startsWith("/");
+  if (typeof scope !== "string" || scope.length === 0) {
+    fail(`tools.${tool}.consent must name its scope`);
+  }
+  if (!isPointer(subject) || !isPointer(statedTools)) {
+    fail(`tools.${tool}.consent must name subject and statedTools as JSON Pointers`);
+  }
+  return { scope, subject, statedTools };
 }
 
 /** `major.minor` as numbers, or null when it is not that shape. */
@@ -201,16 +246,18 @@ export interface ContractBinding {
   plugin: string;
   /** The plugin's mcp.json key of the server that implements it. */
   server: string;
-  /** The version of the contract this kernel consumes: what it sends as `version` on a private call. */
+  /** The version of the contract this kernel consumes: the `contractVersion` it stamps on every request. */
   hostVersion: string;
   /** The contract's private tools on that server, which the host never offers to agents. */
   privateTools: string[];
   /** The contract's tools no call made inside an unattended run reaches. */
   unattendedRefused: string[];
-  /** The contract's tools whose person calls carry a run grant. */
-  grantTools: string[];
+  /** The contract's consent-marked tools, with the pointers each one's consent is read at. */
+  consents: Record<string, ConsentPointers>;
   /** The contract's public tools that write, by their annotations. */
   writeTools: string[];
+  /** The contract document this binding is held to: every answer is checked against its schemas. */
+  document: Readonly<Record<string, unknown>>;
 }
 
 /** Why a set of plugins cannot run together: the plugin, the contract, and what is wrong. */
@@ -282,8 +329,9 @@ function bindImplementation(
     hostVersion: def.version,
     privateTools: [...def.privateTools],
     unattendedRefused: [...def.unattendedRefused],
-    grantTools: [...def.grantTools],
+    consents: { ...def.consents },
     writeTools: [...def.writeTools],
+    document: def.document,
   });
 }
 

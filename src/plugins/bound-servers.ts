@@ -5,7 +5,8 @@
  *
  * - **The kernel's own contract client** (`BoundServer.call`) presents
  *   `host`. It alone can: the scope it runs calls under lives in this module
- *   and nothing exports it.
+ *   and nothing exports it. It holds every answer to the tool's output schema
+ *   in the contract document (`contract-answers.ts`), whoever implements it.
  * - **Everything else** reaches the server through its tool source
  *   (`BoundServer.source`): agents through the ToolRouter, MCP clients at the
  *   door, MCP Apps through the bridge. Each request presents `person`, with
@@ -15,10 +16,17 @@
  * Every request to the server passes through one transport `send`, which sets
  * `params._meta["ai.nimblebrain/context"]` after every other `_meta` merge and
  * overwrites whatever a caller put there (`contracts/host-context/CONTEXT.md`).
- * Every request carries `now`, the host's clock as it is sent. A `person` call
- * made inside an unattended run carries `unattended: true`; a
- * `person` call to a tool the contract marks `grant: true`, with a workspace and
- * an owner and outside any run, carries the host's run grant for them (§6, §7).
+ * Every request carries `now`, the host's clock as it is sent, and
+ * `contractVersion`, the version of the contract the kernel binds the server
+ * under (§8). A `person` call made inside an unattended run carries
+ * `unattended: true` (§7).
+ *
+ * The same transport records run consent (§6): the answer to a successful
+ * `person` call to a tool the contract document marks with a `consent`, with a
+ * workspace and an owner, outside any run, and whose arguments state the tools,
+ * is held until the host has written its own record of the subject the result
+ * names, the call's owner and the stated tools. Nothing here names a contract:
+ * the scope and the pointers come from the document.
  *
  * A server whose connection closes unexpectedly is restarted by its supervisor
  * with backoff ({@link restartDelayMs}); a deliberate stop never is. Whatever
@@ -32,11 +40,13 @@ import type { Transport } from "@modelcontextprotocol/client";
 import { getDefaultEnvironment, StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import type { EventSink, ToolResult } from "../engine/types.ts";
 import { log } from "../observability/log.ts";
+import type { RunConsent, RunConsentKey } from "../providers/consent/types.ts";
 import { getRequestContext } from "../runtime/request-context.ts";
-import type { RunGrantClaims } from "../runtime/run-grant.ts";
+import { KNOWN_CONSENT_SCOPES, type RunConsentLedger } from "../runtime/run-consent.ts";
 import { CONTRACT_SOURCE_NAMES } from "../tools/identity-sources.ts";
 import { McpSource } from "../tools/mcp-source.ts";
-import type { ContractBinding } from "./contracts.ts";
+import { ContractToolError, contractSchemas } from "./contract-answers.ts";
+import type { ConsentPointers, ContractBinding } from "./contracts.ts";
 import type { ResolvedPlugins } from "./index.ts";
 
 /** Where a request carries its host context. */
@@ -50,12 +60,12 @@ export interface HostContext {
   conversationId?: string;
   /** The unattended run the call is made inside, or that a host call is made for. */
   runId?: string;
-  /** The run grant, on a person call to a grant-marked tool. */
-  grant?: string;
   /** True on every call made inside an unattended run. */
   unattended?: boolean;
   /** The host's clock when it sent the request, RFC 3339 in UTC; stamped on every request. */
   now?: string;
+  /** The version of the contract the host binds the server under; stamped on every request. */
+  contractVersion?: string;
 }
 
 /**
@@ -91,25 +101,106 @@ export interface TransferDestinations {
  */
 export type CallGuard = (tool: string, workspaceId: string | undefined) => string | null;
 
-/** Signs the run grant a grant-marked call carries. */
-export type GrantSigner = (claims: RunGrantClaims) => string;
+/** A person's call to a consent-marked tool, as the host records consent after its success. */
+export interface ConsentCall {
+  tool: string;
+  args: Record<string, unknown>;
+  workspaceId: string;
+  ownerId: string;
+}
 
-/** A contract tool's `{ code, error }` failure, as the server answered it. */
-export class ContractToolError extends Error {
-  constructor(
-    readonly code: string,
-    message: string,
-  ) {
-    super(message);
-    this.name = "ContractToolError";
+/** What the transport needs to record consent: each consent-marked tool's pointers, and the recorder. */
+export interface ConsentRecording {
+  marks: Readonly<Record<string, ConsentPointers>>;
+  /** A consent-marked call is being sent; returns its settle (see `RunConsentLedger.saving`). */
+  saving(call: ConsentCall): () => void;
+  /** Record consent for a call's successful result; resolves once written, or at once when none is due. */
+  record(call: ConsentCall, result: Record<string, unknown>): Promise<void>;
+}
+
+/** The value a JSON Pointer (RFC 6901) names in `value`, or undefined when it names none. */
+export function pointerValue(value: unknown, pointer: string): unknown {
+  if (pointer === "") return value;
+  if (!pointer.startsWith("/")) return undefined;
+  let at: unknown = value;
+  for (const raw of pointer.slice(1).split("/")) {
+    const key = raw.replaceAll("~1", "/").replaceAll("~0", "~");
+    if (at === null || typeof at !== "object" || !Object.hasOwn(at, key)) return undefined;
+    at = (at as Record<string, unknown>)[key];
   }
+  return at;
+}
+
+const isText = (v: unknown): v is string => typeof v === "string" && v.length > 0;
+
+/**
+ * The record a successful result of `call` makes, or null when it makes none (host-context
+ * §6): the arguments state the tools (a non-empty array of non-empty strings at
+ * `statedTools`), and the result holds a non-empty string at `subject`. A call that states no
+ * tools changed nothing consent covers, so the record before still stands. The tools recorded
+ * are the stated ones, never the result's, so a server cannot widen what the person said.
+ */
+export function consentRecord(
+  contract: string,
+  pointers: ConsentPointers,
+  call: ConsentCall,
+  structured: unknown,
+): { key: RunConsentKey; consent: RunConsent } | null {
+  const stated = pointerValue(call.args, pointers.statedTools);
+  if (!Array.isArray(stated) || stated.length === 0 || !stated.every(isText)) return null;
+  const subject = pointerValue(structured, pointers.subject);
+  if (!isText(subject)) return null;
+  return {
+    key: { contract, workspaceId: call.workspaceId, ownerId: call.ownerId, subject },
+    consent: { tools: [...stated] },
+  };
+}
+
+/** Why a contract's consent markings cannot bind here (a scope this host does not know), or null. */
+export function unknownConsentScope(
+  marks: Readonly<Record<string, ConsentPointers>>,
+): string | null {
+  for (const [tool, pointers] of Object.entries(marks)) {
+    if (!KNOWN_CONSENT_SCOPES.has(pointers.scope)) {
+      return `${tool}'s consent marking names scope "${pointers.scope}", which this runtime does not know`;
+    }
+  }
+  return null;
+}
+
+/**
+ * The recorder of a binding's run consent (host-context §6): after a successful person call to
+ * a consent-marked tool that stated its tools, write the record its result names, through the
+ * ledger, which a run of that work reads. Writes are not ordered: a record is a replace, and a
+ * run reaches only tools in both the record and its work, so the later of two saves of one
+ * subject can only leave a run narrower than its owner stated, never wider.
+ */
+export function consentRecorder(opts: {
+  contract: string;
+  marks: Readonly<Record<string, ConsentPointers>>;
+  ledger: RunConsentLedger;
+}): ConsentRecording {
+  const { contract, marks, ledger } = opts;
+  return {
+    marks,
+    saving: (call) => ledger.saving(contract, call.workspaceId),
+    async record(call, result) {
+      const pointers = marks[call.tool];
+      const made = pointers
+        ? consentRecord(contract, pointers, call, result.structuredContent)
+        : null;
+      // No tools stated, or no subject in the result.
+      if (!made) return;
+      await ledger.record(made.key, made.consent);
+    },
+  };
 }
 
 /** A server bound to a contract, started and connected. */
 export interface BoundServer {
   contract: string;
   plugin: string;
-  /** The version of the contract this kernel consumes: the `version` a private call sends. */
+  /** The version of the contract this kernel consumes: the `contractVersion` every request carries. */
   hostVersion: string;
   /** The tool source agents, the door and the bridge reach the server through; it presents `person`. */
   source: McpSource;
@@ -119,7 +210,12 @@ export interface BoundServer {
   privateTools: ReadonlySet<string>;
   /** Where the binding's transfer URLs may point. */
   transferDestinations: TransferDestinations;
-  /** The kernel's own call: presents `host` in `scope`. Throws {@link ContractToolError} on a tool error. */
+  /**
+   * The kernel's own call: presents `host` in `scope`, and answers the tool's
+   * `structuredContent` once it holds to the tool's output schema in the contract
+   * document. Throws {@link ContractToolError} on a tool error, and
+   * `AnswerInvalidError` (`answer_invalid`) on an answer outside that schema.
+   */
   call(
     tool: string,
     args: Record<string, unknown>,
@@ -261,34 +357,34 @@ function calledTool(message: Message): string | undefined {
 }
 
 /**
- * The context `message` carries: the call path's, plus the run grant when it is
- * a `person` call to a grant-marked tool with a workspace and an owner, made
- * outside any run. A host call, another tool, and an unattended call never get
- * one, so no run obtains authority for another run.
+ * The call whose success records consent, when `message` is one: a `person` `tools/call` to a
+ * consent-marked tool with a workspace and an owner, made outside any run. A host call,
+ * another tool, and an unattended call never record one, so no run obtains authority for
+ * another run.
  */
-export function contextFor(
+export function consentCall(
   message: Message,
   context: HostContext,
-  grants: { contract: string; tools: ReadonlySet<string>; sign: GrantSigner } | undefined,
-): HostContext {
+  marks: Readonly<Record<string, ConsentPointers>>,
+): ConsentCall | undefined {
   const tool = calledTool(message);
   if (
-    !grants ||
     tool === undefined ||
-    !grants.tools.has(tool) ||
+    !Object.hasOwn(marks, tool) ||
     context.principal !== "person" ||
     context.unattended ||
     !context.workspaceId ||
     !context.ownerId
   ) {
-    return context;
+    return undefined;
   }
-  const grant = grants.sign({
-    contract: grants.contract,
+  const args = (message as { params?: { arguments?: unknown } }).params?.arguments;
+  return {
+    tool,
+    args: args && typeof args === "object" ? (args as Record<string, unknown>) : {},
     workspaceId: context.workspaceId,
     ownerId: context.ownerId,
-  });
-  return { ...context, grant };
+  };
 }
 
 /** `message` with `context` at `params._meta["ai.nimblebrain/context"]`, replacing any value there. */
@@ -304,20 +400,106 @@ export function stampHostContext(message: Message, context: HostContext): Messag
 }
 
 /**
- * `transport`, with every request it sends stamped with the context of the call that sent it
- * and `now`, the host's clock read once as the request is sent, replacing any value a caller
- * supplied. Every decision a contract assigns to the call's `now` is taken on that instant.
+ * `transport`, with every request it sends stamped with the context of the call that sent it,
+ * `now`, the host's clock read once as the request is sent, and `contractVersion`, the version
+ * of the contract the host binds this server under, replacing any value a caller supplied.
+ * Every decision a contract assigns to the call's `now` is taken on that instant.
+ *
+ * With `consent`, the answer to a consent-marked call (`consentCall`) that succeeded reaches its
+ * caller only once its record is written (or found not due), so a caller that saw work saved
+ * finds its consent recorded. From the call's send to that moment the call is in flight in the
+ * ledger, so a run of its work that races the answer waits for the record. A call its caller
+ * cancels or times out (a `notifications/cancelled` naming it, or its request signal aborting)
+ * stops holding runs then, and stays pending: a server that saved before it saw the cancel
+ * may still answer, and that answer records the consent its caller stated. A connection that
+ * closes settles and drops every call still pending on it. Any other message passes at once.
  */
 export function stamped(
   transport: Transport,
-  grants: { contract: string; tools: ReadonlySet<string>; sign: GrantSigner } | undefined,
+  contractVersion: string,
+  consent?: ConsentRecording,
 ): Transport {
   const send = transport.send.bind(transport);
+  const pending = new Map<string | number, { call: ConsentCall; settle: () => void }>();
+  /**
+   * A call its caller gave up on stops holding runs, and stays pending so a late answer still
+   * records. Its settle runs again with that answer, or at close, and does nothing then.
+   */
+  const abandon = (id: string | number) => pending.get(id)?.settle();
   transport.send = (message, options) => {
-    const context = contextFor(message, currentContext(), grants);
-    return send(stampHostContext(message, { ...context, now: new Date().toISOString() }), options);
+    const context = currentContext();
+    const call = consent ? consentCall(message, context, consent.marks) : undefined;
+    if (consent && call) {
+      const id = (message as { id: string | number }).id;
+      pending.set(id, { call, settle: consent.saving(call) });
+      options?.requestSignal?.addEventListener("abort", () => abandon(id), { once: true });
+    }
+    const cancelled = cancelledRequest(message);
+    if (cancelled !== undefined) abandon(cancelled);
+    const now = new Date().toISOString();
+    return send(stampHostContext(message, { ...context, now, contractVersion }), options);
   };
+  if (!consent) return transport;
+  let inbound: Transport["onmessage"];
+  Object.defineProperty(transport, "onmessage", {
+    configurable: true,
+    get: () => inbound,
+    set: (handler: Transport["onmessage"]) => {
+      inbound = handler
+        ? (message, extra) => {
+            const id = (message as { id?: string | number }).id;
+            const saved = id === undefined || "method" in message ? undefined : pending.get(id);
+            if (id === undefined || !saved) {
+              handler(message, extra);
+              return;
+            }
+            pending.delete(id);
+            const result = (message as { result?: Record<string, unknown> }).result;
+            if (!result || result.isError === true) {
+              saved.settle();
+              handler(message, extra);
+              return;
+            }
+            void consent
+              .record(saved.call, result)
+              .catch((err) => {
+                // The call's answer still reaches its caller: what it saved stands, and its
+                // runs keep the record before (narrower or none) until a later save writes one.
+                log.warn("[plugins] run consent was not recorded", {
+                  tool: saved.call.tool,
+                  workspaceId: saved.call.workspaceId,
+                  error: err instanceof Error ? err.message : String(err),
+                });
+              })
+              .finally(() => {
+                saved.settle();
+                handler(message, extra);
+              });
+          }
+        : handler;
+    },
+  });
+  let closed: Transport["onclose"];
+  Object.defineProperty(transport, "onclose", {
+    configurable: true,
+    get: () => closed,
+    set: (handler: Transport["onclose"]) => {
+      closed = () => {
+        for (const { settle } of pending.values()) settle();
+        pending.clear();
+        handler?.();
+      };
+    },
+  });
   return transport;
+}
+
+/** The request a `notifications/cancelled` names, when `message` is one. */
+function cancelledRequest(message: Message): string | number | undefined {
+  const { method, params } = message as { method?: unknown; params?: { requestId?: unknown } };
+  if (method !== "notifications/cancelled") return undefined;
+  const id = params?.requestId;
+  return typeof id === "string" || typeof id === "number" ? id : undefined;
 }
 
 /** The `{ code, error }` text of a tool error result. */
@@ -353,13 +535,35 @@ export type ResultOverlays = ReadonlyMap<
  */
 export type ServerEnvironments = ReadonlyMap<string, Readonly<Record<string, string>>>;
 
+/**
+ * The recorder of a binding's run consent, or undefined when its contract marks none. Refuses
+ * a binding that marks consent with no ledger to record it, or a scope this runtime does not
+ * know.
+ */
+function bindConsent(
+  name: string,
+  binding: ContractBinding,
+  ledger: RunConsentLedger | undefined,
+): ConsentRecording | undefined {
+  const marks = binding.consents;
+  if (Object.keys(marks).length === 0) return undefined;
+  if (!ledger) {
+    throw new Error(
+      `[plugins] ${name}: the contract marks consent tools and the runtime keeps no run consents`,
+    );
+  }
+  const unknown = unknownConsentScope(marks);
+  if (unknown) throw new Error(`[plugins] ${name}: ${unknown}`);
+  return consentRecorder({ contract: binding.contract, marks, ledger });
+}
+
 /** Start one binding's server and connect to it. */
 async function startBoundServer(
   resolved: ResolvedPlugins,
   binding: ContractBinding,
   eventSink: EventSink,
   overlays: ResultOverlays,
-  signGrant: GrantSigner | undefined,
+  consents: RunConsentLedger | undefined,
   guard: CallGuard | undefined,
   hostEnv: Readonly<Record<string, string>> = {},
 ): Promise<BoundServer> {
@@ -385,15 +589,8 @@ async function startBoundServer(
     throw new Error(`[plugins] ${name}: the runtime has no source name for ${binding.contract}`);
   }
   mkdirSync(plugin.dataDir, { recursive: true });
-  const grantTools = new Set(binding.grantTools);
-  if (grantTools.size > 0 && !signGrant) {
-    throw new Error(
-      `[plugins] ${name}: the contract marks grant tools and the runtime holds no grant key`,
-    );
-  }
-  const grants = signGrant
-    ? { contract: binding.contract, tools: grantTools, sign: signGrant }
-    : undefined;
+  const consent = bindConsent(name, binding, consents);
+  const answers = contractSchemas(binding.document);
   const unattendedRefused = new Set(binding.unattendedRefused);
   // Set once the source exists: a crash is reported through the sink it is given.
   let supervise: () => void = () => {};
@@ -420,7 +617,8 @@ async function startBoundServer(
             cwd: spec.cwd,
             stderr: "inherit",
           }),
-          grants,
+          binding.hostVersion,
+          consent,
         ),
       hiddenTools: new Set(binding.privateTools),
       refusedUnattended: unattendedRefused,
@@ -489,7 +687,8 @@ async function startBoundServer(
       client.callTool({ name: tool, arguments: args }),
     )) as { isError?: boolean; content?: unknown; structuredContent?: unknown };
     if (result.isError) throw toolErrorOf(result);
-    return (result.structuredContent ?? {}) as Record<string, unknown>;
+    // Whoever implements the contract, its answer is held to the document here.
+    return answers.answer(tool, result.structuredContent ?? {});
   }
 
   async function watch(uri: string, scope: HostScope): Promise<(() => Promise<void>) | null> {
@@ -546,7 +745,7 @@ export async function startBoundServers(
   resolved: ResolvedPlugins,
   eventSink: EventSink,
   overlays: ResultOverlays = new Map(),
-  signGrant?: GrantSigner,
+  consents?: RunConsentLedger,
   guards: ReadonlyMap<string, CallGuard> = new Map(),
   environments: ServerEnvironments = new Map(),
 ): Promise<Map<string, BoundServer>> {
@@ -557,7 +756,7 @@ export async function startBoundServers(
         binding,
         eventSink,
         overlays,
-        signGrant,
+        consents,
         guards.get(binding.contract),
         environments.get(binding.contract),
       ),

@@ -11,6 +11,7 @@ import {
   sinceOf,
   startedByOf,
 } from "../lib/activity.ts";
+import { runLabel } from "../lib/outcome.ts";
 import { inputSummary } from "../lib/plain.ts";
 import type { RunLabel, TaskBatch, TaskRun, TaskSummary } from "../types.ts";
 import { useTool } from "../useTool.ts";
@@ -55,7 +56,7 @@ export function mergeNewest(loaded: TaskRun[], newest: TaskRun[]): TaskRun[] {
 /** The short reason a run that did not succeed reads as, for its row. */
 export function rowNote(run: TaskRun): string {
   if (run.error) return run.error.split("\n")[0]?.slice(0, 120) ?? "";
-  if (run.label === "Poor result") return "The result doesn't match the task's output schema.";
+  if (runLabel(run) === "Poor result") return "The result doesn't match the task's output schema.";
   return "";
 }
 
@@ -164,7 +165,7 @@ function RunRowItem({
     <li className="act-row">
       <button type="button" className="act-main" onClick={() => onOpen(run)}>
         <span className="act-label">
-          <RunBadge label={run.label} />
+          <RunBadge label={runLabel(run)} />
         </span>
         <span className="act-task">
           {taskName ?? run.taskId}

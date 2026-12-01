@@ -1,13 +1,13 @@
 /**
  * The plugin's storage on the local filesystem, one directory per workspace:
  *
- *   <data>/workspaces/<workspaceId>/state.json     everything but ended runs: definitions
- *                                                   (with their grants), open runs, fences,
+ *   <data>/workspaces/<workspaceId>/state.json     everything but ended runs: definitions,
+ *                                                   open runs, fences,
  *                                                   batches and their items, idempotency keys
  *   <data>/workspaces/<workspaceId>/runs-<n>.jsonl ended runs, one JSON record per line
  *   <data>/workspaces/<workspaceId>/blobs/<name>.json  write-once data too large for the state:
  *                                                   a run's input, the answer begin_run gave
- *                                                   (grant and work spec), a run's result, a
+ *                                                   (its work spec), a run's result, a
  *                                                   batch's item inputs
  *
  * - **Every call is one transaction** ({@link Store.mutate}): it changes the workspace in
@@ -107,7 +107,9 @@ export class Store {
     try {
       const result = fn(effects.tx);
       this.#committed.set(workspaceId, effects.commit(this.#committed.get(workspaceId)));
-      if (effects.hint) for (const listener of this.#listeners) listener(workspaceId);
+      if (effects.hint) {
+        for (const listener of this.#listeners) listener(workspaceId);
+      }
       return result;
     } catch (err) {
       this.#evict(workspaceId);
@@ -128,6 +130,14 @@ export class Store {
   ): T {
     const dir = this.#dir(workspaceId);
     return fn(this.#load(workspaceId), (name) => readBlobFile(dir, name));
+  }
+
+  /** Every workspace the store holds storage for. */
+  workspaceIds(): string[] {
+    if (!existsSync(this.#root)) return [];
+    return readdirSync(this.#root, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory() && isPathSegment(entry.name))
+      .map((entry) => entry.name);
   }
 
   /** Remove every record and file held for the workspace. */

@@ -12,8 +12,10 @@
  *   higher one after a run was answered records that run interrupted, provisionally, and
  *   answers skip with `interrupted`. `end_run` is accepted once, from the token whose
  *   claim received the work spec.
- * - **The clock is the host's.** Every decision here is taken on the `now`/`until` of the
- *   call or on an outcome's `startedAt`/`endedAt`; nothing reads a clock.
+ * - **The clock is the host's.** Every decision a call makes here is taken on the
+ *   `now`/`until` of the call or on an outcome's `startedAt`/`endedAt`; nothing reads a
+ *   clock. Retention ({@link retain}) is the one decision outside any call: its caller passes
+ *   the implementation's own clock (CONTRACT.md §6).
  */
 
 import { batchAccount, batchRunEnded, batchRunRefused, pumpBatch, sharingOf } from "./batches.ts";
@@ -34,6 +36,7 @@ import {
   disable,
   findTask,
   newRunId,
+  removeTask,
   runningRunOf,
   taskByUid,
 } from "./records.ts";
@@ -42,8 +45,8 @@ import {
   disabledNotice,
   endedUnstarted,
   executionOf,
-  labelOf,
   type Outcome,
+  outcomeOf,
   poorResultNotice,
   recordOutcome,
   resultOfRecord,
@@ -76,6 +79,8 @@ interface Occurrence {
   key: string;
   ref: string;
   notBefore?: string;
+  /** The uid of the once schedule this occurrence is, which listing it records. Never answered. */
+  onceOf?: string;
 }
 
 const DUE_PAGE = 500;
@@ -83,31 +88,59 @@ const DUE_PAGE = 500;
 /**
  * `due`: the occurrences owed in the workspace at or before `until`, judged at the call's
  * `now` on a first page and at the first page's `now`, which its cursor carries, on every
- * later one, so one listing is judged at one instant.
+ * later one, so one listing is judged at one instant. It writes only when it anchors or
+ * retires an occurrence; `nextAt` is the earliest occurrence owed after `until`.
  */
 export function due(
   tx: Tx,
   callNow: string,
   args: { until: string; cursor?: string; limit?: number },
-  retentionMs: number,
-): { occurrences: Occurrence[]; cancel: string[]; nextCursor: string | null } {
+): {
+  occurrences: Occurrence[];
+  cancel: string[];
+  nextCursor: string | null;
+  nextAt: string | null;
+} {
   const position = args.cursor === undefined ? undefined : decodeCursor(args.cursor);
   const now = position ? position.now : Date.parse(callNow);
   const until = Date.parse(args.until);
-  if (position === undefined) prune(tx, now, retentionMs);
   for (const task of allTasks(tx.ws.state)) anchor(tx, task, now);
-  const all = [...scheduledOccurrences(tx, until), ...requestedOccurrences(tx, until)].sort(
-    (a, b) => sortKey(a).localeCompare(sortKey(b)),
-  );
+  const owed = [...scheduledOccurrences(tx), ...requestedOccurrences(tx)];
+  const all = owed.filter((o) => dueAt(o) <= until).sort(bySortKey);
+  const nextAt = owed.reduce((min, o) => {
+    const at = dueAt(o);
+    return at > until && at < min ? at : min;
+  }, Number.POSITIVE_INFINITY);
+  // Produced: from here a once is owed to the host's queue, never judged late again.
+  for (const o of all) markListed(tx, o);
   const rest = position === undefined ? all : all.filter((o) => sortKey(o) > position.after);
   const limit = args.limit ?? DUE_PAGE;
   const page = rest.slice(0, limit);
   const last = page[page.length - 1];
   return {
-    occurrences: page,
+    occurrences: page.map(({ key, ref, notBefore }) =>
+      notBefore === undefined ? { key, ref } : { key, ref, notBefore },
+    ),
     cancel: cancelList(tx),
     nextCursor: rest.length > limit && last ? encodeCursor({ now, after: sortKey(last) }) : null,
+    nextAt: Number.isFinite(nextAt) ? iso(nextAt) : null,
   };
+}
+
+/** When an occurrence is due: its `notBefore`, or at once. */
+function dueAt(o: Occurrence): number {
+  return o.notBefore === undefined ? Number.NEGATIVE_INFINITY : Date.parse(o.notBefore);
+}
+
+function bySortKey(a: Occurrence, b: Occurrence): number {
+  return sortKey(a).localeCompare(sortKey(b));
+}
+
+/** A listed once is recorded as produced, so no later `due` judges it late. */
+function markListed(tx: Tx, o: Occurrence): void {
+  if (!o.onceOf) return;
+  const task = taskByUid(tx.ws.state, o.onceOf);
+  if (task?.nextRunAt !== undefined) task.onceListed = task.nextRunAt;
 }
 
 /** Occurrences sort by when they are due (at once first), then by key. */
@@ -146,7 +179,6 @@ function decodeCursor(cursor: string): DuePosition {
  * host's to run however long its queue holds it; nothing judges it late again.
  */
 function anchor(tx: Tx, task: TaskDef, now: number): void {
-  if (!task.seenAt) task.seenAt = iso(now);
   if (!task.enabled || task.inFlight || !isTimed(task.schedule) || task.onceDone) return;
   if (task.nextRunAt === undefined) setNextRunAt(task, nextOccurrence(task, now));
   const schedule = task.schedule;
@@ -174,27 +206,26 @@ function retireMissed(tx: Tx, task: TaskDef, now: number): Notice[] {
   return [];
 }
 
-function scheduledOccurrences(tx: Tx, until: number): Occurrence[] {
+/** Every timed schedule's next occurrence the workspace owes, whenever it is due. */
+function scheduledOccurrences(tx: Tx): Occurrence[] {
   const out: Occurrence[] = [];
   for (const task of allTasks(tx.ws.state)) {
     if (!task.enabled || task.inFlight || task.onceDone || task.nextRunAt === undefined) continue;
     if (!isTimed(task.schedule)) continue;
     const at = Date.parse(task.nextRunAt);
-    if (at > until) continue;
     const ref = `s:${task.uid}:${at}`;
-    out.push({ key: ref, ref, notBefore: iso(at) });
-    // Produced: from here a once is owed to the host's queue, never judged late again.
-    if (task.schedule && "at" in task.schedule) task.onceListed = task.nextRunAt;
+    const once = task.schedule && "at" in task.schedule ? { onceOf: task.uid } : {};
+    out.push({ key: ref, ref, notBefore: iso(at), ...once });
   }
   return out;
 }
 
-function requestedOccurrences(tx: Tx, until: number): Occurrence[] {
+/** Every queued run the workspace owes, whenever it is due. */
+function requestedOccurrences(tx: Tx): Occurrence[] {
   const out: Occurrence[] = [];
   for (const run of Object.values(tx.ws.state.open)) {
     if (run.status !== "queued") continue;
     const notBefore = run.notBefore ? Date.parse(run.notBefore) : undefined;
-    if (notBefore !== undefined && notBefore > until) continue;
     const ref = `r:${run.id}`;
     out.push(
       notBefore === undefined
@@ -205,23 +236,32 @@ function requestedOccurrences(tx: Tx, until: number): Occurrence[] {
   return out;
 }
 
-/** Begun runs asked to stop whose `end_run` has not landed. */
+/** The most runs one `due` listing asks the host to stop (the contract's `cancel` bound). */
+export const MAX_CANCEL = 1000;
+
+/**
+ * Begun runs asked to stop whose `end_run` has not landed, at most {@link MAX_CANCEL}, by id:
+ * one past the bound is listed once an earlier one ends.
+ */
 function cancelList(tx: Tx): string[] {
   return Object.values(tx.ws.state.open)
     .filter((r) => r.cancelRequested && r.status === "running")
     .map((r) => r.id)
-    .sort();
+    .sort()
+    .slice(0, MAX_CANCEL);
 }
 
 // ── Retention ────────────────────────────────────────────────────────────
 
 /**
- * Remove the data of runs that ended more than the retention period before `now`: their
- * records, results, answers, inputs, fences and idempotency keys; skip fences and event
- * dedup entries as old; and one-offs with nothing left. Never an open run, a run of a
- * batch that is not settled, or a one-off a batch names.
+ * Retention, a decision outside any call (CONTRACT.md §6): `now` is the implementation's own
+ * clock, read by the timer that runs it. Remove the data of runs that ended more than the
+ * retention period before `now`: their records, results, answers, inputs, fences and
+ * idempotency keys; skip fences and event dedup entries as old; and one-offs with nothing left
+ * that were last saved before the cutoff. Never an open run, a run of a batch that is not
+ * settled, or a one-off a batch names.
  */
-function prune(tx: Tx, now: number, retentionMs: number): void {
+export function retain(tx: Tx, now: number, retentionMs: number): void {
   const cutoff = now - retentionMs;
   const { state } = tx.ws;
   const unsettled = new Set(
@@ -274,16 +314,21 @@ function pruneOneoffs(tx: Tx, cutoff: number): void {
   );
   for (const task of allTasks(state)) {
     if (task.kind !== "oneoff" || named.has(task.uid) || runUids.has(task.uid)) continue;
-    if (!task.seenAt || Date.parse(task.seenAt) >= cutoff) continue;
-    delete state.tasks[task.ownerId]?.[task.id];
-    if (Object.keys(state.tasks[task.ownerId] ?? {}).length === 0) delete state.tasks[task.ownerId];
+    if (Date.parse(task.updatedAt) >= cutoff) continue;
+    removeTask(state, task);
   }
 }
 
 // ── begin_run ────────────────────────────────────────────────────────────
 
 export type BeginAnswer =
-  | { decision: "run"; runId: string; grant: string; work: Record<string, unknown> }
+  | {
+      decision: "run";
+      runId: string;
+      taskId: string;
+      ownerId: string;
+      work: Record<string, unknown>;
+    }
   | {
       decision: "skip";
       reason: string;
@@ -292,11 +337,7 @@ export type BeginAnswer =
     };
 
 /** `begin_run`: a claimed occurrence, answered skip or run, fenced per ref. */
-export function beginRun(
-  tx: Tx,
-  now: string,
-  args: { ref: string; attempt: number; token: number },
-): BeginAnswer {
+export function beginRun(tx: Tx, now: string, args: { ref: string; token: number }): BeginAnswer {
   const { state } = tx.ws;
   const fence = Object.hasOwn(state.fences, args.ref) ? state.fences[args.ref] : undefined;
   if (fence && args.token < fence.token) {
@@ -323,12 +364,18 @@ function fenceAnswer(answer: BeginAnswer): FenceAnswer {
   return answer;
 }
 
-/** The stored answer, repeated: a run's grant and work spec are read back as they were given. */
+/** The stored answer, repeated: a run's work spec is read back as it was given. */
 function answerOf(tx: Tx, answer: FenceAnswer): BeginAnswer {
   if (answer.decision === "skip") return answer;
   const given = tx.readBlob<RunAnswer>(blobNames.answer(answer.runId));
   if (!given) throw new Error(`the answer to run ${answer.runId} is missing`);
-  return { decision: "run", runId: answer.runId, grant: given.grant, work: given.work };
+  return {
+    decision: "run",
+    runId: answer.runId,
+    taskId: given.taskId,
+    ownerId: given.ownerId,
+    work: given.work,
+  };
 }
 
 /**
@@ -491,7 +538,7 @@ function endUnstarted(
   tx.endRun(ended);
 }
 
-/** Begin the run: record it running, keep the answer, and answer with the grant and the work spec. */
+/** Begin the run: record it running, keep the answer, and answer with the work spec. */
 function start(
   tx: Tx,
   task: TaskDef,
@@ -513,8 +560,9 @@ function start(
   const work = workSpec(tx, task, run, now, batch);
   const problem = sharedSchemaError("work_spec", work);
   if (problem) throw new Error(`the work spec of run ${run.id} fails its schema: ${problem}`);
-  tx.putBlob(blobNames.answer(run.id), { grant: task.grant, work } satisfies RunAnswer);
-  return { decision: "run", runId: run.id, grant: task.grant, work };
+  const answer = { taskId: task.id, ownerId: task.ownerId, work } satisfies RunAnswer;
+  tx.putBlob(blobNames.answer(run.id), answer);
+  return { decision: "run", runId: run.id, ...answer };
 }
 
 /** The work spec of `run` (CONTRACT.md §7): data and limits, never prompt text around them. */
@@ -648,21 +696,21 @@ function budgetStop(task: TaskDef, run: RunRecord): string | null {
 /** A non-batch run's effect on its task: last run, failure streak, notices, next occurrence. */
 function applyToSchedule(task: TaskDef, run: RunRecord, outcome: Outcome, ended: number): Notice[] {
   task.lastRunAt = run.startedAt;
-  task.lastRunLabel = labelOf(run);
+  task.lastRun = outcomeOf(run);
   const notices: Notice[] = [];
   const code = outcome.error?.code;
   if (
     outcome.stopReason === "not_started" &&
-    (code === "grant_invalid" || code === "membership_revoked")
+    (code === "consent_missing" || code === "membership_revoked")
   ) {
     if (
       disable(
         task,
-        `Its run grant no longer admits runs (${code}). Save it again to re-stamp it.`,
+        `Nothing admits its runs (${code}). Save it with its tools to record its owner's consent.`,
         outcome.endedAt,
       )
     ) {
-      notices.push(disabledNotice(run.id, task.ownerId, "grant", run.id));
+      notices.push(disabledNotice(run.id, task.ownerId, "consent", run.id));
     }
   } else {
     notices.push(...applyStreak(task, run, outcome.endedAt));

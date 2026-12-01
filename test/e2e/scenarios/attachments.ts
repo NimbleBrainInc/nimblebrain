@@ -312,7 +312,7 @@ export const fileDoors: Scenario = {
           body: "# p",
           encoding: "text",
         });
-        const id = structured<{ id?: string }>(made).id;
+        const id = structured<{ file?: { id?: string } }>(made).file?.id;
         expect(id, "created", made);
         const got = await t.client.rest(t.alice, "GET", `/v1/workspaces/${t.ws}/files/${id}`);
         expectEq(got.status, 200, "download status");

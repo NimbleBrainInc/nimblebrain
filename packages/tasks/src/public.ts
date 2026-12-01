@@ -2,10 +2,12 @@
  * The public tools (CONTRACT.md §4): definitions, runs asked for, reads, and
  * batches. Each is called with its arguments already checked against its
  * input schema, walled to one workspace and owner, inside one store
- * transaction. The grant-marked ones (`create`, `update`, `run`, `run_batch`,
- * `batch_control`) re-stamp the definition they name with the call's grant
- * (§9). Every instant here is the call's `now`, the host's clock as it sent
- * the call (§6): this plugin reads no clock.
+ * transaction. The consent-marked ones (`create`, `update`, and `run` and
+ * `run_batch` with an inline definition) answer the task they saved at the
+ * document's pointer (`task.id`), which the host records its own run consent
+ * for (§9); this plugin keeps nothing for it. Every instant here is the
+ * call's `now`, the host's clock as it sent the call (§6): this plugin reads no
+ * clock.
  */
 
 import { createHash } from "node:crypto";
@@ -21,11 +23,16 @@ import {
   runNotFound,
   taskNotFound,
 } from "./contract.ts";
-import { MAX_RUN_INPUT_BYTES, runInputProblem, schemaProblem } from "./json-schema.ts";
+import {
+  MAX_RUN_INPUT_BYTES,
+  outputSchemaSizeProblem,
+  runInputProblem,
+  schemaProblem,
+  serializedSize,
+} from "./json-schema.ts";
 import type { Batch, DefinitionFields, RunRecord, Schedule, TaskDef } from "./model.ts";
 import {
   activeRunOf,
-  allTasks,
   blobNames,
   clearDisableState,
   findBatch,
@@ -34,23 +41,32 @@ import {
   keyName,
   newBatchId,
   newRunId,
+  newTaskId,
   newUid,
+  oneoffId,
+  own,
+  ownerTasks,
   putTask,
   removeTask,
+  savedTaskNamed,
 } from "./records.ts";
-import { isEnded, labelOf, runView } from "./runs.ts";
+import { executionOf, isEnded, runView } from "./runs.ts";
 import { scheduleProblem } from "./schedule.ts";
 import type { Tx } from "./store.ts";
 import { batchView, resultsPage, taskRecord, taskSummary } from "./views.ts";
 
-/** What a call is walled to, the instant it is judged at, and the grant the host stamped. */
+/** What a call is walled to, and the instant it is judged at. */
 export interface Caller {
   workspaceId: string;
   ownerId: string;
   /** The context's `now`, as an ISO instant: every record and decision of the call uses it. */
   now: string;
-  grant?: string;
 }
+
+/** The most saved tasks one owner keeps in a workspace: past it, `create` is `quota_exceeded`. */
+export const MAX_SAVED_TASKS = 1000;
+/** The most batches one owner has open (running or paused): past it, `run_batch` is `quota_exceeded`. */
+export const MAX_OPEN_BATCHES = 20;
 
 type Args = Record<string, unknown>;
 
@@ -67,15 +83,6 @@ const DEFINITION_FIELDS = [
   "inputSchema",
   "outputSchema",
 ] as const satisfies readonly (keyof DefinitionFields)[];
-
-/** A task's id: its name in kebab case. */
-export function toKebabCase(name: string): string {
-  return name
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "");
-}
 
 /** How a host names this contract's tools to agents (CONTRACT.md §3), and so in `allowedTools`. */
 const HOST_PREFIX = "tasks__";
@@ -142,7 +149,7 @@ function checkOnceAhead(caller: Caller, tool: string, schedule: Schedule | undef
   );
 }
 
-/** Refuse a definition the schema cannot judge: an unplaceable schedule, a schema that does not compile, an empty prompt with no skills. */
+/** Refuse a definition the schema cannot judge: an unplaceable schedule, a schema that does not compile or is too large, an empty prompt with no skills. */
 function checkDefinition(
   tool: string,
   task: Pick<TaskDef, "schedule" | "prompt" | "skills" | "inputSchema" | "outputSchema">,
@@ -150,6 +157,7 @@ function checkDefinition(
   const problem =
     (task.schedule ? scheduleProblem(task.schedule) : null) ??
     (task.inputSchema ? schemaProblem(task.inputSchema, "inputSchema") : null) ??
+    (task.outputSchema ? outputSchemaSizeProblem(task.outputSchema) : null) ??
     (task.outputSchema ? schemaProblem(task.outputSchema, "outputSchema") : null) ??
     (task.prompt === "" && !task.skills?.length
       ? "the prompt (body) may be empty only with skills"
@@ -157,11 +165,20 @@ function checkDefinition(
   if (problem) throw invalidInput(tool, problem);
 }
 
-/** The grant a grant-marked call carries; the server's call order checked it is there. */
-function grantOf(caller: Caller): string {
-  if (!caller.grant)
-    throw publicError("grant_missing", "the host stamped no run grant on this call.");
-  return caller.grant;
+/** Refuse a name another of the owner's saved tasks has (§4). */
+function checkNameFree(tx: Tx, caller: Caller, name: string, exceptId?: string): void {
+  const taken = savedTaskNamed(tx.ws.state, caller.ownerId, name, exceptId);
+  if (taken) {
+    throw publicError(
+      "task_exists",
+      `named "${name}" already exists (id: ${taken.id}). Change it with update, or give another name.`,
+    );
+  }
+}
+
+/** The one-off an inline definition saved, as `run` and `run_batch` answer it (§4). */
+function savedOneoff(task: TaskDef): { id: string; allowedTools: string[] } {
+  return { id: task.id, allowedTools: [...task.allowedTools] };
 }
 
 function requireTask(tx: Tx, caller: Caller, taskId: string): TaskDef {
@@ -172,14 +189,13 @@ function requireTask(tx: Tx, caller: Caller, taskId: string): TaskDef {
 
 function newTask(
   caller: Caller,
-  fields: Partial<TaskDef> & Pick<TaskDef, "id" | "name" | "prompt" | "kind">,
+  fields: Partial<TaskDef> & Pick<TaskDef, "id" | "name" | "prompt" | "kind" | "allowedTools">,
 ): TaskDef {
   const now = caller.now;
   return {
     uid: newUid(),
     ownerId: caller.ownerId,
     enabled: true,
-    grant: grantOf(caller),
     createdAt: now,
     updatedAt: now,
     runCount: 0,
@@ -193,34 +209,37 @@ function newTask(
 
 export function create(tx: Tx, caller: Caller, args: Input<"create">) {
   const manifest = args.manifest as Args;
-  const id = toKebabCase(String(manifest.name));
-  if (!id) throw invalidInput("create", "the name has no letters or digits to make an id from");
   const fields = Object.fromEntries(
     DEFINITION_FIELDS.filter((f) => manifest[f] !== undefined).map((f) => [f, manifest[f]]),
   );
   const task = newTask(caller, {
     ...fields,
-    id,
-    name: String(manifest.name),
-    prompt: String(args.body),
-    kind: (manifest.kind as TaskDef["kind"] | undefined) ?? "saved",
+    id: newTaskId(),
+    name: args.manifest.name,
+    prompt: args.body,
+    kind: "saved",
+    allowedTools: args.manifest.allowedTools,
     enabled: manifest.enabled !== false,
     ...(manifest.schedule ? { schedule: manifest.schedule as Schedule } : {}),
   });
   checkAllowedTools("create", task.allowedTools);
   checkDefinition("create", task);
   checkOnceAhead(caller, "create", task.schedule);
-  if (findTask(tx.ws.state, caller.ownerId, id)) {
+  checkNameFree(tx, caller, task.name);
+  const saved = Object.values(ownerTasks(tx.ws.state, caller.ownerId)).filter(
+    (t) => t.kind === "saved",
+  );
+  if (saved.length >= MAX_SAVED_TASKS) {
     throw publicError(
-      "task_exists",
-      `${id} already exists. Change it with update, or give another name.`,
+      "quota_exceeded",
+      `you have ${saved.length} saved tasks in this workspace, the most this server keeps for one owner; delete one first.`,
     );
   }
   putTask(tx.ws.state, task);
   tx.changed();
   return {
     task: taskRecord(task, caller.workspaceId, Date.parse(caller.now)),
-    message: `Task "${task.name}" created (id: ${id}).`,
+    message: `Task "${task.name}" created (id: ${task.id}).`,
   };
 }
 
@@ -244,6 +263,12 @@ export function update(tx: Tx, caller: Caller, args: Input<"update">) {
   const before = { budget: JSON.stringify(task.tokenBudget), retired: task.onceDone !== undefined };
   checkAllowedTools("update", manifest.allowedTools);
   let updated = applyPatch(task, manifest);
+  const rename = args.manifest?.name;
+  if (rename !== undefined && rename !== task.name) {
+    if (task.kind === "saved") checkNameFree(tx, caller, rename, task.id);
+    task.name = rename;
+    updated = true;
+  }
   if (args.body !== undefined) {
     task.prompt = args.body;
     updated = true;
@@ -254,9 +279,7 @@ export function update(tx: Tx, caller: Caller, args: Input<"update">) {
   if (manifest.enabled !== undefined) setEnabled(task, manifest.enabled === true);
   if (JSON.stringify(task.tokenBudget) !== before.budget)
     task.usage = { window: "", input: 0, output: 0 };
-  task.grant = grantOf(caller);
   task.updatedAt = caller.now;
-  delete task.seenAt;
   tx.changed();
   return {
     task: taskRecord(task, caller.workspaceId, Date.parse(caller.now)),
@@ -290,13 +313,49 @@ export function remove(tx: Tx, caller: Caller, args: Input<"delete">) {
   const task = findTask(tx.ws.state, caller.ownerId, args.taskId);
   if (!task)
     return { deleted: false, id: args.taskId, message: `No task "${args.taskId}" to delete.` };
+  const stopped = cancelOpenRuns(tx, task, caller.now);
   removeTask(tx.ws.state, task);
   tx.changed();
   return {
     deleted: true,
     id: task.id,
-    message: `Task "${task.name}" deleted. Its run history stays.`,
+    message:
+      `Task "${task.name}" deleted. Its run history stays.` +
+      (stopped > 0 ? ` ${stopped} open run(s) cancelled.` : ""),
   };
+}
+
+/**
+ * Cancel what a deleted task has open (§4): its running or paused batches, then each of its
+ * other runs, a queued one ended at once and a begun one asked to stop. Answers how many.
+ */
+function cancelOpenRuns(tx: Tx, task: TaskDef, at: string): number {
+  let stopped = 0;
+  for (const found of Object.values(tx.ws.state.batches)) {
+    if (found.taskUid !== task.uid) continue;
+    if (found.state !== "running" && found.state !== "paused") continue;
+    stopped += controlBatch(tx, found, "cancel", undefined, at).affected;
+  }
+  for (const open of Object.values(tx.ws.state.open)) {
+    if (open.taskUid !== task.uid || open.batchId !== undefined) continue;
+    if (open.status === "queued") {
+      endQueuedCancelled(tx, open, "Cancelled: its task was deleted", at);
+      stopped++;
+    } else if (open.status === "running" && !open.cancelRequested && !open.interruptedAt) {
+      open.cancelRequested = true;
+      stopped++;
+    }
+  }
+  return stopped;
+}
+
+/** End a run still queued as cancelled, settling its batch item. */
+function endQueuedCancelled(tx: Tx, open: RunRecord, error: string, at: string): void {
+  const ended: RunRecord = { ...open, status: "cancelled", error, completedAt: at };
+  delete ended.events;
+  tx.endRun(ended);
+  const batch = ended.batchId ? tx.ws.state.batches[ended.batchId] : undefined;
+  if (batch) batchRunCancelled(tx, batch, ended, at);
 }
 
 // ── list / status ────────────────────────────────────────────────────────
@@ -305,14 +364,14 @@ const LIST_DEFAULT = 100;
 
 export function list(tx: Tx, caller: Caller, args: Input<"list">) {
   const kind = args.kind ?? "saved";
-  const tasks = Object.values(tx.ws.state.tasks[caller.ownerId] ?? {})
+  const tasks = Object.values(ownerTasks(tx.ws.state, caller.ownerId))
     .filter(
       (t) =>
         (args.enabled === undefined || t.enabled === args.enabled) &&
         (kind === "all" || t.kind === kind),
     )
     .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
-  const after = args.cursor ? Buffer.from(args.cursor, "base64url").toString("utf-8") : undefined;
+  const after = args.cursor === undefined ? undefined : listPosition(args.cursor);
   const rest = after === undefined ? tasks : tasks.filter((t) => t.id > after);
   const limit = args.limit ?? LIST_DEFAULT;
   const page = rest.slice(0, limit);
@@ -329,6 +388,33 @@ export function list(tx: Tx, caller: Caller, args: Input<"list">) {
         }
       : {}),
   };
+}
+
+/** The task id a `list` cursor encodes; `invalid_input` for one this server did not give. */
+function listPosition(cursor: string): string {
+  const id = Buffer.from(cursor, "base64url").toString("utf-8");
+  if (/^[a-z0-9][a-z0-9_-]{0,63}$/.test(id) && Buffer.from(id).toString("base64url") === cursor) {
+    return id;
+  }
+  throw invalidInput("list", "cursor is not one a list answer gave; omit it for the first page");
+}
+
+/** The `[startedAt, id]` a `runs` cursor encodes; `invalid_input` for one this server did not give. */
+function runsPosition(cursor: string): [string, string] {
+  try {
+    const value = JSON.parse(Buffer.from(cursor, "base64url").toString("utf-8")) as unknown;
+    if (
+      Array.isArray(value) &&
+      value.length === 2 &&
+      typeof value[0] === "string" &&
+      typeof value[1] === "string"
+    ) {
+      return [value[0], value[1]];
+    }
+  } catch {
+    // not a cursor this server minted
+  }
+  throw invalidInput("runs", "cursor is not one a runs answer gave; omit it for the first page");
 }
 
 /** The owner's runs, open and ended, of one task or all, newest first. */
@@ -374,7 +460,7 @@ function canonical(value: unknown): string {
   return JSON.stringify(normalize(value)) ?? "null";
 }
 
-function definitionOf(task: Pick<TaskDef, "prompt"> & DefinitionFields): string {
+function definitionOf(task: Pick<TaskDef, "prompt"> & Partial<DefinitionFields>): string {
   return canonical({
     prompt: task.prompt,
     ...Object.fromEntries(
@@ -391,21 +477,20 @@ function ensureOneoff(
   tx: Tx,
   caller: Caller,
   tool: string,
-  def: Args,
+  def: NonNullable<Input<"run">["definition"]>,
   seed: string | undefined,
 ): TaskDef {
-  const manifest = (def.manifest ?? {}) as Args;
-  const { name, ...fields } = manifest;
-  const token = seed
-    ? createHash("sha256").update(seed, "utf-8").digest("hex").slice(0, 20)
-    : newUid();
-  const id = `oneoff-${token}`;
+  const { name, ...fields } = def.manifest as Args;
+  const id = oneoffId(
+    seed ? createHash("sha256").update(seed, "utf-8").digest("hex").slice(0, 20) : undefined,
+  );
   const candidate = newTask(caller, {
-    ...(fields as DefinitionFields),
+    ...(fields as Partial<DefinitionFields>),
     id,
     name: (name as string | undefined) ?? id,
     prompt: (def.body as string | undefined) ?? "",
     kind: "oneoff",
+    allowedTools: def.manifest.allowedTools,
   });
   checkAllowedTools(tool, candidate.allowedTools);
   checkDefinition(tool, candidate);
@@ -432,7 +517,11 @@ function targetOf(
   const { taskId, definition } = args;
   if (taskId !== undefined && definition === undefined) return requireTask(tx, caller, taskId);
   if (taskId === undefined && definition !== undefined) {
-    const seed = args.idempotencyKey === undefined ? undefined : `${tool}:${args.idempotencyKey}`;
+    // The owner is in the seed, so two owners' keyed one-offs never share an id (§4).
+    const seed =
+      args.idempotencyKey === undefined
+        ? undefined
+        : keyName(caller.ownerId, tool, args.idempotencyKey);
     return ensureOneoff(tx, caller, tool, definition, seed);
   }
   throw invalidInput(
@@ -445,7 +534,7 @@ export function run(tx: Tx, caller: Caller, args: Input<"run">) {
   const task = targetOf(tx, caller, "run", args);
   const problem = runInputProblem(task.inputSchema, args.input);
   if (problem) throw invalidInput("run", problem);
-  task.grant = grantOf(caller);
+  const saved = args.definition !== undefined ? { task: savedOneoff(task) } : {};
   const keyed =
     args.idempotencyKey === undefined
       ? undefined
@@ -454,7 +543,7 @@ export function run(tx: Tx, caller: Caller, args: Input<"run">) {
   if (existing?.runId && findRun(tx.ws, existing.runId, caller.ownerId)) {
     if (existing.taskId !== task.id)
       throw conflict("idempotencyKey already asked for a run of another task.");
-    return { runId: existing.runId, taskId: task.id, existing: true };
+    return { runId: existing.runId, taskId: task.id, ...saved, existing: true };
   }
   const active = activeRunOf(tx.ws.state, task.uid);
   if (active) {
@@ -485,7 +574,7 @@ export function run(tx: Tx, caller: Caller, args: Input<"run">) {
   tx.ws.state.open[record.id] = record;
   if (keyed) tx.ws.state.keys[keyed] = { runId: record.id, taskId: task.id };
   tx.changed();
-  return { runId: record.id, taskId: task.id };
+  return { runId: record.id, taskId: task.id, ...saved };
 }
 
 export function runResult(tx: Tx, caller: Caller, args: Input<"run_result">) {
@@ -515,7 +604,7 @@ const RUNS_DEFAULT = 20;
 function runsFilter(args: Input<"runs">): (r: RunRecord) => boolean {
   return (r) =>
     isEnded(r) &&
-    (args.label === undefined || labelOf(r) === args.label) &&
+    (args.execution === undefined || executionOf(r) === args.execution) &&
     (args.verdict === undefined || r.assessment?.verdict === args.verdict) &&
     (args.since === undefined || Date.parse(startOf(r)) >= Date.parse(args.since)) &&
     !(args.excludeBatchRuns === true && r.batchId !== undefined);
@@ -523,9 +612,7 @@ function runsFilter(args: Input<"runs">): (r: RunRecord) => boolean {
 
 export function runs(tx: Tx, caller: Caller, args: Input<"runs">) {
   const all = ownerRuns(tx, caller, args.taskId).filter(runsFilter(args));
-  const after = args.cursor
-    ? (JSON.parse(Buffer.from(args.cursor, "base64url").toString("utf-8")) as [string, string])
-    : undefined;
+  const after = args.cursor === undefined ? undefined : runsPosition(args.cursor);
   const rest = after
     ? all.filter((r) => startOf(r) < after[0] || (startOf(r) === after[0] && r.id < after[1]))
     : all;
@@ -551,20 +638,11 @@ export function cancel(tx: Tx, caller: Caller, args: Input<"cancel">) {
     taskId: run.taskId,
     message,
   });
-  const open = tx.ws.state.open[run.id];
+  const open = own(tx.ws.state.open, run.id);
   if (!open || isEnded(open))
     return answer(false, `Run "${run.id}" has ended; there is nothing to cancel.`);
   if (open.status === "queued") {
-    const ended: RunRecord = {
-      ...open,
-      status: "cancelled",
-      error: "Cancelled while queued",
-      completedAt: caller.now,
-    };
-    delete ended.events;
-    tx.endRun(ended);
-    const batch = ended.batchId ? tx.ws.state.batches[ended.batchId] : undefined;
-    if (batch) batchRunCancelled(tx, batch, ended, caller.now);
+    endQueuedCancelled(tx, open, "Cancelled while queued", caller.now);
     tx.changed();
     return answer(true, `Run "${run.id}" cancelled before it started.`);
   }
@@ -582,7 +660,7 @@ export const DEFAULT_BATCH_CONCURRENCY = 2;
 
 /** Refuse the batch when any item cannot be a run's input, naming the first few. */
 function checkItems(task: TaskDef, items: unknown[]): void {
-  const total = Buffer.byteLength(JSON.stringify(items) ?? "", "utf-8");
+  const total = serializedSize(items);
   if (total > MAX_BATCH_INPUT_BYTES) {
     throw invalidInput(
       "run_batch",
@@ -597,9 +675,41 @@ function checkItems(task: TaskDef, items: unknown[]): void {
   if (bad.length > 0) throw invalidInput("run_batch", `nothing was created; ${bad.join("; ")}`);
 }
 
+/** Refuse a batch past the owner's open-batch limit: `quota_exceeded`, nothing written. */
+function checkOpenBatches(tx: Tx, caller: Caller): void {
+  const open = Object.values(tx.ws.state.batches).filter(
+    (b) => b.ownerId === caller.ownerId && (b.state === "running" || b.state === "paused"),
+  );
+  if (open.length >= MAX_OPEN_BATCHES) {
+    throw publicError(
+      "quota_exceeded",
+      `you have ${open.length} batches running or paused, the most this server holds open for one owner; let one finish or cancel it first.`,
+    );
+  }
+}
+
+/** A new running batch of `task` over the call's items, none started yet. */
+function newBatch(caller: Caller, task: TaskDef, args: Input<"run_batch">): Batch {
+  return {
+    id: newBatchId(),
+    taskId: task.id,
+    taskUid: task.uid,
+    ownerId: caller.ownerId,
+    concurrency: args.concurrency ?? DEFAULT_BATCH_CONCURRENCY,
+    state: "running",
+    createdAt: caller.now,
+    updatedAt: caller.now,
+    items: args.items.map(() => ({ state: "pending" as const })),
+    ...(args.definition?.manifest?.name ? { name: args.definition.manifest.name } : {}),
+    ...(args.budgetUsd !== undefined ? { budgetUsd: args.budgetUsd } : {}),
+    ...(args.stopWhen ? { stopWhen: args.stopWhen } : {}),
+    ...(args.idempotencyKey !== undefined ? { idempotencyKey: args.idempotencyKey } : {}),
+  };
+}
+
 export function runBatch(tx: Tx, caller: Caller, args: Input<"run_batch">) {
   const task = targetOf(tx, caller, "run_batch", args);
-  task.grant = grantOf(caller);
+  const saved = args.definition !== undefined ? { task: savedOneoff(task) } : {};
   const keyed =
     args.idempotencyKey === undefined
       ? undefined
@@ -614,10 +724,12 @@ export function runBatch(tx: Tx, caller: Caller, args: Input<"run_batch">) {
     }
     return {
       batch: batchView(found),
+      ...saved,
       existing: true,
       message: `An earlier call with this key made batch "${found.id}".`,
     };
   }
+  checkOpenBatches(tx, caller);
   checkItems(task, args.items);
   if (args.stopWhen && !task.outputSchema) {
     throw invalidInput(
@@ -626,21 +738,7 @@ export function runBatch(tx: Tx, caller: Caller, args: Input<"run_batch">) {
     );
   }
   const now = caller.now;
-  const batch: Batch = {
-    id: newBatchId(),
-    taskId: task.id,
-    taskUid: task.uid,
-    ownerId: caller.ownerId,
-    concurrency: args.concurrency ?? DEFAULT_BATCH_CONCURRENCY,
-    state: "running",
-    createdAt: now,
-    updatedAt: now,
-    items: args.items.map(() => ({ state: "pending" as const })),
-    ...(args.definition?.manifest?.name ? { name: args.definition.manifest.name } : {}),
-    ...(args.budgetUsd !== undefined ? { budgetUsd: args.budgetUsd } : {}),
-    ...(args.stopWhen ? { stopWhen: args.stopWhen } : {}),
-    ...(args.idempotencyKey !== undefined ? { idempotencyKey: args.idempotencyKey } : {}),
-  };
+  const batch = newBatch(caller, task, args);
   tx.putBlob(blobNames.batch(batch.id), args.items);
   tx.ws.state.batches[batch.id] = batch;
   if (keyed) tx.ws.state.keys[keyed] = { batchId: batch.id, taskId: task.id };
@@ -648,6 +746,7 @@ export function runBatch(tx: Tx, caller: Caller, args: Input<"run_batch">) {
   tx.changed();
   return {
     batch: batchView(batch),
+    ...saved,
     existing: false,
     message: `Batch "${batch.id}" started: ${batch.items.length} item(s), at most ${batch.concurrency} at once.`,
   };
@@ -702,9 +801,6 @@ export function batches(tx: Tx, caller: Caller, args: Input<"batches">) {
 
 export function batchControl(tx: Tx, caller: Caller, args: Input<"batch_control">) {
   const found = requireBatch(tx, caller, args.batchId);
-  const grant = grantOf(caller);
-  const task = allTasks(tx.ws.state).find((t) => t.uid === found.taskUid);
-  if (task) task.grant = grant;
   const result = controlBatch(tx, found, args.action, args.budgetUsd, caller.now);
   return { batch: batchView(found), affected: result.affected, message: result.message };
 }

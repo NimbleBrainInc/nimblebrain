@@ -5,13 +5,13 @@
  */
 
 export type ListInput = {
-  /** Folder to list, by id; "root" for the top level. Omit to list files across every folder. When set, the result also holds the folders inside it. */
-  folderId?: string;
+  /** Folder to list, by id; null for the top level. Omit to list files across every folder. When set, the result also holds the folders inside it. */
+  folderId?: string | null;
   /** With `folderId`, include files in its subfolders too. Default: false. */
   recursive?: boolean;
   /** Case-insensitive text to match in the filename, description, or tags (and folder names). */
   query?: string;
-  /** Keep only files of these kinds, judged from the MIME type (CONTRACT.md §5, Types). */
+  /** Keep only files whose record's `kind` is one of these (CONTRACT.md §5). */
   kinds?: ("image" | "document" | "data" | "font" | "other")[];
   /** Keep only files from these sources: "chat" (attached in a chat), "agent" (written by an agent), "app" or "manual" (uploaded). */
   sources?: ("chat" | "agent" | "app" | "manual")[];
@@ -43,7 +43,10 @@ export type ListOutput = {
     /** The file's id: its URI is files://<id>. */
     id: string;
     filename: string;
+    /** The type recorded for the file (CONTRACT.md §5). */
     mimeType: string;
+    /** The coarse class of the file's type, the implementation's (CONTRACT.md §5). Known values: image, document, data, font, other. Any other is unknown (CONTRACT.md §5). */
+    kind: string;
     /** The body's size in bytes. */
     size: number;
     tags: string[];
@@ -52,21 +55,17 @@ export type ListOutput = {
     /** The conversation the file was attached in or written by, or null. */
     conversationId: string | null;
     /** The unattended run that wrote the file, or null. */
-    runId?: string | null;
-    /** When the record was made (RFC 3339). */
+    runId: string | null;
+    /** When the record was made (RFC 3339): the now of the call that made it. */
     createdAt: string;
     description: string | null;
     /** The file's folder, or null at the top level. */
-    folderId?: string | null;
-    /** Advisory: the owner the file belongs to. */
-    ownerId?: string;
-    /** Advisory: the workspace the file belongs to. */
-    workspaceId?: string;
+    folderId: string | null;
     folderPath: string;
     [key: string]: unknown;
   }[];
-  /** Every match, across pages. */
-  total: number;
+  /** Every match, across pages. An implementation that cannot count omits it. */
+  total?: number;
   folders: {
     id: string;
     name: string;
@@ -80,7 +79,8 @@ export type ListOutput = {
     name: string;
     [key: string]: unknown;
   }[];
-  facets: {
+  /** The matches counted by each value, with every filter but its own. An implementation that cannot count omits it. */
+  facets?: {
     kinds: {
       image: number;
       document: number;
@@ -120,7 +120,10 @@ export type SearchOutput = {
     /** The file's id: its URI is files://<id>. */
     id: string;
     filename: string;
+    /** The type recorded for the file (CONTRACT.md §5). */
     mimeType: string;
+    /** The coarse class of the file's type, the implementation's (CONTRACT.md §5). Known values: image, document, data, font, other. Any other is unknown (CONTRACT.md §5). */
+    kind: string;
     /** The body's size in bytes. */
     size: number;
     tags: string[];
@@ -129,16 +132,12 @@ export type SearchOutput = {
     /** The conversation the file was attached in or written by, or null. */
     conversationId: string | null;
     /** The unattended run that wrote the file, or null. */
-    runId?: string | null;
-    /** When the record was made (RFC 3339). */
+    runId: string | null;
+    /** When the record was made (RFC 3339): the now of the call that made it. */
     createdAt: string;
     description: string | null;
     /** The file's folder, or null at the top level. */
-    folderId?: string | null;
-    /** Advisory: the owner the file belongs to. */
-    ownerId?: string;
-    /** Advisory: the workspace the file belongs to. */
-    workspaceId?: string;
+    folderId: string | null;
     [key: string]: unknown;
   }[];
   total: number;
@@ -155,7 +154,10 @@ export type InfoOutput = {
   /** The file's id: its URI is files://<id>. */
   id: string;
   filename: string;
+  /** The type recorded for the file (CONTRACT.md §5). */
   mimeType: string;
+  /** The coarse class of the file's type, the implementation's (CONTRACT.md §5). Known values: image, document, data, font, other. Any other is unknown (CONTRACT.md §5). */
+  kind: string;
   /** The body's size in bytes. */
   size: number;
   tags: string[];
@@ -164,16 +166,12 @@ export type InfoOutput = {
   /** The conversation the file was attached in or written by, or null. */
   conversationId: string | null;
   /** The unattended run that wrote the file, or null. */
-  runId?: string | null;
-  /** When the record was made (RFC 3339). */
+  runId: string | null;
+  /** When the record was made (RFC 3339): the now of the call that made it. */
   createdAt: string;
   description: string | null;
   /** The file's folder, or null at the top level. */
-  folderId?: string | null;
-  /** Advisory: the owner the file belongs to. */
-  ownerId?: string;
-  /** Advisory: the workspace the file belongs to. */
-  workspaceId?: string;
+  folderId: string | null;
   [key: string]: unknown;
 };
 
@@ -215,15 +213,15 @@ export type ReadOutput = {
 
 export type CreateInput = {
   manifest: {
-    /** Filename (e.g. 'logo.png'). */
+    /** Filename (e.g. 'logo.png'). 1 to 255 characters, no control characters. */
     filename: string;
-    /** Folder path to put the file in, '/'-separated (e.g. 'Reports/Q3'). Folders that do not exist are created. Omit, or "", for the top level. A leading or trailing '/' or an empty segment is invalid_input. */
+    /** Folder path to put the file in (e.g. 'Reports/Q3'). Folders that do not exist are created. Omit for the top level. Folder names joined by '/', top first; "" is the top level. At most 32 names. A leading or trailing '/', an empty segment or more than 32 names is invalid_input. */
     folder?: string;
-    /** MIME type (e.g. 'image/png'), one of: text/plain, text/csv, text/markdown, text/html, text/xml, text/yaml, application/json, application/xml, application/yaml, application/vnd.openxmlformats-officedocument.wordprocessingml.document, application/vnd.openxmlformats-officedocument.spreadsheetml.sheet, application/pdf, image/png, image/jpeg, image/gif, image/webp, image/svg+xml, application/zip, application/gzip, font/ttf, font/otf, font/woff, font/woff2, application/octet-stream. A generic or empty type for a known text extension is read as that extension's text type (CONTRACT.md §5, Types). */
+    /** MIME type (e.g. 'image/png'). A generic or empty type may be recorded as one the implementation infers from the filename (CONTRACT.md §5, Types). A type the implementation does not accept is type_not_allowed. */
     mimeType: string;
-    /** Optional tags for categorization. */
+    /** Optional tags for categorization. At most 50 tags, each at most 64 characters. */
     tags?: string[];
-    /** Optional description of the file. */
+    /** Optional description of the file. At most 2000 characters. */
     description?: string;
     [key: string]: unknown;
   };
@@ -235,21 +233,39 @@ export type CreateInput = {
 };
 
 export type CreateOutput = {
-  /** The new file's id: its URI is files://<id>. */
-  id: string;
-  filename: string;
-  size: number;
-  /** The stored file's folder, or `null` at the top level. */
-  folderId: string | null;
+  file: {
+    /** The file's id: its URI is files://<id>. */
+    id: string;
+    filename: string;
+    /** The type recorded for the file (CONTRACT.md §5). */
+    mimeType: string;
+    /** The coarse class of the file's type, the implementation's (CONTRACT.md §5). Known values: image, document, data, font, other. Any other is unknown (CONTRACT.md §5). */
+    kind: string;
+    /** The body's size in bytes. */
+    size: number;
+    tags: string[];
+    /** Where the file came from. Known values: chat, agent, app, manual. Any other is unknown (CONTRACT.md §5). */
+    source: string;
+    /** The conversation the file was attached in or written by, or null. */
+    conversationId: string | null;
+    /** The unattended run that wrote the file, or null. */
+    runId: string | null;
+    /** When the record was made (RFC 3339): the now of the call that made it. */
+    createdAt: string;
+    description: string | null;
+    /** The file's folder, or null at the top level. */
+    folderId: string | null;
+    [key: string]: unknown;
+  };
   [key: string]: unknown;
 };
 
 export type TagInput = {
   /** File ID. */
   id: string;
-  /** Tags to add. */
+  /** Tags to add. A file that would carry more than 50 tags is invalid_input. At most 50 tags, each at most 64 characters. */
   add?: string[];
-  /** Tags to remove. */
+  /** Tags to remove. At most 50 tags, each at most 64 characters. */
   remove?: string[];
   [key: string]: unknown;
 };
@@ -263,8 +279,8 @@ export type TagOutput = {
 export type MoveInput = {
   /** The files to move. */
   ids: string[];
-  /** A folder id, or "root" for the top level. */
-  folderId: string;
+  /** A folder id, or null for the top level. */
+  folderId: string | null;
   [key: string]: unknown;
 };
 
@@ -287,10 +303,10 @@ export type DeleteOutput = {
 
 export type CreateFolderInput = {
   manifest: {
-    /** Folder name. No '/' or '\'; unique among the folders beside it. */
+    /** Folder name. No '/', '\' or control character; unique among the folders beside it. */
     name: string;
-    /** A folder id, or "root" for the top level. */
-    parentId?: string;
+    /** The folder to create it in, or null (or omitted) for the top level. */
+    parentId?: string | null;
     [key: string]: unknown;
   };
   [key: string]: unknown;
@@ -308,12 +324,12 @@ export type CreateFolderOutput = {
 export type UpdateFolderInput = {
   /** Folder ID. */
   id: string;
-  /** The fields to change: `name` renames, `parentId` moves. */
+  /** The fields to change: `name` renames, `parentId` moves. An omitted field is unchanged. */
   manifest: {
-    /** Folder name. No '/' or '\'; unique among the folders beside it. */
+    /** Folder name. No '/', '\' or control character; unique among the folders beside it. */
     name?: string;
-    /** A folder id, or "root" for the top level. */
-    parentId?: string;
+    /** The folder to move it into, or null for the top level. */
+    parentId?: string | null;
     [key: string]: unknown;
   };
   [key: string]: unknown;
@@ -340,50 +356,51 @@ export type DeleteFolderOutput = {
 };
 
 export type BeginUploadInput = {
-  /** The version of this contract the host consumes. The answer holds nothing that version does not define (CONTRACT.md §14). */
-  version: string;
+  /** The file's name. 1 to 255 characters, no control characters. */
   filename: string;
-  /** The body's type. application/octet-stream for a known text extension is recorded as that extension's type (CONTRACT.md §5, Types); the type recorded is on the allowlist (§7). */
+  /** The body's type. A generic one (application/octet-stream) may be recorded as one the implementation infers from the filename (CONTRACT.md §5, Types). A type the implementation does not accept is type_not_allowed. */
   mimeType: string;
   /** The body's exact length in bytes. The host sends exactly this many. */
   size: number;
   /** The door the body comes through. */
   source: "chat" | "app" | "manual";
-  /** Folder path, '/'-separated; missing levels are created at completion, as create's manifest.folder. A leading or trailing '/' or an empty segment is invalid_input. */
+  /** The folder to put the file in; missing levels are created at completion, as create's manifest.folder. Folder names joined by '/', top first; "" is the top level. At most 32 names. A leading or trailing '/', an empty segment or more than 32 names is invalid_input. */
   folder?: string;
+  /** The file's tags. At most 50 tags, each at most 64 characters. */
   tags?: string[];
+  /** A description of the file. At most 2000 characters. */
   description?: string;
 };
 
 export type BeginUploadOutput = {
   /** Names this upload to complete_upload. */
   uploadId: string;
-  /** Where the host PUTs the body. A repeated PUT replaces the earlier body until the upload completes or expires. An absolute http(s) URL and a bearer capability: it MUST NOT appear in a public output, an error, a log or the screen (CONTRACT.md §7). */
+  /** Where the host PUTs the body. A repeated PUT before completion replaces the earlier body; a completed file's body is the one measured at completion, and no later PUT changes it. An absolute http(s) URL and a bearer capability: it MUST NOT appear in a public output, an error, a log or the screen (CONTRACT.md §7). */
   url: string;
   method: "PUT";
   /** Headers the host sends with the PUT, verbatim, beside its own Content-Length. Part of the capability. The host refuses an upload whose headers name a field it owns (CONTRACT.md §7). */
   headers: {
     [key: string]: string;
   };
-  /** When the URL stops accepting a request (RFC 3339): at most 900 seconds after it was issued. A request begun before it runs to its end. */
+  /** When the URL stops accepting a request (RFC 3339), on the implementation's own clock: at most 900 seconds after it was issued. A request begun before it runs to its end (CONTRACT.md §7). */
   expiresAt: string;
 };
 
 export type CompleteUploadInput = {
-  /** The version of this contract the host consumes. The answer holds nothing that version does not define (CONTRACT.md §14). */
-  version: string;
   /** The uploadId begin_upload answered. */
   uploadId: string;
 };
 
+/** The new file's record, the same shape as create's answer: its URI is files://<file.id>. */
 export type CompleteUploadOutput = {
-  /** A file's URI: files://<id>, bare (CONTRACT.md §4). */
-  uri: string;
   file: {
     /** The file's id: its URI is files://<id>. */
     id: string;
     filename: string;
+    /** The type recorded for the file (CONTRACT.md §5). */
     mimeType: string;
+    /** The coarse class of the file's type, the implementation's (CONTRACT.md §5). Known values: image, document, data, font, other. Any other is unknown (CONTRACT.md §5). */
+    kind: string;
     /** The body's size in bytes. */
     size: number;
     tags: string[];
@@ -392,23 +409,17 @@ export type CompleteUploadOutput = {
     /** The conversation the file was attached in or written by, or null. */
     conversationId: string | null;
     /** The unattended run that wrote the file, or null. */
-    runId?: string | null;
-    /** When the record was made (RFC 3339). */
+    runId: string | null;
+    /** When the record was made (RFC 3339): the now of the call that made it. */
     createdAt: string;
     description: string | null;
     /** The file's folder, or null at the top level. */
-    folderId?: string | null;
-    /** Advisory: the owner the file belongs to. */
-    ownerId?: string;
-    /** Advisory: the workspace the file belongs to. */
-    workspaceId?: string;
+    folderId: string | null;
     [key: string]: unknown;
   };
 };
 
 export type ResolveInput = {
-  /** The version of this contract the host consumes. The answer holds nothing that version does not define (CONTRACT.md §14). */
-  version: string;
   uris: string[];
 };
 
@@ -422,7 +433,10 @@ export type ResolveOutput = {
       /** The file's id: its URI is files://<id>. */
       id: string;
       filename: string;
+      /** The type recorded for the file (CONTRACT.md §5). */
       mimeType: string;
+      /** The coarse class of the file's type, the implementation's (CONTRACT.md §5). Known values: image, document, data, font, other. Any other is unknown (CONTRACT.md §5). */
+      kind: string;
       /** The body's size in bytes. */
       size: number;
       tags: string[];
@@ -431,22 +445,18 @@ export type ResolveOutput = {
       /** The conversation the file was attached in or written by, or null. */
       conversationId: string | null;
       /** The unattended run that wrote the file, or null. */
-      runId?: string | null;
-      /** When the record was made (RFC 3339). */
+      runId: string | null;
+      /** When the record was made (RFC 3339): the now of the call that made it. */
       createdAt: string;
       description: string | null;
       /** The file's folder, or null at the top level. */
-      folderId?: string | null;
-      /** Advisory: the owner the file belongs to. */
-      ownerId?: string;
-      /** Advisory: the workspace the file belongs to. */
-      workspaceId?: string;
+      folderId: string | null;
       [key: string]: unknown;
     };
     download: {
-      /** Where the host GETs this file's body. An absolute http(s) URL and a bearer capability: it MUST NOT appear in a public output, an error, a log or the screen (CONTRACT.md §7). */
+      /** Where the host GETs this file's body, whole or by one range bytes=a-b. An absolute http(s) URL and a bearer capability: it MUST NOT appear in a public output, an error, a log or the screen (CONTRACT.md §7). */
       url: string;
-      /** When the URL stops accepting a request (RFC 3339): at most 300 seconds after it was issued. A request begun before it runs to its end. */
+      /** When the URL stops accepting a request (RFC 3339), on the implementation's own clock: at most 300 seconds after it was issued. A request begun before it runs to its end (CONTRACT.md §7). */
       expiresAt: string;
     };
   } | {
@@ -456,10 +466,7 @@ export type ResolveOutput = {
   })[];
 };
 
-export type DeleteWorkspaceInput = {
-  /** The version of this contract the host consumes. The answer holds nothing that version does not define (CONTRACT.md §14). */
-  version: string;
-};
+export type DeleteWorkspaceInput = Record<string, never>;
 
 export type DeleteWorkspaceOutput = {
   /** The files and folders removed, across every owner. Open uploads are removed and not counted. */

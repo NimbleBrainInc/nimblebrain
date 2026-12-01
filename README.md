@@ -347,7 +347,6 @@ interface ChatRequest {
   workspaceId?: string;     // Target workspace
   fileRefs?: FileReference[];  // Attached files for context
   contentParts?: ContentPart[];
-  metadata?: Record<string, unknown>;
 }
 
 interface ChatResult {

@@ -28,12 +28,18 @@ It covers four things:
   the instance, reached structurally (no MCP import), and throws when they are gone;
   `test/unit/plugins/server-sdk-handshake.test.ts` guards an SDK upgrade that renames them.
   Every plugin server uses it rather than its own copy.
-- **`grant` and `unattended` are read, never interpreted.** `readHostContext` exposes the run
-  grant as the opaque string the host stamped (a server stores it and returns it verbatim) and
-  `unattended` as a boolean; refusing a tool on an unattended call is the server's, from the
-  contract document's marking.
+- **`unattended` is read, never interpreted.** `readHostContext` exposes it as a boolean;
+  refusing a tool on an unattended call is the server's, from the contract document's marking.
+  Run consent never travels in the context or any tool: the host keeps it in its own store
+  (`contracts/host-context/CONTEXT.md` §6).
 - **`now` is read as the string the host stamped**, checked against the schema's pattern (RFC
   3339, UTC, `Z`). A server that decides on the call's instant parses it itself.
+- **`contractVersion` is read as the string the host stamped** (`major.minor`).
+  `contractVersionMet` says whether a server at its document's version meets it, and
+  `refuseUnmetVersion` answers the refusal (`-32602`, `data.code` `VERSION_UNSUPPORTED`) as
+  plain fields, or null; the server throws it with its own MCP library on `tools/call`, before
+  `unknown_tool` and `forbidden`, since the SDK imports no MCP library. Every plugin server uses
+  it rather than its own copy.
 
 Rules:
 

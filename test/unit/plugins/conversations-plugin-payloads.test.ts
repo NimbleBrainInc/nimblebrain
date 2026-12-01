@@ -45,7 +45,12 @@ let dir: string;
 let client: Client;
 
 const meta = (principal: "host" | "person") => ({
-  "ai.nimblebrain/context": { workspaceId: WS, ownerId: OWNER, principal },
+  "ai.nimblebrain/context": {
+    workspaceId: WS,
+    ownerId: OWNER,
+    principal,
+    now: new Date().toISOString(),
+  },
 });
 
 async function call(tool: string, args: Record<string, unknown>, principal: "host" | "person") {
@@ -71,7 +76,7 @@ afterAll(async () => {
 
 describe("opaque event payloads", () => {
   test("never make a raw operation or a public read fail", async () => {
-    const { conversation } = (await call("create", { model: MODEL }, "host")) as {
+    const { conversation } = (await call("create", {}, "host")) as {
       conversation: { id: string };
     };
     const id = conversation.id;

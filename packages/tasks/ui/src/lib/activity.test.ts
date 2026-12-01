@@ -3,7 +3,7 @@ import type { TaskBatch, TaskRun } from "../types.ts";
 import { DEFAULT_FILTERS, filterRuns, mergeRows, showsBatches, startedByOf } from "./activity.ts";
 
 function run(id: string, startedAt: string, patch: Partial<TaskRun> = {}): TaskRun {
-  return { id, taskId: "t", execution: "completed", startedAt, label: "Succeeded", ...patch };
+  return { id, taskId: "t", execution: "completed", startedAt, ...patch };
 }
 
 describe("startedByOf", () => {
@@ -20,7 +20,7 @@ describe("startedByOf", () => {
 describe("filters", () => {
   const runs = [
     run("a", "2026-10-03T00:00:00Z", { trigger: "scheduled" }),
-    run("b", "2026-10-02T00:00:00Z", { trigger: "event", label: "Poor result" }),
+    run("b", "2026-10-02T00:00:00Z", { trigger: "event", assessment: { verdict: "fail" } }),
   ];
   test("label and started-by are applied client-side", () => {
     expect(filterRuns(runs, { ...DEFAULT_FILTERS, label: "Poor result" }).map((r) => r.id)).toEqual(

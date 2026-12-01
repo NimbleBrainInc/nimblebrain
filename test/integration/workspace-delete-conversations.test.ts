@@ -104,8 +104,16 @@ describe("workspace delete with a window of 0: tombstone, then purge", () => {
     // The purge is the host's call, walled to the workspace: it needs no owner.
     const result = await deleteAs(undefined);
     expect(result.deleted).toBe(true);
-    expect(result.purge).toEqual({ purged: true, connectors: [] });
+    expect(result.purge).toMatchObject({ purged: true, connectors: [] });
+    // Counts, never ids: the answer is bounded whatever the workspace held.
+    expect(result.purge?.removed["ai.nimblebrain.conversations"]).toEqual({ conversations: 2 });
     expect(storedConversations()).toEqual([]);
     expect(await runtime.getWorkspaceStore().getDeleted(WS_ID)).toBeNull();
+    // A purge done already removes nothing more.
+    expect(await runtime.purgeWorkspace(WS_ID)).toEqual({
+      purged: true,
+      connectors: [],
+      removed: {},
+    });
   });
 });

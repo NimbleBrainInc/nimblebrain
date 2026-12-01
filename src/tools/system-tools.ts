@@ -5,11 +5,13 @@ import type { CatalogListing } from "../connectors/catalog/types.ts";
 import { textContent } from "../engine/content-helpers.ts";
 import type { EventSink, ToolPromotionControls, ToolResult, ToolSchema } from "../engine/types.ts";
 import { isModelVisible, NON_ADVANCING_META_KEY } from "../engine/types.ts";
+import { ORG_ADMIN_ROLES } from "../identity/types.ts";
 import { MAX_TOOL_RESULT_CHARS } from "../limits.ts";
 import { log } from "../observability/log.ts";
 import { createUseSkillToolDef } from "../platform/skills/source.ts";
 import { getRequestContext } from "../runtime/request-context.ts";
 import type { Runtime } from "../runtime/runtime.ts";
+import { formatJobs, reportJobs } from "../scheduling/report.ts";
 import { hydrateSkill } from "../skills/connector-skills.ts";
 import { approxTokens } from "../skills/tokens.ts";
 import type { Skill } from "../skills/types.ts";
@@ -340,15 +342,15 @@ function createStatusTool(
     name: "status",
     annotations: READ_ONLY,
     description:
-      "Get platform status. Default scope shows a concise overview. Use 'connectors' for per-connector health, 'skills' for loaded skills, or 'config' for model and limit details.",
+      "Get platform status. Default scope shows a concise overview. Use 'connectors' for per-connector health, 'skills' for loaded skills, 'config' for model and limit details, or 'jobs' (org admins only) for the runtime's periodic jobs.",
     inputSchema: {
       type: "object",
       properties: {
         scope: {
           type: "string",
-          enum: ["overview", "connectors", "skills", "config"],
+          enum: ["overview", "connectors", "skills", "config", "jobs"],
           description:
-            "What to report. 'overview' (default): concise self-portrait. 'connectors': per-connector health/version. 'skills': loaded skills by category. 'config': model slots, providers, limits.",
+            "What to report. 'overview' (default): concise self-portrait. 'connectors': per-connector health/version. 'skills': loaded skills by category. 'config': model slots, providers, limits. 'jobs': each periodic job the runtime runs, its last run and its next (org admins only).",
         },
         name: {
           type: "string",
@@ -402,6 +404,9 @@ async function resolveStatusScope(
   }
   if (scope === "config") {
     return handleConfigStatus(runtime);
+  }
+  if (scope === "jobs") {
+    return handleJobsStatus(runtime);
   }
   return handleOverviewStatus(getRegistry, getSkills, runtime);
 }
@@ -631,6 +636,23 @@ function buildSkillSection<T>(
   const lines = [heading];
   for (const item of items) lines.push(format(item));
   return lines.join("\n");
+}
+
+/**
+ * `status` scope=jobs: the scheduler's job list, for an org admin only. It
+ * names every workspace a keyed job serves, which only someone who governs the
+ * whole organization may see.
+ */
+function handleJobsStatus(runtime?: Runtime): ToolResult {
+  const identity = runtime?.getCurrentIdentity();
+  if (!runtime || !identity || !ORG_ADMIN_ROLES.has(identity.orgRole)) {
+    return {
+      content: textContent("Only an org admin can see the runtime's jobs."),
+      isError: true,
+    };
+  }
+  const jobs = reportJobs(runtime.getScheduler().status());
+  return { content: textContent(formatJobs(jobs)), structuredContent: { jobs }, isError: false };
 }
 
 function handleConfigStatus(runtime?: Runtime): ToolResult {

@@ -41,7 +41,7 @@ export interface DefinitionFields {
   skills?: string[];
   model?: string;
   thinkingEffort?: "low" | "medium" | "high" | "xhigh" | "max";
-  allowedTools?: string[];
+  allowedTools: string[];
   maxIterations?: number;
   maxInputTokens?: number;
   maxRunDurationMs?: number;
@@ -64,6 +64,15 @@ export interface WindowUsage {
   output: number;
 }
 
+/** How a run ended, in the fields a reader words it from. */
+export interface LastRunOutcome {
+  execution: string;
+  verdict?: string;
+  /** Completed, and may have left work undone (an unrecovered tool failure, a wrap-up). */
+  degraded?: true;
+  unrecoveredToolFailures?: string[];
+}
+
 /** A task definition and the state the plugin keeps for it. */
 export interface TaskDef extends DefinitionFields {
   /**
@@ -72,6 +81,7 @@ export interface TaskDef extends DefinitionFields {
    * a task deleted and created again under the same id is a new one.
    */
   uid: string;
+  /** Minted when the definition is saved (`newTaskId`), never derived from the name. */
   id: string;
   ownerId: string;
   name: string;
@@ -79,8 +89,6 @@ export interface TaskDef extends DefinitionFields {
   schedule?: Schedule;
   kind: "saved" | "oneoff";
   enabled: boolean;
-  /** The run grant of the latest grant-marked call that named this definition, verbatim. */
-  grant: string;
   createdAt: string;
   updatedAt: string;
   /**
@@ -104,13 +112,9 @@ export interface TaskDef extends DefinitionFields {
   disabledAt?: string;
   disabledReason?: string;
   lastRunAt?: string;
-  lastRunLabel?: string;
+  /** How the last run (not a batch's) ended, as `status` and `list` return it. */
+  lastRun?: LastRunOutcome;
   usage: WindowUsage;
-  /**
-   * The context `now` of the first `due` after the definition was saved: the instant a
-   * one-off's retention is judged from, once the host has listed it.
-   */
-  seenAt?: string;
   /** Events this task accepted, by `source` NUL `id`, with the host's `now` they arrived at. */
   eventsSeen?: Record<string, string>;
 }
@@ -233,7 +237,8 @@ export interface Fence {
 
 /** What `begin_run` answered a run with, kept so a repeat answers the same. */
 export interface RunAnswer {
-  grant: string;
+  taskId: string;
+  ownerId: string;
   work: Record<string, unknown>;
 }
 
@@ -288,7 +293,10 @@ export interface KeyEntry {
 /** Everything a workspace holds except ended runs, which are kept in their own log. */
 export interface WorkspaceState {
   version: 1;
-  /** Definitions by owner, then by task id. */
+  /**
+   * Definitions by owner, then by task id. The owner is the caller's id, so it is read and
+   * written only through `records.ts`, which never lets it reach a prototype.
+   */
   tasks: Record<string, Record<string, TaskDef>>;
   /** Runs asked for, begun, or provisionally interrupted: every run whose `end_run` has not landed. */
   open: Record<string, RunRecord>;

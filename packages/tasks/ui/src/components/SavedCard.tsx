@@ -1,6 +1,7 @@
 import { open } from "@nimblebrain/synapse";
 import { useApp, useToolResult } from "@nimblebrain/synapse/react";
 import { useEffect, useState } from "react";
+import { switchManifest } from "../lib/saved-task.ts";
 import type { TaskDetail } from "../types.ts";
 import { useTool } from "../useTool.ts";
 import { asDict, formatWhen, toolErrorText } from "../utils.ts";
@@ -70,7 +71,7 @@ export function SavedCardBody({
         <dt>When</dt>
         <dd>{when}</dd>
         <dt>Does</dt>
-        <dd className="saved-card-prompt">{task.prompt || task.description || "Its skills"}</dd>
+        <dd className="saved-card-prompt">{task.body || task.description || "Its skills"}</dd>
         {next && (
           <>
             <dt>Next</dt>
@@ -166,7 +167,10 @@ export function SavedCard() {
       onToggle={(enabled) =>
         void act(async () => {
           if (!task) return "";
-          await updateTool.call({ taskId: task.id, manifest: { enabled } });
+          await updateTool.call({
+            taskId: task.id,
+            manifest: switchManifest(enabled, task.allowedTools),
+          });
           setTask({ ...task, enabled });
           return enabled ? "Turned on." : "Paused.";
         })

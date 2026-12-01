@@ -55,7 +55,7 @@ function mapSkillSuppression(ts: string, d: SkillSuppressionPayload): Conversati
   if (!d.skillName) return null;
   const e: SkillSuppressionEvent = {
     ts,
-    type: "skill.suppression",
+    type: "ai.nimblebrain.skill.suppression",
     runId: d.runId,
     skillName: d.skillName,
     suppressed: d.suppressed,
@@ -149,7 +149,7 @@ function mapToolDone(ts: string, d: ToolDonePayload): ToolDoneEvent {
 
 /** Map an engine `tool.progress` to a persisted `tool.progress` event. */
 function mapToolProgress(ts: string, d: ToolProgressPayload): ConversationEvent {
-  return { ts, type: "tool.progress", runId: d.runId, id: d.id, message: d.message };
+  return { ts, type: "ai.nimblebrain.tool.progress", runId: d.runId, id: d.id, message: d.message };
 }
 
 /** Map an engine `run.done` to a persisted `run.done` event. */
@@ -183,7 +183,7 @@ function mapContextAssembled(
 ): ContextAssembledEvent {
   return {
     ts,
-    type: "context.assembled",
+    type: "ai.nimblebrain.context.assembled",
     runId: d.runId,
     sources: d.sources,
     excluded: d.excluded,
@@ -205,7 +205,7 @@ function mapConnectorSkillInjected(
   if (!d.skillBody) return null;
   const e: ConnectorSkillInjectedEvent = {
     ts,
-    type: "connector.skill.injected",
+    type: "ai.nimblebrain.connector.skill.injected",
     toolName: d.toolName,
     skillName: d.skillName,
     skillBody: d.skillBody,
@@ -222,7 +222,7 @@ function mapSkillActivated(ts: string, d: SkillActivatedPayload): ConversationEv
   if (!d.skillName) return null;
   const e: SkillActivatedEvent = {
     ts,
-    type: "skill.activated",
+    type: "ai.nimblebrain.skill.activated",
     runId: d.runId,
     toolCallId: d.toolCallId,
     skillName: d.skillName,
@@ -256,7 +256,7 @@ export function conversationEventOf(event: EngineEvent, debug: boolean): Convers
     case "run.error":
       return mapRunError(ts, event.data);
     case "execution.bound":
-      return { ts, type: "execution.bound", ...event.data };
+      return { ts, type: "ai.nimblebrain.execution.bound", ...event.data };
     case "skills.loaded":
       return mapSkillsLoaded(ts, event.data);
     case "context.assembled":
@@ -266,7 +266,7 @@ export function conversationEventOf(event: EngineEvent, debug: boolean): Convers
     case "skill.activated":
       return mapSkillActivated(ts, event.data);
     case "skill.not_delivered":
-      return { ts, type: "skill.not_delivered", ...event.data };
+      return { ts, type: "ai.nimblebrain.skill.not_delivered", ...event.data };
     case "skill.suppression":
       return mapSkillSuppression(ts, event.data);
     default:

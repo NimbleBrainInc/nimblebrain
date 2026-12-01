@@ -5,21 +5,29 @@
  * The bound implementation decides what runs and when it is due; the kernel
  * owns the clock, the work queue and the door. It serves each workspace from
  * the moment it exists (those listed at start, each one created later at its
- * creation, a restored one at its restore; the listing again on every interval
- * as the backstop) until it is deleted. For every workspace it serves:
+ * creation, a restored one at its restore) until it is deleted. Its timing is
+ * two scheduler jobs (`src/scheduling/`): `tasks.due`, keyed by the workspaces
+ * it serves, and `work.claim`. For every workspace it serves:
  *
- * 1. **Due.** It calls private `due` on an interval and at once on the change
- *    hint (`tasks://due/<workspaceId>`, watched per workspace as `host`), with
- *    an `until` past the next call; the implementation judges it at the `now`
- *    the transport stamps on the call's host context. Each occurrence is
- *    enqueued on the work queue under its key, scoped to the workspace, not
- *    before its `notBefore`; each run in `cancel` this process holds is stopped.
- * 2. **Claim.** A claim is taken only while a run slot is free, and the slot is
- *    taken in the turn the claim returns. `begin_run` is called with the claim's
- *    attempt and token. A skip settles the item (an `interrupted` earlier run is
+ * 1. **Due.** The job `tasks.due` calls private `due` for the workspace one
+ *    horizon before the answer's `nextAt`, at a 10-minute backstop, and at
+ *    once on the change hint (`tasks://due/<workspaceId>`,
+ *    watched per workspace as `host`), on a serve and on the bound server's
+ *    reconnect, with an `until` past the next call; the implementation judges
+ *    it at the `now` the transport stamps on the call's host context. Each
+ *    occurrence is enqueued on the work queue under its key, scoped to the
+ *    workspace, not before its `notBefore`; each run in `cancel` this process
+ *    holds is stopped.
+ * 2. **Claim.** The job `work.claim` claims, woken by an enqueue, by a run
+ *    slot freed, and at each `notBefore` or retry time it knows of. A claim is
+ *    taken only while a run slot is free, and the slot is taken in the turn the
+ *    claim returns. `begin_run` is called with the claim's
+ *    fencing token. A skip settles the item (an `interrupted` earlier run is
  *    ended with the host's own `end_run`, usage from metering).
- * 3. **Run.** The grant is verified (signature, contract, workspace) and the run
- *    acts as its owner, if that owner is a member now. At most one run per
+ * 3. **Run.** The run consent recorded in this workspace for the answer's
+ *    `ownerId` and `taskId` must exist (§9); the run acts as that owner, if they
+ *    are a member now, and reaches only tools that match both the consent's
+ *    globs and the work's `allowedTools`. At most one run per
  *    `exclusiveKey` per workspace is in flight: an in-process set, which is the
  *    whole of it because the filesystem queue serves one process
  *    (`multiProcess: false`); a queue for several processes brings the Leases
@@ -39,13 +47,15 @@
 
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import Ajv2020, { type ValidateFunction } from "ajv/dist/2020";
-import addFormats from "ajv-formats";
+import type { ValidateFunction } from "ajv/dist/2020";
 import type { EffectiveRunLimits } from "../config/runs.ts";
 import type { UserIdentity } from "../identity/provider.ts";
 import { log } from "../observability/log.ts";
+import { AnswerInvalidError, contractSchemas } from "../plugins/contract-answers.ts";
 import { CONTRACTS_DIR } from "../plugins/contracts.ts";
+import type { RunConsent } from "../providers/consent/types.ts";
 import { type Claim, LeaseLostError, type WorkQueue } from "../providers/queue/types.ts";
+import type { JobHandle, JobResult, Scheduler } from "../scheduling/types.ts";
 import type { MeteredRun } from "../usage/aggregate.ts";
 import type { AdmissionLease, RunAdmission } from "./admission.ts";
 import {
@@ -55,7 +65,6 @@ import {
   RunDeadlineExceededError,
   WorkspaceMembershipRevokedError,
 } from "./errors.ts";
-import type { RunGrants } from "./run-grant.ts";
 import type { SpendBalances, SpendHold } from "./spend.ts";
 import type { TaskRequest, TaskResult } from "./types.ts";
 
@@ -65,15 +74,32 @@ export const TASKS_CONTRACT = "ai.nimblebrain.tasks";
 /** The work queue item kind of an occurrence: its payload is `{ workspaceId, ref }`. */
 export const RUN_ITEM_KIND = "tasks.run";
 
-/** How often `due` is called for each workspace when no hint arrives. */
-export const DUE_INTERVAL_MS = 30_000;
-/** How far past `now` a `due` lists: always past the next call. */
-const DUE_HORIZON_MS = 120_000;
+/**
+ * The backstop of `tasks.due`: the longest a workspace goes without a `due`
+ * call. Between calls the job sleeps until the answer's `nextAt`, less the
+ * horizon, and the change hint wakes it for any write that owes work sooner.
+ */
+export const DUE_BACKSTOP_MS = 10 * 60_000;
+/** The fraction the backstop varies by, so workspaces served together spread out. */
+export const DUE_JITTER = 0.1;
+/** How long one `due` listing may take before its run counts as an overrun. */
+export const DUE_DEADLINE_MS = 60_000;
+/**
+ * How far past `now` a `due` lists. Longer than the longest backstop and a
+ * listing's deadline together, so the next call always comes before `until`
+ * (§5.1). That sum is the whole wait only because no workspace waits on
+ * another: `tasks.due` has no concurrency cap.
+ */
+export const DUE_HORIZON_MS = 15 * 60_000;
+/** When a `due` call fails (the server restarting), how soon it is asked again. */
+export const DUE_RETRY_MS = 30_000;
 /** A claim's lease, extended while its run is in flight. */
 const LEASE_MS = 60_000;
 const EXTEND_MS = 20_000;
-/** How often the worker looks for an item nothing in this process announced. */
-const CLAIM_POLL_MS = 5_000;
+/** The backstop of `work.claim`: how often it looks for an item nothing in this process announced. */
+export const CLAIM_INTERVAL_MS = 5_000;
+/** How long one claim pass may take before its run counts as an overrun. */
+const CLAIM_DEADLINE_MS = 60_000;
 /** Waits between attempts to report a run's end before the claim is let go. */
 const END_RUN_RETRY_MS = [1_000, 5_000, 15_000];
 /** How long an item whose run's end is not acknowledged waits before it is claimed again. */
@@ -128,7 +154,7 @@ interface WorkSpec {
   input?: unknown;
   notes?: string[];
   outputSchema?: Record<string, unknown>;
-  allowedTools?: string[];
+  allowedTools: string[];
   skills?: string[];
   limits?: { maxIterations?: number; maxInputTokens?: number; maxRunDurationMs?: number };
   model?: string;
@@ -150,12 +176,15 @@ type BeginAnswer =
       interrupted?: { runId: string; token: number };
       notices?: RunNotice[];
     }
-  | { decision: "run"; runId: string; grant: string; work: WorkSpec };
+  | { decision: "run"; runId: string; taskId: string; ownerId: string; work: WorkSpec };
 
-/** The bound server, as the worker reaches it: as `host`, by contract. */
+/**
+ * The bound server, as the worker reaches it: as `host`, by contract. `call` answers
+ * only what holds to the tool's output schema in the contract document, and throws
+ * `AnswerInvalidError` otherwise (`BoundServer.call`), so the worker reads answers as
+ * the schema states them.
+ */
 export interface TasksServer {
-  /** The contract version this kernel consumes: the `version` on every private call. */
-  hostVersion: string;
   call(
     tool: string,
     args: Record<string, unknown>,
@@ -172,10 +201,24 @@ export interface TasksServer {
 
 export interface RunWorkerDeps {
   server: TasksServer;
+  /** The process's scheduler: `start` registers `tasks.due` and `work.claim` on it. */
+  scheduler: Scheduler;
+  /** The clock `until`, `notBefore` and retry times are read on: the scheduler's. Default `Date.now`. */
+  now?: () => number;
   queue: WorkQueue;
   admission: RunAdmission;
   spend: SpendBalances;
-  grants: RunGrants;
+  /**
+   * The run consent `ownerId` recorded for `subject` in `workspaceId` under this contract, or
+   * null when there is none (`RunConsentLedger.lookup`). `signal` aborts as the worker stops,
+   * ending the wait for a save in flight.
+   */
+  consent(
+    workspaceId: string,
+    ownerId: string,
+    subject: string,
+    signal?: AbortSignal,
+  ): Promise<RunConsent | null>;
   /** The door: `Runtime.executeTask`. */
   execute(request: TaskRequest): Promise<TaskResult>;
   /** The caps a run executes under: its work's, lowered to the operator's ceilings. */
@@ -205,8 +248,9 @@ export interface RunWorkerDeps {
 }
 
 export interface RunWorker {
+  /** Register the worker's jobs and serve every workspace that exists. */
   start(): Promise<void>;
-  /** Stop: no more claims; runs in flight are stopped and report their end, within a grace period. */
+  /** Stop: its jobs cancelled, no more claims; runs in flight are stopped and report their end, within a grace period. */
   stop(): Promise<void>;
   /** Serve a workspace now (one restored, or reached first without the store's create). */
   serve(workspaceId: string): void;
@@ -220,34 +264,60 @@ interface DueAnswer {
   occurrences: Array<{ key: string; ref: string; notBefore?: string }>;
   cancel: string[];
   nextCursor: string | null;
+  /** The earliest occurrence after `until`: `tasks.due` asks again one horizon before it. */
+  nextAt: string | null;
 }
 
-/** The contract document's answer schemas, compiled once. */
-interface Validators {
-  due: ValidateFunction<DueAnswer>;
-  begin: ValidateFunction<BeginAnswer>;
-  end: ValidateFunction<{ notices: RunNotice[] }>;
-  outcome: ValidateFunction<RunOutcome>;
-}
-
-function loadValidators(): Validators {
+/**
+ * The outcome the host sends `end_run`, as the contract document states it: the
+ * host's own input, checked before it is sent. Answers are checked where they
+ * arrive (`BoundServer.call`).
+ */
+function loadOutcomeValidator(): ValidateFunction<RunOutcome> {
   const doc = JSON.parse(
     readFileSync(join(CONTRACTS_DIR, "tasks", "v1", "contract.json"), "utf-8"),
-  ) as { $id: string };
-  const ajv = new Ajv2020({ strict: false, allErrors: false });
-  addFormats(ajv);
-  ajv.addSchema(doc);
-  function get<T>(def: string): ValidateFunction<T> {
-    const fn = ajv.getSchema<T>(`${doc.$id}#/$defs/${def}`);
-    if (!fn) throw new Error(`[run-worker] the tasks contract has no $defs/${def}`);
-    return fn;
+  ) as Record<string, unknown>;
+  return contractSchemas(doc).def<RunOutcome>("run_outcome");
+}
+
+/**
+ * The most a work spec's `input` and its `outputSchema` may each be, in serialized size
+ * (`contracts/tasks/CONTRACT.md` §4 defines the measure, §7 the bounds). No schema keyword
+ * states a size, so the worker checks them where the answer arrives.
+ */
+export const WORK_INPUT_MAX_BYTES = 64 * 1024;
+export const WORK_OUTPUT_SCHEMA_MAX_BYTES = 64 * 1024;
+
+/**
+ * A JSON value's serialized size: the UTF-8 byte length of its JSON text with no
+ * insignificant whitespace and no escapes beyond those JSON requires, which is what
+ * `JSON.stringify` with no indent writes.
+ */
+export function serializedSize(value: unknown): number {
+  return Buffer.byteLength(JSON.stringify(value) ?? "", "utf8");
+}
+
+/** Why `work` is over a size bound of the work spec, or null. */
+function workOverBound(work: WorkSpec): string | null {
+  if (work.input !== undefined && serializedSize(work.input) > WORK_INPUT_MAX_BYTES) {
+    return `The run's input is over ${WORK_INPUT_MAX_BYTES} bytes serialized.`;
   }
-  return {
-    due: get<DueAnswer>("due_output"),
-    begin: get<BeginAnswer>("begin_run_output"),
-    end: get<{ notices: RunNotice[] }>("end_run_output"),
-    outcome: get<RunOutcome>("run_outcome"),
-  };
+  if (
+    work.outputSchema !== undefined &&
+    serializedSize(work.outputSchema) > WORK_OUTPUT_SCHEMA_MAX_BYTES
+  ) {
+    return `The run's outputSchema is over ${WORK_OUTPUT_SCHEMA_MAX_BYTES} bytes serialized.`;
+  }
+  return null;
+}
+
+/** Why work outside `begin_run`'s output schema is refused. */
+const WORK_UNKNOWN = "The run's work names what this host does not know.";
+
+/** A private answer as its output schema states it: `TasksServer.call` checked it. */
+function answerAs<T>(structured: Record<string, unknown>): T {
+  // biome-ignore lint/plugin/double-cast: `TasksServer.call` answers only what holds to the tool's output schema, which `T` states
+  return structured as unknown as T;
 }
 
 function codeOf(err: unknown): string | undefined {
@@ -416,16 +486,6 @@ function thrownOutcome(err: unknown, cause: StopCause | undefined, startedAt: Da
   return notStarted("internal", false, messageOf(err), startedAt);
 }
 
-/** When an item that could not be begun is claimed again. */
-function retryLater(): string {
-  return new Date(Date.now() + BEGIN_RETRY_MS).toISOString();
-}
-
-/** When an item whose run's end is not acknowledged yet is claimed again, to close it. */
-function endPendingRetryAt(): string {
-  return new Date(Date.now() + END_PENDING_RETRY_MS).toISOString();
-}
-
 /** The caps a run executed under, as the outcome states them. */
 function limitsOf(limits: EffectiveRunLimits): NonNullable<RunOutcome["limits"]> {
   return {
@@ -440,6 +500,8 @@ function doorRequest(
   work: WorkSpec,
   run: {
     ownerId: string;
+    /** The tool globs the run's owner consented to. */
+    consented: string[];
     workspaceId: string;
     runId: string;
     lease: AdmissionLease;
@@ -452,13 +514,17 @@ function doorRequest(
     ...(work.input !== undefined ? { input: work.input } : {}),
     ...(work.notes?.length ? { notes: work.notes } : {}),
     ...(work.outputSchema ? { outputSchema: work.outputSchema } : {}),
-    ...(work.allowedTools?.length ? { allowedTools: work.allowedTools } : {}),
+    // `["*"]` is every tool the run may reach: the door's own walls, no narrowing.
+    ...(work.allowedTools.includes("*") ? {} : { allowedTools: work.allowedTools }),
+    // The door narrows to what both lists allow: the work can narrow its owner's consent,
+    // never widen it.
+    ...(run.consented.includes("*") ? {} : { consentedTools: run.consented }),
     ...(work.skills?.length ? { skills: work.skills } : {}),
     ...(work.model ? { model: work.model } : {}),
     ...(work.thinkingEffort ? { thinkingEffort: work.thinkingEffort } : {}),
     ...(work.spendAccounts?.length ? { spendAccounts: work.spendAccounts } : {}),
     trigger: doorTrigger(work.trigger),
-    // The grant's owner and no more: no org role, so the run passes the
+    // The consent's owner and no more: no org role, so the run passes the
     // permission checks inside its tools exactly as its owner's standing
     // authority allows, never as whoever asked for it.
     identity: { id: run.ownerId } as UserIdentity,
@@ -473,17 +539,25 @@ function doorRequest(
 
 /** Create the worker. Nothing runs until {@link RunWorker.start}. */
 export function createRunWorker(deps: RunWorkerDeps): RunWorker {
-  const validators = loadValidators();
-  const version = deps.server.hostVersion;
+  const outcomeValid = loadOutcomeValidator();
   const workerId = deps.workerId ?? `worker_${crypto.randomUUID().slice(0, 12)}`;
 
+  const now = deps.now ?? Date.now;
+
+  /** The change-hint watch of a workspace served, on the server's connection it was opened on. */
   interface Served {
-    polling: boolean;
-    again: boolean;
     watchedConnection: object | null;
     closeWatch: (() => Promise<void>) | null;
   }
   const served = new Map<string, Served>();
+  let dueJob: JobHandle | null = null;
+  let claimJob: JobHandle | null = null;
+  /**
+   * The future times an item becomes claimable that this process knows of (a
+   * `notBefore`, a retry), ascending. The claim job's one timer is armed at the
+   * earliest; each run returns the next as its `nextAt`.
+   */
+  const claimTimes: number[] = [];
   /** Runs this process has in flight, by run id. */
   const running = new Map<string, { workspaceId: string; stop: (cause: StopCause) => void }>();
   /** Exclusive keys held, as `<workspace>\0<key>`. */
@@ -495,11 +569,10 @@ export function createRunWorker(deps: RunWorkerDeps): RunWorker {
    */
   const holds = new Map<string, { workspaceId: string; release: () => void }>();
   const inflight = new Set<Promise<void>>();
-  const timers: Array<ReturnType<typeof setInterval>> = [];
   let unsubscribe: (() => void) | null = null;
   let stopped = false;
-  let pumping = false;
-  let pumpAgain = false;
+  /** Aborts as the worker stops, so a run waiting on a consent save does not hold shutdown. */
+  const stopping = new AbortController();
 
   const scope = (workspaceId: string) => ({ workspaceId });
 
@@ -524,7 +597,7 @@ export function createRunWorker(deps: RunWorkerDeps): RunWorker {
    */
   async function duePage(
     workspaceId: string,
-    args: { version: string; until: string },
+    args: { until: string },
     cursor: string | null,
   ): Promise<DueAnswer> {
     const page = await deps.server.call(
@@ -532,25 +605,61 @@ export function createRunWorker(deps: RunWorkerDeps): RunWorker {
       cursor ? { ...args, cursor } : args,
       scope(workspaceId),
     );
-    if (!validators.due(page)) {
-      throw new Error(`due answered outside its schema: ${JSON.stringify(validators.due.errors)}`);
-    }
-    return page;
+    return answerAs<DueAnswer>(page);
   }
 
-  async function listDue(workspaceId: string): Promise<void> {
-    const args = { version, until: new Date(Date.now() + DUE_HORIZON_MS).toISOString() };
+  /**
+   * List what is due for a workspace up to one horizon ahead, enqueue it and stop
+   * what it cancels. Returns `until` and the answer's `nextAt`, both epoch ms.
+   */
+  async function listDue(
+    workspaceId: string,
+    signal: AbortSignal,
+  ): Promise<{ until: number; nextAt: number | null }> {
+    const until = now() + DUE_HORIZON_MS;
+    const args = { until: new Date(until).toISOString() };
     const cancel = new Set<string>();
     let cursor: string | null = null;
+    let nextAt: string | null = null;
     do {
       const answer = await duePage(workspaceId, args, cursor);
       for (const occurrence of answer.occurrences) await enqueue(workspaceId, occurrence);
       for (const id of answer.cancel) cancel.add(id);
       cursor = answer.nextCursor;
-    } while (cursor && served.has(workspaceId));
-    for (const runId of cancel) {
+      nextAt = answer.nextAt;
+    } while (cursor && served.has(workspaceId) && !signal.aborted);
+    stopCancelled(workspaceId, cancel);
+    return { until, nextAt: nextAt === null ? null : Date.parse(nextAt) };
+  }
+
+  /** Stop each run `due` cancelled that this process runs in the workspace. */
+  function stopCancelled(workspaceId: string, runIds: Iterable<string>): void {
+    for (const runId of runIds) {
       const run = running.get(runId);
       if (run?.workspaceId === workspaceId) run.stop("cancelled");
+    }
+  }
+
+  /**
+   * One run of `tasks.due` for a workspace: watch its hint, list what is due,
+   * and ask to run again one horizon before the answer's `nextAt`, so that
+   * occurrence is listed before it is due. With no `nextAt` (or one that is not
+   * after `until`, which the contract never answers) the backstop decides. A
+   * failed call is asked again after {@link DUE_RETRY_MS}; `until` of the last
+   * listing still stands.
+   */
+  async function dueRun(workspaceId: string, signal: AbortSignal): Promise<JobResult> {
+    const st = served.get(workspaceId);
+    // Dropped: its slot lasts until the job lists its keys again, and does nothing.
+    if (!st || stopped) return;
+    try {
+      await ensureWatch(workspaceId, st);
+      const { until, nextAt } = await listDue(workspaceId, signal);
+      if (nextAt === null || !Number.isFinite(nextAt) || nextAt <= until) return;
+      return { nextAt: nextAt - DUE_HORIZON_MS };
+    } catch (err) {
+      log.warn("[run-worker] due failed", { workspaceId, error: messageOf(err) });
+      return { nextAt: now() + DUE_RETRY_MS };
     }
   }
 
@@ -566,59 +675,47 @@ export function createRunWorker(deps: RunWorkerDeps): RunWorker {
       ...(occurrence.notBefore ? { notBefore: occurrence.notBefore } : {}),
     });
     if (!created) return;
-    const wait = occurrence.notBefore ? Date.parse(occurrence.notBefore) - Date.now() : 0;
-    if (wait > 0) setTimeout(() => void pump(), wait + 5).unref?.();
-    else void pump();
-  }
-
-  /** Call `due` for a workspace now, or again once the call in flight ends. */
-  function poll(workspaceId: string): void {
-    const st = served.get(workspaceId);
-    if (!st || stopped) return;
-    if (st.polling) {
-      st.again = true;
-      return;
-    }
-    st.polling = true;
-    track(
-      (async () => {
-        try {
-          do {
-            st.again = false;
-            await ensureWatch(workspaceId, st);
-            await listDue(workspaceId);
-          } while (st.again && !stopped && served.has(workspaceId));
-        } catch (err) {
-          log.warn("[run-worker] due failed", { workspaceId, error: messageOf(err) });
-        } finally {
-          st.polling = false;
-        }
-      })(),
-    );
+    if (occurrence.notBefore) claimAt(Date.parse(occurrence.notBefore));
+    else claimJob?.wake();
   }
 
   // ── Claim ──────────────────────────────────────────────────────────────────
 
-  /** Claim items while a run slot is free; each claim takes its slot in the turn it returns. */
-  async function pump(): Promise<void> {
-    if (stopped) return;
-    if (pumping) {
-      pumpAgain = true;
+  /** Wake `work.claim` at `at`, when an item becomes claimable then; at once when it is past. */
+  function claimAt(at: number): void {
+    if (!Number.isFinite(at) || at <= now()) {
+      claimJob?.wake();
       return;
     }
-    pumping = true;
-    try {
-      do {
-        pumpAgain = false;
-        while (!stopped && deps.admission.hasFreeSlot() && (await claimOne())) {
-          // Each claim started its run; look for the next while a slot is free.
-        }
-      } while (pumpAgain && !stopped);
-    } catch (err) {
-      log.warn("[run-worker] claim failed", { error: messageOf(err) });
-    } finally {
-      pumping = false;
+    let i = claimTimes.length;
+    while (i > 0 && (claimTimes[i - 1] ?? 0) > at) i--;
+    if (claimTimes[i - 1] !== at) claimTimes.splice(i, 0, at);
+    claimJob?.wake({ at });
+  }
+
+  /**
+   * One run of `work.claim`: claim items while a run slot is free, each claim
+   * taking its slot in the turn it returns. Asks to run again at the next time
+   * an item it knows of becomes claimable.
+   */
+  async function claimRun(): Promise<JobResult> {
+    const at = now();
+    while (claimTimes.length > 0 && (claimTimes[0] ?? 0) <= at) claimTimes.shift();
+    while (!stopped && deps.admission.hasFreeSlot() && (await claimOne())) {
+      // Each claim started its run; look for the next while a slot is free.
     }
+    const next = claimTimes[0];
+    return next === undefined ? undefined : { nextAt: next };
+  }
+
+  /** When an item that could not be begun is claimed again. */
+  function retryLater(): string {
+    return new Date(now() + BEGIN_RETRY_MS).toISOString();
+  }
+
+  /** When an item whose run's end is not acknowledged yet is claimed again, to close it. */
+  function endPendingRetryAt(): string {
+    return new Date(now() + END_PENDING_RETRY_MS).toISOString();
   }
 
   /** Claim one item and start its run, taking its slot in this turn. False when there is nothing to take. */
@@ -634,17 +731,30 @@ export function createRunWorker(deps: RunWorkerDeps): RunWorker {
     }
     const ticket = deps.admission.request({ workspaceId });
     if (ticket.state !== "admitted") {
-      await settle(claim, new Date().toISOString(), "no free run slot");
+      // Claimable again at once; a slot freed wakes the claim job.
+      await settle(claim, new Date(now()).toISOString(), "no free run slot", false);
       return false;
     }
     track(runClaim(claim, workspaceId, ref, ticket.lease));
     return true;
   }
 
-  async function settle(claim: Claim, retryAt?: string, error = "run worker"): Promise<void> {
+  /**
+   * Complete a claim's item, or let it go to be claimed again at `retryAt`;
+   * `wake` arms the claim job for that time.
+   */
+  async function settle(
+    claim: Claim,
+    retryAt?: string,
+    error = "run worker",
+    wake = true,
+  ): Promise<void> {
     try {
       if (retryAt === undefined) await deps.queue.complete(claim);
-      else await deps.queue.fail(claim, { error, retryAt });
+      else {
+        await deps.queue.fail(claim, { error, retryAt });
+        if (wake) claimAt(Date.parse(retryAt));
+      }
     } catch (err) {
       if (!(err instanceof LeaseLostError)) {
         log.warn("[run-worker] could not settle a run item", { error: messageOf(err) });
@@ -678,14 +788,15 @@ export function createRunWorker(deps: RunWorkerDeps): RunWorker {
     workspaceId: string,
     ref: string,
   ): Promise<BeginAnswer | null> {
-    let raw: Record<string, unknown>;
+    let answer: BeginAnswer;
     try {
-      raw = await deps.server.call(
-        "begin_run",
-        { version, ref, attempt: claim.attempt, token: claim.token },
-        scope(workspaceId),
+      answer = answerAs<BeginAnswer>(
+        await deps.server.call("begin_run", { ref, token: claim.token }, scope(workspaceId)),
       );
     } catch (err) {
+      if (err instanceof AnswerInvalidError) {
+        return refuseWork(claim, workspaceId, err.answer, WORK_UNKNOWN);
+      }
       // A stale token means a newer claim holds the item; nothing more to do here.
       if (codeOf(err) === "token_stale") await settle(claim);
       else await settle(claim, retryLater(), messageOf(err));
@@ -694,22 +805,35 @@ export function createRunWorker(deps: RunWorkerDeps): RunWorker {
       }
       return null;
     }
-    if (validators.begin(raw)) return raw;
-    // Work the host does not fully understand is refused, never ignored.
-    const runId = typeof raw.runId === "string" ? raw.runId : undefined;
+    const over = answer.decision === "run" ? workOverBound(answer.work) : null;
+    if (!over) return answer;
+    log.warn("[run-worker] begin_run answered work over its size bounds", {
+      workspaceId,
+      why: over,
+    });
+    return refuseWork(claim, workspaceId, answer, over);
+  }
+
+  /**
+   * A `begin_run` answer outside its schema, or whose work is over a size bound: work the
+   * host does not fully understand is refused, never ignored. With a `runId` the run ends
+   * `not_started`, `work_invalid`, with `why` as its message.
+   */
+  async function refuseWork(
+    claim: Claim,
+    workspaceId: string,
+    raw: unknown,
+    why: string,
+  ): Promise<null> {
+    const named = (raw as { runId?: unknown } | null)?.runId;
+    const runId = typeof named === "string" ? named : undefined;
     if (runId) {
-      const outcome = notStarted(
-        "work_invalid",
-        false,
-        "The run's work names what this host does not know.",
-      );
+      const outcome = notStarted("work_invalid", false, why);
       if ((await endRun(workspaceId, runId, claim.token, outcome)) === null) {
         // The next claim's `begin_run` answers it interrupted, and the host closes it then.
         await settle(claim, endPendingRetryAt(), "end_run was not acknowledged");
         return null;
       }
-    } else {
-      log.warn("[run-worker] begin_run answered outside its schema", { workspaceId });
     }
     await settle(claim);
     return null;
@@ -751,7 +875,8 @@ export function createRunWorker(deps: RunWorkerDeps): RunWorker {
     } finally {
       keeping.stop();
       lease.release();
-      void pump();
+      // A run slot is free.
+      claimJob?.wake();
     }
   }
 
@@ -797,26 +922,27 @@ export function createRunWorker(deps: RunWorkerDeps): RunWorker {
 
   // ── Run ────────────────────────────────────────────────────────────────────
 
-  /** Why a run answered may not start here, with its owner when the grant verified. */
+  /** Why a run answered may not start here, with its owner and tools when its consent admits it. */
   async function refusal(
     workspaceId: string,
     answer: Extract<BeginAnswer, { decision: "run" }>,
-  ): Promise<{ outcome?: RunOutcome; ownerId?: string }> {
-    const ownerId = deps.grants.verify(answer.grant, TASKS_CONTRACT, workspaceId);
-    if (!ownerId) {
-      return {
-        outcome: notStarted(
-          "grant_invalid",
-          false,
-          "The run's grant does not verify for this workspace.",
-        ),
-      };
+  ): Promise<{ outcome?: RunOutcome; ownerId?: string; consented?: string[] }> {
+    const { ownerId } = answer;
+    const consent = await deps.consent(workspaceId, ownerId, answer.taskId, stopping.signal);
+    if (!consent && stopped) {
+      // Not the task's fault: a run that never started for shutdown is not a missing consent.
+      const why = "The host shut down while the run waited for its consent.";
+      return { outcome: notStarted("internal", true, why) };
+    }
+    if (!consent) {
+      const why = "No run consent is on record for the run's owner and task.";
+      return { outcome: notStarted("consent_missing", false, why) };
     }
     if (!(await deps.isMember(workspaceId, ownerId))) {
       const why = "The run's owner is no longer a member of the workspace.";
       return { outcome: notStarted("membership_revoked", false, why), ownerId };
     }
-    return { ownerId };
+    return { ownerId, consented: consent.tools };
   }
 
   /**
@@ -861,10 +987,10 @@ export function createRunWorker(deps: RunWorkerDeps): RunWorker {
     const { runId, work } = answer;
     const startedAt = new Date();
     const refused = await refusal(workspaceId, answer);
-    const ownerId = refused.ownerId;
-    if (refused.outcome || !ownerId) {
+    const { ownerId, consented } = refused;
+    if (refused.outcome || !ownerId || !consented) {
       return {
-        outcome: refused.outcome ?? notStarted("grant_invalid", false, "No owner."),
+        outcome: refused.outcome ?? notStarted("consent_missing", false, "No owner."),
         ...(ownerId ? { ownerId } : {}),
       };
     }
@@ -886,7 +1012,7 @@ export function createRunWorker(deps: RunWorkerDeps): RunWorker {
     if (stopped) stop("shutdown");
     const timer = setTimeout(() => stop("timeout"), limits.maxRunDurationMs);
     try {
-      const request = doorRequest(work, { ownerId, workspaceId, runId, lease, limits });
+      const request = doorRequest(work, { ownerId, consented, workspaceId, runId, lease, limits });
       const result = await deps.execute({ ...request, signal: controller.signal });
       return { outcome: outcomeOf(result, cause, startedAt, limits), ownerId };
     } catch (err) {
@@ -955,10 +1081,10 @@ export function createRunWorker(deps: RunWorkerDeps): RunWorker {
     outcome: RunOutcome,
   ): Promise<RunNotice[] | null> {
     let sent = outcome;
-    if (!validators.outcome(sent)) {
+    if (!outcomeValid(sent)) {
       log.error("[run-worker] a run's outcome falls outside its schema", {
         runId,
-        errors: JSON.stringify(validators.outcome.errors),
+        errors: JSON.stringify(outcomeValid.errors),
       });
       sent = notStarted("internal", false, "The host could not describe how the run ended.");
     }
@@ -981,11 +1107,13 @@ export function createRunWorker(deps: RunWorkerDeps): RunWorker {
     try {
       const answer = await deps.server.call(
         "end_run",
-        { version, runId, token, outcome },
+        { runId, token, outcome },
         scope(workspaceId),
       );
-      return validators.end(answer) ? answer.notices : [];
+      return answerAs<{ notices: RunNotice[] }>(answer).notices;
     } catch (err) {
+      // The end landed; only its notices are refused.
+      if (err instanceof AnswerInvalidError) return [];
       const code = codeOf(err);
       // The run is ended under another token, or was never begun: nothing to repeat.
       if (code === "token_stale" || code === "run_not_found") return [];
@@ -1040,13 +1168,39 @@ export function createRunWorker(deps: RunWorkerDeps): RunWorker {
 
   function serve(workspaceId: string): void {
     if (stopped || served.has(workspaceId)) return;
-    served.set(workspaceId, {
-      polling: false,
-      again: false,
-      watchedConnection: null,
-      closeWatch: null,
+    served.set(workspaceId, { watchedConnection: null, closeWatch: null });
+    dueJob?.wake({ key: workspaceId });
+  }
+
+  /** Register `tasks.due`, keyed by the workspaces served. */
+  function scheduleDue(): JobHandle {
+    return deps.scheduler.register({
+      name: "tasks.due",
+      atBoot: true,
+      every: DUE_BACKSTOP_MS,
+      jitter: DUE_JITTER,
+      deadlineMs: DUE_DEADLINE_MS,
+      // Enqueueing is idempotent per key, so two processes listing one
+      // workspace enqueue one item: not exclusive.
+      keys: async () => [...served.keys()],
+      // No cap: under one, a workspace's call would wait for the others', a
+      // wait that grows with the workspaces served and can pass `until`.
+      // Calls are rare (one per horizon or hint per workspace).
+      concurrency: Number.POSITIVE_INFINITY,
+      run: ({ key, signal }) => (key ? dueRun(key, signal) : Promise.resolve()),
     });
-    poll(workspaceId);
+  }
+
+  /** Register `work.claim`, whose first run is at once. */
+  function scheduleClaim(): JobHandle {
+    return deps.scheduler.register({
+      name: "work.claim",
+      atBoot: true,
+      every: CLAIM_INTERVAL_MS,
+      jitter: 0,
+      deadlineMs: CLAIM_DEADLINE_MS,
+      run: () => claimRun(),
+    });
   }
 
   /** Serve every workspace that exists and is not served yet. */
@@ -1060,47 +1214,44 @@ export function createRunWorker(deps: RunWorkerDeps): RunWorker {
 
   return {
     async start() {
+      if (stopped || dueJob) return;
       // A workspace is served from the moment it exists: one created from now
       // on at its creation, every other by the listing below. Nothing re-lists
-      // on the interval: a restore and a first reach call `serve`, and a delete
-      // calls `drop`, so the interval only polls what is served.
+      // the store on the backstop: a restore and a first reach call `serve`,
+      // and a delete calls `drop`, so `tasks.due`'s keys are what is served.
       const unsubscribes = [
         deps.onWorkspaceCreated((workspaceId) => serve(workspaceId)),
         deps.server.onResourceUpdated((uri) => {
           const prefix = "tasks://due/";
           if (!uri.startsWith(prefix)) return;
           const workspaceId = uri.slice(prefix.length);
-          if (served.has(workspaceId)) poll(workspaceId);
+          if (served.has(workspaceId)) dueJob?.wake({ key: workspaceId });
           else void refresh();
         }),
         // A restarted server holds no watch and may owe work the hint would have
-        // announced while it was down: each poll watches again, then asks `due`.
-        deps.server.onReconnected(() => {
-          for (const workspaceId of served.keys()) poll(workspaceId);
-        }),
+        // announced while it was down: each run watches again, then asks `due`.
+        deps.server.onReconnected(() => dueJob?.wake()),
       ];
       unsubscribe = () => {
         for (const off of unsubscribes) off();
       };
+      dueJob = scheduleDue();
       await refresh();
-      const due = setInterval(() => {
-        for (const workspaceId of served.keys()) poll(workspaceId);
-      }, DUE_INTERVAL_MS);
-      const claims = setInterval(() => void pump(), CLAIM_POLL_MS);
-      due.unref?.();
-      claims.unref?.();
-      timers.push(due, claims);
-      void pump();
+      // Claiming starts once every workspace that exists is served: an item of
+      // one not served is settled unrun.
+      if (!stopped) claimJob = scheduleClaim();
     },
     async stop() {
       if (stopped) return;
       stopped = true;
-      for (const timer of timers) clearInterval(timer);
+      stopping.abort();
       unsubscribe?.();
+      // No run of either job starts from here; one in flight settles within the grace.
+      const cancelled = [dueJob?.cancel(), claimJob?.cancel()];
       for (const run of running.values()) run.stop("shutdown");
       let timer: ReturnType<typeof setTimeout> | undefined;
       await Promise.race([
-        Promise.allSettled([...inflight]),
+        Promise.allSettled([...inflight, ...cancelled]),
         new Promise((resolve) => {
           timer = setTimeout(resolve, SHUTDOWN_GRACE_MS);
         }),

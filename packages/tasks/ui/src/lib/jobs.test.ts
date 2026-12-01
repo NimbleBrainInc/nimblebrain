@@ -11,7 +11,7 @@ const oneoff = (id: string, over: Partial<TaskSummary> = {}): TaskSummary => ({
   kind: "oneoff",
   enabled: true,
   runCount: 1,
-  lastRunLabel: "Succeeded",
+  lastRun: { execution: "completed" },
   lastRunAt: "2026-10-27T09:59:00.000Z",
   ...over,
 });
@@ -86,7 +86,7 @@ describe("jobsOf", () => {
       [
         oneoff("oneoff-a", {
           promptPreview: prefix,
-          lastRunLabel: "Failed",
+          lastRun: { execution: "failed" },
           lastRunAt: "2026-10-27T09:58:00.000Z",
         }),
         oneoff("oneoff-b", {

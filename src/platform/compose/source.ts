@@ -469,7 +469,7 @@ function findLatestContextAssembled(
 ): ContextAssembledEvent | undefined {
   for (let i = events.length - 1; i >= 0; i--) {
     const e = events[i];
-    if (e?.type === "context.assembled") return e;
+    if (e?.type === "ai.nimblebrain.context.assembled") return e;
   }
   return undefined;
 }
@@ -570,7 +570,8 @@ function findContextAssembled(
   runId: string,
 ): ContextAssembledEvent | undefined {
   return events.find(
-    (e): e is ContextAssembledEvent => e.type === "context.assembled" && e.runId === runId,
+    (e): e is ContextAssembledEvent =>
+      e.type === "ai.nimblebrain.context.assembled" && e.runId === runId,
   );
 }
 

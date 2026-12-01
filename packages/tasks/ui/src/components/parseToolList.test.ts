@@ -1,6 +1,6 @@
 /**
  * The form's allowed-tools field is one comma-separated string. A blank field
- * must produce no list at all, since an empty list is what "all tools" means.
+ * produces no list, which the form refuses: every tool is the All tools box.
  */
 
 import { expect, test } from "bun:test";

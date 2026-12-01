@@ -125,7 +125,7 @@ export function projectSkillLoads(convId: string, events: ConversationEvent[]): 
         }
         break;
       }
-      case "connector.skill.injected": {
+      case "ai.nimblebrain.connector.skill.injected": {
         const e = ev as ConnectorSkillInjectedEvent;
         rows.push({
           ts: e.ts,
@@ -142,7 +142,7 @@ export function projectSkillLoads(convId: string, events: ConversationEvent[]): 
         });
         break;
       }
-      case "skill.not_delivered": {
+      case "ai.nimblebrain.skill.not_delivered": {
         const e = ev as SkillNotDeliveredEvent;
         rows.push({
           ts: e.ts,
@@ -156,7 +156,7 @@ export function projectSkillLoads(convId: string, events: ConversationEvent[]): 
         });
         break;
       }
-      case "skill.activated": {
+      case "ai.nimblebrain.skill.activated": {
         const e = ev as SkillActivatedEvent;
         rows.push({
           ts: e.ts,

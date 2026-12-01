@@ -7,6 +7,7 @@
  * the way a scheduled task is, and nothing here reaches the board.
  */
 import type { TaskBatch, TaskSummary } from "../types.ts";
+import { labelOf } from "./outcome.ts";
 
 export type Job =
   | {
@@ -87,7 +88,7 @@ function oneoffJob(t: TaskSummary, at: string): Job {
     name: oneoffName(t),
     runs: Math.max(1, t.runCount ?? 0),
     at,
-    lastLabel: t.lastRunLabel,
+    lastLabel: labelOf(t.lastRun),
     taskId: t.id,
   };
 }

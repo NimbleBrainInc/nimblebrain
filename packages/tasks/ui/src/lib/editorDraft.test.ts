@@ -16,7 +16,7 @@ import {
 const DETAIL: TaskDetail = {
   id: "research",
   name: "Research",
-  prompt: "Research {{company}}",
+  body: "Research {{company}}",
   scheduleHuman: "Daily",
   schedule: { cron: "0 8 * * *", timezone: "UTC" },
   enabled: true,
@@ -36,11 +36,28 @@ const DETAIL: TaskDetail = {
 };
 
 describe("createArgs", () => {
-  test("refuses a draft with no name or prompt, naming both", () => {
+  test("refuses a draft with no name, prompt or tools, naming each", () => {
     expect(createArgs(emptyDraft()).problems).toEqual([
       "Give the task a name.",
       "Say what the task should do.",
+      "Name the tools its runs may use, or tick All tools.",
     ]);
+  });
+
+  test("an empty tools field is a problem, never every tool; All tools sends `*`", () => {
+    const d = { ...emptyDraft(), name: "Digest", prompt: "Summarize" };
+    expect(createArgs(d)).toEqual({
+      problems: ["Name the tools its runs may use, or tick All tools."],
+    });
+    expect(createArgs({ ...d, allowedTools: " , " }).args).toBeUndefined();
+    expect(createArgs({ ...d, allTools: true }).args?.manifest).toMatchObject({
+      allowedTools: ["*"],
+    });
+    // The field is ignored while All tools is ticked, and kept for unticking.
+    expect(
+      createArgs({ ...d, allTools: true, allowedTools: "gmail__*" }).args?.manifest,
+    ).toMatchObject({ allowedTools: ["*"] });
+    expect(testRunArgs(d, undefined).args).toBeUndefined();
   });
 
   test("builds the manifest and body", () => {
@@ -70,6 +87,7 @@ describe("createArgs", () => {
       ...emptyDraft(),
       name: "Triage",
       prompt: "Triage it",
+      allTools: true,
       trigger: "event" as const,
       event: {
         source: "mail",
@@ -89,6 +107,7 @@ describe("createArgs", () => {
       ...emptyDraft(),
       name: "Morning",
       prompt: "Summarize",
+      allTools: true,
       trigger: "schedule" as const,
       schedule: {
         type: "cron" as const,
@@ -135,9 +154,29 @@ describe("draftFromDetail", () => {
 });
 
 describe("updateArgs", () => {
-  test("an unchanged form sends no manifest and no body", () => {
+  test("an unchanged form sends only its tools, and no body", () => {
     const d = draftFromDetail(DETAIL);
-    expect(updateArgs("research", d, d).args).toEqual({ taskId: "research" });
+    expect(updateArgs("research", d, d).args).toEqual({
+      taskId: "research",
+      manifest: { allowedTools: ["web__*"] },
+    });
+  });
+
+  test("every edit states its tools, so the host records the run consent again", () => {
+    const d = draftFromDetail(DETAIL);
+    expect(
+      updateArgs("research", d, { ...d, prompt: "Research {{company}} briefly" }).args,
+    ).toEqual({
+      taskId: "research",
+      manifest: { allowedTools: ["web__*"] },
+      body: "Research {{company}} briefly",
+    });
+    const every = draftFromDetail({ ...DETAIL, allowedTools: ["*"] });
+    expect(every).toMatchObject({ allTools: true, allowedTools: "" });
+    expect(updateArgs("research", every, { ...every, description: "x" }).args?.manifest).toEqual({
+      allowedTools: ["*"],
+      description: "x",
+    });
   });
 
   test("sends the changed fields, and null for cleared ones", () => {
@@ -147,14 +186,14 @@ describe("updateArgs", () => {
       prompt: "Research {{company}} deeply",
       trigger: "manual" as const,
       outputJson: "",
-      allowedTools: "",
+      allTools: true,
       maxIterations: "20",
     };
     expect(updateArgs("research", original, edited).args).toEqual({
       taskId: "research",
       manifest: {
         outputSchema: null,
-        allowedTools: null,
+        allowedTools: ["*"],
         schedule: null,
         maxIterations: 20,
       },
@@ -186,11 +225,13 @@ describe("testRunArgs", () => {
       manifest: Record<string, unknown>;
     };
     expect(manifest.manifest.thinkingEffort).toBe("low");
-    expect(updateArgs("research", d, { ...d, name: "Renamed" }).args?.manifest).toBeUndefined();
+    expect(updateArgs("research", d, { ...d, name: "Renamed" }).args?.manifest).toEqual({
+      allowedTools: ["web__*"],
+    });
   });
 
   test("reports what is wrong instead of running", () => {
-    const d = { ...emptyDraft(), prompt: "x", outputJson: "{nope" };
+    const d = { ...emptyDraft(), prompt: "x", allTools: true, outputJson: "{nope" };
     expect(testRunArgs(d, undefined).problems[0]).toContain("output schema is not valid JSON");
   });
 });

@@ -4,17 +4,19 @@
  * bridge's uploads, which reach the same REST door.
  *
  * - Every check the host can make runs before any upload opens: the count,
- *   each body's size, the total, and the allowlist.
+ *   each body's size, the total, and the host's own type allowlist.
  * - Each body is `begin_upload` as `host` walled to the workspace and the
  *   uploader (with the turn's conversation in the context), its exact size
- *   streamed to the upload URL, then `complete_upload`.
+ *   streamed to the upload URL, then `complete_upload`. When the plugin ended
+ *   the upload before it completed (`upload_not_found`: a restart), the body is
+ *   begun once more, from its spool.
  * - The REST door takes each file in, or refuses it, on its own
  *   ({@link takeInFile}). A chat turn is all or none ({@link takeInTurn}).
  */
 
 import { log } from "../observability/log.ts";
-import { ContractToolError } from "../plugins/bound-servers.ts";
-import type { FilesHost, OwnerScope } from "./host.ts";
+import { ContractToolError } from "../plugins/contract-answers.ts";
+import type { FilesHost, OpenUpload, OwnerScope } from "./host.ts";
 import { humanSize } from "./human-size.ts";
 import { bareType, GENERIC_BINARY, IMAGE_TYPES, isAllowedType, PDF_TYPE } from "./mime.ts";
 import type { ContentPart, FileRecord, FileReference } from "./types.ts";
@@ -42,12 +44,18 @@ export function intakeType(file: Pick<IntakeBody, "mimeType">): string {
   return sent === "" ? GENERIC_BINARY : sent;
 }
 
+/** What one body is checked against before any upload opens: host configuration. */
+export interface FileChecks {
+  maxFileSize: number;
+  allowedTypes: readonly string[];
+}
+
 /** Why one body is refused before any upload opens, or null. */
-export function fileRefusal(file: IntakeBody, maxFileSize: number): string | null {
-  if (file.size > maxFileSize) {
-    return `File "${file.filename}" (${humanSize(file.size)}) exceeds per-file limit of ${humanSize(maxFileSize)}`;
+export function fileRefusal(file: IntakeBody, checks: FileChecks): string | null {
+  if (file.size > checks.maxFileSize) {
+    return `File "${file.filename}" (${humanSize(file.size)}) exceeds per-file limit of ${humanSize(checks.maxFileSize)}`;
   }
-  if (!isAllowedType(intakeType(file))) {
+  if (!isAllowedType(intakeType(file), checks.allowedTypes)) {
     return `File "${file.filename}" has disallowed type: ${intakeType(file)}`;
   }
   return null;
@@ -112,15 +120,62 @@ function failure(file: IntakeBody, err: unknown): IntakeError {
       ? "is larger than the files plugin accepts"
       : code === "type_not_allowed"
         ? "has a type the files plugin does not accept"
-        : refused
-          ? "could not be stored"
-          : "could not be stored now; try again";
+        : code === "quota_exceeded"
+          ? "does not fit in your files: delete some to make room"
+          : refused
+            ? "could not be stored"
+            : "could not be stored now; try again";
   log.warn("[files] intake failed", {
     filename: file.filename,
     code: typeof code === "string" ? code : "transfer",
     error: err instanceof Error ? err.name : "unknown",
   });
   return new IntakeError(`File "${file.filename}" ${why}`, !refused);
+}
+
+/** Whether a step failed because the plugin ended the upload (CONTRACT.md §6). */
+function uploadEnded(err: unknown): boolean {
+  return err instanceof ContractToolError && err.code === "upload_not_found";
+}
+
+/** Begin a body's upload and stream it to the upload URL. */
+async function beginAndSend(
+  host: FilesHost,
+  scope: OwnerScope,
+  file: IntakeBody,
+  meta: IntakeMeta,
+): Promise<OpenUpload> {
+  const upload = await begin(host, scope, file, meta);
+  await host.transfer.upload(upload.url, {
+    headers: upload.headers,
+    size: file.size,
+    body: file.open(),
+  });
+  return upload;
+}
+
+/**
+ * Complete `upload`. When the plugin ended it (`upload_not_found`), the body is
+ * begun, sent and completed once more (CONTRACT.md §10.2); a second failure is
+ * the body's.
+ */
+async function complete(
+  host: FilesHost,
+  scope: OwnerScope,
+  file: IntakeBody,
+  meta: IntakeMeta,
+  upload: OpenUpload,
+): Promise<FileRecord> {
+  try {
+    return (await host.completeUpload(scope, upload.uploadId)).file;
+  } catch (err) {
+    if (!uploadEnded(err)) throw err;
+    log.info("[files] the plugin ended an upload; beginning it once more", {
+      filename: file.filename,
+    });
+    const again = await beginAndSend(host, scope, file, meta);
+    return (await host.completeUpload(scope, again.uploadId)).file;
+  }
 }
 
 /** Take one file in: begin, stream, complete. */
@@ -131,13 +186,7 @@ export async function takeInFile(
   meta: IntakeMeta,
 ): Promise<FileRecord> {
   try {
-    const upload = await begin(host, scope, file, meta);
-    await host.transfer.upload(upload.url, {
-      headers: upload.headers,
-      size: file.size,
-      body: file.open(),
-    });
-    return (await host.completeUpload(scope, upload.uploadId)).file;
+    return await complete(host, scope, file, meta, await beginAndSend(host, scope, file, meta));
   } catch (err) {
     throw failure(file, err);
   }
@@ -178,8 +227,8 @@ export async function takeInTurn(
   }
   const completed: FileRecord[] = [];
   try {
-    for (const upload of uploads) {
-      completed.push((await host.completeUpload(scope, upload.uploadId)).file);
+    for (const [i, upload] of uploads.entries()) {
+      completed.push(await complete(host, scope, files[i] as IntakeBody, meta, upload));
     }
   } catch (err) {
     for (const file of completed) {
