@@ -46,6 +46,7 @@ import type { CatalogPolicy } from "../config/catalogs.ts";
 import type { ToolResult } from "../engine/types.ts";
 import { log } from "../observability/log.ts";
 import type { InstalledPluginRecord, PluginOwner } from "../plugins/installed/record.ts";
+import type { JobHandle, Scheduler } from "../scheduling/types.ts";
 import {
   installPlugin,
   oneAtATime,
@@ -56,6 +57,62 @@ import {
 
 /** How many workspaces one pass reconciles at once. */
 export const REQUIRED_CONCURRENCY = 4;
+
+/**
+ * How often the required reconcile runs on its own, per workspace: it notices
+ * a required catalog's listing that could not be read before, and retries what
+ * failed.
+ */
+export const REQUIRED_RECONCILE_INTERVAL_MS = 5 * 60_000;
+
+/** How long one workspace's required reconcile may take before its run counts as an overrun. */
+export const REQUIRED_RECONCILE_DEADLINE_MS = 10 * 60_000;
+
+/** What scheduling the required reconcile reaches. */
+export interface RequiredReconcileSchedule {
+  /** Whether any configured catalog is `required`. */
+  anyRequired: boolean;
+  /** Every live workspace now. */
+  workspaceIds(): Promise<string[]>;
+  /** Listen for each workspace created from now on. */
+  onWorkspaceCreated(listener: (wsId: string) => void): void;
+  /** One pass over these workspaces, or every one when none are named. Never throws. */
+  reconcile(wsIds?: readonly string[]): Promise<unknown>;
+}
+
+/**
+ * Keep every workspace holding every required catalog's items. With a
+ * required catalog, registers the job `plugins.required`: keyed by workspace,
+ * at boot, for each workspace created later (a wake), and every
+ * {@link REQUIRED_RECONCILE_INTERVAL_MS} per workspace, {@link REQUIRED_CONCURRENCY}
+ * workspaces at a time; exclusive, since two processes would install into one
+ * store. With none, runs one pass now and registers nothing (null): that pass
+ * removes what a required catalog dropped from the configuration left behind.
+ */
+export function scheduleRequiredReconcile(
+  scheduler: Scheduler,
+  deps: RequiredReconcileSchedule,
+): JobHandle | null {
+  if (!deps.anyRequired) {
+    void deps.reconcile().catch(() => {});
+    return null;
+  }
+  const handle = scheduler.register({
+    name: "plugins.required",
+    atBoot: true,
+    every: REQUIRED_RECONCILE_INTERVAL_MS,
+    jitter: 0,
+    deadlineMs: REQUIRED_RECONCILE_DEADLINE_MS,
+    exclusive: true,
+    keys: () => deps.workspaceIds(),
+    concurrency: REQUIRED_CONCURRENCY,
+    run: async ({ key }) => {
+      if (key) await deps.reconcile([key]);
+    },
+  });
+  deps.onWorkspaceCreated((wsId) => handle.wake({ key: wsId }));
+  return handle;
+}
 
 /** One act of the reconcile, or one that failed. */
 export interface RequiredAct {

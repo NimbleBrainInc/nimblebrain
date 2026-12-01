@@ -839,3 +839,45 @@ export const jobLastSuccessTimestamp = new Gauge({
   labelNames: ["job"] as const,
   registers: [metricsRegistry],
 });
+
+/** One slot's planned next run, as the next-run gauge reads it from the scheduler. */
+export interface JobNextRun {
+  name: string;
+  nextAt: number | null;
+}
+
+/** The scheduler's live slots, read at every scrape; `null` until a scheduler is wired. */
+let jobNextRunProvider: (() => readonly JobNextRun[]) | null = null;
+
+/**
+ * When each scheduler job next runs, epoch seconds: the earliest planned run
+ * among the job's slots (one, or one per key). Read from the live scheduler at
+ * scrape time, reset first, so a job with no planned run (running now, or a
+ * keyed job with no keys) has no series. `this - time()` far past a job's
+ * backstop means it is no longer being planned.
+ */
+export const jobNextRunTimestamp = new Gauge({
+  name: "nb_job_next_run_timestamp",
+  help: "Epoch seconds of each scheduler job's earliest planned run.",
+  labelNames: ["job"] as const,
+  registers: [metricsRegistry],
+  collect() {
+    this.reset();
+    const earliest = new Map<string, number>();
+    for (const slot of jobNextRunProvider?.() ?? []) {
+      if (slot.nextAt === null) continue;
+      const known = earliest.get(slot.name);
+      if (known === undefined || slot.nextAt < known) earliest.set(slot.name, slot.nextAt);
+    }
+    for (const [job, at] of earliest) this.set({ job }, at / 1000);
+  },
+});
+
+/**
+ * Wire the `nb_job_next_run_timestamp` gauge to the process's scheduler, with
+ * `() => scheduler.status()`. Last registration wins; the gauge reads through it
+ * at every scrape.
+ */
+export function registerJobNextRunGauge(getSlots: () => readonly JobNextRun[]): void {
+  jobNextRunProvider = getSlots;
+}

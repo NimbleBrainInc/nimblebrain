@@ -448,6 +448,21 @@ describe("Scheduler: keyed jobs", () => {
     await scheduler.stop(0);
   });
 
+  it("with concurrency Infinity, starts every key at its own time, none waiting on another", async () => {
+    const { clock, scheduler } = setup();
+    const rec = recorder(clock, { hold: true });
+    const keys = Array.from({ length: 50 }, (_, i) => `k${i}`);
+    scheduler.register(
+      job({ run: rec.run, atBoot: true, keys: async () => keys, concurrency: Infinity }),
+    );
+    scheduler.start();
+    await clock.flush();
+    expect(rec.runs.map((r) => r.ctx.key)).toEqual(keys);
+    expect(rec.maxInFlight).toBe(50);
+    for (const _ of keys) rec.finish();
+    await scheduler.stop(0);
+  });
+
   it("drops a key a listing removed while it waited for capacity, without running it", async () => {
     const { clock, scheduler } = setup();
     const rec = recorder(clock, { hold: true });
@@ -654,6 +669,7 @@ describe("Scheduler: register", () => {
       { jitter: -0.1 },
       { concurrency: 2 },
       { keys: async () => [], concurrency: 0 },
+      { keys: async () => [], concurrency: 1.5 },
       { atBoot: { delayMs: -1 } },
     ]) {
       expect(() => scheduler.register(job({ run, ...bad }))).toThrow(RangeError);

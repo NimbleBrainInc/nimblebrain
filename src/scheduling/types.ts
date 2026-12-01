@@ -68,7 +68,9 @@
  *
  * At most one run per due time, and at least one run per `jittered(every)`
  * while the job is registered and the scheduler runs: `every` is the job's
- * backstop, the promise that holds when every `nextAt` and wake is lost.
+ * backstop, the promise that holds when every `nextAt` and wake is lost. On a
+ * keyed job with a `concurrency` cap, a key's run also waits for room, so both
+ * bounds hold from the time the key gets room; with no cap they hold as stated.
  *
  * ## Ownership
  *
@@ -91,7 +93,8 @@
  * unbounded): `nb_job_runs_total{job,outcome}` with outcome `ok`, `error`,
  * `deadline` or `not_owner`; `nb_job_duration_seconds{job}`; and
  * `nb_job_last_success_timestamp{job}`, the epoch seconds of the last run that
- * returned.
+ * returned; and `nb_job_next_run_timestamp{job}`, the epoch seconds of the
+ * job's earliest planned run, read from `status()` at scrape time.
  */
 
 /** The shortest gap between the end of one run of a slot and the start of the next. */
@@ -190,7 +193,14 @@ export interface Job {
    * scheduler never reads one.
    */
   keys?: () => Promise<readonly string[]>;
-  /** Keyed jobs only: how many keys may run at once. Default 1. A due key waits for room, oldest first. */
+  /**
+   * Keyed jobs only: how many keys may run at once, an integer of at least 1,
+   * or `Infinity` for no cap. Default 1. A due key waits for room, oldest
+   * first, so under a cap a key's run starts after its time by as long as the
+   * keys ahead of it take, a wait that grows with the number of keys. A job
+   * that promises each key a run by a time (a call before a bound the key's
+   * last run set) has no cap: each key then starts at its own time.
+   */
   concurrency?: number;
   /**
    * Run in only one process of a deployment at a time. Declared now and shown

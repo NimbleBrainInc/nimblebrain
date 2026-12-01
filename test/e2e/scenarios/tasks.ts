@@ -174,8 +174,14 @@ async function authoring(t: ScenarioContext): Promise<void> {
     "the model's create, with the timezone from its prompt, schedules the next 08:00 there",
     async () => {
       expect(created?.ok, "tasks__create succeeded in the turn", created);
-      const status = structured<{ task: Task; nextRunAt?: string }>(
-        await tasks.call("status", { taskId }),
+      // A schedule is anchored on the next `due`, which the save's change hint
+      // asks for promptly, not within the create call.
+      const status = await until(
+        async () =>
+          structured<{ task: Task; nextRunAt?: string }>(await tasks.call("status", { taskId })),
+        (s) => Boolean(s.nextRunAt ?? s.task?.nextRunAt),
+        "the anchored schedule",
+        10_000,
       );
       expectEq(status.task?.schedule?.timezone, TIMEZONE, "the stored timezone");
       const next = status.nextRunAt ?? status.task?.nextRunAt;
