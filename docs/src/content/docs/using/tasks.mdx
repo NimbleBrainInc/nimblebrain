@@ -9,6 +9,8 @@ Scheduled tasks are unattended agent runs, listed under **Scheduled** in the sid
 
 Each task is a prompt plus an optional schedule. When it fires, or when you run it, the runtime starts an agent run framed around producing a deliverable rather than a back-and-forth conversation.
 
+Tasks are kept by the tasks plugin, which every instance runs by default; the runtime asks it what is due and runs it. [Architecture](/concepts/architecture/#how-a-scheduled-task-is-defined) covers who owns what.
+
 ## What a task is
 
 A task has:
@@ -321,7 +323,7 @@ Ten failures turn the task off. A temporary failure does not count toward the te
 
 Because a temporary-looking failure can also be permanent, such as a prompt too large for your account's rate limit, 100 failures in a row of any kind also turn the task off. On an hourly retry that is about four days. A run that reaches its time limit is not temporary: it counts toward the ten.
 
-A run refused because its grant does not cover it turns the task off at once, not after ten: its owner has left the workspace, the operator replaced the runtime's grant key, the task has no grant (the runtime stopped between saving it and storing its grant), or the grant names other tools than the run's. When the owner saves the task with its tools (an update that gives `allowedTools`, for example with `enabled: true` to turn it on; the Scheduled page's switch and editor both send them), the grant is signed afresh and the schedule resumes. A save without `allowedTools` does not re-sign it. If the runtime cannot store a new grant (the plugin restarted twice in the moment after a save), the save still stands and the task's runs wait; the next save with its tools stores one, or, after the plugin restarts, the task turns off with a notice asking for that save.
+A run refused because no one may run it turns the task off at once, not after ten: its owner has left the workspace, or the runtime holds no record of the owner's consent for the task (the runtime stopped between saving the task and recording it). The runtime records that consent each time the owner saves the task with its tools, and a run reaches only tools that are both in that record and in the task's current `allowedTools`. When the owner saves the task with its tools again (an update that gives `allowedTools`, for example with `enabled: true` to turn it on; the Scheduled page's switch and editor both send them), consent is recorded afresh and the schedule resumes. A save without `allowedTools` leaves the record as it was.
 
 Every way a task turns itself off raises a [notice](#notices).
 
@@ -370,6 +372,7 @@ A batch's record and its items are kept with the task's runs. An item whose run 
 
 ## What's next
 
+- [Architecture](/concepts/architecture/#how-a-scheduled-task-fires) — how the tasks plugin and the runtime define, queue and fire a task
 - [Chat](/using/chat) — the interactive counterpart to a scheduled run
 - [Connectors](/using/connectors) — install the connectors a task posts to in its own workspace
 - [Workspaces](/using/workspaces) — workspace ownership and the per-workspace wall
