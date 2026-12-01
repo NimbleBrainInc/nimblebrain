@@ -180,13 +180,6 @@
         "@opentelemetry/api"
       ],
       "allowedVersions": "<1.10.0"
-    },
-    {
-      "description": "Held below 2.9.0: from 2.9.0, an ACP connection opened after an earlier one in the same process stops dispatching messages and the run hangs (https://github.com/NimbleBrainInc/nimblebrain/pull/2343). Lift once the root cause is fixed.",
-      "matchPackageNames": [
-        "@agentclientprotocol/sdk"
-      ],
-      "allowedVersions": "<2.9.0"
     }
   ],
   "customManagers": [
