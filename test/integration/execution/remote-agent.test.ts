@@ -14,6 +14,7 @@ import { publicOrigin } from "../../../src/oauth/public-origin.ts";
 import { RunDeadlineExceededError } from "../../../src/runtime/errors.ts";
 import { createRunKey, parseRunKeyRing, type RunKey } from "../../../src/runtime/run-key.ts";
 import { Runtime } from "../../../src/runtime/runtime.ts";
+import { rejectionOf } from "../../helpers/acp/rejection.ts";
 import { type ServedWorker, startWorker } from "../../helpers/acp/worker.ts";
 import { devProvider } from "../../helpers/dev-provider.ts";
 import { type FakeAnthropic, startFakeAnthropic } from "../../helpers/fake-anthropic.ts";
@@ -148,13 +149,15 @@ describe("an external runtime over the network", () => {
       }),
     );
     const events: EngineEvent[] = [];
-    await expect(
-      runtime.execute(resolvedRun("run_stranger"), {
-        tools: lookupRouter([]),
-        events: { emit: (e) => events.push(e) },
-        billSummary: () => {},
-      }),
-    ).rejects.toThrow();
+    expect(
+      await rejectionOf(
+        runtime.execute(resolvedRun("run_stranger"), {
+          tools: lookupRouter([]),
+          events: { emit: (e) => events.push(e) },
+          billSummary: () => {},
+        }),
+      ),
+    ).toBeInstanceOf(Error);
     expect(events.filter((e) => e.type === "run.error")).toHaveLength(1);
   });
 
@@ -215,7 +218,7 @@ describe("an external runtime over the network", () => {
       await reached;
       controller.abort();
 
-      await expect(execution).rejects.toBeDefined();
+      expect(await rejectionOf(execution)).toBeDefined();
       const settled = await Promise.race([
         aborted.then(() => true),
         Bun.sleep(3_000).then(() => false),
@@ -374,8 +377,10 @@ describe("the door, holding a credentialed chat turn to the installation's longe
         workspaceId: TEST_WORKSPACE_ID,
         identity: makeIdentity({ id: "usr_dev", email: "dev@example.com", orgRole: "admin" }),
       });
-      await expect(turn).rejects.toBeInstanceOf(RunDeadlineExceededError);
-      await expect(turn).rejects.toThrow("reached its 1s limit (tasks.maxRunDurationMs)");
+      expect(await rejectionOf(turn)).toBeInstanceOf(RunDeadlineExceededError);
+      expect(await rejectionOf(turn)).toMatchObject({
+        message: expect.stringContaining("reached its 1s limit (tasks.maxRunDurationMs)"),
+      });
       expect(Date.now() - started).toBeGreaterThanOrEqual(1_000);
     } finally {
       ceiling.mockRestore();
