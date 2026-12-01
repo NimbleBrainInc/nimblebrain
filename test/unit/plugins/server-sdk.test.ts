@@ -129,7 +129,7 @@ describe("the principal rule", () => {
     const listed = contractSchema(TASKS, "begin_run", "output");
     expect(Object.keys(listed.$defs as object).sort()).toEqual(["notice", "work_spec"]);
     const validate = new Ajv2020({ strict: false }).compile(listed);
-    const run = { decision: "run", runId: "run_1", taskId: "task_1", grant: "g" };
+    const run = { decision: "run", runId: "run_1", taskId: "task_1", ownerId: "usr_1" };
     const work = { kind: "agent", prompt: "Summarize.", allowedTools: ["*"] };
     expect(validate({ ...run, work })).toBe(true);
     expect(validate({ ...run, work: { ...work, extra: 1 } })).toBe(false);

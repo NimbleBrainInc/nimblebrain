@@ -30,8 +30,8 @@ It covers four things:
   Every plugin server uses it rather than its own copy.
 - **`unattended` is read, never interpreted.** `readHostContext` exposes it as a boolean;
   refusing a tool on an unattended call is the server's, from the contract document's marking.
-  A run grant never travels in the context: the host stores it through the contract's private
-  `store_grant` (`contracts/host-context/CONTEXT.md` §6).
+  Run consent never travels in the context or any tool: the host keeps it in its own store
+  (`contracts/host-context/CONTEXT.md` §6).
 - **`now` is read as the string the host stamped**, checked against the schema's pattern (RFC
   3339, UTC, `Z`). A server that decides on the call's instant parses it itself.
 

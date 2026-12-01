@@ -46,7 +46,7 @@ describe("the built-in conversations plugin", () => {
           "delete",
           "delete_workspace",
         ],
-        grants: {},
+        consents: {},
         writeTools: ["update"],
       },
     ]);

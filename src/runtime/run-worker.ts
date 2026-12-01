@@ -24,10 +24,10 @@
  *    claim returns. `begin_run` is called with the claim's
  *    fencing token. A skip settles the item (an `interrupted` earlier run is
  *    ended with the host's own `end_run`, usage from metering).
- * 3. **Run.** The grant must cover the run (§9): its signature this host's, its
- *    contract and workspace these, its scope one this host knows, its subject the
- *    answer's `taskId`, its tools the work's `allowedTools` as a set; then the run
- *    acts as its owner, if that owner is a member now. At most one run per
+ * 3. **Run.** The run consent recorded in this workspace for the answer's
+ *    `ownerId` and `taskId` must exist (§9); the run acts as that owner, if they
+ *    are a member now, and reaches only tools that match both the consent's
+ *    globs and the work's `allowedTools`. At most one run per
  *    `exclusiveKey` per workspace is in flight: an in-process set, which is the
  *    whole of it because the filesystem queue serves one process
  *    (`multiProcess: false`); a queue for several processes brings the Leases
@@ -53,6 +53,7 @@ import type { EffectiveRunLimits } from "../config/runs.ts";
 import type { UserIdentity } from "../identity/provider.ts";
 import { log } from "../observability/log.ts";
 import { CONTRACTS_DIR } from "../plugins/contracts.ts";
+import type { RunConsent } from "../providers/consent/types.ts";
 import { type Claim, LeaseLostError, type WorkQueue } from "../providers/queue/types.ts";
 import type { JobHandle, JobResult, Scheduler } from "../scheduling/types.ts";
 import type { MeteredRun } from "../usage/aggregate.ts";
@@ -64,12 +65,6 @@ import {
   RunDeadlineExceededError,
   WorkspaceMembershipRevokedError,
 } from "./errors.ts";
-import {
-  KNOWN_GRANT_SCOPES,
-  type RunGrantClaims,
-  type RunGrants,
-  sameToolSet,
-} from "./run-grant.ts";
 import type { SpendBalances, SpendHold } from "./spend.ts";
 import type { TaskRequest, TaskResult } from "./types.ts";
 
@@ -181,7 +176,7 @@ type BeginAnswer =
       interrupted?: { runId: string; token: number };
       notices?: RunNotice[];
     }
-  | { decision: "run"; runId: string; taskId: string; grant: string; work: WorkSpec };
+  | { decision: "run"; runId: string; taskId: string; ownerId: string; work: WorkSpec };
 
 /** The bound server, as the worker reaches it: as `host`, by contract. */
 export interface TasksServer {
@@ -210,7 +205,17 @@ export interface RunWorkerDeps {
   queue: WorkQueue;
   admission: RunAdmission;
   spend: SpendBalances;
-  grants: RunGrants;
+  /**
+   * The run consent `ownerId` recorded for `subject` in `workspaceId` under this contract, or
+   * null when there is none (`RunConsentLedger.lookup`). `signal` aborts as the worker stops,
+   * ending the wait for a save in flight.
+   */
+  consent(
+    workspaceId: string,
+    ownerId: string,
+    subject: string,
+    signal?: AbortSignal,
+  ): Promise<RunConsent | null>;
   /** The door: `Runtime.executeTask`. */
   execute(request: TaskRequest): Promise<TaskResult>;
   /** The caps a run executes under: its work's, lowered to the operator's ceilings. */
@@ -468,6 +473,8 @@ function doorRequest(
   work: WorkSpec,
   run: {
     ownerId: string;
+    /** The tool globs the run's owner consented to. */
+    consented: string[];
     workspaceId: string;
     runId: string;
     lease: AdmissionLease;
@@ -482,12 +489,15 @@ function doorRequest(
     ...(work.outputSchema ? { outputSchema: work.outputSchema } : {}),
     // `["*"]` is every tool the run may reach: the door's own walls, no narrowing.
     ...(work.allowedTools.includes("*") ? {} : { allowedTools: work.allowedTools }),
+    // The door narrows to what both lists allow: the work can narrow its owner's consent,
+    // never widen it.
+    ...(run.consented.includes("*") ? {} : { consentedTools: run.consented }),
     ...(work.skills?.length ? { skills: work.skills } : {}),
     ...(work.model ? { model: work.model } : {}),
     ...(work.thinkingEffort ? { thinkingEffort: work.thinkingEffort } : {}),
     ...(work.spendAccounts?.length ? { spendAccounts: work.spendAccounts } : {}),
     trigger: doorTrigger(work.trigger),
-    // The grant's owner and no more: no org role, so the run passes the
+    // The consent's owner and no more: no org role, so the run passes the
     // permission checks inside its tools exactly as its owner's standing
     // authority allows, never as whoever asked for it.
     identity: { id: run.ownerId } as UserIdentity,
@@ -535,6 +545,8 @@ export function createRunWorker(deps: RunWorkerDeps): RunWorker {
   const inflight = new Set<Promise<void>>();
   let unsubscribe: (() => void) | null = null;
   let stopped = false;
+  /** Aborts as the worker stops, so a run waiting on a consent save does not hold shutdown. */
+  const stopping = new AbortController();
 
   const scope = (workspaceId: string) => ({ workspaceId });
 
@@ -873,47 +885,27 @@ export function createRunWorker(deps: RunWorkerDeps): RunWorker {
 
   // ── Run ────────────────────────────────────────────────────────────────────
 
-  /** Why a run answered may not start here, with its owner when the grant covers it. */
+  /** Why a run answered may not start here, with its owner and tools when its consent admits it. */
   async function refusal(
     workspaceId: string,
     answer: Extract<BeginAnswer, { decision: "run" }>,
-  ): Promise<{ outcome?: RunOutcome; ownerId?: string }> {
-    const covered = grantCoverage(answer, workspaceId);
-    if ("refusal" in covered) {
-      return { outcome: notStarted("grant_invalid", false, covered.refusal) };
+  ): Promise<{ outcome?: RunOutcome; ownerId?: string; consented?: string[] }> {
+    const { ownerId } = answer;
+    const consent = await deps.consent(workspaceId, ownerId, answer.taskId, stopping.signal);
+    if (!consent && stopped) {
+      // Not the task's fault: a run that never started for shutdown is not a missing consent.
+      const why = "The host shut down while the run waited for its consent.";
+      return { outcome: notStarted("internal", true, why) };
     }
-    const { ownerId } = covered.claims;
+    if (!consent) {
+      const why = "No run consent is on record for the run's owner and task.";
+      return { outcome: notStarted("consent_missing", false, why) };
+    }
     if (!(await deps.isMember(workspaceId, ownerId))) {
       const why = "The run's owner is no longer a member of the workspace.";
       return { outcome: notStarted("membership_revoked", false, why), ownerId };
     }
-    return { ownerId };
-  }
-
-  /**
-   * The answer's grant, verified once: its claims when it covers the run (CONTRACT.md §9),
-   * or why not: this host's signature; this contract and workspace; a scope this host knows;
-   * the answer's `taskId` as its subject; and the work's `allowedTools`, as a set, as its tools.
-   */
-  function grantCoverage(
-    answer: Extract<BeginAnswer, { decision: "run" }>,
-    workspaceId: string,
-  ): { claims: RunGrantClaims } | { refusal: string } {
-    const claims = deps.grants.verify(answer.grant);
-    if (!claims) return { refusal: "The run's grant is not one this host signed." };
-    if (claims.contract !== TASKS_CONTRACT || claims.workspaceId !== workspaceId) {
-      return { refusal: "The run's grant names another contract or workspace." };
-    }
-    if (!KNOWN_GRANT_SCOPES.has(claims.grantScope)) {
-      return {
-        refusal: `The run's grant has a scope this host does not know (${claims.grantScope}).`,
-      };
-    }
-    if (claims.subject !== answer.taskId) return { refusal: "The run's grant names another task." };
-    if (!sameToolSet(claims.tools, answer.work.allowedTools)) {
-      return { refusal: "The run's tools are not the tools its grant signs." };
-    }
-    return { claims };
+    return { ownerId, consented: consent.tools };
   }
 
   /**
@@ -958,10 +950,10 @@ export function createRunWorker(deps: RunWorkerDeps): RunWorker {
     const { runId, work } = answer;
     const startedAt = new Date();
     const refused = await refusal(workspaceId, answer);
-    const ownerId = refused.ownerId;
-    if (refused.outcome || !ownerId) {
+    const { ownerId, consented } = refused;
+    if (refused.outcome || !ownerId || !consented) {
       return {
-        outcome: refused.outcome ?? notStarted("grant_invalid", false, "No owner."),
+        outcome: refused.outcome ?? notStarted("consent_missing", false, "No owner."),
         ...(ownerId ? { ownerId } : {}),
       };
     }
@@ -983,7 +975,7 @@ export function createRunWorker(deps: RunWorkerDeps): RunWorker {
     if (stopped) stop("shutdown");
     const timer = setTimeout(() => stop("timeout"), limits.maxRunDurationMs);
     try {
-      const request = doorRequest(work, { ownerId, workspaceId, runId, lease, limits });
+      const request = doorRequest(work, { ownerId, consented, workspaceId, runId, lease, limits });
       const result = await deps.execute({ ...request, signal: controller.signal });
       return { outcome: outcomeOf(result, cause, startedAt, limits), ownerId };
     } catch (err) {
@@ -1213,6 +1205,7 @@ export function createRunWorker(deps: RunWorkerDeps): RunWorker {
     async stop() {
       if (stopped) return;
       stopped = true;
+      stopping.abort();
       unsubscribe?.();
       // No run of either job starts from here; one in flight settles within the grace.
       const cancelled = [dueJob?.cancel(), claimJob?.cancel()];

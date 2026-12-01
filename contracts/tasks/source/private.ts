@@ -44,17 +44,6 @@ const RunId = Opaque("The run's id, minted by the implementation.", 128);
 
 const Token = (description: string) => Type.Integer({ minimum: 0, description });
 
-/**
- * The longest run grant, in characters (CONTRACT.md §9). Sized so a host's grant over any
- * `allowedTools` list the contract accepts fits: 100 entries of 256 characters is at most
- * 154 KB of claims even when every character is escaped, and this leaves room for the rest.
- */
-const MAX_GRANT_LENGTH = 262_144;
-
-/** A run grant, opaque to the implementation, stored and returned verbatim (CONTRACT.md §9). */
-const Grant = (description: string) =>
-  Type.String({ minLength: 1, maxLength: MAX_GRANT_LENGTH, description });
-
 /** The version of this contract the host consumes, which bounds what the implementation answers. */
 const Version = Type.String({
   pattern: "^1\\.(0|[1-9][0-9]*)$",
@@ -154,7 +143,7 @@ const AgentWorkSpec = Type.Object(
       minItems: 1,
       maxItems: MAX_ALLOWED_TOOLS,
       description:
-        'Tool name globs, opaque to the implementation, matched by the host; ["*"] is every tool. The host runs the work only when this list equals, as a set, the tools its run grant signs.',
+        'Tool name globs, opaque to the implementation, matched by the host; ["*"] is every tool. The run reaches only a tool that matches one of these and one of the globs its owner consented to.',
     }),
     skills: Type.Optional(
       Type.Array(Type.String({ minLength: 1 }), {
@@ -205,7 +194,7 @@ export const WorkSpec = OneOf([AgentWorkSpec]);
 
 /** Why a run did not end `complete`, as the host classified it. */
 export const RUN_ERROR_CODES = [
-  "grant_invalid",
+  "consent_missing",
   "membership_revoked",
   "exclusive_busy",
   "tools_unavailable",
@@ -492,11 +481,7 @@ export const PRIVATE_SCHEMAS = {
         {
           decision: Type.Literal("skip"),
           reason: Type.String({
-            description:
-              "Diagnostic, except two values (CONTRACT.md §9): grant_pending, the definition " +
-              "waits for the grant its last save issues and the work is listed again under a " +
-              "new key once it is stored (nothing is disabled); grant_missing, the definition " +
-              "has no grant and was disabled.",
+            description: "Diagnostic: why the occurrence is no longer owed.",
           }),
           interrupted: Type.Optional(
             Type.Object(
@@ -520,12 +505,13 @@ export const PRIVATE_SCHEMAS = {
           taskId: Type.String({
             minLength: 1,
             description:
-              "The id of the definition the run belongs to. The host runs it only when its grant's subject is this id.",
+              "The id of the definition the run belongs to: the subject whose run consent the host looks up.",
           }),
-          grant: Grant(
-            "The run grant stored for the definition, verbatim. The host verifies it and takes " +
-              "the run's owner from it.",
-          ),
+          ownerId: Type.String({
+            minLength: 1,
+            description:
+              "The owner the implementation stored for the definition: the owner whose run consent for taskId the host looks up, and whom the run acts as.",
+          }),
           work: Ref("work_spec", WorkSpec),
         },
         CLOSED,
@@ -543,37 +529,6 @@ export const PRIVATE_SCHEMAS = {
       CLOSED,
     ),
     output: Type.Object({ notices: Notices }, CLOSED),
-  },
-  store_grant: {
-    input: Type.Object(
-      {
-        version: Version,
-        subject: Type.String({
-          minLength: 1,
-          description:
-            "The id of the task the grant authorizes: the subject the host read from the call it issued the grant after.",
-        }),
-        revision: Type.Integer({
-          minimum: 0,
-          description:
-            "The revision the host read from the call it issued the grant after, and signed. " +
-            "Stored only when it is the definition's current revision; otherwise grant_stale.",
-        }),
-        grant: Grant("The run grant, to store for the task verbatim, replacing any stored before."),
-      },
-      CLOSED,
-    ),
-    output: Type.Object(
-      {
-        stored: Type.Literal(true),
-      },
-      {
-        ...CLOSED,
-        description:
-          "Stored durably before this answer. The definition is no longer pending, and the " +
-          "change hint is raised so the host lists its work.",
-      },
-    ),
   },
   offer_event: {
     input: Type.Object(

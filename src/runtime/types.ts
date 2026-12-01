@@ -539,6 +539,11 @@ export interface TaskRequest {
   /** Glob patterns filtering which tools are available. Matches use the same logic as chat. */
   allowedTools?: string[];
   /**
+   * The tool globs the run's owner consented to (run consent). A tool the run reaches matches
+   * one of these as well as one of `allowedTools`. Absent = no narrowing beyond `allowedTools`.
+   */
+  consentedTools?: string[];
+  /**
    * Skills, by catalog name, the run is given in full in its system prompt,
    * before its first model call. A name the workspace does not offer refuses the
    * run (`DeclaredSkillsUnavailableError`).

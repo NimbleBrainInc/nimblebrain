@@ -2,10 +2,10 @@
  * The public tools (CONTRACT.md §4): definitions, runs asked for, reads, and
  * batches. Each is called with its arguments already checked against its
  * input schema, walled to one workspace and owner, inside one store
- * transaction. The grant-marked ones (`create`, `update`, and `run` and
+ * transaction. The consent-marked ones (`create`, `update`, and `run` and
  * `run_batch` with an inline definition) answer the task they saved at the
- * document's pointers (`task.id`, `task.allowedTools`), which the host issues a
- * run grant for and stores with `store_grant` (§9). Every instant here is the
+ * document's pointer (`task.id`), which the host records its own run consent
+ * for (§9); this plugin keeps nothing for it. Every instant here is the
  * call's `now`, the host's clock as it sent the call (§6): this plugin reads no
  * clock.
  */
@@ -19,7 +19,6 @@ import {
   conflict,
   type Input,
   invalidInput,
-  privateError,
   publicError,
   runNotFound,
   taskNotFound,
@@ -28,13 +27,11 @@ import { MAX_RUN_INPUT_BYTES, runInputProblem, schemaProblem } from "./json-sche
 import type { Batch, DefinitionFields, RunRecord, Schedule, TaskDef } from "./model.ts";
 import {
   activeRunOf,
-  awaitGrant,
   blobNames,
   clearDisableState,
   findBatch,
   findRun,
   findTask,
-  grantStored,
   keyName,
   newBatchId,
   newRunId,
@@ -172,12 +169,9 @@ function checkNameFree(tx: Tx, caller: Caller, name: string, exceptId?: string):
   }
 }
 
-/**
- * The saved task's run grant fields as the grant marking reads them: `task.id`,
- * `task.revision`, `task.allowedTools`.
- */
-function grantSubject(task: TaskDef): { id: string; revision: number; allowedTools: string[] } {
-  return { id: task.id, revision: task.revision ?? 0, allowedTools: [...task.allowedTools] };
+/** The one-off an inline definition saved, as `run` and `run_batch` answer it (§4). */
+function savedOneoff(task: TaskDef): { id: string; allowedTools: string[] } {
+  return { id: task.id, allowedTools: [...task.allowedTools] };
 }
 
 function requireTask(tx: Tx, caller: Caller, taskId: string): TaskDef {
@@ -235,8 +229,6 @@ export function create(tx: Tx, caller: Caller, args: Input<"create">) {
     );
   }
   putTask(tx.ws.state, task);
-  // The call states its tools, so the host issues its grant next (§9): it waits for it.
-  awaitGrant(tx.ws.state, task, tx.instance);
   tx.changed();
   return {
     task: taskRecord(task, caller.workspaceId, Date.parse(caller.now)),
@@ -281,9 +273,6 @@ export function update(tx: Tx, caller: Caller, args: Input<"update">) {
   if (JSON.stringify(task.tokenBudget) !== before.budget)
     task.usage = { window: "", input: 0, output: 0 };
   task.updatedAt = caller.now;
-  // Only a call that states its tools makes the host issue a grant (§9): the task then waits
-  // for it. One that does not keeps the grant it has, which still covers its tools.
-  if (manifest.allowedTools !== undefined) awaitGrant(tx.ws.state, task, tx.instance);
   tx.changed();
   return {
     task: taskRecord(task, caller.workspaceId, Date.parse(caller.now)),
@@ -521,7 +510,11 @@ function targetOf(
   const { taskId, definition } = args;
   if (taskId !== undefined && definition === undefined) return requireTask(tx, caller, taskId);
   if (taskId === undefined && definition !== undefined) {
-    const seed = args.idempotencyKey === undefined ? undefined : `${tool}:${args.idempotencyKey}`;
+    // The owner is in the seed, so two owners' keyed one-offs never share an id (§4).
+    const seed =
+      args.idempotencyKey === undefined
+        ? undefined
+        : keyName(caller.ownerId, tool, args.idempotencyKey);
     return ensureOneoff(tx, caller, tool, definition, seed);
   }
   throw invalidInput(
@@ -534,10 +527,7 @@ export function run(tx: Tx, caller: Caller, args: Input<"run">) {
   const task = targetOf(tx, caller, "run", args);
   const problem = runInputProblem(task.inputSchema, args.input);
   if (problem) throw invalidInput("run", problem);
-  // With an inline definition, the one-off it saved, which the host grants (§9): it moves to a
-  // new revision and waits for that grant. A failure below writes nothing, this mark included.
-  if (args.definition !== undefined) awaitGrant(tx.ws.state, task, tx.instance);
-  const saved = args.definition !== undefined ? { task: grantSubject(task) } : {};
+  const saved = args.definition !== undefined ? { task: savedOneoff(task) } : {};
   const keyed =
     args.idempotencyKey === undefined
       ? undefined
@@ -712,10 +702,7 @@ function newBatch(caller: Caller, task: TaskDef, args: Input<"run_batch">): Batc
 
 export function runBatch(tx: Tx, caller: Caller, args: Input<"run_batch">) {
   const task = targetOf(tx, caller, "run_batch", args);
-  // With an inline definition, the one-off it saved, which the host grants (§9): it moves to a
-  // new revision and waits for that grant. A failure below writes nothing, this mark included.
-  if (args.definition !== undefined) awaitGrant(tx.ws.state, task, tx.instance);
-  const saved = args.definition !== undefined ? { task: grantSubject(task) } : {};
+  const saved = args.definition !== undefined ? { task: savedOneoff(task) } : {};
   const keyed =
     args.idempotencyKey === undefined
       ? undefined
@@ -809,28 +796,6 @@ export function batchControl(tx: Tx, caller: Caller, args: Input<"batch_control"
   const found = requireBatch(tx, caller, args.batchId);
   const result = controlBatch(tx, found, args.action, args.budgetUsd, caller.now);
   return { batch: batchView(found), affected: result.affected, message: result.message };
-}
-
-/**
- * `store_grant` (§9): keep the run grant the host issued for the caller's task, verbatim,
- * replacing the one stored before. A task of another owner reads as absent.
- */
-export function storeGrant(
-  tx: Tx,
-  caller: Caller,
-  args: { subject: string; revision: number; grant: string },
-): { stored: true } {
-  const task = findTask(tx.ws.state, caller.ownerId, args.subject);
-  if (!task) throw privateError("task_not_found", `no task "${args.subject}" of this owner`);
-  if (args.revision !== (task.revision ?? 0)) {
-    throw privateError(
-      "grant_stale",
-      `revision ${args.revision} is not the task's current revision ${task.revision ?? 0}: a later save superseded it`,
-    );
-  }
-  // The definition's work, held while it waited, is the host's to claim now.
-  if (grantStored(task, args.grant, args.revision)) tx.changed();
-  return { stored: true };
 }
 
 export { MAX_RUN_INPUT_BYTES };

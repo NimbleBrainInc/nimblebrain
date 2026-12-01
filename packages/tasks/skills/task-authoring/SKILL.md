@@ -94,8 +94,8 @@ No schedule: it runs only when asked. `enabled: false` pauses the schedule.
 - **Something went wrong:** `tasks__status` shows `disabledReason`; a failed
   run's `error` and `activityLog` are in `tasks__run_result`. Fix the cause with
   `tasks__update` before re-enabling.
-- **Disabled for its run grant** (`disabledReason` says it has no grant, or its
-  grant no longer admits runs): save it with its tools,
+- **Disabled because nothing admits its runs** (`disabledReason` says its
+  owner's consent is not on record): save it with its tools,
   `tasks__update {taskId, manifest: {allowedTools: [...], enabled: true}}`,
   with `allowedTools` as the task has them. Only an update that states
-  `allowedTools` stores a new grant; a rename or a body edit alone does not.
+  `allowedTools` records consent; a rename or a body edit alone does not.

@@ -176,8 +176,9 @@ export function TasksUI() {
 
   /**
    * Turn a task on or off; resolves whether it saved. A failure is shown as the notice, so no
-   * caller handles it. Turning one on states its tools, as they stand, so the save re-stamps
-   * its run grant: a task turned off for its grant runs again only after such a save.
+   * caller handles it. Turning one on states its tools, as they stand, so the save records
+   * its owner's run consent: a task turned off for want of consent runs again only after such
+   * a save.
    */
   async function setEnabled(task: TaskRef, enabled: boolean): Promise<boolean> {
     mark(task.id, enabled ? "resuming" : "pausing");

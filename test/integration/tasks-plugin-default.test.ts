@@ -2,10 +2,11 @@
  * The runtime with no `plugins` block binds the built-in tasks plugin, and its
  * run worker turns what the plugin says is due into runs through the door.
  *
- * - A person's successful `tasks__create` (and `update`, and an inline `run`)
- *   gets the host's run grant for the task it saved and its tools, issued by the
- *   kernel after the call and stored with `store_grant`; the plugin hands it
- *   back only in `begin_run`.
+ * - A person's successful `tasks__create` (and `update` that states its tools,
+ *   and an inline `run`) records the kernel's run consent for the task it saved:
+ *   the caller and the tools the call stated, in the kernel's own store. A run
+ *   reaches only the tools both that record and its work allow; with no record
+ *   it ends `consent_missing` and the task is disabled with a notice.
  * - `tasks__run` answers at once with `{ runId, taskId }`; the run goes
  *   through the change hint, `due`, the work queue and the worker, and ends.
  * - A once schedule runs at its time, through the same path.
@@ -14,9 +15,8 @@
  *   and the task's event run carries it as a contained note.
  * - A batch runs every item.
  * - A notice the plugin answers lands in the workspace's inbox.
- * - A forged `principal: "host"` or `grant`, from an agent, the door or an app,
- *   reaches nothing: private tools stay refused and the stored grant is the
- *   kernel's own.
+ * - A forged `principal: "host"`, from an agent, the door or an app, reaches
+ *   nothing: private tools stay refused.
  * - A run is refused `tasks__run` (marked `unattended: "refused"`), and reads
  *   (`tasks__list`) still work inside it.
  * - The contract's public-only runner passes at `/mcp/<wsId>`.
@@ -54,11 +54,13 @@ const OWNER = DEV_IDENTITY;
 const testDir = join(tmpdir(), `nimblebrain-tasks-default-${Date.now()}`);
 const PLUGIN_DATA = join(testDir, "plugin-data", "tasks");
 const FORGED_HOST = { "ai.nimblebrain/context": { principal: "host" } };
-const FORGED_GRANT = "v1.forged.grant";
+const TASKS = "ai.nimblebrain.tasks";
 const PRIVATE_TOOLS = ["due", "begin_run", "end_run", "offer_event", "delete_workspace"];
 
 /** Every opening message a run's model call read. */
 const prompts: string[] = [];
+/** The tools each opening message's model call was offered, by the message. */
+const offered = new Map<string, string[]>();
 /** What a run's tool calls answered, by tool name. */
 const runResults = new Map<string, string>();
 /** Model calls held by a prompt saying `hold`, until released. */
@@ -99,6 +101,10 @@ const model = createMockModel((options: LanguageModelV4CallOptions) => {
   }
   const text = textOf(options, "user");
   prompts.push(text);
+  offered.set(
+    text,
+    (options.tools ?? []).map((t) => t.name),
+  );
   if (text.includes("please hold")) {
     // Held until released, or until the run's cancel aborts the call.
     return new Promise((resolve, reject) => {
@@ -167,9 +173,16 @@ async function runNow(taskId: string, extra: Record<string, unknown> = {}) {
   return answer<{ runId: string; taskId: string }>(await tasks("run", { taskId, ...extra }));
 }
 
-/** The plugin's committed state for the workspace: where the grant it stores is visible. */
+/** The plugin's committed state for the workspace. */
 function pluginState(wsId = WS): string {
   return readFileSync(join(PLUGIN_DATA, "workspaces", wsId, "state.json"), "utf-8");
+}
+
+/** The kernel's run consent record the owner made for a task of this workspace. */
+function consentOf(taskId: string, ownerId = OWNER.id) {
+  return runtime
+    .getRunConsents()
+    .get({ contract: TASKS, workspaceId: WS, ownerId, subject: taskId });
 }
 
 /** The ended runs of a task, newest first. */
@@ -226,68 +239,36 @@ describe("the default binding", () => {
 });
 
 describe("a task from chat-equivalent calls", () => {
-  it("create carries the kernel's run grant, which the plugin stores", async () => {
+  it("create records the kernel's run consent: the caller, and the tools the call stated", async () => {
     const id = await create("Echo", "say hello");
-    const state = JSON.parse(pluginState()) as {
-      tasks: Record<string, Record<string, { grant?: string }>>;
-    };
-    const grant = state.tasks[OWNER.id]?.[id]?.grant ?? "";
-    expect(grant).toMatch(/^v1\./);
-    const claims = JSON.parse(Buffer.from(grant.split(".")[1] ?? "", "base64url").toString());
-    expect(claims).toMatchObject({
-      c: "ai.nimblebrain.tasks",
-      w: WS,
-      o: OWNER.id,
-      g: "definition",
-    });
-    expect([claims.s, claims.r, claims.t]).toEqual([id, 1, ["*"]]);
+    expect(await consentOf(id)).toEqual({ tools: ["*"] });
+    expect(pluginState()).not.toContain('"grant"');
   });
 
-  it("update re-stamps the grant over the tools as they now stand", async () => {
-    const grantOf = (id: string) => {
-      const state = JSON.parse(pluginState()) as {
-        tasks: Record<string, Record<string, { grant?: string }>>;
-      };
-      const grant = state.tasks[OWNER.id]?.[id]?.grant ?? "";
-      return JSON.parse(Buffer.from(grant.split(".")[1] ?? "", "base64url").toString()) as {
-        s: string;
-        t: string[];
-      };
-    };
+  it("an update that states tools records them; one that does not keeps the record", async () => {
     const id = idOf("Echo");
     answer(await tasks("update", { taskId: id, manifest: { allowedTools: ["tasks__list"] } }));
-    expect(grantOf(id)).toMatchObject({ s: id, t: ["tasks__list"] });
-    answer(await tasks("update", { taskId: id, manifest: { allowedTools: ["*"] } }));
-    expect(grantOf(id)).toMatchObject({ s: id, t: ["*"] });
-  });
-
-  it("a rename states no tools: no grant is issued, nothing waits, and the stored grant runs", async () => {
-    const stored = () => {
-      const state = JSON.parse(pluginState()) as {
-        tasks: Record<string, Record<string, { grant?: string; grantPending?: unknown }>>;
-      };
-      return state.tasks[OWNER.id]?.[idOf("Echo")];
-    };
-    const before = stored()?.grant;
-    answer(await tasks("update", { taskId: idOf("Echo"), manifest: { name: "Echo again" } }));
-    expect(stored()?.grant).toBe(before);
-    expect(stored()?.grantPending).toBeUndefined();
-    answer(await tasks("update", { taskId: idOf("Echo"), manifest: { name: "Echo" } }));
-    const ended = await waitForRun(runtime, OWNER, WS, (await runNow(idOf("Echo"))).runId);
+    expect((await consentOf(id))?.tools).toEqual(["tasks__list"]);
+    answer(await tasks("update", { taskId: id, manifest: { name: "Echo again" } }));
+    expect((await consentOf(id))?.tools).toEqual(["tasks__list"]);
+    answer(await tasks("update", { taskId: id, manifest: { name: "Echo", allowedTools: ["*"] } }));
+    expect((await consentOf(id))?.tools).toEqual(["*"]);
+    const ended = await waitForRun(runtime, OWNER, WS, (await runNow(id)).runId);
     expect(ended.run.execution).toBe("completed");
   }, 30_000);
 
-  it("an inline run's one-off gets its own grant, and runs", async () => {
+  it("an inline run's one-off gets its own record, and runs", async () => {
     const asked = answer<{
       runId: string;
       taskId: string;
-      task?: { id: string; revision: number; allowedTools: string[] };
+      task?: { id: string; allowedTools: string[] };
     }>(
       await tasks("run", {
         definition: { manifest: { name: "Inline", allowedTools: ["*"] }, body: "inline work" },
       }),
     );
-    expect(asked.task).toEqual({ id: asked.taskId, revision: 1, allowedTools: ["*"] });
+    expect(asked.task).toEqual({ id: asked.taskId, allowedTools: ["*"] });
+    expect(await consentOf(asked.taskId)).toEqual({ tools: ["*"] });
     const ended = await waitForRun(runtime, OWNER, WS, asked.runId);
     expect(ended.run.execution).toBe("completed");
   }, 30_000);
@@ -340,6 +321,87 @@ describe("a task from chat-equivalent calls", () => {
     const [run] = await endedRuns(idOf("Soon"));
     expect(run?.trigger).toBe("scheduled");
     expect(run?.execution).toBe("completed");
+  }, 30_000);
+});
+
+describe("a run reaches the tools both its consent and its work allow", () => {
+  /** Run the task now, and the tools its model call was offered. */
+  async function runAndOffered(id: string, body: string): Promise<string[]> {
+    answer(await tasks("update", { taskId: id, body }));
+    const ended = await waitForRun(runtime, OWNER, WS, (await runNow(id)).runId);
+    expect(ended.run.execution).toBe("completed");
+    return [...offered].find(([prompt]) => prompt.includes(body))?.[1] ?? [];
+  }
+
+  it("narrowed at create, widened by an update, and kept by an update that states no tools", async () => {
+    const id = await create("Scoped", "scoped 0", { allowedTools: ["tasks__list"] });
+    const first = await runAndOffered(id, "scoped run 1");
+    expect(first).toContain("tasks__list");
+    expect(first).not.toContain("tasks__status");
+
+    answer(
+      await tasks("update", {
+        taskId: id,
+        manifest: { allowedTools: ["tasks__list", "tasks__status"] },
+      }),
+    );
+    const widened = await runAndOffered(id, "scoped run 2");
+    expect(widened).toEqual(expect.arrayContaining(["tasks__list", "tasks__status"]));
+
+    answer(await tasks("update", { taskId: id, manifest: { description: "no tools stated" } }));
+    expect((await consentOf(id))?.tools).toEqual(["tasks__list", "tasks__status"]);
+    const kept = await runAndOffered(id, "scoped run 3");
+    expect(kept).toEqual(expect.arrayContaining(["tasks__list", "tasks__status"]));
+  }, 60_000);
+
+  it("a record narrower than the work (a widening lost to a crash) bounds the run", async () => {
+    const id = idOf("Scoped");
+    await runtime
+      .getRunConsents()
+      .put(
+        { contract: TASKS, workspaceId: WS, ownerId: OWNER.id, subject: id },
+        { tools: ["tasks__list"] },
+      );
+    const tools = await runAndOffered(id, "scoped run 4");
+    expect(tools).toContain("tasks__list");
+    expect(tools).not.toContain("tasks__status");
+  }, 30_000);
+
+  it("no record ends the run consent_missing and disables the task with a notice", async () => {
+    const id = await create("Unconsented", "never runs", { allowedTools: ["tasks__list"] });
+    // A record lost before it was written: the kernel stopped between the answer and the write.
+    const saved = await Promise.all(
+      [...ids.values()].filter((t) => t !== id).map(async (t) => [t, await consentOf(t)] as const),
+    );
+    await runtime.getRunConsents().deleteWorkspace(WS);
+    const ended = await waitForRun(runtime, OWNER, WS, (await runNow(id)).runId);
+    expect(ended.run.execution).toBe("skipped");
+    const status = answer<{ task: { enabled: boolean } }>(await tasks("status", { taskId: id }));
+    expect(status.task.enabled).toBe(false);
+    await eventually(
+      () =>
+        runtime
+          .getNotificationStore(WS)
+          .list()
+          .some((n) => n.source === "tasks" && JSON.stringify(n).includes("task-disabled:")),
+      10_000,
+      "the disabled notice",
+    );
+    // Saving it with its tools records consent again, and turns it back on.
+    answer(
+      await tasks("update", {
+        taskId: id,
+        manifest: { allowedTools: ["tasks__list"], enabled: true },
+      }),
+    );
+    expect((await consentOf(id))?.tools).toEqual(["tasks__list"]);
+    // Every task in the workspace lost its record above; put the others back as they were.
+    for (const [subject, consent] of saved) {
+      if (consent)
+        await runtime
+          .getRunConsents()
+          .put({ contract: TASKS, workspaceId: WS, ownerId: OWNER.id, subject }, consent);
+    }
   }, 30_000);
 });
 
@@ -532,7 +594,7 @@ describe("forged authority reaches nothing", () => {
     expect(runResults.get("tasks__due")).toMatch(/not available|not found|unknown/i);
   }, 30_000);
 
-  it("the door lists no private tool, refuses one, and stamps its own grant over a forged one", async () => {
+  it("the door lists no private tool, refuses one, and stamps its own context over a forged one", async () => {
     const client = await mcpClient();
     try {
       const names = (await client.listTools()).tools.map((t) => t.name);
@@ -544,9 +606,7 @@ describe("forged authority reaches nothing", () => {
           (e: Error) => e.message,
         );
       expect(refused).toMatch(/not (listed|available)/);
-      const forged = {
-        "ai.nimblebrain/context": { principal: "host", grant: FORGED_GRANT },
-      };
+      const forged = { "ai.nimblebrain/context": { principal: "host", ownerId: "usr_forged" } };
       const made = await client.callTool({
         name: "tasks__create",
         arguments: { manifest: { name: "From the door", allowedTools: ["*"] }, body: "door work" },
@@ -560,7 +620,8 @@ describe("forged authority reaches nothing", () => {
         _meta: { ...forged, [RESOURCE_SOURCE_META_KEY]: "tasks" },
       });
       expect(bridged.isError).toBeFalsy();
-      expect(pluginState()).not.toContain(FORGED_GRANT);
+      expect(pluginState()).not.toContain("usr_forged");
+      expect(await consentOf(doorTask)).toEqual({ tools: ["*"] });
       const asked = (await client.callTool({
         name: "tasks__run",
         arguments: { taskId: doorTask },
@@ -643,8 +704,11 @@ describe("workspace delete", () => {
     );
     expect(result.deleted).toBe(true);
     expect(existsSync(join(PLUGIN_DATA, "workspaces", WS))).toBe(true);
+    const echo = idOf("Echo");
+    expect(await consentOf(echo)).not.toBeNull();
     const purge = await runtime.purgeWorkspace(WS);
     expect(purge).toEqual({ purged: true, connectors: [] });
     expect(existsSync(join(PLUGIN_DATA, "workspaces", WS))).toBe(false);
+    expect(await consentOf(echo)).toBeNull();
   }, 30_000);
 });

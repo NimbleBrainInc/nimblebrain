@@ -1,8 +1,10 @@
 # Providers
 
-Scope: `src/providers/`, the infrastructure the kernel uses and no agent calls (ADR-0076, "Providers carry the infrastructure"), such as the work queue (`queue/`).
+Scope: `src/providers/`, the infrastructure the kernel uses and no agent calls (ADR-0076, "Providers carry the infrastructure"), such as the work queue (`queue/`) and run consents (`consent/`).
 
 - **The work queue's consumer is the run worker** (`src/runtime/run-worker.ts`, guide `src/runtime/AGENTS.md`, "The run worker"): every occurrence the tasks contract lists as due. The runtime opens the queue at boot (`src/runtime/work-queue.ts`, `<workDir>/queue`), hands it out as `Runtime.getWorkQueue()`, and closes it at shutdown after the sources that use it have stopped. A deployment that names another implementation chooses it in `openWorkQueue`.
+
+- **Run consents' consumers are the bound-server transport and the run worker** (`src/runtime/run-consent.ts`, guides `src/plugins/AGENTS.md` and `src/runtime/AGENTS.md`): the transport writes a record after a person's successful consent-marked call, the worker reads it before every run, and the workspace purge deletes a workspace's records. The runtime opens it on first use (`<workDir>/consent`, `Runtime.getRunConsents()`) and closes it at shutdown with the work queue. The filesystem implementation takes no lock of its own: the work queue's lock already holds the work directory for one process. Its suite is `test/helpers/run-consents-conformance.ts`.
 
 - **File bytes are not a provider.** The files contract's implementation owns its bytes and its storage, and moves bytes to and from the kernel by short-lived URLs (`contracts/files/CONTRACT.md` §7). The kernel holds no blob store and no configuration for one; a storage library the files plugin uses is the plugin's own.
 

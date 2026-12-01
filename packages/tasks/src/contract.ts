@@ -1,6 +1,6 @@
 /**
  * The tasks contract as this plugin serves it: the published document (tools,
- * visibility, unattended and grant marking, schemas, errors), read once, and
+ * visibility, unattended and consent marking, schemas, errors), read once, and
  * each tool's input validator compiled from it. Nothing here restates the
  * document; the descriptions are this server's own words.
  */
@@ -101,9 +101,9 @@ export const DESCRIPTIONS: Record<string, string> = {
   create:
     'Save a task: a prompt (`body`) and a manifest with its name, the tools its runs may call (`allowedTools`, required: one `<connector>__*` glob per connector, or ["*"] for every tool), an optional schedule (exactly one of {cron, timezone}, {at}, {intervalMs}, or {match} for routed notifications), and run-time policy. Answers the task with the id this server minted. Refuses a name one of your tasks already has. Runs act as you, unattended, with those tools.',
   update:
-    "Patch a task by `taskId`: give only the fields to change; `null` clears one. `name` renames it (the id stays). A new schedule is placed in time on the next check. `enabled: true` turns a disabled task back on. Giving `allowedTools` re-stamps the task's run grant over them (the task waits to run until it is stored); without it the grant it has stays.",
+    "Patch a task by `taskId`: give only the fields to change; `null` clears one. `name` renames it (the id stays). A new schedule is placed in time on the next check. `enabled: true` turns a disabled task back on. Giving `allowedTools` records them as the tools you consent to its runs calling; without it the tools stay.",
   delete:
-    "Delete a task and its run grant, and cancel its queued and running runs. Its run history stays readable with runs.",
+    "Delete a task, and cancel its queued and running runs. Its run history stays readable with runs.",
   list: "One page of your tasks in this workspace (saved ones by default), with their schedule in words, last run label and next run. Follow `nextCursor`.",
   status:
     "One task: its whole definition, state (enabled, next run, failure streak, budget window) and its most recent runs.",
@@ -125,12 +125,9 @@ export const DESCRIPTIONS: Record<string, string> = {
   batch_control:
     "Pause, resume, cancel, or re-run a batch's failed items (`rerun_failed`). `budgetUsd` with resume or rerun_failed sets a new budget for a batch that is not running.",
   due: "The occurrences due in the workspace at or before `until`, judged at `now`, for the host to enqueue; `cancel`, the begun runs to stop; and `nextAt`, the earliest occurrence after `until`.",
-  begin_run:
-    "A claimed occurrence: skip it, or the run to execute, its task, its grant and its work spec.",
-  store_grant:
-    "Store the run grant the host issued for a task, replacing the one stored before. The task stops waiting for it, and its work is listed.",
+  begin_run: "A claimed occurrence: skip it, or the run to execute, its task and its work spec.",
   end_run: "Record how a run ended; answers the notices to deliver.",
   offer_event: "Offer a routed notification to an event-scheduled task.",
   delete_workspace:
-    "Purge every owner's tasks, grants, runs, batches and keys in the workspace. Idempotent.",
+    "Purge every owner's tasks, runs, batches and keys in the workspace. Idempotent.",
 };

@@ -43,8 +43,8 @@ export function savedTaskOf(data: unknown): SavedTaskState | null {
 
 /**
  * The manifest a switch saves. Turning a task on states its tools as they stand, so the save
- * re-stamps its run grant: a task turned off for its grant runs again only after a save that
- * states its tools. Turning one off states nothing else.
+ * records its owner's run consent: a task turned off for want of consent runs again only after
+ * a save that states its tools. Turning one off states nothing else.
  */
 export function switchManifest(
   enabled: boolean,

@@ -6,12 +6,7 @@
  *   `s:<task uid>:<epoch ms>`, so a changed time is a new key and the old one is skipped
  *   when claimed. Every other run (asked for with `run`, a batch item, a pending event
  *   occurrence) is a queued run record; its ref is `r:<run id>` and its key adds its
- *   `notBefore`. Either ref ends `~<generation>` once the task has one, so a save that
- *   stated `allowedTools` relists its work under new keys.
- * - **Grants pending.** A definition waiting for the grant of its latest save that stated
- *   its tools (`grantPending`, keyed to its revision) has none of its work listed, and a claim of work listed before that save
- *   answers skip `grant_pending`, ending nothing; `store_grant` raises the hint, and the work
- *   is listed again under its new generation.
+ *   `notBefore`.
  * - **Fencing is per ref** (`state.fences`): the highest token seen and what it was
  *   answered. A repeat of that token answers the same; a lower one is `token_stale`; a
  *   higher one after a run was answered records that run interrupted, provisionally, and
@@ -40,8 +35,6 @@ import {
   clearDisableState,
   disable,
   findTask,
-  grantCurrent,
-  grantPending,
   newRunId,
   removeTask,
   runningRunOf,
@@ -213,27 +206,14 @@ function retireMissed(tx: Tx, task: TaskDef, now: number): Notice[] {
   return [];
 }
 
-/** The suffix a task's occurrence refs carry: its generation, once it has one. */
-function generationSuffix(task: TaskDef | undefined): string {
-  return task?.generation ? `~${task.generation}` : "";
-}
-
-/** A ref split from its generation suffix. */
-function splitGeneration(ref: string): { base: string; generation: number } {
-  const at = ref.lastIndexOf("~");
-  if (at < 0) return { base: ref, generation: 0 };
-  const generation = Number(ref.slice(at + 1));
-  return { base: ref.slice(0, at), generation: Number.isInteger(generation) ? generation : -1 };
-}
-
 /** Every timed schedule's next occurrence the workspace owes, whenever it is due. */
 function scheduledOccurrences(tx: Tx): Occurrence[] {
   const out: Occurrence[] = [];
   for (const task of allTasks(tx.ws.state)) {
     if (!task.enabled || task.inFlight || task.onceDone || task.nextRunAt === undefined) continue;
-    if (!isTimed(task.schedule) || grantPending(task, tx.instance)) continue;
+    if (!isTimed(task.schedule)) continue;
     const at = Date.parse(task.nextRunAt);
-    const ref = `s:${task.uid}:${at}${generationSuffix(task)}`;
+    const ref = `s:${task.uid}:${at}`;
     const once = task.schedule && "at" in task.schedule ? { onceOf: task.uid } : {};
     out.push({ key: ref, ref, notBefore: iso(at), ...once });
   }
@@ -245,10 +225,8 @@ function requestedOccurrences(tx: Tx): Occurrence[] {
   const out: Occurrence[] = [];
   for (const run of Object.values(tx.ws.state.open)) {
     if (run.status !== "queued") continue;
-    const task = taskByUid(tx.ws.state, run.taskUid);
-    if (task && grantPending(task, tx.instance)) continue;
     const notBefore = run.notBefore ? Date.parse(run.notBefore) : undefined;
-    const ref = `r:${run.id}${generationSuffix(task)}`;
+    const ref = `r:${run.id}`;
     out.push(
       notBefore === undefined
         ? { key: ref, ref }
@@ -341,7 +319,7 @@ export type BeginAnswer =
       decision: "run";
       runId: string;
       taskId: string;
-      grant: string;
+      ownerId: string;
       work: Record<string, unknown>;
     }
   | {
@@ -379,7 +357,7 @@ function fenceAnswer(answer: BeginAnswer): FenceAnswer {
   return answer;
 }
 
-/** The stored answer, repeated: a run's grant and work spec are read back as they were given. */
+/** The stored answer, repeated: a run's work spec is read back as it was given. */
 function answerOf(tx: Tx, answer: FenceAnswer): BeginAnswer {
   if (answer.decision === "skip") return answer;
   const given = tx.readBlob<RunAnswer>(blobNames.answer(answer.runId));
@@ -388,7 +366,7 @@ function answerOf(tx: Tx, answer: FenceAnswer): BeginAnswer {
     decision: "run",
     runId: answer.runId,
     taskId: given.taskId,
-    grant: given.grant,
+    ownerId: given.ownerId,
     work: given.work,
   };
 }
@@ -424,44 +402,13 @@ function interrupt(
 
 /** Decide a first claim of a ref (or a higher claim after a skip) from the records. */
 function decide(tx: Tx, ref: string, token: number, now: number): BeginAnswer {
-  const { base, generation } = splitGeneration(ref);
-  const task = ownerTaskOf(tx, base);
-  // Work of a definition waiting for its grant, or listed before its last save that stated
-  // its tools: listed again under a new key once the grant lands. Nothing ends or disables.
-  if (task && grantPending(task, tx.instance)) return GRANT_PENDING;
-  if (task && generation !== (task.generation ?? 0)) return RELISTED;
-  if (base.startsWith("s:")) return decideScheduled(tx, base, ref, token, now);
-  if (base.startsWith("r:")) return decideRequested(tx, ref, base.slice(2), token, now);
+  if (ref.startsWith("s:")) return decideScheduled(tx, ref, token, now);
+  if (ref.startsWith("r:")) return decideRequested(tx, ref, ref.slice(2), token, now);
   return { decision: "skip", reason: "no occurrence has this ref" };
 }
 
-/** The skip a claim of a pending definition's work answers (CONTRACT.md §9). */
-const GRANT_PENDING: BeginAnswer = { decision: "skip", reason: "grant_pending" };
-
-/** The skip a claim of work listed before the definition's last save answers. */
-const RELISTED: BeginAnswer = {
-  decision: "skip",
-  reason: "the task was saved since this was listed; it is listed again under a new key",
-};
-
-/** The task a ref's occurrence is work of, when it still exists. */
-function ownerTaskOf(tx: Tx, base: string): TaskDef | undefined {
-  const { state } = tx.ws;
-  if (base.startsWith("s:")) return taskByUid(state, base.split(":")[1] ?? "");
-  if (!base.startsWith("r:")) return undefined;
-  const runId = base.slice(2);
-  const run = Object.hasOwn(state.open, runId) ? state.open[runId] : undefined;
-  return run?.status === "queued" ? taskByUid(state, run.taskUid) : undefined;
-}
-
-function decideScheduled(
-  tx: Tx,
-  base: string,
-  ref: string,
-  token: number,
-  now: number,
-): BeginAnswer {
-  const [, uid = "", atText = ""] = base.split(":");
+function decideScheduled(tx: Tx, ref: string, token: number, now: number): BeginAnswer {
+  const [, uid = "", atText = ""] = ref.split(":");
   const at = Number(atText);
   const task = taskByUid(tx.ws.state, uid);
   if (!task) return { decision: "skip", reason: "the task was deleted" };
@@ -584,47 +531,7 @@ function endUnstarted(
   tx.endRun(ended);
 }
 
-/**
- * A definition with no grant for its current revision, and not pending, runs nothing
- * (CONTRACT.md §9): `grant_missing` when it holds none, `grant_invalid` when the one it holds
- * was issued for an earlier save (whose tools may differ). The run is recorded skipped, the
- * definition disabled, and a notice answered. A batch run so refused pauses its batch.
- */
-function grantRefused(
-  tx: Tx,
-  task: TaskDef,
-  run: RunRecord,
-  now: number,
-  reason: "grant_missing" | "grant_invalid",
-): BeginAnswer {
-  if (task.inFlight === run.id) {
-    delete task.inFlight;
-    advanceAfterSkip(task, now);
-  }
-  const why =
-    reason === "grant_missing"
-      ? "It has no run grant"
-      : "Its run grant is for an earlier save of its tools";
-  const notices: Notice[] = [];
-  const batch = run.batchId ? tx.ws.state.batches[run.batchId] : undefined;
-  if (batch) notices.push(...refuseBatchRun(tx, batch, run, why, now));
-  endUnstarted(
-    tx,
-    run,
-    "skipped",
-    `${why}: its owner saves it with its tools (allowedTools) to store one`,
-    iso(now),
-  );
-  // Waiting for a grant ended with the process that recorded the save (CONTRACT.md §9).
-  delete task.pendingInstance;
-  if (disable(task, `${why}. Save it with its tools to store one.`, iso(now))) {
-    notices.push(disabledNotice(run.id, task.ownerId, "no_grant", run.id));
-  }
-  tx.changed();
-  return { decision: "skip", reason, ...(notices.length > 0 ? { notices } : {}) };
-}
-
-/** Begin the run: record it running, keep the answer, and answer with the grant and the work spec. */
+/** Begin the run: record it running, keep the answer, and answer with the work spec. */
 function start(
   tx: Tx,
   task: TaskDef,
@@ -633,10 +540,6 @@ function start(
   token: number,
   now: number,
 ): BeginAnswer {
-  // Pending was answered before this (`decide`): only a grant for the current revision runs.
-  if (task.grant === undefined) return grantRefused(tx, task, run, now, "grant_missing");
-  if (!grantCurrent(task)) return grantRefused(tx, task, run, now, "grant_invalid");
-  const grant = task.grant;
   run.status = "running";
   run.startedAt = iso(now);
   run.ref = ref;
@@ -650,8 +553,9 @@ function start(
   const work = workSpec(tx, task, run, now, batch);
   const problem = sharedSchemaError("work_spec", work);
   if (problem) throw new Error(`the work spec of run ${run.id} fails its schema: ${problem}`);
-  tx.putBlob(blobNames.answer(run.id), { taskId: task.id, grant, work } satisfies RunAnswer);
-  return { decision: "run", runId: run.id, taskId: task.id, grant, work };
+  const answer = { taskId: task.id, ownerId: task.ownerId, work } satisfies RunAnswer;
+  tx.putBlob(blobNames.answer(run.id), answer);
+  return { decision: "run", runId: run.id, ...answer };
 }
 
 /** The work spec of `run` (CONTRACT.md §7): data and limits, never prompt text around them. */
@@ -790,16 +694,16 @@ function applyToSchedule(task: TaskDef, run: RunRecord, outcome: Outcome, ended:
   const code = outcome.error?.code;
   if (
     outcome.stopReason === "not_started" &&
-    (code === "grant_invalid" || code === "membership_revoked")
+    (code === "consent_missing" || code === "membership_revoked")
   ) {
     if (
       disable(
         task,
-        `Its run grant no longer admits runs (${code}). Save it with its tools to re-stamp it.`,
+        `Nothing admits its runs (${code}). Save it with its tools to record its owner's consent.`,
         outcome.endedAt,
       )
     ) {
-      notices.push(disabledNotice(run.id, task.ownerId, "grant", run.id));
+      notices.push(disabledNotice(run.id, task.ownerId, "consent", run.id));
     }
   } else {
     notices.push(...applyStreak(task, run, outcome.endedAt));

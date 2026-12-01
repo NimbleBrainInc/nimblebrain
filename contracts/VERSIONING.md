@@ -44,10 +44,10 @@ Anything an earlier reader would misread:
   made optional;
 - **a changed meaning**: what a tool does, what a field, value or error code means, or what a
   marking decides;
-- **a change to an existing tool's `visibility`, `unattended`, `grant` or `annotations`.** Each
-  decides something a host or client acts on without asking again: who may call the tool,
-  whether an unattended run may, whether a call's success issues a run grant and what it binds,
-  and how a client treats
+- **a change to an existing tool's `visibility`, `unattended`, `consent` or `annotations`.**
+  Each decides something a host or client acts on without asking again: who may call the tool,
+  whether an unattended run may, whether a call's success records run consent and what it
+  records, and how a client treats
   the call (whether it asks a person before it, whether it may repeat it). A host or client
   that read the earlier document would act on the old answer, so none of them changes in a
   minor.
