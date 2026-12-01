@@ -16,7 +16,7 @@ import {
   takeInTurn,
 } from "../../../src/files/intake.ts";
 import { DEFAULT_ALLOWED_TYPES } from "../../../src/files/mime.ts";
-import { ContractToolError } from "../../../src/plugins/bound-servers.ts";
+import { ContractToolError } from "../../../src/plugins/contract-answers.ts";
 import { createFakeFilesHost } from "../../helpers/fake-files-host.ts";
 
 const SCOPE = {

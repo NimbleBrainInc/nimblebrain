@@ -1,4 +1,6 @@
 import { afterEach, describe, expect, it, jest } from "bun:test";
+import { contractSchemas } from "../../../src/plugins/contract-answers.ts";
+import { loadContracts } from "../../../src/plugins/contracts.ts";
 import type {
   RunConsent,
   RunConsentKey,
@@ -25,6 +27,11 @@ import { createFakeClock, type FakeClock } from "../../../src/scheduling/fake-cl
 import { createScheduler } from "../../../src/scheduling/scheduler.ts";
 import { MIN_RUN_GAP_MS, type Scheduler } from "../../../src/scheduling/types.ts";
 import { emptyUsage } from "../../../src/usage/types.ts";
+
+/** The tasks contract's schemas: every fake answer is held to them, as `BoundServer.call` holds a server's. */
+const TASKS_DOCUMENT = loadContracts().get("ai.nimblebrain.tasks")?.document;
+if (!TASKS_DOCUMENT) throw new Error("the repository has no tasks contract document");
+const tasksAnswers = contractSchemas(TASKS_DOCUMENT);
 
 const WS = "ws-a";
 const OWNER = "user-a";
@@ -156,18 +163,21 @@ function harness(
   let connection = {};
   const reconnectListeners = new Set<() => void>();
   const hintListeners = new Set<(uri: string) => void>();
+  const answer = async (tool: string, args: Record<string, unknown>, workspaceId: string) => {
+    if (tool === "due") {
+      dues.push(workspaceId);
+      return opts.due ? opts.due(workspaceId, args) : { ...nothingDue };
+    }
+    if (tool === "begin_run") return handlers.begin_run(args);
+    if (tool === "end_run") {
+      ends.push({ runId: args.runId as string, outcome: args.outcome as RunOutcome });
+      return handlers.end_run ? handlers.end_run(args) : { notices: [] };
+    }
+    throw new Error(`unexpected call ${tool}`);
+  };
   const server: TasksServer = {
     async call(tool, args, scope) {
-      if (tool === "due") {
-        dues.push(scope.workspaceId);
-        return opts.due ? opts.due(scope.workspaceId, args) : { ...nothingDue };
-      }
-      if (tool === "begin_run") return handlers.begin_run(args);
-      if (tool === "end_run") {
-        ends.push({ runId: args.runId as string, outcome: args.outcome as RunOutcome });
-        return handlers.end_run ? handlers.end_run(args) : { notices: [] };
-      }
-      throw new Error(`unexpected call ${tool}`);
+      return tasksAnswers.answer(tool, await answer(tool, args, scope.workspaceId));
     },
     async watch(_uri, scope) {
       watches.push(scope.workspaceId);

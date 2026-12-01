@@ -47,11 +47,11 @@
 
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import Ajv2020, { type ValidateFunction } from "ajv/dist/2020";
-import addFormats from "ajv-formats";
+import type { ValidateFunction } from "ajv/dist/2020";
 import type { EffectiveRunLimits } from "../config/runs.ts";
 import type { UserIdentity } from "../identity/provider.ts";
 import { log } from "../observability/log.ts";
+import { AnswerInvalidError, contractSchemas } from "../plugins/contract-answers.ts";
 import { CONTRACTS_DIR } from "../plugins/contracts.ts";
 import type { RunConsent } from "../providers/consent/types.ts";
 import { type Claim, LeaseLostError, type WorkQueue } from "../providers/queue/types.ts";
@@ -178,7 +178,12 @@ type BeginAnswer =
     }
   | { decision: "run"; runId: string; taskId: string; ownerId: string; work: WorkSpec };
 
-/** The bound server, as the worker reaches it: as `host`, by contract. */
+/**
+ * The bound server, as the worker reaches it: as `host`, by contract. `call` answers
+ * only what holds to the tool's output schema in the contract document, and throws
+ * `AnswerInvalidError` otherwise (`BoundServer.call`), so the worker reads answers as
+ * the schema states them.
+ */
 export interface TasksServer {
   call(
     tool: string,
@@ -263,32 +268,22 @@ interface DueAnswer {
   nextAt: string | null;
 }
 
-/** The contract document's answer schemas, compiled once. */
-interface Validators {
-  due: ValidateFunction<DueAnswer>;
-  begin: ValidateFunction<BeginAnswer>;
-  end: ValidateFunction<{ notices: RunNotice[] }>;
-  outcome: ValidateFunction<RunOutcome>;
-}
-
-function loadValidators(): Validators {
+/**
+ * The outcome the host sends `end_run`, as the contract document states it: the
+ * host's own input, checked before it is sent. Answers are checked where they
+ * arrive (`BoundServer.call`).
+ */
+function loadOutcomeValidator(): ValidateFunction<RunOutcome> {
   const doc = JSON.parse(
     readFileSync(join(CONTRACTS_DIR, "tasks", "v1", "contract.json"), "utf-8"),
-  ) as { $id: string };
-  const ajv = new Ajv2020({ strict: false, allErrors: false });
-  addFormats(ajv);
-  ajv.addSchema(doc);
-  function get<T>(def: string): ValidateFunction<T> {
-    const fn = ajv.getSchema<T>(`${doc.$id}#/$defs/${def}`);
-    if (!fn) throw new Error(`[run-worker] the tasks contract has no $defs/${def}`);
-    return fn;
-  }
-  return {
-    due: get<DueAnswer>("due_output"),
-    begin: get<BeginAnswer>("begin_run_output"),
-    end: get<{ notices: RunNotice[] }>("end_run_output"),
-    outcome: get<RunOutcome>("run_outcome"),
-  };
+  ) as Record<string, unknown>;
+  return contractSchemas(doc).def<RunOutcome>("run_outcome");
+}
+
+/** A private answer as its output schema states it: `TasksServer.call` checked it. */
+function answerAs<T>(structured: Record<string, unknown>): T {
+  // biome-ignore lint/plugin/double-cast: `TasksServer.call` answers only what holds to the tool's output schema, which `T` states
+  return structured as unknown as T;
 }
 
 function codeOf(err: unknown): string | undefined {
@@ -510,7 +505,7 @@ function doorRequest(
 
 /** Create the worker. Nothing runs until {@link RunWorker.start}. */
 export function createRunWorker(deps: RunWorkerDeps): RunWorker {
-  const validators = loadValidators();
+  const outcomeValid = loadOutcomeValidator();
   const workerId = deps.workerId ?? `worker_${crypto.randomUUID().slice(0, 12)}`;
 
   const now = deps.now ?? Date.now;
@@ -576,10 +571,7 @@ export function createRunWorker(deps: RunWorkerDeps): RunWorker {
       cursor ? { ...args, cursor } : args,
       scope(workspaceId),
     );
-    if (!validators.due(page)) {
-      throw new Error(`due answered outside its schema: ${JSON.stringify(validators.due.errors)}`);
-    }
-    return page;
+    return answerAs<DueAnswer>(page);
   }
 
   /**
@@ -762,10 +754,12 @@ export function createRunWorker(deps: RunWorkerDeps): RunWorker {
     workspaceId: string,
     ref: string,
   ): Promise<BeginAnswer | null> {
-    let raw: Record<string, unknown>;
     try {
-      raw = await deps.server.call("begin_run", { ref, token: claim.token }, scope(workspaceId));
+      return answerAs<BeginAnswer>(
+        await deps.server.call("begin_run", { ref, token: claim.token }, scope(workspaceId)),
+      );
     } catch (err) {
+      if (err instanceof AnswerInvalidError) return refuseWork(claim, workspaceId, err.answer);
       // A stale token means a newer claim holds the item; nothing more to do here.
       if (codeOf(err) === "token_stale") await settle(claim);
       else await settle(claim, retryLater(), messageOf(err));
@@ -774,9 +768,15 @@ export function createRunWorker(deps: RunWorkerDeps): RunWorker {
       }
       return null;
     }
-    if (validators.begin(raw)) return raw;
-    // Work the host does not fully understand is refused, never ignored.
-    const runId = typeof raw.runId === "string" ? raw.runId : undefined;
+  }
+
+  /**
+   * A `begin_run` answer outside its schema: work the host does not fully understand is
+   * refused, never ignored. With a `runId` the run ends `not_started`, `work_invalid`.
+   */
+  async function refuseWork(claim: Claim, workspaceId: string, raw: unknown): Promise<null> {
+    const named = (raw as { runId?: unknown } | null)?.runId;
+    const runId = typeof named === "string" ? named : undefined;
     if (runId) {
       const outcome = notStarted(
         "work_invalid",
@@ -788,8 +788,6 @@ export function createRunWorker(deps: RunWorkerDeps): RunWorker {
         await settle(claim, endPendingRetryAt(), "end_run was not acknowledged");
         return null;
       }
-    } else {
-      log.warn("[run-worker] begin_run answered outside its schema", { workspaceId });
     }
     await settle(claim);
     return null;
@@ -1037,10 +1035,10 @@ export function createRunWorker(deps: RunWorkerDeps): RunWorker {
     outcome: RunOutcome,
   ): Promise<RunNotice[] | null> {
     let sent = outcome;
-    if (!validators.outcome(sent)) {
+    if (!outcomeValid(sent)) {
       log.error("[run-worker] a run's outcome falls outside its schema", {
         runId,
-        errors: JSON.stringify(validators.outcome.errors),
+        errors: JSON.stringify(outcomeValid.errors),
       });
       sent = notStarted("internal", false, "The host could not describe how the run ended.");
     }
@@ -1066,8 +1064,10 @@ export function createRunWorker(deps: RunWorkerDeps): RunWorker {
         { runId, token, outcome },
         scope(workspaceId),
       );
-      return validators.end(answer) ? answer.notices : [];
+      return answerAs<{ notices: RunNotice[] }>(answer).notices;
     } catch (err) {
+      // The end landed; only its notices are refused.
+      if (err instanceof AnswerInvalidError) return [];
       const code = codeOf(err);
       // The run is ended under another token, or was never begun: nothing to repeat.
       if (code === "token_stale" || code === "run_not_found") return [];

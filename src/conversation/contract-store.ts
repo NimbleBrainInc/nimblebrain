@@ -65,6 +65,7 @@
 import type { EngineEvent, ToolResult } from "../engine/types.ts";
 import { reconstructMessages } from "../history/event-reconstructor.ts";
 import { log } from "../observability/log.ts";
+import { refuseAnswer } from "../plugins/contract-answers.ts";
 import { ConversationCorruptedError } from "../runtime/errors.ts";
 import { assertNoBinaryPayloads } from "./binary-guard.ts";
 import { conversationEventOf, messageEvents } from "./events.ts";
@@ -616,7 +617,9 @@ export function createContractConversations(
    * Every event after `afterSeq` through `throughSeq` (by default the first
    * page's `lastSeq`, a snapshot). A page may answer fewer than its limit to
    * bound its size, so a short page is not the end: only an empty page or one
-   * that reaches the bound is.
+   * that reaches the bound is. Seqs must run consecutively from `afterSeq + 1`;
+   * a page that repeats, goes back or skips fails the read (`answer_invalid`), so
+   * every page advances and the read ends.
    */
   async function eventsIn(
     scope: ContractScope,
@@ -635,6 +638,14 @@ export function createContractConversations(
       );
       const rows = page.events as EventRow[];
       through ??= page.lastSeq as number;
+      const gap = rows.findIndex((row, i) => row.seq !== afterSeq + 1 + i);
+      if (gap !== -1) {
+        throw refuseAnswer(
+          CONVERSATIONS_CONTRACT,
+          "events",
+          `seq ${rows[gap]?.seq} where ${afterSeq + 1 + gap} is next`,
+        );
+      }
       out.push(...rows);
       const last = rows[rows.length - 1];
       if (!last || last.seq >= through) return out;

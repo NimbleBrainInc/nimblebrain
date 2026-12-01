@@ -5,7 +5,8 @@
  *
  * - **The kernel's own contract client** (`BoundServer.call`) presents
  *   `host`. It alone can: the scope it runs calls under lives in this module
- *   and nothing exports it.
+ *   and nothing exports it. It holds every answer to the tool's output schema
+ *   in the contract document (`contract-answers.ts`), whoever implements it.
  * - **Everything else** reaches the server through its tool source
  *   (`BoundServer.source`): agents through the ToolRouter, MCP clients at the
  *   door, MCP Apps through the bridge. Each request presents `person`, with
@@ -44,6 +45,7 @@ import { getRequestContext } from "../runtime/request-context.ts";
 import { KNOWN_CONSENT_SCOPES, type RunConsentLedger } from "../runtime/run-consent.ts";
 import { CONTRACT_SOURCE_NAMES } from "../tools/identity-sources.ts";
 import { McpSource } from "../tools/mcp-source.ts";
+import { ContractToolError, contractSchemas } from "./contract-answers.ts";
 import type { ConsentPointers, ContractBinding } from "./contracts.ts";
 import type { ResolvedPlugins } from "./index.ts";
 
@@ -194,17 +196,6 @@ export function consentRecorder(opts: {
   };
 }
 
-/** A contract tool's `{ code, error }` failure, as the server answered it. */
-export class ContractToolError extends Error {
-  constructor(
-    readonly code: string,
-    message: string,
-  ) {
-    super(message);
-    this.name = "ContractToolError";
-  }
-}
-
 /** A server bound to a contract, started and connected. */
 export interface BoundServer {
   contract: string;
@@ -219,7 +210,12 @@ export interface BoundServer {
   privateTools: ReadonlySet<string>;
   /** Where the binding's transfer URLs may point. */
   transferDestinations: TransferDestinations;
-  /** The kernel's own call: presents `host` in `scope`. Throws {@link ContractToolError} on a tool error. */
+  /**
+   * The kernel's own call: presents `host` in `scope`, and answers the tool's
+   * `structuredContent` once it holds to the tool's output schema in the contract
+   * document. Throws {@link ContractToolError} on a tool error, and
+   * `AnswerInvalidError` (`answer_invalid`) on an answer outside that schema.
+   */
   call(
     tool: string,
     args: Record<string, unknown>,
@@ -594,6 +590,7 @@ async function startBoundServer(
   }
   mkdirSync(plugin.dataDir, { recursive: true });
   const consent = bindConsent(name, binding, consents);
+  const answers = contractSchemas(binding.document);
   const unattendedRefused = new Set(binding.unattendedRefused);
   // Set once the source exists: a crash is reported through the sink it is given.
   let supervise: () => void = () => {};
@@ -690,7 +687,8 @@ async function startBoundServer(
       client.callTool({ name: tool, arguments: args }),
     )) as { isError?: boolean; content?: unknown; structuredContent?: unknown };
     if (result.isError) throw toolErrorOf(result);
-    return (result.structuredContent ?? {}) as Record<string, unknown>;
+    // Whoever implements the contract, its answer is held to the document here.
+    return answers.answer(tool, result.structuredContent ?? {});
   }
 
   async function watch(uri: string, scope: HostScope): Promise<(() => Promise<void>) | null> {

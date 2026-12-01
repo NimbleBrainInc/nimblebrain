@@ -50,6 +50,8 @@ export interface ContractDefinition {
   consents: Record<string, ConsentPointers>;
   /** The public tools annotated `readOnlyHint: false`: a call to one changes what its caller's views show. */
   writeTools: string[];
+  /** The document as published: the source of each tool's answer schema (`contract-answers.ts`). */
+  document: Readonly<Record<string, unknown>>;
 }
 
 /**
@@ -124,6 +126,7 @@ export function parseContractDefinition(raw: unknown, file: string): ContractDef
     version: obj.version as string,
     cardinality: obj.cardinality as Cardinality,
     ...toolSets(tools as Record<string, unknown>, fail),
+    document: obj,
   };
 }
 
@@ -253,6 +256,8 @@ export interface ContractBinding {
   consents: Record<string, ConsentPointers>;
   /** The contract's public tools that write, by their annotations. */
   writeTools: string[];
+  /** The contract document this binding is held to: every answer is checked against its schemas. */
+  document: Readonly<Record<string, unknown>>;
 }
 
 /** Why a set of plugins cannot run together: the plugin, the contract, and what is wrong. */
@@ -326,6 +331,7 @@ function bindImplementation(
     unattendedRefused: [...def.unattendedRefused],
     consents: { ...def.consents },
     writeTools: [...def.writeTools],
+    document: def.document,
   });
 }
 

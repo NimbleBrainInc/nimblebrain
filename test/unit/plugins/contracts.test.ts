@@ -12,29 +12,6 @@ import {
   versionMeets,
 } from "../../../src/plugins/contracts.ts";
 
-const SINGLETON: ContractDefinition = {
-  id: "ai.example.records",
-  version: "1.2",
-  cardinality: "singleton",
-  privateTools: ["append"],
-  unattendedRefused: ["append"],
-  consents: {},
-  writeTools: [],
-};
-const ADDITIVE: ContractDefinition = {
-  id: "ai.example.tools",
-  version: "1.0",
-  cardinality: "additive",
-  privateTools: [],
-  unattendedRefused: [],
-  consents: {},
-  writeTools: [],
-};
-const REGISTRY: ContractRegistry = new Map([
-  [SINGLETON.id, SINGLETON],
-  [ADDITIVE.id, ADDITIVE],
-]);
-
 /** A contract document, as `schemas/contracts/<name>/v<major>/contract.json` holds it. */
 function doc(over: Record<string, unknown> = {}): Record<string, unknown> {
   return {
@@ -51,6 +28,31 @@ function doc(over: Record<string, unknown> = {}): Record<string, unknown> {
     ...over,
   };
 }
+
+const SINGLETON: ContractDefinition = {
+  id: "ai.example.records",
+  version: "1.2",
+  cardinality: "singleton",
+  privateTools: ["append"],
+  unattendedRefused: ["append"],
+  consents: {},
+  writeTools: [],
+  document: doc(),
+};
+const ADDITIVE: ContractDefinition = {
+  id: "ai.example.tools",
+  version: "1.0",
+  cardinality: "additive",
+  privateTools: [],
+  unattendedRefused: [],
+  consents: {},
+  writeTools: [],
+  document: doc({ contract: "ai.example.tools", version: "1.0", cardinality: "additive" }),
+};
+const REGISTRY: ContractRegistry = new Map([
+  [SINGLETON.id, SINGLETON],
+  [ADDITIVE.id, ADDITIVE],
+]);
 
 const records = (version = "1.2") => ({ contract: SINGLETON.id, version, server: "store" });
 const tools = { contract: ADDITIVE.id, version: "1.0", server: "app" };
@@ -263,6 +265,7 @@ describe("checkContracts", () => {
         unattendedRefused: ["append"],
         consents: {},
         writeTools: [],
+        document: SINGLETON.document,
       },
       ...["a", "b"].map((plugin) => ({
         contract: ADDITIVE.id,
@@ -274,6 +277,7 @@ describe("checkContracts", () => {
         unattendedRefused: [],
         consents: {},
         writeTools: [],
+        document: ADDITIVE.document,
       })),
     ]);
   });

@@ -73,7 +73,9 @@ code implements. The built-in implementation is `packages/files/` (`packages/fil
 ## Serving
 
 - **Every door serves through `resolve`** as `host` with the caller's own workspace and owner;
-  absent and another owner's file answer alike.
+  absent and another owner's file answer alike. `FilesHost.resolve` takes an answer only when
+  its entries name the URIs asked, position by position and as many; any other fails the call
+  (`answer_invalid`), so no door serves one URI's bytes for another.
   - The browser download, `GET /v1/workspaces/:wsId/files/:fileId` (`file-serve.ts`): the
     host's own headers (the record's `Content-Type`, parameters kept, when its bare type is
     on `files.allowedTypes` and it is tokens throughout, else octet-stream; `nosniff`,

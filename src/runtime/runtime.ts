@@ -714,25 +714,6 @@ class MultiEventSink implements EventSink {
   }
 }
 
-/**
- * The counts a `delete_workspace` answer names: `{ removed: { <kind>: integer } }`, each a
- * non-negative integer (`contracts/host-context/CONTEXT.md` §10). Throws on anything else.
- */
-export function removedCounts(answer: Record<string, unknown>): Record<string, number> {
-  const removed = answer.removed;
-  if (removed === null || typeof removed !== "object" || Array.isArray(removed)) {
-    throw new Error("the answer names no removed counts");
-  }
-  const counts: Record<string, number> = {};
-  for (const [kind, n] of Object.entries(removed)) {
-    if (!Number.isSafeInteger(n) || (n as number) < 0) {
-      throw new Error(`removed.${kind} is not a non-negative integer`);
-    }
-    counts[kind] = n as number;
-  }
-  return counts;
-}
-
 /** What {@link Runtime.deleteWorkspace} did. */
 export interface WorkspaceDeleteResult {
   /** `false` when no live workspace had the id (unknown, or already deleted). */
@@ -783,6 +764,17 @@ export type WorkspaceRestoreResult =
  * bound, leaving it room for the rest of the shutdown.
  */
 const SCHEDULER_STOP_GRACE_MS = 5_000;
+
+/** The tasks contract's `offer_event` answer (`$defs/offer_event_output`). */
+type OfferEventAnswer =
+  | { accepted: true; notices?: RunNotice[] }
+  | {
+      accepted: false;
+      outcome: "skipped" | "denied";
+      classification: string;
+      reason: string;
+      notices?: RunNotice[];
+    };
 
 /**
  * What narrows who may call a connector's tools: the catalog's `adminTools`,
@@ -5259,8 +5251,9 @@ export class Runtime {
    * is the host's and crosses every owner; `contracts/host-context/CONTEXT.md`
    * §10). The conversation writes this process still holds for the workspace
    * settle first. Answers each contract's removed counts. Throws on the first
-   * error, or on an answer that is not `{ removed: { <kind>: integer } }`; each
-   * call is idempotent, so the next pass repeats them all.
+   * error; an answer outside `delete_workspace`'s output schema (`{ removed: {
+   * <kind>: integer ≥ 0 } }`) is one (`BoundServer.call`). Each call is
+   * idempotent, so the next pass repeats them all.
    */
   private async purgeWorkspacePlugins(
     wsId: string,
@@ -5271,7 +5264,7 @@ export class Runtime {
       if (!server.privateTools.has("delete_workspace")) continue;
       try {
         const answer = await server.call("delete_workspace", {}, { workspaceId: wsId });
-        removed[server.contract] = removedCounts(answer);
+        removed[server.contract] = answer.removed as Record<string, number>;
       } catch (err) {
         throw new Error(
           `${server.contract} delete_workspace: ${err instanceof Error ? err.message : String(err)}`,
@@ -6259,7 +6252,9 @@ export class Runtime {
    * Offer one routed notification to the task a route names: the tasks
    * contract's private `offer_event`, as `host`, walled to the workspace and the
    * route's author (the task's owner). The event carries its presentation only,
-   * never the connector's data. Any notices the answer carries are delivered.
+   * never the connector's data. Any notices the answer carries are delivered;
+   * the answer holds to `offer_event`'s output schema (`BoundServer.call`), so
+   * they keep the contract's bounds. One outside it throws `answer_invalid`.
    * With no tasks plugin bound the route is answered `tasks_unavailable`.
    */
   async offerTaskEvent(req: TaskEventOffer): Promise<TaskEventAnswer> {
@@ -6273,7 +6268,7 @@ export class Runtime {
     }
     const { item } = req;
     const presentation = notificationPresentation(item.envelope);
-    const answer = await this._tasks.call(
+    const structured = await this._tasks.call(
       "offer_event",
       {
         taskId: req.taskId,
@@ -6290,16 +6285,13 @@ export class Runtime {
       },
       { workspaceId: req.wsId, ownerId: req.ownerId },
     );
-    const notices = Array.isArray(answer.notices) ? (answer.notices as RunNotice[]) : [];
+    // biome-ignore lint/plugin/double-cast: `BoundServer.call` checked the answer against `offer_event`'s output schema, which this type states
+    const answer = structured as unknown as OfferEventAnswer;
+    const notices = answer.notices ?? [];
     if (notices.length > 0) this.deliverContractNotices(TASKS_CONTRACT, req.wsId, notices);
-    if (answer.accepted === true) return { accepted: true };
-    return {
-      accepted: false,
-      outcome: answer.outcome === "skipped" ? "skipped" : "denied",
-      classification: typeof answer.classification === "string" ? answer.classification : "refused",
-      reason:
-        typeof answer.reason === "string" ? answer.reason : "the task refused the notification",
-    };
+    if (answer.accepted) return { accepted: true };
+    const { outcome, classification, reason } = answer;
+    return { accepted: false, outcome, classification, reason };
   }
 
   /**

@@ -9,7 +9,7 @@
 import type { FilesHost, OwnerScope, Resolved } from "../../src/files/host.ts";
 import type { TransferClient } from "../../src/files/transfer.ts";
 import type { FileRecord } from "../../src/files/types.ts";
-import { ContractToolError } from "../../src/plugins/bound-servers.ts";
+import { ContractToolError } from "../../src/plugins/contract-answers.ts";
 
 interface Stored {
   record: FileRecord;
