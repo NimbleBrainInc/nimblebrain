@@ -15,10 +15,16 @@ import {
   createContractConversations,
 } from "../../src/conversation/contract-store.ts";
 import type { ConversationEventStore } from "../../src/conversation/types.ts";
-import { ContractToolError } from "../../src/plugins/bound-servers.ts";
+import { ContractToolError, contractSchemas } from "../../src/plugins/contract-answers.ts";
+import { loadContracts } from "../../src/plugins/contracts.ts";
 import { pluginDataDir } from "../../src/plugins/index.ts";
 
-/** The contract store over the plugin's store at `dataDir`. */
+const DOCUMENT = loadContracts().get("ai.nimblebrain.conversations")?.document;
+if (!DOCUMENT) throw new Error("the repository has no conversations contract document");
+/** The contract's answer schemas, which `BoundServer.call` holds every answer to. */
+const answers = contractSchemas(DOCUMENT);
+
+/** The contract store over the plugin's store at `dataDir`; every answer is checked as the host checks it. */
 export function inProcessConversations(
   dataDir: string,
   opts: {
@@ -44,7 +50,7 @@ export function inProcessConversations(
         };
         throw new ContractToolError(code, error);
       }
-      return (result.structuredContent ?? {}) as Record<string, unknown>;
+      return answers.answer(tool, result.structuredContent ?? {});
     },
     {
       assertWorkspace: opts.assertWorkspace ?? (() => {}),

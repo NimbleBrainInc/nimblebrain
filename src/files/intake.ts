@@ -15,7 +15,7 @@
  */
 
 import { log } from "../observability/log.ts";
-import { ContractToolError } from "../plugins/bound-servers.ts";
+import { ContractToolError } from "../plugins/contract-answers.ts";
 import type { FilesHost, OpenUpload, OwnerScope } from "./host.ts";
 import { humanSize } from "./human-size.ts";
 import { bareType, GENERIC_BINARY, IMAGE_TYPES, isAllowedType, PDF_TYPE } from "./mime.ts";

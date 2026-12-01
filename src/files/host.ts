@@ -73,12 +73,11 @@ export interface FilesHost {
 }
 
 /**
- * A tool's `structuredContent` as the shape its output schema states. The
- * server checks its private answers against their closed schemas before they
- * leave, and its public ones are the contract's; the kernel reads them as such.
+ * A tool's `structuredContent` as the shape its output schema states:
+ * `BoundServer.call` answers only what holds to that schema.
  */
 function answer<T>(structured: Record<string, unknown>): T {
-  // biome-ignore lint/plugin/double-cast: the bound server's `structuredContent` is untyped JSON; its shape is the contract's output schema for the tool called
+  // biome-ignore lint/plugin/double-cast: `BoundServer.call` checked the `structuredContent` against the tool's output schema, which `T` states
   return structured as unknown as T;
 }
 
@@ -101,10 +100,10 @@ export function createFilesHost(server: BoundServer): FilesHost {
       const out: Resolved[] = [];
       for (let i = 0; i < uris.length; i += RESOLVE_MAX_URIS) {
         const batch = uris.slice(i, i + RESOLVE_MAX_URIS);
-        const answer = (await server.call("resolve", { version, uris: batch }, scope)) as {
-          files?: Resolved[];
-        };
-        out.push(...(answer.files ?? []));
+        const { files } = answer<{ files: Resolved[] }>(
+          await server.call("resolve", { version, uris: batch }, scope),
+        );
+        out.push(...files);
       }
       return out;
     },
