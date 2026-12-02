@@ -397,6 +397,42 @@ describe("config validation", () => {
     }
   });
 
+  it("refuses a config that still names the retired tasks block, naming runs", () => {
+    const configPath = writeTestConfig("retired-tasks.json", {
+      tasks: { maxConcurrentRuns: 8, runRetentionDays: 365 },
+    });
+
+    expect(() => loadConfig({ config: configPath })).toThrow(
+      "tasks: `tasks` is now `runs` (maxConcurrentRuns, maxQueuedRuns, maxRunIterations, maxRunInputTokens, maxRunDurationMs); `runRetentionDays` is gone: the tasks plugin keeps runs 180 days",
+    );
+  });
+
+  it("refuses the retired tasks block alongside an unknown key, which still only warns", () => {
+    const configPath = writeTestConfig("retired-tasks-and-unknown.json", {
+      tasks: {},
+      unknownField: true,
+    });
+
+    expect(() => loadConfig({ config: configPath })).toThrow(`Invalid config in ${configPath}`);
+  });
+
+  it("boots on an unrelated unknown key beside runs", () => {
+    const configPath = writeTestConfig("runs-and-unknown.json", {
+      runs: { maxConcurrentRuns: 3 },
+      someFutureKey: { enabled: true },
+    });
+
+    const spy = spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const config = loadConfig({ config: configPath });
+      expect(config.runs).toEqual({ maxConcurrentRuns: 3 });
+      const warnings = spy.mock.calls.map((c) => c[0] as string);
+      expect(warnings.some((w) => w.includes("someFutureKey"))).toBe(true);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it("passes validation on a full valid config", () => {
     const configPath = writeTestConfig("valid-full.json", {
       providers: { anthropic: { apiKey: "sk-test" } },

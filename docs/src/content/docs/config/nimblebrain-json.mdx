@@ -880,11 +880,17 @@ NimbleBrain validates `nimblebrain.json` at startup against the [JSON Schema (dr
 
 - **Unknown keys** produce a warning on stderr and are ignored.
 - **Structural errors** (wrong types, missing required fields) throw an error and prevent startup.
+- **Retired keys** the runtime renamed throw an error that names the replacement, since ignoring them would drop their settings without a word. `tasks` is the one: write [`runs`](#runs).
 - **Workspace-owned keys** (`skillDirs`, `home`) and `preferences` warn as unknown keys and are ignored.
 - The **override file** (`nimblebrain.overrides.json`) is validated structurally, but unknown-key warnings are suppressed for it. Every key `set_model_config` writes is in the published schema; the suppression is for version drift, since the file is preserved across deploys and can outlive the schema of whichever image reads it.
 
 ```
 [config] Unknown key "foo" in /home/user/.nimblebrain/nimblebrain.json (ignored)
+```
+
+```
+Error: Invalid config in /home/user/.nimblebrain/nimblebrain.json:
+  - tasks: `tasks` is now `runs` (maxConcurrentRuns, maxQueuedRuns, maxRunIterations, maxRunInputTokens, maxRunDurationMs); `runRetentionDays` is gone: the tasks plugin keeps runs 180 days
 ```
 
 ```
