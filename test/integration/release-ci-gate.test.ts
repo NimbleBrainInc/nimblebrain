@@ -6,7 +6,8 @@ import { join } from "node:path";
 
 // release.yml's `ci-green` step, run as written against a fake `gh` that answers each
 // API path from a fixture. It decides from the test jobs of the tagged commit's ci.yml
-// push run, so these cases cover each job state and which runs count.
+// push run, so these cases cover each job state, which runs count, and which tags each
+// branch may release.
 
 const root = join(import.meta.dir, "../..");
 const REPO = "acme/runtime";
@@ -22,7 +23,7 @@ const TEST_JOBS = [
 type Step = { name?: string; run?: string; env?: Record<string, string> };
 type Doc = { jobs: Record<string, { steps: Step[] }> };
 type Job = { name: string; status: string; conclusion: string | null };
-type Run = { id: number; head_branch: string; jobs: Job[] };
+type Run = { id: number; head_branch: string | null; jobs: Job[] };
 
 const step = (
   Bun.YAML.parse(readFileSync(join(root, ".github/workflows/release.yml"), "utf8")) as Doc
@@ -48,9 +49,9 @@ const passed = (extra: Job[] = []): Job[] => [
   ...extra,
 ];
 
-const gate = (runs: Run[]) => {
+const gate = (runs: Run[], tag = TAG) => {
   const fixtures: Record<string, unknown> = {
-    [`repos/${REPO}/commits/refs/tags/${TAG}`]: { sha: SHA },
+    [`repos/${REPO}/commits/refs/tags/${tag}`]: { sha: SHA },
     [`repos/${REPO}/actions/workflows/ci.yml/runs?head_sha=${SHA}&event=push&per_page=100`]: {
       workflow_runs: runs.map(({ id, head_branch }) => ({ id, head_branch })),
     },
@@ -68,7 +69,7 @@ const gate = (runs: Run[]) => {
       PATH: `${dir}:${process.env.PATH}`,
       FIXTURES: join(dir, "fixtures.json"),
       REPO,
-      TAG,
+      TAG: tag,
       TEST_JOBS: step?.env?.TEST_JOBS ?? "",
     },
     encoding: "utf8",
@@ -123,6 +124,34 @@ describe("release ci-green gate", () => {
     const { status, out } = gate([{ id: 5, head_branch: "main", jobs }]);
     expect(status).toBe(1);
     expect(out).toContain("missing Integration Tests");
+  });
+
+  test.each(["v1.3.0-beta.1", "v1.3.0-rc.1"])("passes a %s pre-release on a next/** run", (tag) => {
+    const { status, out } = gate([{ id: 7, head_branch: "next/engine", jobs: passed() }], tag);
+    expect(status).toBe(0);
+    expect(out).toContain(`CI test jobs passed on abc123 (${tag})`);
+  });
+
+  test("refuses a GA tag whose commit CI checked only on a next/** branch", () => {
+    const { status, out } = gate([{ id: 8, head_branch: "next/engine", jobs: passed() }]);
+    expect(status).toBe(1);
+    expect(out).toContain("v1.2.3 is a GA tag, and CI checked abc123 only on a next/** branch");
+  });
+
+  test("skips a run with no branch name and reads the main run", () => {
+    const { status, out } = gate([
+      { id: 9, head_branch: null, jobs: passed() },
+      { id: 10, head_branch: "main", jobs: passed() },
+    ]);
+    expect(status).toBe(0);
+    expect(out).toContain("https://example.test/runs/10");
+    expect(out).not.toContain("https://example.test/runs/9");
+  });
+
+  test("refuses when the only run has no branch name", () => {
+    const { status, out } = gate([{ id: 11, head_branch: null, jobs: passed() }], "v1.3.0-beta.1");
+    expect(status).toBe(1);
+    expect(out).toContain("No CI run");
   });
 
   test("refuses when no run is on main or a hotfix branch", () => {
