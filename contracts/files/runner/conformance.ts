@@ -2167,6 +2167,28 @@ async function clockCases(c: FullCtx): Promise<void> {
     );
     eq(await countFiles(person), before, "a call without now wrote a file");
   });
+  await h.run(
+    "a file years old is still listed, described and served, its folder too",
+    async () => {
+      const folder = unique("Kept");
+      const body = `kept ${folder}`;
+      const made = await createFile(
+        person,
+        { filename: "kept.txt", mimeType: "text/plain", folder },
+        body,
+      );
+      const later = { now: new Date(Date.now() + 10 * 365 * 86_400_000).toISOString() };
+      const page = await okCall(person, "list", { query: folder }, later);
+      eq(
+        list(page.folders, "folders").map((f) => f.name),
+        [folder],
+        "folders",
+      );
+      await okCall(person, "info", { id: made.id }, later);
+      const res = await fetch(await downloadUrl(c, made.id, later));
+      eq(await res.text(), body, "the body");
+    },
+  );
   await h.run("createdAt is the now of the call that made the file or folder", async () => {
     const [first, second] = STATED_NOW;
     const same = (got: unknown, want: string, what: string) =>

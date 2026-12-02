@@ -30,7 +30,7 @@ export interface CliFlags {
  * otherwise be dropped without a word, so the seed config is refused.
  */
 const RETIRED_KEYS: Readonly<Record<string, string>> = {
-  tasks: `\`tasks\` is now \`runs\` (${RUNS_CONFIG_KEYS.join(", ")}); \`runRetentionDays\` is gone: the tasks plugin keeps runs 180 days`,
+  tasks: `\`tasks\` is now \`runs\` (${RUNS_CONFIG_KEYS.join(", ")}); \`tasks.runRetentionDays\` is now \`runs.retentionDays\``,
 };
 
 /**

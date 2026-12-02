@@ -1,12 +1,17 @@
 /**
- * The `runs` block of `nimblebrain.json`: how many unattended runs the door
- * admits at once and holds waiting, and the most any one run may spend.
+ * The `runs` block of `nimblebrain.json`: the operator's policy for unattended
+ * runs. How many the door admits at once and holds waiting, the most any one
+ * may spend, and how long one is kept after it ended. Chat is not affected: a
+ * turn takes no slot and a conversation is never removed by age. The one
+ * exception is a turn on an external runtime, which `maxRunDurationMs` bounds
+ * because its model credential lasts no longer.
  *
  * The block is the operator's, not the work's author. A run's work names its
  * own caps (a task's `maxIterations`, `maxInputTokens`, `maxRunDurationMs`);
- * these ceilings bound what it names, and what the door fills in for what it
+ * the ceilings bound what it names, and what the door fills in for what it
  * left unset, when the run starts. Enforcing there covers every run, whoever
- * described it.
+ * described it. Retention is the job `runs.retention`
+ * (`src/runtime/run-retention.ts`), over whatever holds the runs.
  */
 
 import { DEFAULT_MAX_ITERATIONS, MAX_ITERATIONS } from "../limits.ts";
@@ -29,6 +34,8 @@ export interface RunsConfig {
   maxRunInputTokens?: number;
   /** Ceiling on one run's wall-clock time, in ms. */
   maxRunDurationMs?: number;
+  /** Days an ended run is kept. Shortening it permanently deletes everything older. */
+  retentionDays?: number;
 }
 
 /**
@@ -43,8 +50,12 @@ export type ResolvedRunsConfig = Required<Omit<RunsConfig, "maxRunInputTokens">>
 /** Wall-clock for a run whose work sets none. */
 export const DEFAULT_RUN_DURATION_MS = 120_000;
 
+/** Days an ended run is kept when the operator sets none, or sets a value out of range. */
+export const DEFAULT_RETENTION_DAYS = 180;
+
 /**
- * The range each key is clamped to. The iteration and duration ceilings
+ * The range each key is clamped to, except `retentionDays`, which is never
+ * clamped (see {@link resolveRunsConfig}). The iteration and duration ceilings
  * default to the top of the range a work spec's limits may name, so work runs
  * as written unless an operator lowers the ceiling. The input-token ceiling has
  * no default, and its range reaches well past what work may name so an
@@ -56,6 +67,7 @@ export const RUNS_CONFIG_BOUNDS: Record<keyof RunsConfig, { min: number; max: nu
   maxRunIterations: { min: 1, max: MAX_ITERATIONS },
   maxRunInputTokens: { min: 1_000, max: 100_000_000 },
   maxRunDurationMs: { min: 10_000, max: 600_000 },
+  retentionDays: { min: 1, max: 36_500 },
 };
 
 /**
@@ -65,6 +77,10 @@ export const RUNS_CONFIG_BOUNDS: Record<keyof RunsConfig, { min: number; max: nu
  * throwing: this runs when the door first admits a run, and a mistyped
  * ceiling must not keep the runtime from booting when the documented default
  * is the unambiguous fallback. The schema rejects such a value at load anyway.
+ *
+ * `retentionDays` is not clamped: it decides what is deleted, and the nearest
+ * bound to `0` is one day. A value that is not a whole number in its range
+ * resolves to the default.
  */
 export function resolveRunsConfig(config?: RunsConfig): ResolvedRunsConfig {
   const pick = (key: keyof RunsConfig): number | undefined => {
@@ -79,7 +95,14 @@ export function resolveRunsConfig(config?: RunsConfig): ResolvedRunsConfig {
     maxRunIterations: pick("maxRunIterations") ?? MAX_ITERATIONS,
     maxRunInputTokens: pick("maxRunInputTokens"),
     maxRunDurationMs: pick("maxRunDurationMs") ?? 600_000,
+    retentionDays: retentionDaysOf(config?.retentionDays),
   };
+}
+
+function retentionDaysOf(raw: unknown): number {
+  const { min, max } = RUNS_CONFIG_BOUNDS.retentionDays;
+  const valid = typeof raw === "number" && Number.isInteger(raw) && raw >= min && raw <= max;
+  return valid ? raw : DEFAULT_RETENTION_DAYS;
 }
 
 /**

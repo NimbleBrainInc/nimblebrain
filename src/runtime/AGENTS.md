@@ -46,6 +46,15 @@ Every run may name spend accounts (`RunBudget.spendAccounts`, `TaskRequest.spend
 - **Event triggers.** A notification route naming a task is offered with `offer_event` (`Runtime.offerTaskEvent`), as `host` walled to the route's author; accepted settles the route's row `delivered`, a refusal with the task's outcome. The answer is held to `offer_event_output` at the boundary, so its notices keep the contract's title and body bounds; one outside it fails the offer (`answer_invalid`). With no tasks plugin bound it answers `tasks_unavailable`.
 - **Workspace delete.** `drop` stops serving a workspace as soon as it is a tombstone and stops its runs; `workspaceIds` lists live workspaces only, so a later listing never serves it again. A restore calls `serve`. Its tasks stay in the plugin until the purge calls `delete_workspace` (`src/workspace/AGENTS.md`).
 
+## Run retention
+
+`src/runtime/run-retention.ts` registers the job `runs.retention` when a tasks contract is bound (ADR-0078). The operator's period is `runs.retentionDays`; the kernel turns it into one cutoff a pass and calls `delete_runs({ endedBefore })` until `more` is false. The implementation deletes nothing by age on its own (`contracts/tasks/CONTRACT.md` §5.8).
+
+- **`retentionDays` is never clamped.** A value out of range is refused at load, and `resolveRunsConfig` answers the default for one that reaches it: the nearest bound to `0` is one day, which would delete everything.
+- **A failed call throws**, and so does `more: true` with nothing removed: the batches before it stand, `nb_job_runs_total{outcome="error"}` shows it, and the next day's pass continues.
+- **A deleted workspace is skipped**, checked before every call because the job's keys are listed once a day, so a restore returns it whole.
+- **Keep the boot delay.** Deletion is permanent, and it is the only window an operator has to put a shortened period back.
+
 ## The door's own model work
 
 - **The door decides it; a runtime executes it, as for a turn.** A conversation's title and the between-turn history fold go through one narrow call (`Complete`, `src/history/completion.ts`): `Runtime.auxCompletion` gives the default runtime's when it brings its own model (`RuntimeCapabilities.ownModel`), else the slot's model. A runtime with its own model and access (a coding agent's CLI on a person's subscription) is the only thing that can spend that access, so the work runs there as an internal run (`src/runtime/aux-run.ts`): no tools, one iteration, no conversation, its usage billed as `aux.usage` under the model the agent reported. Never resolve a slot's model directly for new door-side work; take a `Complete` from `auxCompletion`.

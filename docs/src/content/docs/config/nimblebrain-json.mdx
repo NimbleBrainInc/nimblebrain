@@ -657,7 +657,7 @@ the first few forever.
 
 ## runs
 
-Guardrails on unattended runs (a [task](/using/tasks)'s runs, and any other run started without a person in the loop): how many the runtime holds in flight and waiting, across every workspace, and the most any one run may spend.
+Guardrails on unattended runs (a [task](/using/tasks)'s runs, and any other run started without a person in the loop): how many the runtime holds in flight and waiting, across every workspace, the most any one run may spend, and how long an ended run is kept. Chat is not affected, except that `maxRunDurationMs` bounds a turn on an external runtime; a conversation is never removed by age.
 
 ```json
 {
@@ -666,7 +666,8 @@ Guardrails on unattended runs (a [task](/using/tasks)'s runs, and any other run 
     "maxQueuedRuns":     50,
     "maxRunIterations":  50,
     "maxRunInputTokens": 20000000,
-    "maxRunDurationMs":  600000
+    "maxRunDurationMs":  600000,
+    "retentionDays":     180
   }
 }
 ```
@@ -678,10 +679,20 @@ Guardrails on unattended runs (a [task](/using/tasks)'s runs, and any other run 
 | `maxRunIterations` | `integer` | `50` | Ceiling on one run's agentic iterations. Range: 1--50. |
 | `maxRunInputTokens` | `integer` | none | Ceiling on one run's input tokens, summed over every model call. Unset, there is no ceiling. Range: 1,000--100,000,000. |
 | `maxRunDurationMs` | `integer` (ms) | `600000` | Ceiling on one run's wall-clock time. Range: 10,000--600,000. A chat turn on an external runtime is held to it too, since its model credential lasts no longer. |
+| `retentionDays` | `integer` | `180` | Days an ended run is kept. Once it ended longer ago, its record, result and idempotency key are deleted, and a one-off task is deleted with its last run. Range: 1--36500; a value outside it fails validation at boot. There is no "forever" value: use the top of the range. A period under 30 days shortens the default window of `tasks__stats`, which reads the last 30 days of runs. |
 
 The three per-run ceilings apply when a run starts, so they cover every task however it was written. A cap a task sets above its ceiling is lowered to it; one it leaves unset takes the runtime default (the chat `maxIterations` for iterations, 120 seconds for duration) held to the ceiling. Input tokens have no runtime default: a task with no `maxInputTokens` runs under `maxRunInputTokens` when it is set, and with no input-token cap when it is not.
 
-A configuration with a `tasks` block fails validation at boot: these ceilings belong in `runs`, and run data retention is the [tasks plugin](#tasks-and-scheduled-work)'s.
+<Aside type="danger" title="Shortening retentionDays deletes history permanently">
+  The first pass after a boot deletes every run that ended before the new period, oldest
+  first, and nothing can restore it. That pass starts 10 to 20 minutes after the boot: the
+  boot delay is the only window to revert. Stop the runtime, restore the old value and start
+  it again.
+</Aside>
+
+The runtime's `runs.retention` job does the deleting, per workspace, after the boot delay and then every 24 hours, through whichever plugin implements the tasks contract. It never deletes a run that has not ended, a run of a running or paused batch, a saved task or a batch; a task keeps its last outcome, run count and budget usage when its old runs go. A settled batch older than the period lists its items without their results. A deleted workspace is skipped, so its runs are kept while it is deleted. After a restore, the next pass deletes those past the period, and it may start at once: the boot delay covers only workspaces live at boot. The job logs the cutoff before it deletes anything, and how much it deleted after.
+
+A configuration with a `tasks` block fails validation at boot: its ceilings belong in `runs`, and `tasks.runRetentionDays` is `runs.retentionDays`.
 
 ## workspaces
 
@@ -803,7 +814,7 @@ Scheduled and unattended work is on exactly when an enabled plugin implements th
 
 - **Run consent.** After a person creates a task, saves it with its tools, or runs an inline one-off, the runtime records that person's consent for that workspace, task and the tools they stated, in its own store at `<workDir>/consent`. A run starts only when the task's owner has a record for it; it acts as that owner, only while they are still a member of the workspace, and reaches only tools that both the record and the task allow. Deleting a workspace's data removes its records with it.
 - **Runs go through the work queue.** The runtime asks the plugin what is due at once when the plugin says something changed, shortly before the next run the plugin expects, and at least every 10 minutes; it queues each run up to 15 minutes ahead and starts it at its time when a [run slot](#runs) is free.
-- **Run data retention** is the plugin's: an ended run's data is deleted 180 days after it ended, by a sweep the plugin runs hourly on its own clock.
+- **How long ended runs are kept** is the runtime's setting, [`runs.retentionDays`](#runs), and the plugin deletes only when the runtime says so.
 - **Turn tasks off** with `"plugins": { "tasks": false }`. No tasks tools or Scheduled page appear, nothing is polled, and a notification route that names a task is answered `tasks_unavailable`. Chat, files, apps and the `/mcp` endpoint work as before. Tasks work with chat off: a run needs no conversation.
 - **Tasks stored by a runtime before this plugin kept them** sit under `<workDir>/workspaces/<wsId>/tasks/` and are not read; the plugin keeps its own layout. To keep a task, copy its definition (`<ownerId>/<taskId>.json`: its name, prompt, schedule and tools) into `tasks__create` as its owner.
 
@@ -890,7 +901,7 @@ NimbleBrain validates `nimblebrain.json` at startup against the [JSON Schema (dr
 
 ```
 Error: Invalid config in /home/user/.nimblebrain/nimblebrain.json:
-  - tasks: `tasks` is now `runs` (maxConcurrentRuns, maxQueuedRuns, maxRunIterations, maxRunInputTokens, maxRunDurationMs); `runRetentionDays` is gone: the tasks plugin keeps runs 180 days
+  - tasks: `tasks` is now `runs` (maxConcurrentRuns, maxQueuedRuns, maxRunIterations, maxRunInputTokens, maxRunDurationMs, retentionDays); `tasks.runRetentionDays` is now `runs.retentionDays`
 ```
 
 ```

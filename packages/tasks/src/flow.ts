@@ -14,8 +14,7 @@
  *   claim received the work spec.
  * - **The clock is the host's.** Every decision a call makes here is taken on the
  *   `now`/`until` of the call or on an outcome's `startedAt`/`endedAt`; nothing reads a
- *   clock. Retention ({@link retain}) is the one decision outside any call: its caller passes
- *   the implementation's own clock (CONTRACT.md §6).
+ *   clock.
  */
 
 import { batchAccount, batchRunEnded, batchRunRefused, pumpBatch, sharingOf } from "./batches.ts";
@@ -34,6 +33,7 @@ import {
   blobNames,
   clearDisableState,
   disable,
+  findRun,
   findTask,
   newRunId,
   removeTask,
@@ -251,35 +251,62 @@ function cancelList(tx: Tx): string[] {
     .slice(0, MAX_CANCEL);
 }
 
-// ── Retention ────────────────────────────────────────────────────────────
+// ── delete_runs ──────────────────────────────────────────────────────────
+
+/** The most runs, and the most one-offs, one `delete_runs` removes (the contract's bounds). */
+export const MAX_DELETED = 1000;
 
 /**
- * Retention, a decision outside any call (CONTRACT.md §6): `now` is the implementation's own
- * clock, read by the timer that runs it. Remove the data of runs that ended more than the
- * retention period before `now`: their records, results, answers, inputs, fences and
- * idempotency keys; skip fences and event dedup entries as old; and one-offs with nothing left
- * that were last saved before the cutoff. Never an open run, a run of a batch that is not
- * settled, or a one-off a batch names.
+ * `delete_runs` (CONTRACT.md §5.8): remove the runs that ended before `endedBefore`, earliest
+ * first, with what belongs to them, and the one-offs last saved before it that have no run
+ * left, at most {@link MAX_DELETED} of each. `more` says a repeat would remove more.
  */
-export function retain(tx: Tx, now: number, retentionMs: number): void {
-  const cutoff = now - retentionMs;
-  const { state } = tx.ws;
-  const unsettled = new Set(
-    Object.values(state.batches)
-      .filter((b) => b.state === "running" || b.state === "paused")
-      .map((b) => b.id),
-  );
-  const expired = [...tx.ws.ended.values()].filter(
-    (r) =>
-      Date.parse(r.completedAt ?? r.startedAt ?? "") < cutoff &&
-      !(r.batchId && unsettled.has(r.batchId)),
-  );
-  if (expired.length > 0) dropRuns(tx, new Set(expired.map((r) => r.id)));
-  for (const [ref, fence] of Object.entries(state.fences)) {
-    if (fence.answer.decision === "skip" && Date.parse(fence.at) < cutoff) delete state.fences[ref];
+export function deleteRuns(
+  tx: Tx,
+  now: string,
+  args: { endedBefore: string },
+): { removed: { runs: number; tasks: number }; more: boolean } {
+  const cutoff = Date.parse(args.endedBefore);
+  if (!(cutoff <= Date.parse(now))) {
+    throw privateError("invalid_input", "endedBefore is after the call's now");
   }
+  const { state } = tx.ws;
+  const expired = expiredRuns(tx, cutoff);
+  const runs = expired.slice(0, MAX_DELETED);
+  if (runs.length > 0) dropRuns(tx, new Set(runs));
+  pruneFences(tx, cutoff);
   for (const task of allTasks(state)) pruneEventsSeen(task, cutoff);
-  pruneOneoffs(tx, cutoff);
+  const spent = spentOneoffs(tx, cutoff);
+  const oneoffs = spent.slice(0, MAX_DELETED);
+  for (const task of oneoffs) removeTask(state, task);
+  return {
+    removed: { runs: runs.length, tasks: oneoffs.length },
+    more: expired.length > runs.length || spent.length > oneoffs.length,
+  };
+}
+
+/** The ids of ended runs a cutoff reaches, earliest first; never of a batch that is not settled. */
+function expiredRuns(tx: Tx, cutoff: number): string[] {
+  const { batches } = tx.ws.state;
+  const out: Array<{ id: string; at: number }> = [];
+  for (const run of tx.ws.ended.values()) {
+    const at = Date.parse(run.completedAt ?? "");
+    const batch = run.batchId === undefined ? undefined : batches[run.batchId];
+    if (at < cutoff && batch?.state !== "running" && batch?.state !== "paused") {
+      out.push({ id: run.id, at });
+    }
+  }
+  return out.sort((a, b) => a.at - b.at || (a.id < b.id ? -1 : 1)).map((r) => r.id);
+}
+
+/** Drop skip fences as old; one naming an interrupted run goes with that run ({@link dropRuns}). */
+function pruneFences(tx: Tx, cutoff: number): void {
+  const { state } = tx.ws;
+  for (const [ref, { answer, at }] of Object.entries(state.fences)) {
+    if (answer.decision !== "skip" || Date.parse(at) >= cutoff) continue;
+    if (answer.interrupted && findRun(tx.ws, answer.interrupted.runId)) continue;
+    delete state.fences[ref];
+  }
 }
 
 function dropRuns(tx: Tx, ids: Set<string>): void {
@@ -291,7 +318,9 @@ function dropRuns(tx: Tx, ids: Set<string>): void {
     tx.dropBlob(blobNames.result(id));
   }
   for (const [ref, fence] of Object.entries(state.fences)) {
-    if (fence.answer.decision === "run" && ids.has(fence.answer.runId)) delete state.fences[ref];
+    const { answer } = fence;
+    const runId = answer.decision === "run" ? answer.runId : answer.interrupted?.runId;
+    if (runId !== undefined && ids.has(runId)) delete state.fences[ref];
   }
   for (const [name, entry] of Object.entries(state.keys)) {
     if (entry.runId && ids.has(entry.runId)) delete state.keys[name];
@@ -306,17 +335,19 @@ function pruneEventsSeen(task: TaskDef, cutoff: number): void {
   if (Object.keys(task.eventsSeen).length === 0) delete task.eventsSeen;
 }
 
-function pruneOneoffs(tx: Tx, cutoff: number): void {
+/** One-offs last saved before the cutoff with no run left and no batch naming them, earliest first. */
+function spentOneoffs(tx: Tx, cutoff: number): TaskDef[] {
   const { state } = tx.ws;
-  const named = new Set(Object.values(state.batches).map((b) => b.taskUid));
-  const runUids = new Set(
-    [...Object.values(state.open), ...tx.ws.ended.values()].map((r) => r.taskUid),
+  const old = allTasks(state).filter(
+    (t) => t.kind === "oneoff" && Date.parse(t.updatedAt) < cutoff,
   );
-  for (const task of allTasks(state)) {
-    if (task.kind !== "oneoff" || named.has(task.uid) || runUids.has(task.uid)) continue;
-    if (Date.parse(task.updatedAt) >= cutoff) continue;
-    removeTask(state, task);
-  }
+  if (old.length === 0) return [];
+  const used = new Set(Object.values(state.batches).map((b) => b.taskUid));
+  for (const run of Object.values(state.open)) used.add(run.taskUid);
+  for (const run of tx.ws.ended.values()) used.add(run.taskUid);
+  return old
+    .filter((t) => !used.has(t.uid))
+    .sort((a, b) => Date.parse(a.updatedAt) - Date.parse(b.updatedAt));
 }
 
 // ── begin_run ────────────────────────────────────────────────────────────

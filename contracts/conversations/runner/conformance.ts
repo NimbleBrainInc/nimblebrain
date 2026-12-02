@@ -1103,6 +1103,19 @@ async function fullClock(c: FullCtx): Promise<void> {
       expectPublicError(await bare.call("get", { id: c.id }), "scope_missing");
     }),
   );
+  await h.run("a conversation years old is still listed and read whole", async () => {
+    const later = new Date(Date.now() + 10 * 365 * 86_400_000).toISOString();
+    const want = await okCall(c.host, "events", { id: c.id });
+    await withConn(opts, { ...scope, principal: "host", now: later }, async (at) => {
+      const listed = (await okCall(at, "list", { limit: 200 })).conversations;
+      assert(
+        (listed as Array<{ id?: string }>).some((row) => row.id === c.id),
+        "not listed",
+      );
+      await okCall(at, "get", { id: c.id, expand: "full" });
+      eq(await okCall(at, "events", { id: c.id }), want, "events");
+    });
+  });
 }
 
 /** `update` is refused unattended; ids are unique per workspace. */

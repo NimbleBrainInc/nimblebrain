@@ -926,6 +926,7 @@ function privateArgs(now: number): Record<string, Obj> {
         receivedAt: at(now),
       },
     },
+    delete_runs: { endedBefore: at(now) },
     delete_workspace: {},
   };
 }
@@ -1082,7 +1083,7 @@ async function scopeCases(c: FullCtx): Promise<void> {
   });
   await h.run("a private call with no workspace is scope_missing", async () => {
     const args = privateArgs(CLOCK_START);
-    for (const tool of ["due", "begin_run", "end_run", "delete_workspace"]) {
+    for (const tool of ["due", "begin_run", "end_run", "delete_runs", "delete_workspace"]) {
       expectCode(
         await host.conn.call(tool, args[tool] ?? {}, { workspace: null }),
         "scope_missing",
@@ -2478,6 +2479,271 @@ async function eventRefusalCases(
   );
 }
 
+// ── Run retention ────────────────────────────────────────────────────────
+
+/** One `delete_runs` at `now`: what it removed, and whether a repeat would remove more. */
+async function deleteOnce(host: Host, now: number, endedBefore = now) {
+  const out = await okCall(host.conn, "delete_runs", { endedBefore: at(endedBefore) }, { now });
+  const removed = obj(out.removed, "removed");
+  const [runs, tasks] = [Number(removed.runs), Number(removed.tasks)];
+  assert(runs <= 1000 && tasks <= 1000, `one call removed ${canonical(removed)}`);
+  assert(out.more !== true || runs + tasks > 0, "more: true with nothing removed");
+  return { runs, tasks, more: out.more === true };
+}
+
+/**
+ * `delete_runs` at `now`, which is the cutoff unless the call names another, repeated until
+ * `more` is false, since a call may remove fewer than its bound; the sum of what went.
+ */
+async function deleteRuns(host: Host, now: number, endedBefore = now) {
+  const removed = { runs: 0, tasks: 0 };
+  for (;;) {
+    const out = await deleteOnce(host, now, endedBefore);
+    removed.runs += out.runs;
+    removed.tasks += out.tasks;
+    if (!out.more) return removed;
+  }
+}
+
+/** A run of `taskId` that ended at `end`; answers its id. */
+async function endedRun(
+  host: Host,
+  person: Conn,
+  taskId: string,
+  end: number,
+  args: Obj = {},
+): Promise<string> {
+  const { runId, occ } = await requestRun(host, person, taskId, end - 1000, args);
+  await beginRun(host, occ, 1, end - 1000);
+  await host.end(runId, 1, outcome({ start: end - 1000, end, output: "done" }));
+  return runId;
+}
+
+async function expectRunGone(person: Conn, runId: string, what: string): Promise<void> {
+  expectPublicError(await person.call("run_result", { runId }), "run_not_found", what);
+}
+
+async function deleteRunsCases(c: FullCtx): Promise<void> {
+  await deleteRunsCutoffCases(c);
+  await deleteRunsKeptCases(c);
+  await deleteRunsKeyCases(c);
+  await deleteRunsBoundCase(c);
+}
+
+async function deleteRunsCutoffCases(c: FullCtx): Promise<void> {
+  const { h, audit } = c;
+  const a = scenario(c, "retention");
+  const b = scenario(c, "retention", `${c.opts.owner}-b`);
+  const t = CLOCK_START + HOUR;
+  const cutoff = t + HOUR;
+  const now = t + DAY;
+  await h.run("delete_runs after the call's now is invalid_input and deletes nothing", async () => {
+    const taskId = await createTask(a.person, { name: taskName(audit, "future") }, "f");
+    const runId = await endedRun(a.host, a.person, taskId, t);
+    const args = { endedBefore: at(now + 1) };
+    expectCode(await a.host.conn.call("delete_runs", args, { now }), "invalid_input", "future");
+    await runResult(a.person, runId);
+  });
+  await h.run("due removes nothing, however far in the future it is judged", async () => {
+    const before = list((await okCall(a.person, "runs", {})).runs, "runs");
+    assert(before.length > 0, "no ended run to keep");
+    await a.host.dueAll(t + 200 * 365 * DAY, t + 200 * 365 * DAY);
+    hostClock.now = t;
+    eq(list((await okCall(a.person, "runs", {})).runs, "runs"), before, "runs");
+  });
+  await h.run(
+    "delete_runs removes runs that ended before endedBefore, never one that ended at it, for every owner",
+    async () => {
+      const taskA = await createTask(a.person, { name: taskName(audit, "old a") }, "a");
+      const taskB = await createTask(b.person, { name: taskName(audit, "old b") }, "b");
+      const goneA = await endedRun(a.host, a.person, taskA, cutoff - 1);
+      const goneB = await endedRun(b.host, b.person, taskB, t);
+      const kept = await endedRun(a.host, a.person, taskA, cutoff);
+      // A run that never began ended at the `now` of the call that ended it.
+      const early = await requestRun(a.host, a.person, taskA, t);
+      await okCall(a.person, "cancel", { runId: early.runId }, { now: cutoff - 1 });
+      const late = await requestRun(a.host, a.person, taskA, t);
+      await okCall(a.person, "cancel", { runId: late.runId }, { now: cutoff });
+      const status = async (conn: Conn, taskId: string) =>
+        obj((await okCall(conn, "status", { taskId }, { now })).task, "task");
+      const before = [await status(a.person, taskA), await status(b.person, taskB)];
+      const removed = await deleteRuns(a.host, now, cutoff);
+      assert(removed.runs >= 3, `removed ${canonical(removed)}`);
+      await expectRunGone(a.person, goneA, "a's old run");
+      await expectRunGone(b.person, goneB, "b's old run");
+      await expectRunGone(a.person, early.runId, "the run cancelled before the cutoff");
+      await runResult(a.person, kept);
+      await runResult(a.person, late.runId);
+      const after = [await status(a.person, taskA), await status(b.person, taskB)];
+      eq(after, before, "the saved tasks and their state");
+    },
+  );
+  await h.run("a repeated delete_runs answers zero counts and no more", async () => {
+    eq(await deleteOnce(a.host, now, cutoff), { runs: 0, tasks: 0, more: false }, "the repeat");
+  });
+}
+
+async function deleteRunsKeptCases(c: FullCtx): Promise<void> {
+  const { h, audit } = c;
+  const { host, person } = scenario(c, "retention-kept");
+  const t = CLOCK_START;
+  const later = t + 400 * DAY;
+  await h.run(
+    "delete_runs keeps open runs, runs of an unsettled batch, and a one-off a batch names",
+    async () => {
+      const queuedTask = await createTask(person, { name: taskName(audit, "queued") }, "q");
+      const queued = await requestRun(host, person, queuedTask, t);
+      const begunTask = await createTask(person, { name: taskName(audit, "begun") }, "b");
+      const begun = await requestRun(host, person, begunTask, t);
+      await beginRun(host, begun.occ, 1, t);
+      let batch: Obj = {};
+      const made = await occurrencesOf(host, t, async () => {
+        batch = await okCall(person, "run_batch", {
+          definition: inline("each"),
+          items: [1, 2],
+          concurrency: 1,
+        });
+      });
+      const batchId = str(obj(batch.batch, "batch").id, "batch.id");
+      const oneoff = str(obj(batch.task, "task").id, "task.id");
+      const item = await beginRun(host, made[0] as Occurrence, 1, t);
+      await host.end(str(item.runId, "runId"), 1, outcome({ start: t, output: "one" }));
+      await okCall(person, "batch_control", { batchId, action: "pause" });
+      await deleteRuns(host, later);
+      eq(await execution(person, queued.runId), "queued", "the queued run");
+      eq(await execution(person, begun.runId), "running", "the begun run");
+      eq(await execution(person, String(item.runId)), "completed", "the paused batch's run");
+      await okCall(person, "batch_control", { batchId, action: "cancel" });
+      await deleteRuns(host, later);
+      await expectRunGone(person, String(item.runId), "the settled batch's run");
+      eq(obj((await okCall(person, "batch", { batchId })).batch, "b").id, batchId, "the batch");
+      await okCall(person, "status", { taskId: oneoff });
+      await okCall(person, "status", { taskId: queuedTask });
+    },
+  );
+  await h.run(
+    "after delete_runs a later claim still learns its open run was interrupted",
+    async () => {
+      const taskId = await createTask(person, { name: taskName(audit, "held") }, "h");
+      const { runId, occ } = await requestRun(host, person, taskId, t);
+      await beginRun(host, occ, 1, t);
+      const want = { runId, token: 1 };
+      eq((await host.begin(occ.ref, 2, t)).interrupted, want, "the second claim");
+      await deleteRuns(host, later);
+      eq((await host.begin(occ.ref, 3, later)).interrupted, want, "the claim after delete_runs");
+    },
+  );
+}
+
+async function deleteRunsKeyCases(c: FullCtx): Promise<void> {
+  const { h, audit } = c;
+  const { host, person } = scenario(c, "retention-keys");
+  const t = CLOCK_START;
+  const cutoff = t + DAY;
+  await h.run(
+    "an idempotency key answers existing until delete_runs removes its run, then asks for a new run",
+    async () => {
+      const taskId = await createTask(person, { name: taskName(audit, "keyed") }, "k");
+      const args = { idempotencyKey: "retention-key" };
+      const runId = await endedRun(host, person, taskId, t + HOUR, args);
+      const repeat = await okCall(person, "run", { taskId, ...args });
+      eq([repeat.runId, repeat.existing], [runId, true], "before");
+      await deleteRuns(host, cutoff);
+      const again = await okCall(person, "run", { taskId, ...args });
+      assert(again.runId !== runId && again.existing !== true, `after: ${canonical(again)}`);
+      await okCall(person, "cancel", { runId: again.runId });
+    },
+  );
+  await h.run("after delete_runs a begin_run for a removed run's ref answers skip", async () => {
+    const asked = await createTask(person, { name: taskName(audit, "asked") }, "a");
+    const requested = await requestRun(host, person, asked, t);
+    await beginRun(host, requested.occ, 1, t);
+    await host.end(requested.runId, 1, outcome({ start: t }));
+    const [scheduled] = await occurrencesOf(host, t, () =>
+      createTask(person, { name: taskName(audit, "timed"), schedule: { intervalMs: HOUR } }, "s"),
+    );
+    assert(scheduled, "the schedule listed no occurrence");
+    const begun = await beginRun(host, scheduled, 1, t);
+    const runId = str(begun.runId, "runId");
+    await host.end(runId, 1, outcome({ start: t }));
+    const now = t + 400 * DAY;
+    await deleteRuns(host, now);
+    await expectRunGone(person, requested.runId, "the requested run");
+    await expectRunGone(person, runId, "the scheduled run");
+    for (const { ref } of [requested.occ, scheduled]) {
+      eq((await host.begin(ref, 2, now)).decision, "skip", `a later claim of ${ref}`);
+    }
+    expectCode(
+      await host.conn.call("end_run", { runId, token: 1, outcome: outcome({ start: t }) }),
+      "run_not_found",
+      "end_run of a removed run",
+    );
+  });
+  await h.run("delete_runs removes a one-off with its last run", async () => {
+    let asked: Obj = {};
+    const made = await occurrencesOf(host, t, async () => {
+      asked = await okCall(person, "run", { definition: inline("once") });
+    });
+    const taskId = str(asked.taskId, "taskId");
+    await deleteRuns(host, cutoff);
+    await okCall(person, "status", { taskId });
+    await beginRun(host, made[0] as Occurrence, 1, t);
+    await host.end(str(asked.runId, "runId"), 1, outcome({ start: t }));
+    eq((await deleteRuns(host, cutoff)).tasks, 1, "one-offs removed");
+    expectPublicError(await person.call("status", { taskId }), "task_not_found", "the one-off");
+  });
+  await h.run(
+    "an event is deduplicated until a delete_runs past when it was accepted",
+    async () => {
+      const taskId = await createTask(
+        person,
+        { name: taskName(audit, "dedup"), schedule: { match: {}, debounceMs: 1000 } },
+        "e",
+      );
+      const offer = (now: number) =>
+        okCall(host.conn, "offer_event", { taskId, event: event("seen", now) }, { now });
+      const [occ] = await occurrencesOf(host, t, () => offer(t));
+      assert(occ, "the event asked for no run");
+      const begun = await beginRun(host, occ, 1, t + MINUTE);
+      await host.end(str(begun.runId, "runId"), 1, outcome({ start: t + MINUTE }));
+      const made = (now: number) => occurrencesOf(host, now, () => offer(now));
+      await deleteRuns(host, t + 2 * HOUR, t);
+      eq(await made(t + 2 * HOUR), [], "a repeat when the cutoff is when it was accepted");
+      await deleteRuns(host, t + 2 * HOUR, t + 1);
+      eq((await made(t + 2 * HOUR)).length, 1, "runs a repeat asks for past it");
+    },
+  );
+}
+
+/** One more than `delete_runs` removes in a call, so it takes at least two. */
+const OVER_BOUND = 1001;
+
+async function deleteRunsBoundCase(c: FullCtx): Promise<void> {
+  const { h, audit } = c;
+  const { host, person } = scenario(c, "retention-bound");
+  const t = CLOCK_START;
+  await h.run("delete_runs removes at most 1000 runs a call, earliest first", async () => {
+    const taskId = await createTask(person, { name: taskName(audit, "many") }, "m");
+    const ids: string[] = [];
+    // Ended newest first, so the order removed is by when a run ended, never by when it was asked for.
+    for (let i = OVER_BOUND; i > 0; i--) {
+      const runId = str((await okCall(person, "run", { taskId })).runId, "runId");
+      await okCall(person, "cancel", { runId }, { now: t + i * 1000 });
+      ids.push(runId);
+    }
+    const latest = ids[0] as string;
+    let total = 0;
+    for (;;) {
+      const out = await deleteOnce(host, t + DAY);
+      total += out.runs;
+      if (!out.more) break;
+      await runResult(person, latest);
+    }
+    eq(total, OVER_BOUND, "runs removed");
+    await expectRunGone(person, latest, "the latest run");
+  });
+}
+
 // ── Workspace deletion ────────────────────────────────────────────────────
 
 async function deleteWorkspaceCases(c: FullCtx): Promise<void> {
@@ -2868,6 +3134,7 @@ const FLOW_GROUPS: Array<[string, (c: FullCtx) => Promise<void>]> = [
   ["assessment", assessmentCases],
   ["batches", batchCases],
   ["events", eventCases],
+  ["delete_runs", deleteRunsCases],
   ["delete_workspace", deleteWorkspaceCases],
   ["hint", hintCases],
 ];

@@ -149,6 +149,7 @@ backstop. The jobs, and what each talks to:
 | `workspace.purge` | Removes deleted workspaces whose retention window has passed: calls `delete_workspace` on each bound plugin, tears down connectors, deletes secrets, run consents and the workspace's records | At boot, then hourly; one process only | The bound plugins, the credential store, kernel data | Always |
 | `tasks.due` | Asks the tasks plugin what is due in a workspace and puts each occurrence on the work queue | Per workspace: when it is first served, on the plugin's change hint and on the plugin's reconnect; then 15 minutes before the next time the plugin forecasts (`nextAt`); 30 s after a failed call; at least every 10 min | The tasks plugin's `due` and its change hint, the work queue | When a tasks plugin is bound |
 | `work.claim` | Claims queue items while a run slot is free and starts each run | At start, on an enqueue, when a run slot frees, at each item's due or retry time; at least every 5 s | The work queue, run admission, the tasks plugin's `begin_run` | When a tasks plugin is bound |
+| `runs.retention` | Deletes the runs that ended longer ago than [`runs.retentionDays`](/config/nimblebrain-json/#runs), with one cutoff per pass | Per workspace, 10 to 20 min after boot, then every 24 h; one workspace at a time, one process only | The tasks plugin's `delete_runs` | When a tasks plugin is bound |
 | `plugins.required` | Keeps every workspace's items from `required` catalogs installed and current | Per workspace, at boot and when the workspace is created, then every 5 min, four workspaces at a time; one process only | The catalogs, workspace records | When a `required` catalog is attached |
 
 Two loops keep timers of their own: the notification poller, which reads connectors' outboxes
@@ -244,6 +245,7 @@ Who calls what:
 | File serving: downloads, `files://` reads, a run's prompt, connectors' host resources | files | `resolve`†, `read`, `list` |
 | Run worker | tasks | `due`†, `begin_run`†, `end_run`†, and the change hint `tasks://due/<workspace>` |
 | Notification routes that name a task | tasks | `offer_event`† |
+| `runs.retention` job | tasks | `delete_runs({ endedBefore })`†, at most 1000 runs a call, until it answers no more |
 | `workspace.purge` job | conversations, tasks, files | `delete_workspace({})`†, which answers how many records of each kind it removed |
 
 † A private tool: listed nowhere, and refused to anyone but the kernel. The kernel also calls

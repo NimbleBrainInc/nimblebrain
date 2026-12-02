@@ -290,9 +290,16 @@ export interface KeyEntry {
   taskId: string;
 }
 
+/** One file of the ended-runs log and its committed length in bytes. */
+export interface LogFile {
+  file: string;
+  length: number;
+}
+
 /** Everything a workspace holds except ended runs, which are kept in their own log. */
 export interface WorkspaceState {
-  version: 1;
+  /** The layout on disk: 1, a log of one file; 2, a log with sealed files before its last. */
+  version: 1 | 2;
   /**
    * Definitions by owner, then by task id. The owner is the caller's id, so it is read and
    * written only through `records.ts`, which never lets it reach a prototype.
@@ -305,10 +312,11 @@ export interface WorkspaceState {
   /** Idempotency keys by owner NUL tool NUL key. */
   keys: Record<string, KeyEntry>;
   /**
-   * The committed ended-runs log: its file and its length in bytes. Bytes past `length` were
-   * appended by a call that never committed, and are cut off on load.
+   * The committed ended-runs log: the file appended to, and the full ones before it, oldest
+   * first. Bytes past a file's `length` were appended by a call that never committed, and are
+   * cut off on load.
    */
-  log: { file: string; length: number };
+  log: LogFile & { sealed?: LogFile[] };
 }
 
 export function emptyState(): WorkspaceState {

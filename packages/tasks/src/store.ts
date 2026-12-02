@@ -4,7 +4,8 @@
  *   <data>/workspaces/<workspaceId>/state.json     everything but ended runs: definitions,
  *                                                   open runs, fences,
  *                                                   batches and their items, idempotency keys
- *   <data>/workspaces/<workspaceId>/runs-<n>.jsonl ended runs, one JSON record per line
+ *   <data>/workspaces/<workspaceId>/runs-<n>.jsonl ended runs, one JSON record per line, at most
+ *                                                   {@link LOG_FILE_RUNS} a file
  *   <data>/workspaces/<workspaceId>/blobs/<name>.json  write-once data too large for the state:
  *                                                   a run's input, the answer begin_run gave
  *                                                   (its work spec), a run's result, a
@@ -13,21 +14,30 @@
  * - **Every call is one transaction** ({@link Store.mutate}): it changes the workspace in
  *   memory, then its blobs are written, then its ended runs are appended to the log, then
  *   `state.json` is replaced atomically (written beside it, fsynced, renamed). `state.json`
- *   is the only commit point, and it records the log's file and committed length
+ *   is the only commit point, and it records the log's files and their committed lengths
  *   (`state.log`): an append is committed by the replace that records the new length. A crash
  *   before the rename leaves the call undone, and the host's retry applies it whole. A call
  *   that throws evicts the workspace from memory, so its partial changes are never seen.
  * - **A call that changed nothing writes nothing.** The state's serialization is compared
- *   with the one last committed (or loaded); with no blob, ended run or compaction either,
+ *   with the one last committed (or loaded); with no blob, ended run or removal either,
  *   no file is written and no directory made. Mutators change plain objects in many
  *   modules, so the comparison stands in for a dirty flag each would have to set; it can
  *   only over-detect (a reordered key), never miss, since the disk holds exactly that string.
- * - **Loading cuts the log to its committed length** before anything reads or appends, which
- *   drops an uncommitted append and a torn tail alike, then folds it (the last line per run
- *   id wins). Compaction (retention) writes the log whole to the next generation's file, and
- *   the replace that names it commits it; files the state does not name, and blobs no record
- *   names, are removed on load.
- * - **One process owns a data directory.** Every read and write is synchronous, so the calls
+ * - **Loading cuts each log file to its committed length** before anything reads or appends,
+ *   which drops an uncommitted append and a torn tail alike, then folds them in order (the last
+ *   line per run id wins).
+ * - **Removing ended runs rewrites only the files that hold them.** The log is a list of files
+ *   in the order runs ended, the last one appended to, so the oldest runs sit in its first
+ *   files and a removal costs what it removes, not what the log holds. What is left of a file
+ *   is written to new files, and the replace that names them commits it; files the state does
+ *   not name, and blobs no record names, are removed on load.
+ * - **Dropped blobs are unlinked after the commit**, a few at a time with other calls between
+ *   ({@link Store.sweep}): no record names them, so a crash part way leaves files the next load
+ *   removes. Unlinking is the one cost of a removal that grows with files, not bytes.
+ * - **`state.version` names the layout**, and a workspace whose version this build does not know
+ *   is refused before any file of it is touched: reading a newer layout as an older one would
+ *   delete the files it does not see named.
+ * - **One process owns a data directory.** Every transaction is synchronous, so the calls
  *   of one process never interleave; two processes on one directory are not serialized.
  * - **The workspace id is a path segment**; the owner is never part of a path.
  */
@@ -49,7 +59,20 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
-import { emptyState, type RunRecord, type WorkspaceState } from "./model.ts";
+import { emptyState, type LogFile, type RunRecord, type WorkspaceState } from "./model.ts";
+
+/**
+ * The most runs a log file is written with: a call that ends more fills several, since one
+ * `due` can end a run for every once it finds missed. A longer file, from a layout version 1
+ * workspace, takes no more and is split by the first removal that touches it.
+ */
+export const LOG_FILE_RUNS = 1000;
+
+/** Every `state.version` this build reads. */
+const LAYOUT_VERSIONS: ReadonlySet<unknown> = new Set([1, 2]);
+
+/** How many dropped blobs {@link Store.sweep} unlinks before it lets other calls run. */
+const SWEEP_SLICE = 100;
 
 /** Whether `value` can be one path segment: not empty, not `.` or `..`, no separator or NUL. */
 export function isPathSegment(value: string): boolean {
@@ -67,6 +90,8 @@ export interface Workspace {
   id: string;
   state: WorkspaceState;
   ended: Map<string, RunRecord>;
+  /** The ids each log file holds, by file name. */
+  logged: Map<string, Set<string>>;
 }
 
 /** What one call does to a workspace, applied when it commits. */
@@ -74,7 +99,7 @@ export interface Tx {
   ws: Workspace;
   /** End a run: it leaves `open` and is appended to the log. */
   endRun(run: RunRecord): void;
-  /** Remove ended runs from the log (retention). */
+  /** Remove ended runs from the log. */
   dropEnded(ids: Iterable<string>): void;
   putBlob(name: string, value: unknown): void;
   dropBlob(name: string): void;
@@ -89,6 +114,9 @@ export class Store {
   /** Each cached workspace's state as `state.json` holds it (or would, when it has none). */
   readonly #committed = new Map<string, string>();
   readonly #listeners = new Set<(workspaceId: string) => void>();
+  /** Blob files committed calls dropped, not yet unlinked. */
+  #dropped: string[] = [];
+  #sweeping: Promise<void> = Promise.resolve();
 
   constructor(dataDir: string) {
     this.#root = join(dataDir, "workspaces");
@@ -107,6 +135,7 @@ export class Store {
     try {
       const result = fn(effects.tx);
       this.#committed.set(workspaceId, effects.commit(this.#committed.get(workspaceId)));
+      for (const path of effects.dropped()) this.#dropped.push(path);
       if (effects.hint) {
         for (const listener of this.#listeners) listener(workspaceId);
       }
@@ -115,6 +144,20 @@ export class Store {
       this.#evict(workspaceId);
       throw err;
     }
+  }
+
+  /**
+   * Unlink the blobs committed calls dropped since the last sweep, resolving once they are
+   * gone, and at once when there are none, so only a call that dropped some waits. Other calls
+   * run between slices. Never rejects: a file it cannot remove is named by no record, and the
+   * next load removes it.
+   */
+  sweep(): Promise<void> {
+    if (this.#dropped.length === 0) return Promise.resolve();
+    const paths = this.#dropped;
+    this.#dropped = [];
+    this.#sweeping = this.#sweeping.then(() => unlinkAll(paths));
+    return this.#sweeping;
   }
 
   /** Run a read-only `fn` against the workspace; nothing is committed. */
@@ -130,14 +173,6 @@ export class Store {
   ): T {
     const dir = this.#dir(workspaceId);
     return fn(this.#load(workspaceId), (name) => readBlobFile(dir, name));
-  }
-
-  /** Every workspace the store holds storage for. */
-  workspaceIds(): string[] {
-    if (!existsSync(this.#root)) return [];
-    return readdirSync(this.#root, { withFileTypes: true })
-      .filter((entry) => entry.isDirectory() && isPathSegment(entry.name))
-      .map((entry) => entry.name);
   }
 
   /** Remove every record and file held for the workspace. */
@@ -164,9 +199,13 @@ export class Store {
     const state = existsSync(statePath)
       ? (JSON.parse(readFileSync(statePath, "utf-8")) as WorkspaceState)
       : emptyState();
+    if (!LAYOUT_VERSIONS.has(state.version)) {
+      throw new Error(
+        `workspace ${workspaceId} is stored in layout version ${String(state.version)}, which this build does not know; its files are left as they are. Run the build that wrote it, or a newer one.`,
+      );
+    }
     state.log ??= emptyState().log;
-    const ended = readCommittedLog(dir, state.log);
-    const ws: Workspace = { id: workspaceId, state, ended };
+    const ws: Workspace = { id: workspaceId, state, ...readCommittedLog(dir, state.log) };
     removeOrphanBlobs(dir, ws);
     this.#cache.set(workspaceId, ws);
     this.#committed.set(workspaceId, JSON.stringify(state));
@@ -181,7 +220,7 @@ class Effects {
   readonly #ended: RunRecord[] = [];
   readonly #puts = new Map<string, unknown>();
   readonly #drops = new Set<string>();
-  #compact = false;
+  readonly #removed = new Set<string>();
   hint = false;
   readonly tx: Tx;
 
@@ -196,8 +235,9 @@ class Effects {
         this.#ended.push(run);
       },
       dropEnded: (ids) => {
-        for (const id of ids) ws.ended.delete(id);
-        this.#compact = true;
+        for (const id of ids) {
+          if (ws.ended.delete(id)) this.#removed.add(id);
+        }
       },
       putBlob: (name, value) => {
         this.#drops.delete(name);
@@ -221,7 +261,10 @@ class Effects {
    */
   commit(committed: string | undefined): string {
     const unchanged =
-      this.#puts.size === 0 && this.#drops.size === 0 && this.#ended.length === 0 && !this.#compact;
+      this.#puts.size === 0 &&
+      this.#drops.size === 0 &&
+      this.#ended.length === 0 &&
+      this.#removed.size === 0;
     if (unchanged) {
       const text = JSON.stringify(this.#ws.state);
       if (text === committed) return text;
@@ -232,23 +275,93 @@ class Effects {
       atomicWrite(blobPath(this.#dir, name), JSON.stringify(value));
     mkdirSync(this.#dir, { recursive: true });
     const state = this.#ws.state;
-    const before = state.log.file;
-    if (this.#compact) {
-      // The next generation, written whole; committed by the replace below that names it.
-      const text = [...this.#ws.ended.values()].map((r) => `${JSON.stringify(r)}\n`).join("");
-      const file = `runs-${logGeneration(before) + 1}.jsonl`;
-      atomicWrite(join(this.#dir, file), text);
-      state.log = { file, length: Buffer.byteLength(text, "utf-8") };
-    } else if (this.#ended.length > 0) {
-      const text = this.#ended.map((r) => `${JSON.stringify(r)}\n`).join("");
-      appendDurably(join(this.#dir, before), text);
-      state.log = { file: before, length: state.log.length + Buffer.byteLength(text, "utf-8") };
-    }
+    const before = logFiles(state.log).map((f) => f.file);
+    if (this.#removed.size > 0) this.#rewriteLog();
+    if (this.#ended.length > 0) this.#appendToLog();
+    state.version = state.log.sealed ? 2 : 1;
     const text = JSON.stringify(state);
     atomicWrite(join(this.#dir, "state.json"), text);
-    if (state.log.file !== before) rmSync(join(this.#dir, before), { force: true });
-    for (const name of this.#drops) rmSync(blobPath(this.#dir, name), { force: true });
+    const named = new Set(logFiles(state.log).map((f) => f.file));
+    for (const file of before) {
+      if (!named.has(file)) rmSync(join(this.#dir, file), { force: true });
+    }
     return text;
+  }
+
+  /** The files of the blobs the call dropped. */
+  dropped(): string[] {
+    return [...this.#drops].map((name) => blobPath(this.#dir, name));
+  }
+
+  /**
+   * Append the call's ended runs, filling the last file and starting others as each is full.
+   * Committed together by the replace of `state.json` that records every length and file.
+   */
+  #appendToLog(): void {
+    const { state, logged } = this.#ws;
+    let rest = this.#ended;
+    while (rest.length > 0) {
+      const room = LOG_FILE_RUNS - (logged.get(state.log.file)?.size ?? 0);
+      if (room <= 0) {
+        const { file, length } = state.log;
+        const sealed = [...(state.log.sealed ?? []), { file, length }];
+        state.log = { ...newLogFile(state.log), sealed };
+        continue;
+      }
+      const runs = rest.slice(0, room);
+      rest = rest.slice(room);
+      const { file, length } = state.log;
+      const text = logText(runs);
+      appendDurably(join(this.#dir, file), text);
+      state.log = { ...state.log, length: length + Buffer.byteLength(text, "utf-8") };
+      const ids = logged.get(file) ?? new Set();
+      for (const run of runs) ids.add(run.id);
+      logged.set(file, ids);
+    }
+  }
+
+  /**
+   * Replace each log file that holds a removed run with new files of what is left of it, in
+   * the same place, and leave every other file as it is. Committed by the replace of
+   * `state.json` that names the new files.
+   */
+  #rewriteLog(): void {
+    const { state, logged, ended } = this.#ws;
+    const appended = new Set(this.#ended.map((r) => r.id));
+    let generation = nextGeneration(state.log);
+    const files: LogFile[] = [];
+    for (const entry of logFiles(state.log)) {
+      const ids = [...(logged.get(entry.file) ?? [])];
+      if (!ids.some((id) => this.#removed.has(id))) {
+        files.push(entry);
+        continue;
+      }
+      logged.delete(entry.file);
+      const left = ids.flatMap((id) => (appended.has(id) ? [] : (ended.get(id) ?? [])));
+      for (let i = 0; i < left.length; i += LOG_FILE_RUNS) {
+        const runs = left.slice(i, i + LOG_FILE_RUNS);
+        const text = logText(runs);
+        const file = `runs-${generation++}.jsonl`;
+        atomicWrite(join(this.#dir, file), text);
+        logged.set(file, new Set(runs.map((r) => r.id)));
+        files.push({ file, length: Buffer.byteLength(text, "utf-8") });
+      }
+    }
+    const last = files.pop() ?? { file: `runs-${generation}.jsonl`, length: 0 };
+    state.log = files.length > 0 ? { ...last, sealed: files } : last;
+  }
+}
+
+async function unlinkAll(paths: readonly string[]): Promise<void> {
+  for (let i = 0; i < paths.length; i += SWEEP_SLICE) {
+    for (const path of paths.slice(i, i + SWEEP_SLICE)) {
+      try {
+        rmSync(path, { force: true });
+      } catch (err) {
+        process.stderr.write(`nb-tasks: removing a dropped blob failed: ${String(err)}\n`);
+      }
+    }
+    await new Promise<void>((resolve) => setImmediate(resolve));
   }
 }
 
@@ -287,33 +400,55 @@ function appendDurably(path: string, text: string): void {
 
 const LOG_FILE_RE = /^runs-(\d+)\.jsonl$/;
 
-function logGeneration(file: string): number {
-  return Number(LOG_FILE_RE.exec(file)?.[1] ?? 0);
+/** The log's files in order, the one appended to last. */
+function logFiles(log: WorkspaceState["log"]): LogFile[] {
+  return [...(log.sealed ?? []), { file: log.file, length: log.length }];
+}
+
+/** A generation number above every file the log names. */
+function nextGeneration(log: WorkspaceState["log"]): number {
+  return 1 + Math.max(...logFiles(log).map((f) => Number(LOG_FILE_RE.exec(f.file)?.[1] ?? 0)));
+}
+
+function newLogFile(log: WorkspaceState["log"]): LogFile {
+  return { file: `runs-${nextGeneration(log)}.jsonl`, length: 0 };
+}
+
+function logText(runs: readonly RunRecord[]): string {
+  return runs.map((r) => `${JSON.stringify(r)}\n`).join("");
 }
 
 /**
- * The committed ended runs: the log cut to the length `state.json` committed (an
- * uncommitted append or a torn tail goes), folded with the last line per id winning. Log
- * files the state does not name are left from a compaction and removed.
+ * The committed ended runs: each log file cut to the length `state.json` committed (an
+ * uncommitted append or a torn tail goes), folded in order with the last line per id winning.
+ * Log files the state does not name are left from a removal and deleted.
  */
 function readCommittedLog(
   dir: string,
-  log: { file: string; length: number },
-): Map<string, RunRecord> {
-  const out = new Map<string, RunRecord>();
-  if (!existsSync(dir)) return out;
+  log: WorkspaceState["log"],
+): Pick<Workspace, "ended" | "logged"> {
+  const ended = new Map<string, RunRecord>();
+  const logged = new Map<string, Set<string>>();
+  if (!existsSync(dir)) return { ended, logged };
+  const files = logFiles(log);
+  const named = new Set(files.map((f) => f.file));
   for (const file of readdirSync(dir)) {
-    if (LOG_FILE_RE.test(file) && file !== log.file) unlinkSync(join(dir, file));
+    if (LOG_FILE_RE.test(file) && !named.has(file)) unlinkSync(join(dir, file));
   }
-  const path = join(dir, log.file);
-  if (!existsSync(path)) return out;
-  if (statSync(path).size > log.length) truncateSync(path, log.length);
-  for (const line of readFileSync(path, "utf-8").split("\n")) {
-    if (!line.trim()) continue;
-    const run = JSON.parse(line) as RunRecord;
-    out.set(run.id, run);
+  for (const { file, length } of files) {
+    const path = join(dir, file);
+    if (!existsSync(path)) continue;
+    if (statSync(path).size > length) truncateSync(path, length);
+    const ids = new Set<string>();
+    for (const line of readFileSync(path, "utf-8").split("\n")) {
+      if (!line.trim()) continue;
+      const run = JSON.parse(line) as RunRecord;
+      ended.set(run.id, run);
+      ids.add(run.id);
+    }
+    logged.set(file, ids);
   }
-  return out;
+  return { ended, logged };
 }
 
 /** The blob names the workspace's records refer to. */

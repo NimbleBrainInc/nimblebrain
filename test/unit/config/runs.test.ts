@@ -10,6 +10,7 @@ describe("resolveRunsConfig", () => {
       maxRunIterations: 50,
       maxRunInputTokens: undefined,
       maxRunDurationMs: 600_000,
+      retentionDays: 180,
     });
     expect(resolved.maxRunInputTokens).toBeUndefined();
   });
@@ -34,6 +35,7 @@ describe("resolveRunsConfig", () => {
       maxRunIterations: 50,
       maxRunInputTokens: 200_000,
       maxRunDurationMs: 10_000,
+      retentionDays: 180,
     });
   });
 
@@ -45,6 +47,31 @@ describe("resolveRunsConfig", () => {
     });
     expect(resolved.maxConcurrentRuns).toBe(2);
     expect(resolved.maxQueuedRuns).toBe(50);
+  });
+
+  it("keeps retentionDays across its range", () => {
+    for (const retentionDays of [1, 90, 36_500]) {
+      expect(resolveRunsConfig({ retentionDays }).retentionDays).toBe(retentionDays);
+    }
+  });
+
+  it("never clamps retentionDays: an invalid or out-of-range value is the default, never one day", () => {
+    const invalid: unknown[] = [
+      0,
+      -1,
+      0.5,
+      1.5,
+      36_501,
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      "90",
+    ];
+    for (const raw of invalid) {
+      // biome-ignore lint/plugin/double-cast: a value from hand-edited config JSON, claimed as the number the field declares
+      expect(resolveRunsConfig({ retentionDays: raw as unknown as number }).retentionDays).toBe(
+        180,
+      );
+    }
   });
 
   it("allows a zero-length queue", () => {

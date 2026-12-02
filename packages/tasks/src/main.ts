@@ -5,8 +5,6 @@
  *   nb-tasks --data-dir <dir> --http <port>    MCP over Streamable HTTP at /mcp
  *       [--host <host>]          the address to listen on (default 127.0.0.1)
  *   [--screen <file>]            the built screen HTML (default: ui/dist/index.html here)
- *   [--retention-days <n>]       how long an ended run's data is kept (default 180), judged
- *                                hourly on this process's own clock (CONTRACT.md §6)
  *
  * Every call's context is the host context at `params._meta["ai.nimblebrain/context"]`
  * (`contracts/host-context/CONTEXT.md`), believed only from an authenticated host transport:
@@ -30,13 +28,7 @@ import { timingSafeEqual } from "node:crypto";
 import { resolve } from "node:path";
 import { createMcpHandler, type Server } from "@modelcontextprotocol/server";
 import { StdioServerTransport, serveStdio } from "@modelcontextprotocol/server/stdio";
-import {
-  buildServer,
-  DEFAULT_RETENTION_MS,
-  hintRefusal,
-  hintUri,
-  startRetention,
-} from "./server.ts";
+import { buildServer, hintRefusal, hintUri } from "./server.ts";
 import { Store } from "./store.ts";
 
 export const TOKEN_ENV = "NB_TASKS_TOKEN";
@@ -44,7 +36,6 @@ export const MCP_PATH = "/mcp";
 /** The shortest host credential HTTP mode accepts: the token is `host` on every tool. */
 export const MIN_TOKEN_LENGTH = 32;
 export const DEFAULT_HOST = "127.0.0.1";
-const DAY_MS = 86_400_000;
 
 /** Why `token` cannot be the host's credential, or null when it can. */
 export function tokenError(token: string | undefined): string | null {
@@ -116,7 +107,6 @@ export interface HttpServerOptions {
   hostname?: string;
   token: string;
   screenPath?: string;
-  retentionMs?: number;
 }
 
 /** Serve the tasks server over Streamable HTTP at {@link MCP_PATH}. */
@@ -124,7 +114,6 @@ export function serveHttp(opts: HttpServerOptions) {
   const refused = tokenError(opts.token);
   if (refused) throw new Error(refused);
   const store = new Store(opts.dataDir);
-  startRetention(store, opts.retentionMs ?? DEFAULT_RETENTION_MS);
   const serverOpts = { store, screenPath: opts.screenPath };
   const handler = createMcpHandler(() => buildServer(serverOpts), {
     onerror: (err) => process.stderr.write(`nb-tasks: ${err.message}\n`),
@@ -151,13 +140,8 @@ export function serveHttp(opts: HttpServerOptions) {
 }
 
 /** Serve one connection on stdin and stdout until stdin closes. */
-export async function serveStdioConnection(opts: {
-  dataDir: string;
-  screenPath?: string;
-  retentionMs?: number;
-}) {
+export async function serveStdioConnection(opts: { dataDir: string; screenPath?: string }) {
   const store = new Store(opts.dataDir);
-  startRetention(store, opts.retentionMs ?? DEFAULT_RETENTION_MS);
   const wire = new StdioServerTransport();
   const live: { server?: Server; era?: "legacy" | "modern"; subscribed: Set<string> } = {
     subscribed: new Set(),
@@ -203,11 +187,8 @@ export async function main(argv: string[]): Promise<void> {
   const dataDir = arg(argv, "data-dir");
   if (!dataDir) fail("--data-dir <dir> is required");
   const screenPath = arg(argv, "screen") ?? resolve(import.meta.dir, "../ui/dist/index.html");
-  const days = arg(argv, "retention-days");
-  const retentionMs = days === undefined ? DEFAULT_RETENTION_MS : Number(days) * DAY_MS;
-  if (!(retentionMs > 0)) fail("--retention-days wants a positive number of days");
   if (!argv.includes("--http")) {
-    await serveStdioConnection({ dataDir, screenPath, retentionMs });
+    await serveStdioConnection({ dataDir, screenPath });
     return;
   }
   const port = Number(arg(argv, "http"));
@@ -221,7 +202,7 @@ export async function main(argv: string[]): Promise<void> {
       `nb-tasks: warning: listening on ${hostname}, not loopback: anyone who can reach it and holds ${TOKEN_ENV} is host, with every tool, private ones included\n`,
     );
   }
-  const server = serveHttp({ dataDir, port, hostname, token, screenPath, retentionMs });
+  const server = serveHttp({ dataDir, port, hostname, token, screenPath });
   process.stdout.write(`listening http://${server.hostname}:${server.port}${MCP_PATH}\n`);
   for (const signal of ["SIGINT", "SIGTERM"] as const) {
     process.on(signal, () => {

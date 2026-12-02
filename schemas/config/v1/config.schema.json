@@ -631,7 +631,7 @@
       }
     },
     "runs": {
-      "description": "Guardrails for unattended runs (a task's runs, and any other run started without a person in the loop): how many the process holds in flight and waiting, across every workspace, and the most any one run may spend. The per-run ceilings bound the caps a run's work names, and the runtime defaults for caps it leaves unset, when the run starts.",
+      "description": "Guardrails for unattended runs (a task's runs, and any other run started without a person in the loop): how many the process holds in flight and waiting, across every workspace, the most any one run may spend, and how long an ended run is kept. Chat is not affected, except that maxRunDurationMs bounds a turn on an external runtime. The per-run ceilings bound the caps a run's work names, and the runtime defaults for caps it leaves unset, when the run starts.",
       "type": "object",
       "properties": {
         "maxConcurrentRuns": {
@@ -667,6 +667,13 @@
           "maximum": 600000,
           "description": "Ceiling on one run's wall-clock time, in milliseconds. A task's own maxRunDurationMs above it is lowered to it. Default: 600000 (10 min).",
           "default": 600000
+        },
+        "retentionDays": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 36500,
+          "description": "Days an ended run is kept: its record, its result and its idempotency key are deleted once it ended longer ago, and a one-off task with its last run. Shortening it permanently deletes everything older at the first pass, 10 to 20 minutes after the next boot. Default: 180.",
+          "default": 180
         }
       },
       "additionalProperties": false
