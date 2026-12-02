@@ -382,6 +382,10 @@ Nothing else reads that clock.
 workspace's after `delete_workspace`, and an upload's when it expires uncompleted; when is its
 own. The host never deletes a body and has no way to.
 
+**No file is removed by age.** An implementation MUST NOT remove a completed file, its bytes or
+its folder because of its age. They go only when a call of this contract removes them. An upload
+not yet completed is no file: it, and every transfer URL, still expire as this section and §6 say.
+
 **What crosses MCP, and its limits:**
 
 | Crosses MCP | Limit |
@@ -642,6 +646,8 @@ every rule this file states; the runner checks at least:
   a body of exactly 4 MiB stored, `too_large` past it (with a request of nearly 8 MiB answered
   by the tool), `type_not_allowed` for a type the runner is told the implementation refuses,
   `invalid_input` for unpadded or base64url bodies and for a folder path §4 refuses;
+- that a file and its folder are still listed, and the file's bytes served, at a `now` years
+  after the file was made;
 - `resolve` found for the owner and absent for another owner, another workspace and a deleted
   file, and that no download URL issued after `delete` serves the body;
 - that `create`, `info` and `read` each answer one `resource_link` to the file, with its

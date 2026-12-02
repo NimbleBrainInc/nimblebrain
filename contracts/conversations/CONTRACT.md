@@ -279,6 +279,9 @@ any storage held for it, is idempotent, and answers `{ removed: { conversations 
 conversations it removed across every owner: a count, never their ids, so the answer is bounded
 whatever the workspace held. A later `create` in that workspace makes its storage again.
 
+**Nothing is removed by age.** An implementation MUST NOT remove a conversation, or any of its
+events, because of its age. They go only when a call of this contract removes them.
+
 ## 5. Results and the screen
 
 A success carries its payload in `structuredContent`, valid against the tool's output schema.
@@ -387,7 +390,8 @@ bun --no-env-file contracts/conversations/runner/conformance.ts \
 - **The whole contract**: `--server <url>` with `--carriage meta`, so the runner states each
   call's host context (several scopes, both principals, `now` and `unattended`) as the host
   does. It checks every tool and its annotations, the screen, the walls, the event vocabulary,
-  the clock, ids unique per workspace, that vocabulary names are unprefixed, each ended run's
+  the clock, that a conversation is still listed and read whole at a `now` years later, ids
+  unique per workspace, that vocabulary names are unprefixed, each ended run's
   `stopReason` and the open run's absent one, the `events` page bound, `create`'s first events
   written all or none, `append_events` on `expectedSeq` and `seq_conflict` (a re-sent batch
   told apart by `events`), that every private input refuses an unknown field, the
