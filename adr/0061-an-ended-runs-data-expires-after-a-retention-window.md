@@ -1,6 +1,6 @@
 # 0061. An ended run's data expires after a retention window
 
-- Status: Accepted
+- Status: Accepted; amended by [ADR-0078](./0078-the-kernel-ages-out-ended-runs-by-a-cutoff-it-passes-to-the-tasks-contract.md) (the kernel holds the window and drives the deletion; no hot window)
 - Date: 2026-11-11
 - Serves: orchestrate remote MCP
 - Amends: [ADR-0045](./0045-a-task-is-the-unattended-primitive-and-its-trigger-is-optional.md) (how long run history, a run's handle, and a one-off task are kept)
