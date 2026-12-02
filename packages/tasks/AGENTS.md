@@ -142,6 +142,9 @@ and nothing here removes a run by age.
 - **Loading cuts each log file to its committed length** before anything reads or appends: an
   append whose commit never landed, or a torn tail, is gone, and the host's retry records the
   call once. Log files the state does not name, and blobs no record names, are removed on load.
+- **`state.version` names the layout** (1: one log file; 2: sealed files before the last). An
+  unknown one is refused with nothing touched, since a load deletes files it does not see named.
+  A layout an earlier build would misread takes a new version.
 - **Removing runs costs what it removes.** Runs are logged in the order they end, so a removal
   rewrites only the files that hold a removed run, each survivor set to new files, and the
   replace naming them commits it. Never rewrite the whole log per call: every transaction is

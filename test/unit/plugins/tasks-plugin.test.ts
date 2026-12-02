@@ -275,6 +275,8 @@ describe("the store", () => {
     }
     const files = () => readdirSync(wsDir()).filter((f) => f.endsWith(".jsonl"));
     expect(files().sort()).toEqual(["runs-0.jsonl", "runs-1.jsonl", "runs-2.jsonl"]);
+    const version = () => JSON.parse(readFileSync(join(wsDir(), "state.json"), "utf-8")).version;
+    expect(version()).toBe(2);
     expect(await deleteRuns(T0 + 5)).toEqual([{ runs: 5, tasks: 0 }]);
     expect(files().sort()).toEqual(["runs-1.jsonl", "runs-2.jsonl", "runs-3.jsonl"]);
     const all = () => store.read(WS, (ws) => ws.ended.size);
@@ -292,6 +294,50 @@ describe("the store", () => {
     store = new Store(dir);
     expect([all(), files()]).toEqual([0, []]);
   }, 60_000);
+
+  test("a workspace of an unknown version is refused, and none of its files is touched", async () => {
+    await twoRuns();
+    const statePath = join(wsDir(), "state.json");
+    const state = JSON.parse(readFileSync(statePath, "utf-8"));
+    // A newer layout: a log file and a blob this build would not see named.
+    writeFileSync(join(wsDir(), "runs-7.jsonl"), "{}\n");
+    writeFileSync(join(wsDir(), "blobs", "result-run_unseen.json"), "{}");
+    const every = () =>
+      readdirSync(wsDir(), { recursive: true, withFileTypes: true })
+        .filter((f) => f.isFile())
+        .map((f) => [f.name, readFileSync(join(f.parentPath, f.name), "utf-8")])
+        .sort();
+    const log = spyOn(process.stderr, "write").mockImplementation(() => true);
+    try {
+      for (const version of [3, "2", undefined]) {
+        writeFileSync(statePath, JSON.stringify({ ...state, version }));
+        const before = every();
+        store = new Store(dir);
+        for (const [tool, args] of [
+          ["due", { until: iso(clock) }],
+          ["delete_runs", { endedBefore: iso(clock) }],
+          ["delete_workspace", {}],
+        ] as const) {
+          const refused = await call(tool, args, "host");
+          expect(JSON.parse(refused.content[0]!.text).code).toBe("internal_error");
+        }
+        expect(every()).toEqual(before);
+      }
+      expect(log.mock.calls.join("")).toContain("layout version 3, which this build does not know");
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  test("a version 1 workspace loads", async () => {
+    const { old, recent } = await twoRuns();
+    expect(JSON.parse(readFileSync(join(wsDir(), "state.json"), "utf-8")).version).toBe(1);
+    store = new Store(dir);
+    expect((await ok("runs", { taskId: "old" })).runs.map((r: Answer) => r.id)).toEqual([
+      recent,
+      old,
+    ]);
+  });
 
   test("a log written as one long file is split by its first removal", async () => {
     await ok("create", { manifest: { name: "Long" }, body: "p" });

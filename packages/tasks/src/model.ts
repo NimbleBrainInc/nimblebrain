@@ -298,7 +298,8 @@ export interface LogFile {
 
 /** Everything a workspace holds except ended runs, which are kept in their own log. */
 export interface WorkspaceState {
-  version: 1;
+  /** The layout on disk: 1, a log of one file; 2, a log with sealed files before its last. */
+  version: 1 | 2;
   /**
    * Definitions by owner, then by task id. The owner is the caller's id, so it is read and
    * written only through `records.ts`, which never lets it reach a prototype.

@@ -34,6 +34,9 @@
  * - **Dropped blobs are unlinked after the commit**, a few at a time with other calls between
  *   ({@link Store.sweep}): no record names them, so a crash part way leaves files the next load
  *   removes. Unlinking is the one cost of a removal that grows with files, not bytes.
+ * - **`state.version` names the layout**, and a workspace whose version this build does not know
+ *   is refused before any file of it is touched: reading a newer layout as an older one would
+ *   delete the files it does not see named.
  * - **One process owns a data directory.** Every transaction is synchronous, so the calls
  *   of one process never interleave; two processes on one directory are not serialized.
  * - **The workspace id is a path segment**; the owner is never part of a path.
@@ -63,6 +66,9 @@ import { emptyState, type LogFile, type RunRecord, type WorkspaceState } from ".
  * A call's ended runs stay together, so a file may hold more; a removal splits it.
  */
 export const LOG_FILE_RUNS = 1000;
+
+/** Every `state.version` this build reads. */
+const LAYOUT_VERSIONS: ReadonlySet<unknown> = new Set([1, 2]);
 
 /** How many dropped blobs {@link Store.sweep} unlinks before it lets other calls run. */
 const SWEEP_SLICE = 100;
@@ -192,6 +198,11 @@ export class Store {
     const state = existsSync(statePath)
       ? (JSON.parse(readFileSync(statePath, "utf-8")) as WorkspaceState)
       : emptyState();
+    if (!LAYOUT_VERSIONS.has(state.version)) {
+      throw new Error(
+        `workspace ${workspaceId} is stored in layout version ${String(state.version)}, which this build does not know; its files are left as they are. Run the build that wrote it, or a newer one.`,
+      );
+    }
     state.log ??= emptyState().log;
     const ws: Workspace = { id: workspaceId, state, ...readCommittedLog(dir, state.log) };
     removeOrphanBlobs(dir, ws);
@@ -266,6 +277,7 @@ class Effects {
     const before = logFiles(state.log).map((f) => f.file);
     if (this.#removed.size > 0) this.#rewriteLog();
     if (this.#ended.length > 0) this.#appendToLog();
+    state.version = state.log.sealed ? 2 : 1;
     const text = JSON.stringify(state);
     atomicWrite(join(this.#dir, "state.json"), text);
     const named = new Set(logFiles(state.log).map((f) => f.file));
