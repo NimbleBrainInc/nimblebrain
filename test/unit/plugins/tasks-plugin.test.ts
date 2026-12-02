@@ -23,6 +23,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ProtocolError } from "@modelcontextprotocol/server";
+import type { RunRecord } from "../../../packages/tasks/src/model.ts";
 import {
   matchesNameGlob,
   scheduleProblem,
@@ -294,6 +295,38 @@ describe("the store", () => {
     store = new Store(dir);
     expect([all(), files()]).toEqual([0, []]);
   }, 60_000);
+
+  test("a call that ends more runs than a log file has room for fills the next, as one commit", async () => {
+    await ok("create", { manifest: { name: "Seed" }, body: "p" });
+    await runOnce("seed", T0, outcome(T0));
+    const seed = store.read(WS, (ws) => [...ws.ended.values()][0]) as RunRecord;
+    let next = 0;
+    const endRuns = (count: number) =>
+      store.mutate(WS, (tx) => {
+        for (let i = 0; i < count; i++) {
+          tx.endRun({ ...seed, id: `run_${next++}`, completedAt: iso(T0 + next) });
+        }
+      });
+    const lines = () =>
+      readdirSync(wsDir())
+        .filter((f) => f.endsWith(".jsonl"))
+        .sort()
+        .map((f) => readFileSync(join(wsDir(), f), "utf-8").trim().split("\n").length);
+    endRuns(LOG_FILE_RUNS - 2);
+    expect(lines()).toEqual([LOG_FILE_RUNS - 1]);
+    const before = readFileSync(join(wsDir(), "state.json"), "utf-8");
+    endRuns(2);
+    expect(lines()).toEqual([LOG_FILE_RUNS, 1]);
+    endRuns(2 * LOG_FILE_RUNS);
+    expect(lines()).toEqual([LOG_FILE_RUNS, LOG_FILE_RUNS, LOG_FILE_RUNS, 1]);
+    store = new Store(dir);
+    expect(store.read(WS, (ws) => ws.ended.size)).toBe(3 * LOG_FILE_RUNS + 1);
+    // A crash before state.json is replaced: every file the calls touched is undone.
+    writeFileSync(join(wsDir(), "state.json"), before);
+    store = new Store(dir);
+    expect(store.read(WS, (ws) => ws.ended.size)).toBe(LOG_FILE_RUNS - 1);
+    expect(lines()).toEqual([LOG_FILE_RUNS - 1]);
+  });
 
   test("a workspace of an unknown version is refused, and none of its files is touched", async () => {
     await twoRuns();

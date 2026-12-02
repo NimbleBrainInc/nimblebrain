@@ -125,7 +125,7 @@ and nothing here removes a run by age.
 ## Storage (`src/store.ts`)
 
 - **Layout:** `<data>/workspaces/<workspaceId>/state.json` (definitions, open runs, fences, batches and their items, idempotency keys, and the ended-runs log's files
-  and committed lengths), `runs-<n>.jsonl` (ended runs, one record per line, about
+  and committed lengths), `runs-<n>.jsonl` (ended runs, one record per line, at most
   `LOG_FILE_RUNS` a file),
   `blobs/<name>.json` (write-once: a run's input, the answer `begin_run` gave, a run's result,
   a batch's inputs).

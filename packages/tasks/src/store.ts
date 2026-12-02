@@ -4,7 +4,7 @@
  *   <data>/workspaces/<workspaceId>/state.json     everything but ended runs: definitions,
  *                                                   open runs, fences,
  *                                                   batches and their items, idempotency keys
- *   <data>/workspaces/<workspaceId>/runs-<n>.jsonl ended runs, one JSON record per line, about
+ *   <data>/workspaces/<workspaceId>/runs-<n>.jsonl ended runs, one JSON record per line, at most
  *                                                   {@link LOG_FILE_RUNS} a file
  *   <data>/workspaces/<workspaceId>/blobs/<name>.json  write-once data too large for the state:
  *                                                   a run's input, the answer begin_run gave
@@ -62,8 +62,9 @@ import { join } from "node:path";
 import { emptyState, type LogFile, type RunRecord, type WorkspaceState } from "./model.ts";
 
 /**
- * A log file holding this many runs takes no more: the next call that ends one starts another.
- * A call's ended runs stay together, so a file may hold more; a removal splits it.
+ * The most runs a log file is written with: a call that ends more fills several, since one
+ * `due` can end a run for every once it finds missed. A longer file, from a layout version 1
+ * workspace, takes no more and is split by the first removal that touches it.
  */
 export const LOG_FILE_RUNS = 1000;
 
@@ -292,23 +293,31 @@ class Effects {
     return [...this.#drops].map((name) => blobPath(this.#dir, name));
   }
 
-  /** Append the call's ended runs, starting a new file when the last is full. */
+  /**
+   * Append the call's ended runs, filling the last file and starting others as each is full.
+   * Committed together by the replace of `state.json` that records every length and file.
+   */
   #appendToLog(): void {
     const { state, logged } = this.#ws;
-    const { file, length } = state.log;
-    if ((logged.get(file)?.size ?? 0) >= LOG_FILE_RUNS) {
-      state.log = {
-        ...newLogFile(state.log),
-        sealed: [...(state.log.sealed ?? []), { file, length }],
-      };
+    let rest = this.#ended;
+    while (rest.length > 0) {
+      const room = LOG_FILE_RUNS - (logged.get(state.log.file)?.size ?? 0);
+      if (room <= 0) {
+        const { file, length } = state.log;
+        const sealed = [...(state.log.sealed ?? []), { file, length }];
+        state.log = { ...newLogFile(state.log), sealed };
+        continue;
+      }
+      const runs = rest.slice(0, room);
+      rest = rest.slice(room);
+      const { file, length } = state.log;
+      const text = logText(runs);
+      appendDurably(join(this.#dir, file), text);
+      state.log = { ...state.log, length: length + Buffer.byteLength(text, "utf-8") };
+      const ids = logged.get(file) ?? new Set();
+      for (const run of runs) ids.add(run.id);
+      logged.set(file, ids);
     }
-    const last = state.log;
-    const text = logText(this.#ended);
-    appendDurably(join(this.#dir, last.file), text);
-    state.log = { ...last, length: last.length + Buffer.byteLength(text, "utf-8") };
-    const ids = logged.get(last.file) ?? new Set();
-    for (const run of this.#ended) ids.add(run.id);
-    logged.set(last.file, ids);
   }
 
   /**
