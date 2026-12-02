@@ -22,7 +22,7 @@ bun run dev:plugins-demo   # Seeded workdir (:27255 / :27254, override via NB_AP
 bun run dev:api            # API only with auto-restart
 bun run verify             # Full CI parity — runs every subscript below
 bun run verify:static      # format:check + lint + check + the check:* scripts
-bun run verify:test-unit   # test:unit + test:web + test:platform-apps
+bun run verify:test-unit   # test:unit + test:ui (test:web + test:platform-apps) + test:cli
 
 bun run test               # Unit then integration (stops at the first failing suite)
 bun run test:unit          # Unit tests only (fast, ~10s)

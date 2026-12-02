@@ -6,6 +6,10 @@
 
 - `host_context(ctx)` reads the host context a call carries (`params._meta["ai.nimblebrain/context"]`) as a `HostContext`: the principal, workspace, owner, conversation, run, `unattended`, the host's `now` and the `contract_version` the host binds the server under. It accepts exactly what the `host-context/v1` schema accepts and reads anything else as `None`. `read_host_context(meta)`, `is_host`, `Principal` and `HOST_CONTEXT_META_KEY` come with it. `contract_version_met(own, context)` says whether a server at its contract version meets the call's, and `VERSION_UNSUPPORTED` is the `data.code` of the `-32602` refusal of one it does not. See [Host context](https://docs.nimblebrain.ai/server-sdk/host-context/).
 
+### Changed
+
+- A surfaced `not_found`, `conflict` and `forbidden` error is logged at `WARNING` rather than `ERROR`, as `bad_input` already was. `auth_required` and every other code stay at `ERROR`. `service_errors_total` is unchanged. See [Errors](https://docs.nimblebrain.ai/server-sdk/errors/).
+
 ## [0.9.1]
 
 ### Fixed

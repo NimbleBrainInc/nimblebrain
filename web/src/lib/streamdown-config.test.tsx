@@ -25,7 +25,10 @@ const recordingLinkSafety: typeof linkSafety = {
   },
 };
 
-function render(markdown: string): { host: HTMLDivElement; unmount: () => void } {
+function render(
+  markdown: string,
+  mode: "static" | "streaming" = "static",
+): { host: HTMLDivElement; unmount: () => void } {
   const host = document.createElement("div");
   document.body.appendChild(host);
   const root = ReactDOMClient.createRoot(host);
@@ -33,7 +36,7 @@ function render(markdown: string): { host: HTMLDivElement; unmount: () => void }
     root.render(
       React.createElement(
         Streamdown,
-        { linkSafety: recordingLinkSafety, rehypePlugins, mode: "static" },
+        { linkSafety: recordingLinkSafety, rehypePlugins, mode },
         markdown,
       ),
     );
@@ -134,6 +137,18 @@ describe("markdown images", () => {
       expect(imageSources(host)).toEqual([]);
     } finally {
       unmount();
+    }
+  });
+
+  test("an image still streaming in renders neither a link nor an image", () => {
+    for (const markdown of ["Here ![chart](https://images.exa", "Here ![file](/v1/files/ab"]) {
+      const { host, unmount } = render(markdown, "streaming");
+      try {
+        expect(imageSources(host)).toEqual([]);
+        expect(host.querySelectorAll('[data-streamdown="link"]').length).toBe(0);
+      } finally {
+        unmount();
+      }
     }
   });
 

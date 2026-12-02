@@ -26,6 +26,7 @@ import { createNimbleBrainAgentDriver } from "../../src/execution/acp/drivers/ni
 import { createNativeRuntime } from "../../src/execution/native-runtime.ts";
 import type { AgentRuntime, ResolvedRun } from "../../src/execution/types.ts";
 import { agentConnection } from "../helpers/acp/nimblebrain-agent-driver.ts";
+import { rejectionOf } from "../helpers/acp/rejection.ts";
 
 const env = process.env;
 const MODEL = "anthropic:claude-sonnet-4-6";
@@ -180,7 +181,7 @@ for (const candidate of CANDIDATES) {
           }),
           { tools: router, events: { emit: (e) => events.push(e) }, billSummary: () => {} },
         );
-        await expect(run).rejects.toBeDefined();
+        expect(await rejectionOf(run)).toBeDefined();
         expect(
           events
             .filter((e) => e.type === "run.done")

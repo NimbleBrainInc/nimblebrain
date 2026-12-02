@@ -83,6 +83,6 @@ class SecuredDatabase(pgbulkhead.SecuredDatabase):
         """An RLS session with no admission, for one opened while the request holds a slot."""
         return secured_session(self.get_engine(), ctx)
 
-    def system_session(self) -> AbstractAsyncContextManager[AsyncConnection]:  # ty: ignore[invalid-method-override]
+    def system_session(self) -> AbstractAsyncContextManager[AsyncConnection]:  # ty: ignore[incompatible-method-override]
         """A ``system``-role session (reconcilers, admin); not admitted, never per workspace."""
         return system_session(self.get_engine())

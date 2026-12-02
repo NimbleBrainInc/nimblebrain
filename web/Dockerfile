@@ -14,7 +14,7 @@ COPY . .
 # every tenant and environment. The bundle ships clean.
 RUN bun run build
 
-FROM caddy:2-alpine@sha256:6aeddd44c3078b0f9a35206472a11420648a79c184603ef95957d0a20044cb2b
+FROM caddy:2-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
 
 LABEL org.opencontainers.image.title="NimbleBrain Web"
 LABEL org.opencontainers.image.description="Web UI for the NimbleBrain self-hosted platform (Caddy + React SPA)"

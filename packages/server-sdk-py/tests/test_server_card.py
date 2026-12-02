@@ -8,7 +8,7 @@ runtime's unit suite parses that same ``card`` and asserts it reads ``host_reads
 from __future__ import annotations
 
 import json
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
@@ -49,7 +49,7 @@ def _probe(name: str = CARD["name"], **card: Any) -> FastMCP:
 
 
 @asynccontextmanager
-async def _http(app: Any) -> AsyncIterator[httpx2.AsyncClient]:
+async def _http(app: Any) -> AsyncGenerator[httpx2.AsyncClient]:
     transport = httpx2.ASGITransport(app=app)
     async with httpx2.AsyncClient(transport=transport, base_url="http://127.0.0.1:8000") as http:
         yield http

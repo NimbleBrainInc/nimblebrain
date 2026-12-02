@@ -81,6 +81,7 @@ export function userFacingStartError(err: unknown, raw: string): string {
 
 /** What an unbound lifecycle reads: no workspace has a registry. */
 const NO_WORKSPACE_REGISTRIES: ReadonlyMap<string, ToolRegistry> = new Map();
+const DISCONNECT_REVOKE_TIMEOUT_MS = 15_000;
 
 /** Manifest-derived metadata `seedInstance` accepts for a connector it is seeding,
  *  running or not. */
@@ -109,6 +110,14 @@ export class ConnectorBusyError extends Error {
     this.name = "ConnectorBusyError";
     this.serverName = serverName;
     this.userId = userId;
+  }
+}
+
+/** A workspace connector is already running; changing its account requires a disconnect first. */
+export class ConnectorAlreadyConnectedError extends Error {
+  constructor(serverName: string) {
+    super(`[lifecycle] "${serverName}" is already connected — disconnect before reconnecting`);
+    this.name = "ConnectorAlreadyConnectedError";
   }
 }
 
@@ -940,9 +949,7 @@ export class ConnectorLifecycleManager {
       return { authorizationUrl: existingConn.authorizationUrl };
     }
     if (existingConn?.state === "running") {
-      throw new Error(
-        `[lifecycle] principal "${principalId}" already connected to "${serverName}" — disconnect before reconnecting`,
-      );
+      throw new ConnectorAlreadyConnectedError(serverName);
     }
 
     // Tear down any stale source for this principal. Necessary after
@@ -1379,6 +1386,7 @@ export class ConnectorLifecycleManager {
       return outcome;
     }
 
+    const revokeAbort = new AbortController();
     const provider = new WorkspaceOAuthProvider({
       clientIdentity: oauthClientIdentity(),
       owner: { type: "workspace", wsId },
@@ -1394,8 +1402,15 @@ export class ConnectorLifecycleManager {
       // src/oauth/mcp-callback-url.ts.
       callbackUrl: mcpAuthCallbackUrl(),
       allowInsecureRemotes: opts.allowInsecureRemotes === true,
+      abortSignal: revokeAbort.signal,
     });
-    const result = await provider.revokeAndDeleteTokens({ connectorUrl: ref.url });
+    const revokeTimeout = setTimeout(() => revokeAbort.abort(), DISCONNECT_REVOKE_TIMEOUT_MS);
+    let result: Awaited<ReturnType<WorkspaceOAuthProvider["revokeAndDeleteTokens"]>>;
+    try {
+      result = await provider.revokeAndDeleteTokens({ connectorUrl: ref.url });
+    } finally {
+      clearTimeout(revokeTimeout);
+    }
 
     await this.teardownConnectionSource(serverName, wsId);
     // A disconnect is deliberate: whatever broke before it, the connection now
