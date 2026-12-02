@@ -403,8 +403,19 @@ describe("config validation", () => {
     });
 
     expect(() => loadConfig({ config: configPath })).toThrow(
-      "tasks: `tasks` is now `runs` (maxConcurrentRuns, maxQueuedRuns, maxRunIterations, maxRunInputTokens, maxRunDurationMs); `runRetentionDays` is gone: the tasks plugin keeps runs 180 days",
+      "tasks: `tasks` is now `runs` (maxConcurrentRuns, maxQueuedRuns, maxRunIterations, maxRunInputTokens, maxRunDurationMs, retentionDays); `tasks.runRetentionDays` is now `runs.retentionDays`",
     );
+  });
+
+  it("refuses a runs.retentionDays out of range at load", () => {
+    for (const retentionDays of [0, -1, 1.5, 36_501, "90"]) {
+      const configPath = writeTestConfig("retention-out-of-range.json", {
+        runs: { retentionDays },
+      });
+      expect(() => loadConfig({ config: configPath })).toThrow("/runs/retentionDays");
+    }
+    const configPath = writeTestConfig("retention.json", { runs: { retentionDays: 1 } });
+    expect(loadConfig({ config: configPath }).runs?.retentionDays).toBe(1);
   });
 
   it("refuses the retired tasks block alongside an unknown key, which still only warns", () => {

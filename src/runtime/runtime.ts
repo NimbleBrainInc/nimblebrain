@@ -393,6 +393,7 @@ import {
   type RunKey,
   RunKeyError,
 } from "./run-key.ts";
+import { scheduleRunRetention } from "./run-retention.ts";
 import type {
   DeclaredSkill,
   RunComposition,
@@ -1600,6 +1601,9 @@ export class Runtime {
       // Deleted workspaces whose window has passed are purged now and on an
       // interval: their purge needs the bound plugins and the connector machinery.
       schedulePurgeReconcile(scheduler, () => rt.purgeDeletedWorkspaces());
+      // Ended runs older than the operator's period are deleted through the bound
+      // tasks contract; with none bound there are no runs and no job.
+      rt.scheduleRunRetention(scheduler);
       // Every workspace holds every required catalog's items (ADR-0076): now,
       // for each workspace created later, and on an interval.
       scheduleRequiredReconcile(scheduler, {
@@ -1713,6 +1717,18 @@ export class Runtime {
       this._runWorker = this.createTasksRunWorker(tasks);
     }
     return [...this._boundServers.values()].map((server) => server.source);
+  }
+
+  /** Register the job `runs.retention` over the bound tasks server, when there is one. */
+  private scheduleRunRetention(scheduler: Scheduler): void {
+    const tasks = this._boundServers.get(TASKS_CONTRACT);
+    if (!tasks) return;
+    scheduleRunRetention(scheduler, {
+      call: tasks.call,
+      retentionDays: this.getRunsConfig().retentionDays,
+      workspaceIds: async () => (await this._workspaceStore.list()).map((ws) => ws.id),
+      isDeleted: (wsId) => this._workspaceStore.isDeleted(wsId),
+    });
   }
 
   /**

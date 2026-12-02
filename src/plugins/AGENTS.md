@@ -209,7 +209,8 @@ registry, and resolving the plugins an operator configures (ADR-0068, ADR-0076).
   read or write: the chat path, files `resolve`/`list`/`delete`/`begin_upload`, an event
   offer). Kinds that do more name their own: tasks `due` 60 s with the `tasks.due` job's
   signal, `begin_run` and `end_run` 60 s (the claim job's deadline; `begin_run` takes the
-  worker's stop signal, `end_run` none, so a stopped run still reports), files
+  worker's stop signal, `end_run` none, so a stopped run still reports), `delete_runs` 60 s
+  with the `runs.retention` job's signal, files
   `complete_upload` and `read` 60 s (`FILES_BYTES_DEADLINE_MS`: work grows with a file's
   bytes), `delete_workspace` 5 min. Past the deadline or the signal the SDK sends
   `notifications/cancelled` and the call throws `ContractCallTimeoutError` or
