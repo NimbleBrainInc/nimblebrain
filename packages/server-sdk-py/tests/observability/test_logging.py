@@ -71,11 +71,11 @@ def _rendered(logger_name: str, event: str, **extra: object) -> dict[str, object
 
     handler = logging.getLogger().handlers[0]
     buffer = io.StringIO()
-    original, handler.stream = handler.stream, buffer  # ty: ignore[unresolved-attribute]
+    original, handler.stream = handler.stream, buffer  # ty: ignore[missing-attribute]
     try:
         logging.getLogger(logger_name).warning(event, extra=extra)
     finally:
-        handler.stream = original  # ty: ignore[unresolved-attribute]
+        handler.stream = original  # ty: ignore[missing-attribute]
     return json.loads(buffer.getvalue().strip())
 
 

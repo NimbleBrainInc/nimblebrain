@@ -171,6 +171,8 @@ The key is absent when the call has nothing to carry: the tool declares no resou
 
 The host reads a URI from the one server in the calling connection's workspace whose `resources/templates/list` has a template the URI expands from (RFC 6570). It is the same rule that finds the app to [open a URI](/apps/bridge/#ainimblebrainopen) in. To be a source for other servers' tools, publish your resource templates.
 
+The host follows every template-list page under a five-second deadline. It retries transient listing failures after 30 seconds or on an explicit fresh lookup. A server that does not support `resources/templates/list` has no templates on normal lookups until a fresh lookup or reconnect.
+
 - **One workspace.** Only the servers installed in the same workspace as your connection are consulted. A server in another workspace is never read, whatever it serves.
 - **One owner.** When two servers in the workspace claim the URI, the host reads neither and answers `ambiguous`. It does not guess.
 - **The host's own schemes are not resolved yet.** This extension does not yet resolve `files://`, `ui://`, `skill://`, `artifact://` or `conversation://` URIs, and no server can answer for them by advertising a matching template. For now, workspace files are read with [host resources](/extensions/host-resources/).
@@ -191,7 +193,8 @@ Each resolution is recorded on the host's trace of the tool call: one `resource_
 |---|---|
 | `scheme_not_declared` | The string's scheme is not one the argument declares, or the string has no scheme. The host did not read it. |
 | `not_granted` | Your server holds no record-arguments grant in this workspace. The host did not read it. |
-| `not_found` | No server in the workspace serves the URI, or its server returned nothing or failed. These are one code on purpose, as in [host resources](/extensions/host-resources/#scope-which-files-a-server-can-see): a read tells your server nothing about what exists beyond the contents it is handed. |
+| `not_found` | No server in the workspace serves the URI, or the serving server returned no resource. |
+| `unavailable` | The serving connection failed or the read exceeded the 15-second per-resource deadline. Retry the call; this does not mean the record is missing. |
 | `ambiguous` | More than one server in the workspace serves the URI. A workspace admin resolves it by removing one. |
 | `not_text` | The resource's contents include a non-text (`blob`) entry. The host hands on text only. |
 | `too_large` | The resource has more than `maxChars` characters of text. Permanent: the same resource is refused on every call, so drop the citation. |
@@ -199,6 +202,8 @@ Each resolution is recorded on the host's trace of the tool call: one `resource_
 | `rate_limited` | Your server's resource budget in this workspace is spent. Reads made here and [host-resources](/extensions/host-resources/) requests share one budget per server per workspace. |
 
 The `message` is for people. Match on `code`.
+
+If your server cannot find a record, answer `resources/read` with the MCP resource-not-found code `-32002` so the host reports `not_found`.
 
 ## Related
 

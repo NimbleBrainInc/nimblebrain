@@ -39,6 +39,21 @@ import type { Backend, TurnInput } from "../src/subscription/backends/types.ts";
 import { createBridge } from "../src/subscription/bridge.ts";
 import { serveWorker } from "../src/subscription/worker.ts";
 
+/**
+ * What `promise` rejected with, awaited as ordinary async code; a promise that resolves fails
+ * the test. bun:test's `expect(p).rejects` waits in a nested event loop, and one entered from
+ * code an ACP connection dispatched cannot deliver the SDK's next message, so a promise that
+ * needs one never settles (the repo's src/execution/AGENTS.md, "Tests").
+ */
+async function rejectionOf(promise: Promise<unknown>): Promise<unknown> {
+  return promise.then(
+    (value) => {
+      throw new Error(`expected a rejection, but the promise resolved with ${String(value)}`);
+    },
+    (err: unknown) => err,
+  );
+}
+
 const dir = mkdtempSync(join(tmpdir(), "nb-subscription-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
@@ -200,8 +215,10 @@ describe("the Claude Code backend", () => {
   test("fails a turn whose binary cannot start", async () => {
     const { input } = turn();
     const run = createClaudeBackend({ bin: join(dir, "no-such-claude") }).run(input);
-    await expect(run).rejects.toMatchObject({ code: "cli_missing" });
-    await expect(run).rejects.toThrow("https://claude.com/claude-code");
+    expect(await rejectionOf(run)).toMatchObject({ code: "cli_missing" });
+    expect(await rejectionOf(run)).toMatchObject({
+      message: expect.stringContaining("https://claude.com/claude-code"),
+    });
   });
 });
 
@@ -248,15 +265,19 @@ describe("the Codex backend", () => {
   test("fails a turn that never completed", async () => {
     const { input } = turn();
     const run = createCodexBackend({ bin: fakeBin(CODEX_TURN.slice(0, 3)).bin }).run(input);
-    await expect(run).rejects.toThrow("without finishing the turn");
-    await expect(run).rejects.toMatchObject({ code: "cli_failed" });
+    expect(await rejectionOf(run)).toMatchObject({
+      message: expect.stringContaining("without finishing the turn"),
+    });
+    expect(await rejectionOf(run)).toMatchObject({ code: "cli_failed" });
   });
 
   test("fails a turn whose binary cannot start", async () => {
     const { input } = turn();
     const run = createCodexBackend({ bin: join(dir, "no-such-codex") }).run(input);
-    await expect(run).rejects.toMatchObject({ code: "cli_missing" });
-    await expect(run).rejects.toThrow("npm i -g @openai/codex");
+    expect(await rejectionOf(run)).toMatchObject({ code: "cli_missing" });
+    expect(await rejectionOf(run)).toMatchObject({
+      message: expect.stringContaining("npm i -g @openai/codex"),
+    });
   });
 });
 
@@ -546,9 +567,11 @@ describe("the worker's ACP agent", () => {
         calls: [],
       })),
     );
-    await expect(
-      connection.agent.request(acp.methods.agent.session.new, { cwd: "/", mcpServers: [] }),
-    ).rejects.toBeDefined();
+    expect(
+      await rejectionOf(
+        connection.agent.request(acp.methods.agent.session.new, { cwd: "/", mcpServers: [] }),
+      ),
+    ).toBeDefined();
     connection.close();
   });
 

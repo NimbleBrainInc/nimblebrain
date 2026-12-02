@@ -1,0 +1,13 @@
+// bun:test's `.rejects`/`.resolves` wait in a nested event loop, which cannot
+// deliver the ACP SDK's next message once entered from code a connection
+// dispatched: the promise never settles and every later ACP test in the process
+// hangs (src/execution/AGENTS.md, "Tests").
+or {
+  `expect($_).rejects`,
+  `expect($_).resolves`
+} as $wait where {
+  register_diagnostic(
+    span=$wait,
+    message="`expect(...).rejects`/`.resolves` wait in a nested event loop that cannot deliver ACP messages, so an ACP promise never settles. Await it: `expect(await rejectionOf(promise))` (test/helpers/acp/rejection.ts), or `expect(await promise)`."
+  )
+}

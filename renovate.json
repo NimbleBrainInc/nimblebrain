@@ -3,10 +3,11 @@
   "extends": [
     "local>NimbleBrainInc/renovate-config"
   ],
-  "description": "minimumReleaseAge restates the shared preset's 14-day window here because test/unit/release-age.test.ts reads it from this file and holds every bunfig.toml and uv.toml to it.",
+  "description": "minimumReleaseAge restates the shared preset's 14-day window here because test/unit/release-age.test.ts reads it from this file and holds every bunfig.toml and uv.toml to it. The limits cap open PRs, not branches: Renovate runs once a week, and a branch still inside the release-age window would otherwise hold a slot and stop that week's ready updates from opening.",
   "minimumReleaseAge": "14 days",
   "prConcurrentLimit": 6,
-  "prHourlyLimit": 2,
+  "prHourlyLimit": 0,
+  "branchConcurrentLimit": 20,
   "lockFileMaintenance": {
     "description": "The package managers pick a refresh's versions, so the 14-day window is enforced there (each bunfig.toml, and exclude-newer in uv.toml). Renovate's own check cannot judge a refresh, which has no single release date, and would hold its status pending forever.",
     "enabled": true
@@ -165,6 +166,20 @@
         "custom.regex"
       ],
       "allowedVersions": "<25"
+    },
+    {
+      "description": "The OpenTelemetry JS SDK ships two release trains: stable packages on 2.x (api below 1.10) and experimental 0.x packages, where 0.300.0 and later depend on the 3.x SDK. Renovate moves each package to its own newest release, so a single update otherwise mixes the trains and installs a second @opentelemetry/api, which silently disables tracing. Hold the experimental packages below 0.300.0 and the api below 1.10.0 until the stable packages move to 3.x deliberately; lift both rules in that migration.",
+      "matchPackageNames": [
+        "@opentelemetry/**"
+      ],
+      "matchCurrentVersion": "/^0\\./",
+      "allowedVersions": "<0.300.0"
+    },
+    {
+      "matchPackageNames": [
+        "@opentelemetry/api"
+      ],
+      "allowedVersions": "<1.10.0"
     }
   ],
   "customManagers": [

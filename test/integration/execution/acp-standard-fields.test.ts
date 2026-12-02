@@ -12,6 +12,7 @@ import {
 } from "../../../src/execution/acp/drivers/nimblebrain-agent.ts";
 import type { ResolvedRun } from "../../../src/execution/types.ts";
 import { MODEL_GATEWAY_BUDGET_ACCOUNT } from "../../../src/model/gateway-refusal.ts";
+import { rejectionOf } from "../../helpers/acp/rejection.ts";
 import {
   emptyLog,
   type ScriptedAgentOptions,
@@ -143,7 +144,9 @@ describe("providers", () => {
       { providers: [provider("mistral", ["openai"], true)] },
       { modelGateway: GATEWAY },
     );
-    await expect(result).rejects.toThrow(/requires provider "mistral"/);
+    expect(await rejectionOf(result)).toMatchObject({
+      message: expect.stringMatching(/requires provider "mistral"/),
+    });
   });
 
   test("sets the protocol the gateway speaks at the provider's path, whatever the agent lists first", async () => {
@@ -178,7 +181,9 @@ describe("providers", () => {
       { providers: [provider("google", ["vertex"], true)] },
       { modelGateway: GATEWAY },
     );
-    await expect(required.result).rejects.toThrow(/requires provider "google"/);
+    expect(await rejectionOf(required.result)).toMatchObject({
+      message: expect.stringMatching(/requires provider "google"/),
+    });
   });
 
   test("is left alone without a gateway or a credential", async () => {
@@ -254,12 +259,16 @@ describe("a model call the gateway refused for a spent run budget", () => {
 
   test("is a run error when the agent's model access did not go to the gateway", async () => {
     const { result, events } = await refusedTurn(refused(), undefined);
-    await expect(result).rejects.toThrow("model call failed with status 429");
+    expect(await rejectionOf(result)).toMatchObject({
+      message: expect.stringContaining("model call failed with status 429"),
+    });
     expect(events.map((e) => e.type)).toContain("run.error");
   });
 
   test("leaves a provider's own 429 through the gateway a run error", async () => {
     const { result } = await refusedTurn(refused(429, '{"type":"rate_limit_error"}'), GATEWAY);
-    await expect(result).rejects.toThrow("model call failed with status 429");
+    expect(await rejectionOf(result)).toMatchObject({
+      message: expect.stringContaining("model call failed with status 429"),
+    });
   });
 });
