@@ -104,7 +104,7 @@ and nothing here removes a run by age.
 - **`delete_runs`** (`deleteRuns`) removes what the host's cutoff reaches, at most 1000 runs and
   1000 one-offs a call, earliest first: ended runs with their blobs, fences and keys; skip fences
   and event-dedup entries recorded before it; one-offs last saved before it with no run left.
-  Never an open run or the fence naming one (a later claim must still learn it was interrupted),
+  Never an open run or a skip fence naming a run still held (a later claim must learn it was interrupted),
   a run of a running or paused batch, a saved task, a batch, or a one-off a batch names. How long
   runs are kept is the host's setting; never add a period, a flag or a timer here.
 - **Run consent is the host's** (CONTRACT.md §9): the consent-marked tools (`create`,
@@ -125,7 +125,7 @@ and nothing here removes a run by age.
 ## Storage (`src/store.ts`)
 
 - **Layout:** `<data>/workspaces/<workspaceId>/state.json` (definitions, open runs, fences, batches and their items, idempotency keys, and the ended-runs log's files
-  and committed lengths), `runs-<n>.jsonl` (ended runs, one record per line, at most
+  and committed lengths), `runs-<n>.jsonl` (ended runs, one record per line, about
   `LOG_FILE_RUNS` a file),
   `blobs/<name>.json` (write-once: a run's input, the answer `begin_run` gave, a run's result,
   a batch's inputs).

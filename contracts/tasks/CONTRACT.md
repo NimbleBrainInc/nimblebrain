@@ -364,8 +364,8 @@ runs**, runs it, and enforces every limit. Nothing runs except through this flow
 14. **`end_run` is first-wins.** The first `end_run` accepted for a run stands and replaces a
     provisional interrupted record. A later one with the same token (a retry, or a dying worker
     racing the host's `interrupted` report) records nothing and answers the first's notices.
-    Any other token fails `token_stale`. An `end_run` for a run `begin_run` never answered
-    fails `run_not_found`.
+    Any other token fails `token_stale`. An `end_run` for a run `begin_run` never answered,
+    or one `delete_runs` removed, fails `run_not_found`.
 
 ### 5.5 One run per task
 
@@ -409,8 +409,10 @@ implementation deletes.
 
 **`delete_runs({ endedBefore })`** is walled to one workspace, with no owner. It removes runs that
 ended before `endedBefore`, earliest first, with their inputs, results, fences and the idempotency
-keys that name them. It also removes skip fences and event-dedup entries recorded before it, and
-one-offs last saved before it that have no run left.
+keys that name them. It also removes skip fences and event-dedup entries recorded before it, except
+a skip fence whose `interrupted` names a run still open, which stays until that run is removed; and
+one-offs last saved before it that have no run left. Removing a fence never makes an occurrence owed
+again: a later `begin_run` for a removed run's `ref` answers `skip`.
 
 - **A run ended at its outcome's `endedAt`**, or, if it never began, at the `now` of the call that
   ended it.
@@ -419,9 +421,13 @@ one-offs last saved before it that have no run left.
   change.
 - **One call removes at most 1000 runs and 1000 one-offs**, and answers
   `{ removed: { runs, tasks }, more }`. `more: true` means another call with the same input would
-  remove something, and this call removed at least one.
+  remove something, and this call removed at least one. It MAY remove fewer. `more: false` means a
+  repeat would remove nothing.
 - **Each call is atomic.** A repeat is safe, as are concurrent calls.
 - **`endedBefore` after the call's `now`** fails `invalid_input`.
+- **A host SHOULD name an `endedBefore` at least one day before the call's `now`.** A removed event
+  run no longer counts toward the fire ceiling (§5.6), a removed event-dedup entry no longer stops a
+  repeat, and an `end_run` repeated for a removed run fails `run_not_found`.
 - **An implementation MUST NOT remove this data by age on its own.** A storage limit answers
   `quota_exceeded`.
 
@@ -733,8 +739,9 @@ the runner checks at least:
   run that ended at `endedBefore` kept and one that ended before it removed, for every owner;
   open runs, runs of an unsettled batch, saved tasks and their state, and one-offs a batch names
   kept; an idempotency key answering `existing` until its run is removed and asking for a new run
-  after; at most 1000 runs a call, earliest first, with `more`; zero counts on a repeat; and a
-  `due` judged far in the future removing nothing;
+  after; a `begin_run` for a removed run's `ref` answered `skip`; at most 1000 runs a call, earliest
+  first, until `more` is false; zero counts on a repeat; and a `due` judged far in the future
+  removing nothing;
 - fencing: `token_stale` on a lower token, the same answer for a repeated (`ref`, `token`), and
   first-wins `end_run`;
 - **at most once**: after a run is answered for a `ref`, a later token never receives that run,

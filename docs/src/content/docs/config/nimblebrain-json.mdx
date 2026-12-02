@@ -679,7 +679,7 @@ Guardrails on unattended runs (a [task](/using/tasks)'s runs, and any other run 
 | `maxRunIterations` | `integer` | `50` | Ceiling on one run's agentic iterations. Range: 1--50. |
 | `maxRunInputTokens` | `integer` | none | Ceiling on one run's input tokens, summed over every model call. Unset, there is no ceiling. Range: 1,000--100,000,000. |
 | `maxRunDurationMs` | `integer` (ms) | `600000` | Ceiling on one run's wall-clock time. Range: 10,000--600,000. A chat turn on an external runtime is held to it too, since its model credential lasts no longer. |
-| `retentionDays` | `integer` | `180` | Days an ended run is kept. Once it ended longer ago, its record, result and idempotency key are deleted, and a one-off task is deleted with its last run. Range: 1--36500; a value outside it fails validation at boot. There is no "forever" value: use the top of the range. |
+| `retentionDays` | `integer` | `180` | Days an ended run is kept. Once it ended longer ago, its record, result and idempotency key are deleted, and a one-off task is deleted with its last run. Range: 1--36500; a value outside it fails validation at boot. There is no "forever" value: use the top of the range. A period under 30 days shortens the default window of `tasks__stats`, which reads the last 30 days of runs. |
 
 The three per-run ceilings apply when a run starts, so they cover every task however it was written. A cap a task sets above its ceiling is lowered to it; one it leaves unset takes the runtime default (the chat `maxIterations` for iterations, 120 seconds for duration) held to the ceiling. Input tokens have no runtime default: a task with no `maxInputTokens` runs under `maxRunInputTokens` when it is set, and with no input-token cap when it is not.
 
@@ -690,7 +690,7 @@ The three per-run ceilings apply when a run starts, so they cover every task how
   it again.
 </Aside>
 
-The runtime's `runs.retention` job does the deleting, per workspace, after the boot delay and then every 24 hours, through whichever plugin implements the tasks contract. It never deletes a run that has not ended, a run of a running or paused batch, a saved task or a batch; a task keeps its last outcome, run count and budget usage when its old runs go. A settled batch older than the period lists its items without their results. A deleted workspace is skipped, so restoring it brings its runs back whole. The job logs the cutoff before it deletes anything, and how much it deleted after.
+The runtime's `runs.retention` job does the deleting, per workspace, after the boot delay and then every 24 hours, through whichever plugin implements the tasks contract. It never deletes a run that has not ended, a run of a running or paused batch, a saved task or a batch; a task keeps its last outcome, run count and budget usage when its old runs go. A settled batch older than the period lists its items without their results. A deleted workspace is skipped, so its runs are kept while it is deleted. After a restore, the next pass deletes those past the period, and it may start at once: the boot delay covers only workspaces live at boot. The job logs the cutoff before it deletes anything, and how much it deleted after.
 
 A configuration with a `tasks` block fails validation at boot: its ceilings belong in `runs`, and `tasks.runRetentionDays` is `runs.retentionDays`.
 

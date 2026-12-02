@@ -4,7 +4,7 @@
  *   <data>/workspaces/<workspaceId>/state.json     everything but ended runs: definitions,
  *                                                   open runs, fences,
  *                                                   batches and their items, idempotency keys
- *   <data>/workspaces/<workspaceId>/runs-<n>.jsonl ended runs, one JSON record per line, at most
+ *   <data>/workspaces/<workspaceId>/runs-<n>.jsonl ended runs, one JSON record per line, about
  *                                                   {@link LOG_FILE_RUNS} a file
  *   <data>/workspaces/<workspaceId>/blobs/<name>.json  write-once data too large for the state:
  *                                                   a run's input, the answer begin_run gave
@@ -58,7 +58,10 @@ import {
 import { join } from "node:path";
 import { emptyState, type LogFile, type RunRecord, type WorkspaceState } from "./model.ts";
 
-/** The most runs one log file holds; the next run ended starts another. */
+/**
+ * A log file holding this many runs takes no more: the next call that ends one starts another.
+ * A call's ended runs stay together, so a file may hold more; a removal splits it.
+ */
 export const LOG_FILE_RUNS = 1000;
 
 /** How many dropped blobs {@link Store.sweep} unlinks before it lets other calls run. */

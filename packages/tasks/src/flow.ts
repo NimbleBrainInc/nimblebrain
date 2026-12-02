@@ -33,6 +33,7 @@ import {
   blobNames,
   clearDisableState,
   disable,
+  findRun,
   findTask,
   newRunId,
   removeTask,
@@ -273,7 +274,7 @@ export function deleteRuns(
   const expired = expiredRuns(tx, cutoff);
   const runs = expired.slice(0, MAX_DELETED);
   if (runs.length > 0) dropRuns(tx, new Set(runs));
-  pruneFences(state, cutoff);
+  pruneFences(tx, cutoff);
   for (const task of allTasks(state)) pruneEventsSeen(task, cutoff);
   const spent = spentOneoffs(tx, cutoff);
   const oneoffs = spent.slice(0, MAX_DELETED);
@@ -298,11 +299,12 @@ function expiredRuns(tx: Tx, cutoff: number): string[] {
   return out.sort((a, b) => a.at - b.at || (a.id < b.id ? -1 : 1)).map((r) => r.id);
 }
 
-/** Drop skip fences as old, but never one naming a run still open: its end has not landed. */
-function pruneFences(state: Tx["ws"]["state"], cutoff: number): void {
+/** Drop skip fences as old; one naming an interrupted run goes with that run ({@link dropRuns}). */
+function pruneFences(tx: Tx, cutoff: number): void {
+  const { state } = tx.ws;
   for (const [ref, { answer, at }] of Object.entries(state.fences)) {
     if (answer.decision !== "skip" || Date.parse(at) >= cutoff) continue;
-    if (answer.interrupted && Object.hasOwn(state.open, answer.interrupted.runId)) continue;
+    if (answer.interrupted && findRun(tx.ws, answer.interrupted.runId)) continue;
     delete state.fences[ref];
   }
 }

@@ -2481,12 +2481,29 @@ async function eventRefusalCases(
 
 // ── Run retention ────────────────────────────────────────────────────────
 
-/** One `delete_runs` at `now`, which is the cutoff unless the call names another. */
-function deleteRuns(host: Host, now: number, endedBefore = now): Promise<Obj> {
-  return okCall(host.conn, "delete_runs", { endedBefore: at(endedBefore) }, { now });
+/** One `delete_runs` at `now`: what it removed, and whether a repeat would remove more. */
+async function deleteOnce(host: Host, now: number, endedBefore = now) {
+  const out = await okCall(host.conn, "delete_runs", { endedBefore: at(endedBefore) }, { now });
+  const removed = obj(out.removed, "removed");
+  const [runs, tasks] = [Number(removed.runs), Number(removed.tasks)];
+  assert(runs <= 1000 && tasks <= 1000, `one call removed ${canonical(removed)}`);
+  assert(out.more !== true || runs + tasks > 0, "more: true with nothing removed");
+  return { runs, tasks, more: out.more === true };
 }
 
-const NONE_LEFT = { removed: { runs: 0, tasks: 0 }, more: false };
+/**
+ * `delete_runs` at `now`, which is the cutoff unless the call names another, repeated until
+ * `more` is false, since a call may remove fewer than its bound; the sum of what went.
+ */
+async function deleteRuns(host: Host, now: number, endedBefore = now) {
+  const removed = { runs: 0, tasks: 0 };
+  for (;;) {
+    const out = await deleteOnce(host, now, endedBefore);
+    removed.runs += out.runs;
+    removed.tasks += out.tasks;
+    if (!out.more) return removed;
+  }
+}
 
 /** A run of `taskId` that ended at `end`; answers its id. */
 async function endedRun(
@@ -2550,9 +2567,8 @@ async function deleteRunsCutoffCases(c: FullCtx): Promise<void> {
       const status = async (conn: Conn, taskId: string) =>
         obj((await okCall(conn, "status", { taskId }, { now })).task, "task");
       const before = [await status(a.person, taskA), await status(b.person, taskB)];
-      const out = await deleteRuns(a.host, now, cutoff);
-      eq(out.more, false, "more");
-      assert(Number(obj(out.removed, "removed").runs) >= 3, `removed ${canonical(out.removed)}`);
+      const removed = await deleteRuns(a.host, now, cutoff);
+      assert(removed.runs >= 3, `removed ${canonical(removed)}`);
       await expectRunGone(a.person, goneA, "a's old run");
       await expectRunGone(b.person, goneB, "b's old run");
       await expectRunGone(a.person, early.runId, "the run cancelled before the cutoff");
@@ -2563,7 +2579,7 @@ async function deleteRunsCutoffCases(c: FullCtx): Promise<void> {
     },
   );
   await h.run("a repeated delete_runs answers zero counts and no more", async () => {
-    eq(await deleteRuns(a.host, now, cutoff), NONE_LEFT, "the repeat");
+    eq(await deleteOnce(a.host, now, cutoff), { runs: 0, tasks: 0, more: false }, "the repeat");
   });
 }
 
@@ -2638,6 +2654,31 @@ async function deleteRunsKeyCases(c: FullCtx): Promise<void> {
       await okCall(person, "cancel", { runId: again.runId });
     },
   );
+  await h.run("after delete_runs a begin_run for a removed run's ref answers skip", async () => {
+    const asked = await createTask(person, { name: taskName(audit, "asked") }, "a");
+    const requested = await requestRun(host, person, asked, t);
+    await beginRun(host, requested.occ, 1, t);
+    await host.end(requested.runId, 1, outcome({ start: t }));
+    const [scheduled] = await occurrencesOf(host, t, () =>
+      createTask(person, { name: taskName(audit, "timed"), schedule: { intervalMs: HOUR } }, "s"),
+    );
+    assert(scheduled, "the schedule listed no occurrence");
+    const begun = await beginRun(host, scheduled, 1, t);
+    const runId = str(begun.runId, "runId");
+    await host.end(runId, 1, outcome({ start: t }));
+    const now = t + 400 * DAY;
+    await deleteRuns(host, now);
+    await expectRunGone(person, requested.runId, "the requested run");
+    await expectRunGone(person, runId, "the scheduled run");
+    for (const { ref } of [requested.occ, scheduled]) {
+      eq((await host.begin(ref, 2, now)).decision, "skip", `a later claim of ${ref}`);
+    }
+    expectCode(
+      await host.conn.call("end_run", { runId, token: 1, outcome: outcome({ start: t }) }),
+      "run_not_found",
+      "end_run of a removed run",
+    );
+  });
   await h.run("delete_runs removes a one-off with its last run", async () => {
     let asked: Obj = {};
     const made = await occurrencesOf(host, t, async () => {
@@ -2648,7 +2689,7 @@ async function deleteRunsKeyCases(c: FullCtx): Promise<void> {
     await okCall(person, "status", { taskId });
     await beginRun(host, made[0] as Occurrence, 1, t);
     await host.end(str(asked.runId, "runId"), 1, outcome({ start: t }));
-    eq(obj((await deleteRuns(host, cutoff)).removed, "removed").tasks, 1, "one-offs removed");
+    eq((await deleteRuns(host, cutoff)).tasks, 1, "one-offs removed");
     expectPublicError(await person.call("status", { taskId }), "task_not_found", "the one-off");
   });
   await h.run(
@@ -2674,7 +2715,7 @@ async function deleteRunsKeyCases(c: FullCtx): Promise<void> {
   );
 }
 
-/** One more than `delete_runs` removes in a call, so it takes two. */
+/** One more than `delete_runs` removes in a call, so it takes at least two. */
 const OVER_BOUND = 1001;
 
 async function deleteRunsBoundCase(c: FullCtx): Promise<void> {
@@ -2690,13 +2731,15 @@ async function deleteRunsBoundCase(c: FullCtx): Promise<void> {
       await okCall(person, "cancel", { runId }, { now: t + i * 1000 });
       ids.push(runId);
     }
-    const [latest, next] = ids as [string, string];
-    const first = await deleteRuns(host, t + DAY);
-    eq(first, { removed: { runs: 1000, tasks: 0 }, more: true }, "the first call");
-    await runResult(person, latest);
-    await expectRunGone(person, next, "the second latest run");
-    const second = await deleteRuns(host, t + DAY);
-    eq(second, { removed: { runs: 1, tasks: 0 }, more: false }, "the second call");
+    const latest = ids[0] as string;
+    let total = 0;
+    for (;;) {
+      const out = await deleteOnce(host, t + DAY);
+      total += out.runs;
+      if (!out.more) break;
+      await runResult(person, latest);
+    }
+    eq(total, OVER_BOUND, "runs removed");
     await expectRunGone(person, latest, "the latest run");
   });
 }

@@ -382,8 +382,8 @@ Nothing else reads that clock.
 workspace's after `delete_workspace`, and an upload's when it expires uncompleted; when is its
 own. The host never deletes a body and has no way to.
 
-**No file is removed by age.** An implementation MUST NOT remove a completed file, its bytes or
-its folder because of its age. They go only when a call of this contract removes them. An upload
+**No file is removed by age.** An implementation MUST NOT remove a file, its bytes or its
+folder by age on its own. They go only when a call of this contract removes them. An upload
 not yet completed is no file: it, and every transfer URL, still expire as this section and §6 say.
 
 **What crosses MCP, and its limits:**
@@ -561,7 +561,7 @@ The document's `errors` is the closed list. A failed call writes nothing.
   and which kind a type has are its own; which types the host takes in and serves as
   themselves are the host's.
 - **Direct transfers by a client.** A transfer URL reaches no agent, app or browser in 1.0.
-- **Archive, restore and retention.** A workspace's files are purged when the host says so and
+- **Archive and restore, and when a workspace is purged.** A workspace's files are purged when the host says so and
   not before; any window before that is the host's.
 - **Credentials and the carriage of the context**, which the host-context spec owns.
 

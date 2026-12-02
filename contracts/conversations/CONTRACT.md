@@ -280,7 +280,7 @@ conversations it removed across every owner: a count, never their ids, so the an
 whatever the workspace held. A later `create` in that workspace makes its storage again.
 
 **Nothing is removed by age.** An implementation MUST NOT remove a conversation, or any of its
-events, because of its age. They go only when a call of this contract removes them.
+events, by age on its own. They go only when a call of this contract removes them.
 
 ## 5. Results and the screen
 
