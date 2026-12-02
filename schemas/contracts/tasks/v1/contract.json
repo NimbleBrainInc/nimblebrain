@@ -265,6 +265,15 @@
         "$ref": "#/$defs/offer_event_output"
       }
     },
+    "delete_runs": {
+      "visibility": "private",
+      "input": {
+        "$ref": "#/$defs/delete_runs_input"
+      },
+      "output": {
+        "$ref": "#/$defs/delete_runs_output"
+      }
+    },
     "delete_workspace": {
       "visibility": "private",
       "input": {
@@ -325,7 +334,7 @@
       },
       {
         "code": "invalid_input",
-        "meaning": "The arguments do not match the tool's input schema. Nothing was written."
+        "meaning": "The arguments do not match the tool's input schema, or a rule the schema cannot state (a cursor this implementation did not give, delete_runs' endedBefore after the call's now). Nothing was written."
       },
       {
         "code": "scope_missing",
@@ -4512,6 +4521,53 @@
           }
         }
       ]
+    },
+    "delete_runs_input": {
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "endedBefore"
+      ],
+      "properties": {
+        "endedBefore": {
+          "format": "date-time",
+          "description": "Remove runs that ended before this instant.",
+          "type": "string"
+        }
+      }
+    },
+    "delete_runs_output": {
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "removed",
+        "more"
+      ],
+      "properties": {
+        "removed": {
+          "additionalProperties": false,
+          "type": "object",
+          "required": [
+            "runs",
+            "tasks"
+          ],
+          "properties": {
+            "runs": {
+              "minimum": 0,
+              "maximum": 1000,
+              "type": "integer"
+            },
+            "tasks": {
+              "minimum": 0,
+              "maximum": 1000,
+              "type": "integer"
+            }
+          }
+        },
+        "more": {
+          "type": "boolean"
+        }
+      }
     },
     "delete_workspace_input": {
       "additionalProperties": false,

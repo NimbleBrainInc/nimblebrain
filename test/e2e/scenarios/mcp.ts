@@ -19,6 +19,7 @@ const PRIVATE_TOOLS = [
   "tasks__begin_run",
   "tasks__end_run",
   "tasks__offer_event",
+  "tasks__delete_runs",
   "tasks__delete_workspace",
   "files__begin_upload",
   "files__complete_upload",

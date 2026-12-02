@@ -15,8 +15,8 @@
  *      is judged at);
  *   6. the tool runs, walled to that scope, as one store transaction.
  *
- * Retention is the one decision outside any call (CONTRACT.md §6): {@link startRetention}
- * runs it on this process's own timer and clock.
+ * Nothing is decided outside a call: ended runs go when the host's `delete_runs` says so, never
+ * by age on a timer here (CONTRACT.md §5.8).
  *
  * Every request reaching the server came through an authenticated host transport
  * (`main.ts`), so its host context is the host's word.
@@ -47,7 +47,7 @@ import {
   sharedSchemaError,
   type Tool,
 } from "./contract.ts";
-import { beginRun, due, endRun, offerEvent, retain, workspaceCounts } from "./flow.ts";
+import { beginRun, deleteRuns, due, endRun, offerEvent, workspaceCounts } from "./flow.ts";
 import * as pub from "./public.ts";
 import { stats, upcoming } from "./reads.ts";
 import { isPathSegment, type Store, type Tx } from "./store.ts";
@@ -87,43 +87,10 @@ export function cardHtml(panelHtml: string): string {
     : `${mark}${panelHtml}`;
 }
 
-/** The default retention of ended runs' data: 180 days. */
-export const DEFAULT_RETENTION_MS = 180 * 86_400_000;
-
 export interface ServerOptions {
   store: Store;
   /** The built screen's HTML file; a placeholder page when absent. */
   screenPath?: string;
-}
-
-/** How often retention runs, on this process's own clock. */
-export const RETENTION_INTERVAL_MS = 60 * 60_000;
-
-/**
- * Run retention (CONTRACT.md §6) over every workspace the store holds, now and every
- * `intervalMs`, on this process's own clock: a decision outside any call, so no host `now`
- * decides it. Returns a stop. A workspace that fails is logged and left to the next pass.
- */
-export function startRetention(
-  store: Store,
-  retentionMs: number,
-  intervalMs = RETENTION_INTERVAL_MS,
-  clock: () => number = Date.now,
-): () => void {
-  const pass = () => {
-    const now = clock();
-    for (const workspaceId of store.workspaceIds()) {
-      try {
-        store.mutate(workspaceId, (tx) => retain(tx, now, retentionMs));
-      } catch (err) {
-        logInternal(`retention of ${workspaceId}`, err);
-      }
-    }
-  };
-  pass();
-  const timer = setInterval(pass, intervalMs);
-  timer.unref?.();
-  return () => clearInterval(timer);
 }
 
 type Args = Record<string, unknown>;
@@ -154,6 +121,7 @@ const PRIVATE: Handlers = {
   begin_run: (tx, caller, args) => beginRun(tx, caller.now, args),
   end_run: (tx, _caller, args) => endRun(tx, args),
   offer_event: (tx, caller, args) => offerEvent(tx, caller, args),
+  delete_runs: (tx, caller, args) => deleteRuns(tx, caller.now, args),
 };
 
 /** What a caller is told about a failure the contract has no code for; the detail goes to stderr. */
@@ -307,9 +275,10 @@ export async function callTool(
   if ("missing" in scope) return scopeMissing(tool, scope.missing);
   const visibility = toolVisibility(CONTRACT, tool);
   try {
-    return visibility === "private"
-      ? success(runPrivate(opts, tool, scope, input), false)
-      : success(runPublic(opts.store, tool, scope, input), true);
+    if (visibility === "public") return success(runPublic(opts.store, tool, scope, input), true);
+    const answer = runPrivate(opts, tool, scope, input);
+    await opts.store.sweep();
+    return success(answer, false);
   } catch (err) {
     if (err instanceof ToolCallError) return toolError(err.code, err.message);
     logInternal(tool, err);

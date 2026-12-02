@@ -1,7 +1,7 @@
 /**
  * The tasks plugin (`packages/tasks/`) on what the black-box runner cannot drive: the
  * store's commit point and crash recovery, the failure policy (streak, backoff, the
- * host's consent and membership refusals), once schedules, budget windows, a batch's budget stops, retention's guards,
+ * host's consent and membership refusals), once schedules, budget windows, a batch's budget stops, `delete_runs`' guards,
  * and internal failures carrying no detail of the medium. Calls go through the server's
  * own dispatch (`callTool`), in process, with a host clock the test sets.
  */
@@ -9,6 +9,7 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import {
   appendFileSync,
+  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -28,12 +29,8 @@ import {
   windowEnd,
   windowOf,
 } from "../../../packages/tasks/src/schedule.ts";
-import {
-  callTool,
-  DEFAULT_RETENTION_MS,
-  startRetention,
-} from "../../../packages/tasks/src/server.ts";
-import { Store } from "../../../packages/tasks/src/store.ts";
+import { callTool } from "../../../packages/tasks/src/server.ts";
+import { LOG_FILE_RUNS, Store } from "../../../packages/tasks/src/store.ts";
 import { consentRecord } from "../../../src/plugins/bound-servers.ts";
 import { createFilesystemRunConsents } from "../../../src/providers/consent/filesystem.ts";
 import { createRunConsentLedger } from "../../../src/runtime/run-consent.ts";
@@ -130,9 +127,15 @@ async function ok(
   return r.structuredContent as Answer;
 }
 
-/** Run retention once, as its timer does, with the implementation's clock at `now`. */
-function retainAt(now: number): void {
-  startRetention(store, DEFAULT_RETENTION_MS, HOUR, () => now)();
+/** Delete the runs that ended before `cutoff`, as the host does: until no more; the calls' counts. */
+async function deleteRuns(cutoff: number): Promise<Array<{ runs: number; tasks: number }>> {
+  clock = Math.max(clock, cutoff);
+  const removed: Array<{ runs: number; tasks: number }> = [];
+  for (;;) {
+    const answer = await ok("delete_runs", { endedBefore: iso(cutoff) }, "host");
+    removed.push(answer.removed);
+    if (!answer.more) return removed;
+  }
 }
 
 function due(now: number, until = now) {
@@ -217,14 +220,98 @@ describe("the store", () => {
     expect(recentRuns.map((r: Answer) => r.execution)).toEqual(["skipped"]);
   });
 
-  test("a compaction is committed by the state that names its log", async () => {
+  /** Two ended runs an hour apart, and a copy of the workspace as the disk holds it. */
+  async function twoRuns(): Promise<{ old: string; recent: string; copy: string }> {
     await ok("create", { manifest: { name: "Old" }, body: "p" });
     await runOnce("old", T0, outcome(T0));
-    const before = logOf();
-    retainAt(T0 + 100 * 365 * 24 * HOUR);
-    expect(logOf()).not.toBe(before);
+    await runOnce("old", T0 + 2 * HOUR, outcome(T0 + 2 * HOUR));
+    const [recent, old] = (await ok("runs", { taskId: "old" })).runs.map((r: Answer) => r.id);
+    const copy = join(dir, "copy");
+    cpSync(wsDir(), copy, { recursive: true });
+    return { old, recent, copy };
+  }
+  const blobsOf = (id: string) =>
+    readdirSync(join(wsDir(), "blobs")).filter((f) => f.includes(id)).length;
+
+  test("a removal that crashed before its commit is undone; the host's repeat applies it whole", async () => {
+    const { old, recent, copy } = await twoRuns();
+    await deleteRuns(T0 + HOUR);
+    const rewritten = logOf();
+    // The crash comes after the new log file is written and before state.json is replaced.
+    cpSync(rewritten, join(copy, "runs-1.jsonl"));
+    rmSync(wsDir(), { recursive: true });
+    cpSync(copy, wsDir(), { recursive: true });
     store = new Store(dir);
-    expect((await ok("runs", { taskId: "old" })).runs).toEqual([]);
+    expect((await ok("runs", { taskId: "old" })).runs.map((r: Answer) => r.id)).toEqual([
+      recent,
+      old,
+    ]);
+    expect((await ok("run_result", { runId: old })).result.output).toBe("done");
+    expect(await deleteRuns(T0 + HOUR)).toEqual([{ runs: 1, tasks: 0 }]);
+    store = new Store(dir);
+    expect((await ok("runs", { taskId: "old" })).runs.map((r: Answer) => r.id)).toEqual([recent]);
+  });
+
+  test("a removal that crashed after its commit stands; the load removes the files it left", async () => {
+    const { old, recent, copy } = await twoRuns();
+    const before = logOf();
+    await deleteRuns(T0 + HOUR);
+    expect(blobsOf(old)).toBe(0);
+    // The crash comes before the old log file and the dropped blobs are unlinked.
+    cpSync(copy, wsDir(), { recursive: true, filter: (src) => !src.endsWith("state.json") });
+    expect([existsSync(before), blobsOf(old) > 0]).toEqual([true, true]);
+    store = new Store(dir);
+    expect((await ok("runs", { taskId: "old" })).runs.map((r: Answer) => r.id)).toEqual([recent]);
+    expect([existsSync(before), blobsOf(old), blobsOf(recent) > 0]).toEqual([false, 0, true]);
+  });
+
+  test("a removal rewrites only the log files that hold a removed run", async () => {
+    await ok("create", { manifest: { name: "Many" }, body: "p" });
+    const total = 2 * LOG_FILE_RUNS + 10;
+    for (let i = 0; i < total; i++) {
+      const { runId } = await ok("run", { taskId: "many" });
+      clock = T0 + i;
+      await ok("cancel", { runId });
+    }
+    const files = () => readdirSync(wsDir()).filter((f) => f.endsWith(".jsonl"));
+    expect(files().sort()).toEqual(["runs-0.jsonl", "runs-1.jsonl", "runs-2.jsonl"]);
+    expect(await deleteRuns(T0 + 5)).toEqual([{ runs: 5, tasks: 0 }]);
+    expect(files().sort()).toEqual(["runs-1.jsonl", "runs-2.jsonl", "runs-3.jsonl"]);
+    const all = () => store.read(WS, (ws) => ws.ended.size);
+    expect(all()).toBe(total - 5);
+    store = new Store(dir);
+    expect(all()).toBe(total - 5);
+    // A run ended after a restart joins the last file, whatever was rewritten before it.
+    await ok("run", { taskId: "many" }).then(({ runId }) => ok("cancel", { runId }));
+    expect(files()).toHaveLength(3);
+    expect(await deleteRuns(T0 + total + HOUR)).toEqual([
+      { runs: 1000, tasks: 0 },
+      { runs: 1000, tasks: 0 },
+      { runs: 6, tasks: 0 },
+    ]);
+    store = new Store(dir);
+    expect([all(), files()]).toEqual([0, []]);
+  }, 60_000);
+
+  test("a log written as one long file is split by its first removal", async () => {
+    await ok("create", { manifest: { name: "Long" }, body: "p" });
+    await runOnce("long", T0, outcome(T0));
+    const [line] = readFileSync(logOf(), "utf-8").split("\n");
+    const record = JSON.parse(line as string);
+    const count = 2 * LOG_FILE_RUNS + 1;
+    const text = Array.from({ length: count }, (_, i) =>
+      JSON.stringify({ ...record, id: `run_${i}`, completedAt: iso(T0 + i) }),
+    ).join("\n");
+    writeFileSync(logOf(), `${text}\n`);
+    const statePath = join(wsDir(), "state.json");
+    const state = JSON.parse(readFileSync(statePath, "utf-8"));
+    state.log.length = Buffer.byteLength(text) + 1;
+    writeFileSync(statePath, JSON.stringify(state));
+    store = new Store(dir);
+    expect(await deleteRuns(T0 + 1)).toEqual([{ runs: 1, tasks: 0 }]);
+    expect(readdirSync(wsDir()).filter((f) => f.endsWith(".jsonl"))).toHaveLength(2);
+    store = new Store(dir);
+    expect(store.read(WS, (ws) => ws.ended.size)).toBe(count - 1);
   });
 
   test("a due that changes nothing writes nothing; one that changes something commits", async () => {
@@ -671,15 +758,16 @@ describe("a batch's budget stops", () => {
   });
 });
 
-describe("retention", () => {
-  test("is no call's decision: due removes nothing however old; its own timer does", async () => {
+describe("delete_runs", () => {
+  test("is the only thing that removes a run: due removes nothing however old", async () => {
     await ok("create", { manifest: { name: "Aged" }, body: "p" });
     await runOnce("aged", T0, outcome(T0));
     const far = T0 + 100 * 365 * 24 * HOUR;
     await due(far);
     expect((await ok("runs", { taskId: "aged" })).runs).toHaveLength(1);
-    retainAt(far);
+    await deleteRuns(far);
     expect((await ok("runs", { taskId: "aged" })).runs).toEqual([]);
+    expect((await ok("status", { taskId: "aged" })).task.lastRun.execution).toBe("completed");
   });
 
   test("never removes a run of a batch that is not settled", async () => {
@@ -689,9 +777,50 @@ describe("retention", () => {
     const begun = await begin(occ.ref, T0);
     await end(begun, outcome(T0));
     await ok("batch_control", { batchId: batch.id, action: "pause" });
-    retainAt(T0 + 100 * 365 * 24 * HOUR);
+    await deleteRuns(T0 + 100 * 365 * 24 * HOUR);
     expect((await ok("run_result", { runId: begun.runId })).run.id).toBe(begun.runId);
-    expect(DEFAULT_RETENTION_MS).toBe(180 * 24 * HOUR);
+  });
+
+  test("removes the run's fence and key, and skip fences as old", async () => {
+    await ok("create", { manifest: { name: "Fenced" }, body: "p" });
+    const { runId } = await ok("run", { taskId: "fenced", idempotencyKey: "k" });
+    const [occ] = (await due(T0)).occurrences;
+    await end(await begin(occ.ref, T0), outcome(T0));
+    await begin("r:run_absent", T0);
+    const held = () => store.read(WS, ({ state }) => ({ ...state.fences, ...state.keys }));
+    expect(Object.keys(held())).toHaveLength(3);
+    await deleteRuns(T0 + HOUR);
+    expect(held()).toEqual({});
+    expect((await call("run_result", { runId })).isError).toBe(true);
+    // A claim of the removed run's occurrence, however late, never runs it again.
+    expect((await begin(occ.ref, T0 + HOUR)).decision).toBe("skip");
+  });
+
+  test("a call with nothing to remove writes nothing, in a workspace with or without storage", async () => {
+    expect(await deleteRuns(T0)).toEqual([{ runs: 0, tasks: 0 }]);
+    expect(existsSync(join(dir, "workspaces"))).toBe(false);
+    await ok("create", { manifest: { name: "Still" }, body: "p" });
+    const statePath = join(dir, "workspaces", WS, "state.json");
+    const stamp = new Date(T0 - HOUR);
+    utimesSync(statePath, stamp, stamp);
+    await deleteRuns(T0);
+    expect(statSync(statePath).mtimeMs).toBe(stamp.getTime());
+  });
+
+  test("another workspace's call runs between the files one call unlinks", async () => {
+    await ok("create", { manifest: { name: "Bulky" }, body: "p" });
+    for (let i = 0; i < 60; i++) await runOnce("bulky", T0 + i, outcome(T0 + i));
+    clock = T0 + HOUR;
+    const deleting = call("delete_runs", { endedBefore: iso(clock) }, "host");
+    let answered = false;
+    void deleting.then(() => {
+      answered = true;
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(answered).toBe(false);
+    expect((await ok("runs", { taskId: "bulky" })).runs).toEqual([]);
+    await deleting;
+    expect(readdirSync(join(dir, "workspaces", WS, "blobs"))).toEqual([]);
   });
 });
 

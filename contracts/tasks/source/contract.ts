@@ -73,6 +73,7 @@ export const CONTRACT = {
     begin_run: { visibility: "private" },
     end_run: { visibility: "private" },
     offer_event: { visibility: "private" },
+    delete_runs: { visibility: "private" },
     delete_workspace: { visibility: "private" },
   },
   errors: {
@@ -133,7 +134,8 @@ export const CONTRACT = {
       },
       {
         code: "invalid_input",
-        meaning: "The arguments do not match the tool's input schema. Nothing was written.",
+        meaning:
+          "The arguments do not match the tool's input schema, or a rule the schema cannot state (a cursor this implementation did not give, delete_runs' endedBefore after the call's now). Nothing was written.",
       },
       {
         code: "scope_missing",

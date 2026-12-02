@@ -1349,6 +1349,19 @@ export type OfferEventOutput = {
   notices?: Notice[];
 };
 
+export type DeleteRunsInput = {
+  /** Remove runs that ended before this instant. */
+  endedBefore: string;
+};
+
+export type DeleteRunsOutput = {
+  removed: {
+    runs: number;
+    tasks: number;
+  };
+  more: boolean;
+};
+
 export type DeleteWorkspaceInput = Record<string, never>;
 
 export type DeleteWorkspaceOutput = {
@@ -1501,5 +1514,6 @@ export interface Tools {
   begin_run: { input: BeginRunInput; output: BeginRunOutput };
   end_run: { input: EndRunInput; output: EndRunOutput };
   offer_event: { input: OfferEventInput; output: OfferEventOutput };
+  delete_runs: { input: DeleteRunsInput; output: DeleteRunsOutput };
   delete_workspace: { input: DeleteWorkspaceInput; output: DeleteWorkspaceOutput };
 }

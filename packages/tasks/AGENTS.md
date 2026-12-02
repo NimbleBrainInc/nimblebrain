@@ -58,8 +58,8 @@ No call reads a clock. Every instant a call decides on or records is the call's 
 its cursor carries. A schedule check that needs no clock (an unknown timezone, a cron that
 matches no date) is decided at write time, and so is a once at or before the call's `now`. A
 once's lateness is decided only on the `due` that would produce it: whether the host was
-down at its time is knowable only there. Retention is the one decision outside any call: it
-runs on this process's own timer and clock (`startRetention`, `src/server.ts`; see Storage).
+down at its time is knowable only there. Nothing is decided outside a call: there is no timer,
+and nothing here removes a run by age.
 
 ## How the run flow is kept (`src/flow.ts`)
 
@@ -101,6 +101,12 @@ runs on this process's own timer and clock (`startRetention`, `src/server.ts`; s
   unrecovered tool failures, the output-schema verdict; then the task's state: run count,
   budget window usage, last run, the failure streak (backoff, auto-disable, the one run-failed
   notice per stretch), a once retired, the next occurrence; then the batch's item.
+- **`delete_runs`** (`deleteRuns`) removes what the host's cutoff reaches, at most 1000 runs and
+  1000 one-offs a call, earliest first: ended runs with their blobs, fences and keys; skip fences
+  and event-dedup entries recorded before it; one-offs last saved before it with no run left.
+  Never an open run or the fence naming one (a later claim must still learn it was interrupted),
+  a run of a running or paused batch, a saved task, a batch, or a one-off a batch names. How long
+  runs are kept is the host's setting; never add a period, a flag or a timer here.
 - **Run consent is the host's** (CONTRACT.md §9): the consent-marked tools (`create`,
   `update`, an inline `run` or `run_batch`) answer the task's id at the document's pointer
   (`task.id`; `savedOneoff`, `src/public.ts`), and the plugin keeps nothing for consent. A
@@ -118,8 +124,9 @@ runs on this process's own timer and clock (`startRetention`, `src/server.ts`; s
 
 ## Storage (`src/store.ts`)
 
-- **Layout:** `<data>/workspaces/<workspaceId>/state.json` (definitions, open runs, fences, batches and their items, idempotency keys, and the ended-runs log's file
-  and committed length), `runs-<n>.jsonl` (ended runs, one record per line),
+- **Layout:** `<data>/workspaces/<workspaceId>/state.json` (definitions, open runs, fences, batches and their items, idempotency keys, and the ended-runs log's files
+  and committed lengths), `runs-<n>.jsonl` (ended runs, one record per line, at most
+  `LOG_FILE_RUNS` a file),
   `blobs/<name>.json` (write-once: a run's input, the answer `begin_run` gave, a run's result,
   a batch's inputs).
 - **`state.json` is the only commit point.** A call changes the workspace in memory; then its
@@ -129,22 +136,22 @@ runs on this process's own timer and clock (`startRetention`, `src/server.ts`; s
   evicts the workspace from memory.
 - **A call that changed nothing writes nothing.** The commit compares the state's
   serialization with the one last committed or loaded; equal, with no blob, ended run or
-  compaction, it writes no file and makes no directory, so the host's `due` poll costs no
+  removal, it writes no file and makes no directory, so the host's `due` poll costs no
   fsync. Mutators change plain objects across modules, so a dirty flag would rely on every
   site setting it; the comparison can only over-detect (a reordered key), never miss.
-- **Loading cuts the log to its committed length** before anything reads or appends: an
+- **Loading cuts each log file to its committed length** before anything reads or appends: an
   append whose commit never landed, or a torn tail, is gone, and the host's retry records the
-  call once. Compaction (retention) writes the log whole to the next generation's file, which
-  the replace naming it commits; log files the state does not name, and blobs no record names,
-  are removed on load.
+  call once. Log files the state does not name, and blobs no record names, are removed on load.
+- **Removing runs costs what it removes.** Runs are logged in the order they end, so a removal
+  rewrites only the files that hold a removed run, each survivor set to new files, and the
+  replace naming them commits it. Never rewrite the whole log per call: every transaction is
+  synchronous, so it blocks every other workspace's calls.
+- **Blobs are unlinked after the commit, in slices** (`Store.sweep`), before the call answers:
+  a batch of 1000 runs drops up to 3000 files, and unlinking them in one go blocks the loop for
+  hundreds of milliseconds. A crash part way leaves files no record names.
 - **One process owns a data directory.** All I/O is synchronous, so one process's calls never
   interleave; two processes on one directory are not serialized. The workspace id is the only
   path segment taken from a call.
-- **Retention** (`--retention-days`, default 180) runs on its own hourly timer, on this
-  process's clock, over every workspace the store holds (`startRetention`, `retain` in
-  `src/flow.ts`): ended runs and their blobs, fences and keys; skip fences and event dedup
-  entries as old; one-offs with no runs left last saved (`updatedAt`) before the cutoff. Never an
-  open run, a run of a running or paused batch, or a one-off a batch names. Batches are kept.
 - **Owner-keyed state never reaches a prototype.** `state.tasks` is keyed by the caller's owner
   id, so it is read with `own` and written with `setOwn` (`src/records.ts`): an owner named
   `__proto__` or `constructor` is a record like any other.
@@ -215,8 +222,6 @@ the sidebar placement (`HOST_META`), through the server SDK's `declareHostMeta`.
   never its last run, next occurrence or failure streak. A batch's default concurrency is 2.
 - **`delete` of an absent task answers `deleted: false`**; `cancel` of an unknown run is
   `run_not_found`, of an ended one `cancelled: false`.
-- **Retention is the server's flag** (`--retention-days`, default 180), judged on its own
-  clock; the built-in binding runs the default.
 
 ## Tests
 
@@ -230,7 +235,7 @@ the sidebar placement (`HOST_META`), through the server SDK's `declareHostMeta`.
   host's door, not an implementation), and checks the credential, the address, stdio and the
   handshake placement.
 - `test/unit/plugins/tasks-plugin.test.ts`: the store's commit point and recovery, the
-  failure policy, once schedules, budget windows, a batch's budget stops, retention on its own
-  timer and its guards, internal failures, and that nothing waits on the host's consent.
+  failure policy, once schedules, budget windows, a batch's budget stops, `delete_runs`' guards
+  and crash recovery, internal failures, and that nothing waits on the host's consent.
 - `test/unit/plugins/server-sdk-handshake.test.ts` guards `declareHostMeta` against an MCP SDK
   that renames the members it wraps.

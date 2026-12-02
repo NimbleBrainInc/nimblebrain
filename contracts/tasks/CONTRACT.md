@@ -76,6 +76,7 @@ The key words MUST, MUST NOT, SHOULD and MAY are as in RFC 2119.
 | `begin_run` | private | — | | — | A claimed occurrence: skip it, or the run to execute |
 | `end_run` | private | — | | — | Record how a run ended; answers the notices to deliver |
 | `offer_event` | private | — | | — | Offer a routed notification to a task |
+| `delete_runs` | private | — | | — | Remove the runs of a workspace that ended before an instant, a bounded batch per call |
 | `delete_workspace` | private | — | | — | Purge every owner's tasks, runs and batches in a workspace |
 
 "inline": the tool carries the marking, and its result holds what the marking points at only
@@ -89,7 +90,7 @@ contract reads `principal`, `workspaceId`, `ownerId`, `now`, `unattended` and `c
 
 - **Public tools and `offer_event` are walled to one workspace and one owner.**
   A task belongs to the owner and workspace of the call that created it.
-- **`due`, `begin_run`, `end_run` and `delete_workspace` are walled to one
+- **`due`, `begin_run`, `end_run`, `delete_runs` and `delete_workspace` are walled to one
   workspace** and carry no owner: they read or write every owner's records there.
   `begin_run` names a run's owner, and the host acts as that owner only when it holds that
   owner's run consent for the run's task (§9).
@@ -389,8 +390,8 @@ characters, the bound of a work spec's `notes` entry, which carries them to the 
   diagnosis and decides nothing. Either answer MAY carry `notices`.
 - **A burst is one run.** An accepted event joins the task's pending event occurrence, due at
   the context `now` of the first event's `offer_event` plus the task's `debounceMs`. Events
-  are deduplicated by (`source`, `id`) for at least the run-retention period. The run carries
-  them in its work spec's `notes`.
+  are deduplicated by (`source`, `id`) until a `delete_runs` whose `endedBefore` is later than
+  the `now` the event was accepted at (§5.8). The run carries them in its work spec's `notes`.
 - **The fire ceiling ends a loop.** A task that would pass `maxFiresPerHour`, counted on the
   context's `now`, is disabled and the event refused.
 
@@ -401,27 +402,43 @@ workspace with no owner, it purges every owner's tasks, runs, batches and keys i
 workspace, and any storage held for it, and answers `{ removed: { tasks, runs, batches } }`,
 how many of each it removed across every owner. Idempotent: a repeat answers zero counts.
 
+### 5.8 Run retention
+
+How long ended runs are kept is the host's decision: the host computes a cutoff and the
+implementation deletes.
+
+**`delete_runs({ endedBefore })`** is walled to one workspace, with no owner. It removes runs that
+ended before `endedBefore`, earliest first, with their inputs, results, fences and the idempotency
+keys that name them. It also removes skip fences and event-dedup entries recorded before it, and
+one-offs last saved before it that have no run left.
+
+- **A run ended at its outcome's `endedAt`**, or, if it never began, at the `now` of the call that
+  ended it.
+- **It never removes** an open run, a run of a `running` or `paused` batch, a saved task, a batch,
+  or a one-off a batch names. A task's state (last outcome, counts, budget usage, streak) does not
+  change.
+- **One call removes at most 1000 runs and 1000 one-offs**, and answers
+  `{ removed: { runs, tasks }, more }`. `more: true` means another call with the same input would
+  remove something, and this call removed at least one.
+- **Each call is atomic.** A repeat is safe, as are concurrent calls.
+- **`endedBefore` after the call's `now`** fails `invalid_input`.
+- **An implementation MUST NOT remove this data by age on its own.** A storage limit answers
+  `quota_exceeded`.
+
 ## 6. The clock rule
 
 **This contract follows the host context's clock rule** (`contracts/host-context/CONTEXT.md`
 §2): every instant a call decides on or records is the context's `now`, or an
-argument naming a horizon or a past instant (`due`'s `until`, the outcome's `startedAt` and
-`endedAt`, an event's `receivedAt`, a schedule's `at` and a read's `since`), and a call without
-`now` fails `scope_missing`. It MUST NOT read a clock for any decision a call makes, so a
-stated `now` reproduces every call's answer.
+argument naming a horizon or a past instant (`due`'s `until`, `delete_runs`' `endedBefore`, the
+outcome's `startedAt` and `endedAt`, an event's `receivedAt`, a schedule's `at` and a read's
+`since`), and a call without `now` fails `scope_missing`. It MUST NOT read a clock for any
+decision a call makes, so a stated `now` reproduces every call's answer. No decision of this
+contract is taken outside a call.
 
-- **Retention is a decision outside any call** (host-context §2's exception): the implementation
-  runs it on its own timer and clock. It removes the data of runs that ended longer ago than
-  its configured retention period (their records, results and the idempotency keys that name
-  them) and one-offs whose definition and newest run are older. It never removes an open run,
-  a run of a batch that is not settled, or a one-off a batch names. The period is the
-  implementation's configuration, and is days long, so a skew between its clock and the host's
-  moves a removal by no more than that skew.
 - **`due` writes only when it anchors or retires an occurrence**: when it places a schedule
   saved or changed since the last `due`, records a once it lists as listed, or records a once
   missed. A `due` that finds nothing to place or retire changes nothing, so the host's poll
   costs no write.
-
 - **A schedule saved or changed is anchored on the `now` of the next `due`** for its workspace:
   that call computes its first occurrence.
 - **A once already past is refused at write.** `create` and `update` fail `invalid_input` for
@@ -712,6 +729,12 @@ the runner checks at least:
 - an owner id that is an object key of the language (`__proto__`) walled like any other;
 - cancel: a cancelled run that `begin_run` answered appears in `due`'s `cancel` on every call
   until its `end_run`, and no id outside those runs ever does;
+- `delete_runs`: `invalid_input` for an `endedBefore` after the call's `now`, writing nothing; a
+  run that ended at `endedBefore` kept and one that ended before it removed, for every owner;
+  open runs, runs of an unsettled batch, saved tasks and their state, and one-offs a batch names
+  kept; an idempotency key answering `existing` until its run is removed and asking for a new run
+  after; at most 1000 runs a call, earliest first, with `more`; zero counts on a repeat; and a
+  `due` judged far in the future removing nothing;
 - fencing: `token_stale` on a lower token, the same answer for a repeated (`ref`, `token`), and
   first-wins `end_run`;
 - **at most once**: after a run is answered for a `ref`, a later token never receives that run,

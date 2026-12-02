@@ -55,7 +55,14 @@ const testDir = join(tmpdir(), `nimblebrain-tasks-default-${Date.now()}`);
 const PLUGIN_DATA = join(testDir, "plugin-data", "tasks");
 const FORGED_HOST = { "ai.nimblebrain/context": { principal: "host" } };
 const TASKS = "ai.nimblebrain.tasks";
-const PRIVATE_TOOLS = ["due", "begin_run", "end_run", "offer_event", "delete_workspace"];
+const PRIVATE_TOOLS = [
+  "due",
+  "begin_run",
+  "end_run",
+  "offer_event",
+  "delete_runs",
+  "delete_workspace",
+];
 
 /** Every opening message a run's model call read. */
 const prompts: string[] = [];

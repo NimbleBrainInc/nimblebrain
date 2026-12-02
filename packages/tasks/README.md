@@ -8,7 +8,7 @@ Scheduled and unattended work for NimbleBrain: an [Agent Plugins](https://agent-
   `run_result`, `runs`, `cancel`, `upcoming`, `stats`, `run_batch`, `batch`, `batches`,
   `batch_control`.
 - **Private tools** (the host only): `due`, `begin_run`, `end_run`, `offer_event`,
-  `delete_workspace`. Any other caller gets `forbidden`.
+  `delete_runs`, `delete_workspace`. Any other caller gets `forbidden`.
 - **Screen**: `ui://tasks/panel` and `ui://tasks/card`. **Change hint**:
   `tasks://due/<workspaceId>`, host only.
 
@@ -50,15 +50,15 @@ NB_TASKS_TOKEN=$(openssl rand -hex 32) \
 so the server listens on `127.0.0.1` unless `--host` names another address, and warns when it
 does.
 
-`--retention-days <n>` sets how long an ended run's data is kept (default 180), judged hourly
-on the server's own clock: retention is the one decision taken outside any call. The screen is `ui/`: `cd ui && bun install && bun run build`
+The server keeps an ended run until the host's `delete_runs` names a cutoff after its end: it
+removes nothing by age on its own, and has no setting for it. The screen is `ui/`: `cd ui && bun install && bun run build`
 writes `ui/dist/index.html`; `--screen <file>` serves another file.
 
 ## Data
 
 ```
 <data>/workspaces/<workspaceId>/state.json      definitions, open runs, fences, batches, keys
-<data>/workspaces/<workspaceId>/runs-<n>.jsonl  ended runs, up to the length state.json commits
+<data>/workspaces/<workspaceId>/runs-<n>.jsonl  ended runs, up to the lengths state.json commits
 <data>/workspaces/<workspaceId>/blobs/          inputs, answers, results, batch inputs
 ```
 

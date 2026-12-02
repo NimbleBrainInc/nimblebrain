@@ -61,6 +61,9 @@ export const MAX_RUN_INPUT_BYTES = 64 * 1024;
 /** The longest `notes` entry, and the longest text an offered event carries in one field. */
 export const MAX_NOTE_LENGTH = 8000;
 
+/** The most runs, and the most one-offs, one `delete_runs` call removes. */
+export const MAX_DELETED = 1000;
+
 /** The most runs one `due` listing asks the host to stop. */
 export const MAX_CANCEL = 1000;
 
@@ -558,6 +561,25 @@ export const PRIVATE_SCHEMAS = {
         CLOSED,
       ),
     ]),
+  },
+  delete_runs: {
+    input: Type.Object(
+      { endedBefore: Instant("Remove runs that ended before this instant.") },
+      CLOSED,
+    ),
+    output: Type.Object(
+      {
+        removed: Type.Object(
+          {
+            runs: Type.Integer({ minimum: 0, maximum: MAX_DELETED }),
+            tasks: Type.Integer({ minimum: 0, maximum: MAX_DELETED }),
+          },
+          CLOSED,
+        ),
+        more: Type.Boolean(),
+      },
+      CLOSED,
+    ),
   },
   delete_workspace: {
     input: Type.Object({}, CLOSED),

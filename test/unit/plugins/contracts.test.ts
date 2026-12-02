@@ -98,6 +98,7 @@ describe("loadContracts", () => {
         "cancel",
         "create",
         "delete",
+        "delete_runs",
         "delete_workspace",
         "due",
         "end_run",

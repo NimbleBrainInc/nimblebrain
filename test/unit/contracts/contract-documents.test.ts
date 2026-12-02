@@ -369,6 +369,7 @@ describe("the tasks contract document", () => {
   test("has the private tools of the run flow", () => {
     expect(names((t) => t.visibility === "private")).toEqual([
       "begin_run",
+      "delete_runs",
       "delete_workspace",
       "due",
       "end_run",
