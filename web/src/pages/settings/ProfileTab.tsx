@@ -6,7 +6,7 @@ import { Badge } from "../../components/ui/badge";
 import { Input } from "../../components/ui/input";
 import { Label } from "../../components/ui/label";
 import { TimezoneSelect } from "../../components/ui/timezone-select";
-import { useSession } from "../../context/SessionContext";
+import { useSession, useSetSessionName } from "../../context/SessionContext";
 import { useTheme } from "../../context/ThemeContext";
 import { useAutosaveForm } from "../../hooks/useAutosaveForm";
 import { cn } from "../../lib/utils";
@@ -90,19 +90,31 @@ function toValues(prefs: Record<string, unknown>, sessionName: string): ProfileV
 export function ProfileTab() {
   const session = useSession();
   const user = session?.user;
+  const setSessionName = useSetSessionName();
   const { applyPreference } = useTheme();
+  // The name at mount. A save changes the session's name, and that must not
+  // reload the form under the person's edits.
+  const initialName = useRef(user?.displayName ?? "");
 
   const [availableModels, setAvailableModels] = useState<Record<string, ModelEntry[]>>({});
   const [configuredDefault, setConfiguredDefault] = useState("");
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
 
-  const save = useCallback(async <K extends ProfileField>(field: K, value: ProfileValues[K]) => {
-    const res = await callToolWithoutWorkspace("nb", "set_preferences", profilePatch(field, value));
-    // A refusal (an impermissible model) comes back as a result, not a
-    // throw; without this it would be reported as saved.
-    if (res.isError) throw new Error(res.content?.[0]?.text ?? "The change was not saved.");
-  }, []);
+  const save = useCallback(
+    async <K extends ProfileField>(field: K, value: ProfileValues[K]) => {
+      const res = await callToolWithoutWorkspace(
+        "nb",
+        "set_preferences",
+        profilePatch(field, value),
+      );
+      // A refusal (an impermissible model) comes back as a result, not a
+      // throw; without this it would be reported as saved.
+      if (res.isError) throw new Error(res.content?.[0]?.text ?? "The change was not saved.");
+      if (field === "displayName") setSessionName(String(value).trim());
+    },
+    [setSessionName],
+  );
 
   const form = useAutosaveForm<ProfileValues>(
     { displayName: user?.displayName ?? "", timezone: "", model: "", theme: "system" },
@@ -119,7 +131,7 @@ export function ProfileTab() {
         // The configured default is what an unset preference resolves to, so
         // it is what the empty option has to name.
         setConfiguredDefault(config.resolved?.models?.default ?? "");
-        load(toValues(prefs, user?.displayName ?? ""));
+        load(toValues(prefs, initialName.current));
       })
       .catch(() => {
         // The fields would hold fallbacks, not the person's settings; editing
@@ -127,7 +139,7 @@ export function ProfileTab() {
         setLoadError("Couldn't load your settings. Reload to try again.");
       })
       .finally(() => setLoading(false));
-  }, [load, user?.displayName]);
+  }, [load]);
 
   // The theme follows the field once the person changes it, so an Undo
   // switches it back too. The value the page loads is not applied: with no

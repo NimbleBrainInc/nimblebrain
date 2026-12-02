@@ -533,7 +533,9 @@ export class WorkosIdentityProvider implements IdentityProvider {
 
     const local: UpdateUserInput = { ...data };
     delete local.email;
-    if (data.displayName !== undefined && data.displayName !== existing.displayName) {
+    // Compared with nothing: the local name can be stale, and a write skipped
+    // because it matches would be undone by the next sync.
+    if (data.displayName !== undefined) {
       const [firstName = "", ...rest] = data.displayName.trim().split(/\s+/);
       const lastName = rest.join(" ");
       await this.workos.userManagement.updateUser({
