@@ -467,7 +467,7 @@ bun run scripts/check-catalog-dcr.ts <catalog-file-or-dir> <redirect-uri>
 
 Steps 2–4 are the discovery a connector's sign-in runs (the MCP SDK's own, the same calls), and steps 5 and 6 then exercise the flow for real against the vendor, so the check fails only what a real connect would.
 
-1. **Reachability** — `HEAD <remotes[0].url>`. A network error or 5xx fails it, and so does a 404 or 410 that a `GET` confirms: a vendor that retires an endpoint, such as an SSE URL moved to `/mcp`, answers 410 Gone.
+1. **Reachability** — `HEAD <remotes[0].url>`. A network error or 5xx fails it, and a 404 or 410 that a `GET` and an `initialize` `POST` both confirm: a vendor that retires an endpoint, such as an SSE URL moved to `/mcp`, answers 410 Gone.
 2. **RFC 9728** — the protected-resource metadata the server's 401 names in `resource_metadata`, or else its well-known locations, path-aware first. It names the authorization server.
 3. **RFC 8414 or OpenID Connect** — that authorization server's metadata, at its path-aware locations first. A vendor that publishes it under the server's path, or only as OpenID Connect discovery, passes as it does at sign-in.
 4. **RFC 7591** — that metadata must include `registration_endpoint`.
