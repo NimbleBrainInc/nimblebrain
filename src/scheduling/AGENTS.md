@@ -30,7 +30,7 @@ An operator reads the jobs two ways. Without sign-in, only as metrics on `/metri
 ## What is not a job
 
 - **Per-run timers**: a run's lease renewal, its maximum duration, an `end_run` retry. They live and die with one run, not with the process.
-- **Deadlines inside a call** (`AbortSignal.timeout`, a `setTimeout` racing a promise): a bound on one operation, not periodic work.
+- **Deadlines inside a call** (`AbortSignal.timeout`, a `setTimeout` racing a promise, a contract call's `deadlineMs`): a bound on one operation, not periodic work. A job's own calls take its run's `signal`, so its deadline and the scheduler's stop reach them (`tasks.due`'s `due`).
 - **Rate limiters, SSE heartbeats, flow registries, the MCP task sweeper**: per-request or per-connection machinery whose timing belongs to that mechanism.
 - **A plugin's own timers**: a plugin runs in its own server and schedules its own work.
 - **Owed work** (a run that must happen once, a delivery to retry): an item on the work queue, which a job may claim but never replaces. A tick is not owed work.

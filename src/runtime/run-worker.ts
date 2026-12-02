@@ -82,7 +82,10 @@ export const RUN_ITEM_KIND = "tasks.run";
 export const DUE_BACKSTOP_MS = 10 * 60_000;
 /** The fraction the backstop varies by, so workspaces served together spread out. */
 export const DUE_JITTER = 0.1;
-/** How long one `due` listing may take before its run counts as an overrun. */
+/**
+ * How long one `due` listing may take before its run counts as an overrun, and the
+ * deadline of each `due` call in it: the job's signal reaches the call too.
+ */
 export const DUE_DEADLINE_MS = 60_000;
 /**
  * How far past `now` a `due` lists. Longer than the longest backstop and a
@@ -98,7 +101,10 @@ const LEASE_MS = 60_000;
 const EXTEND_MS = 20_000;
 /** The backstop of `work.claim`: how often it looks for an item nothing in this process announced. */
 export const CLAIM_INTERVAL_MS = 5_000;
-/** How long one claim pass may take before its run counts as an overrun. */
+/**
+ * How long one claim pass may take before its run counts as an overrun, and the
+ * deadline of each `begin_run` and `end_run` call.
+ */
 const CLAIM_DEADLINE_MS = 60_000;
 /** Waits between attempts to report a run's end before the claim is let go. */
 const END_RUN_RETRY_MS = [1_000, 5_000, 15_000];
@@ -189,6 +195,7 @@ export interface TasksServer {
     tool: string,
     args: Record<string, unknown>,
     scope: { workspaceId: string; ownerId?: string },
+    opts?: { signal?: AbortSignal; deadlineMs?: number },
   ): Promise<Record<string, unknown>>;
   watch(uri: string, scope: { workspaceId: string }): Promise<(() => Promise<void>) | null>;
   /** An identity for the server's current connection, which changes when it restarts. */
@@ -599,11 +606,14 @@ export function createRunWorker(deps: RunWorkerDeps): RunWorker {
     workspaceId: string,
     args: { until: string },
     cursor: string | null,
+    signal: AbortSignal,
   ): Promise<DueAnswer> {
+    // The job's signal ends the call at the job's deadline and at the scheduler's stop.
     const page = await deps.server.call(
       "due",
       cursor ? { ...args, cursor } : args,
       scope(workspaceId),
+      { signal, deadlineMs: DUE_DEADLINE_MS },
     );
     return answerAs<DueAnswer>(page);
   }
@@ -622,7 +632,7 @@ export function createRunWorker(deps: RunWorkerDeps): RunWorker {
     let cursor: string | null = null;
     let nextAt: string | null = null;
     do {
-      const answer = await duePage(workspaceId, args, cursor);
+      const answer = await duePage(workspaceId, args, cursor, signal);
       for (const occurrence of answer.occurrences) await enqueue(workspaceId, occurrence);
       for (const id of answer.cancel) cancel.add(id);
       cursor = answer.nextCursor;
@@ -791,7 +801,11 @@ export function createRunWorker(deps: RunWorkerDeps): RunWorker {
     let answer: BeginAnswer;
     try {
       answer = answerAs<BeginAnswer>(
-        await deps.server.call("begin_run", { ref, token: claim.token }, scope(workspaceId)),
+        // The worker's stop ends a claim's `begin_run`: the item is let go and claimed again.
+        await deps.server.call("begin_run", { ref, token: claim.token }, scope(workspaceId), {
+          signal: stopping.signal,
+          deadlineMs: CLAIM_DEADLINE_MS,
+        }),
       );
     } catch (err) {
       if (err instanceof AnswerInvalidError) {
@@ -1105,10 +1119,12 @@ export function createRunWorker(deps: RunWorkerDeps): RunWorker {
     outcome: RunOutcome,
   ): Promise<RunNotice[] | "retry"> {
     try {
+      // No stop signal: a run stopped at shutdown still reports its end, within the grace.
       const answer = await deps.server.call(
         "end_run",
         { runId, token, outcome },
         scope(workspaceId),
+        { deadlineMs: CLAIM_DEADLINE_MS },
       );
       return answerAs<{ notices: RunNotice[] }>(answer).notices;
     } catch (err) {

@@ -163,6 +163,8 @@ function harness(
   /** The workspace of each `due` call and each hint watch opened, in order. */
   const dues: string[] = [];
   const watches: string[] = [];
+  /** What each call was given beside its arguments, in call order. */
+  const callOpts: Array<{ tool: string; signal?: AbortSignal; deadlineMs?: number }> = [];
   let connection = {};
   const reconnectListeners = new Set<() => void>();
   const hintListeners = new Set<(uri: string) => void>();
@@ -179,8 +181,19 @@ function harness(
     throw new Error(`unexpected call ${tool}`);
   };
   const server: TasksServer = {
-    async call(tool, args, scope) {
-      return tasksAnswers.answer(tool, await answer(tool, args, scope.workspaceId));
+    async call(tool, args, scope, opts) {
+      callOpts.push({ tool, ...opts });
+      // As `BoundServer.call`: the caller's signal ends the call.
+      const signal = opts?.signal;
+      const aborted = new Promise<never>((_, reject) => {
+        if (signal?.aborted) reject(new Error("call aborted"));
+        signal?.addEventListener("abort", () => reject(new Error("call aborted")), { once: true });
+      });
+      const answered = answer(tool, args, scope.workspaceId);
+      return tasksAnswers.answer(
+        tool,
+        await (signal ? Promise.race([answered, aborted]) : answered),
+      );
     },
     async watch(_uri, scope) {
       watches.push(scope.workspaceId);
@@ -229,7 +242,7 @@ function harness(
   const hint = (workspaceId: string) => {
     for (const listener of hintListeners) listener(`tasks://due/${workspaceId}`);
   };
-  return { worker, scheduler, spend, ends, dues, watches, reconnect, hint, ...q };
+  return { worker, scheduler, spend, ends, dues, watches, callOpts, reconnect, hint, ...q };
 }
 
 /** Let every pending microtask (and the fake queue's promises) run. */
@@ -919,6 +932,64 @@ describe("run worker — tasks.due on the scheduler", () => {
       .filter((s) => s.name === "tasks.due")
       .map((s) => s.key);
     expect(keys).toEqual(["ws-b"]);
+  });
+});
+
+describe("run worker — each call's deadline and signal", () => {
+  const never = () => new Promise<Record<string, unknown>>(() => {});
+
+  it("due runs under the job's deadline and signal: the scheduler's stop aborts a call in flight", async () => {
+    const clock = createFakeClock();
+    const h = harness({ begin_run: async () => ({ decision: "skip" }) }, { clock, due: never });
+    current = h.worker;
+    await h.worker.start();
+    await clock.flush();
+    const due = h.callOpts.find((c) => c.tool === "due");
+    expect(due?.deadlineMs).toBe(DUE_DEADLINE_MS);
+    expect(due?.signal?.aborted).toBe(false);
+    await h.scheduler.stop(0);
+    expect(due?.signal?.aborted).toBe(true);
+  });
+
+  it("begin_run runs under the claim deadline and ends at the worker's stop", async () => {
+    let begun: () => void = () => {};
+    const beginning = new Promise<void>((resolve) => {
+      begun = resolve;
+    });
+    const h = harness({
+      begin_run: () => {
+        begun();
+        return never();
+      },
+    });
+    current = h.worker;
+    await h.add("ref-1");
+    await h.worker.start();
+    await beginning;
+    const begin = h.callOpts.find((c) => c.tool === "begin_run");
+    expect(begin?.deadlineMs).toBeGreaterThan(0);
+    expect(begin?.signal?.aborted).toBe(false);
+    await h.worker.stop();
+    expect(begin?.signal?.aborted).toBe(true);
+  });
+
+  it("end_run carries a deadline and no signal, so a run stopped at shutdown still reports", async () => {
+    const h = harness({
+      begin_run: async () => ({
+        decision: "run",
+        runId: "run-1",
+        taskId: TASK,
+        ownerId: OWNER,
+        work: { kind: "agent", prompt: "go", allowedTools: ["*"] },
+      }),
+    });
+    current = h.worker;
+    await h.add("ref-1");
+    await h.worker.start();
+    for (let i = 0; i < 50 && h.ends.length === 0; i++) await Bun.sleep(5);
+    const end = h.callOpts.find((c) => c.tool === "end_run");
+    expect(end?.deadlineMs).toBeGreaterThan(0);
+    expect(end?.signal).toBeUndefined();
   });
 });
 

@@ -20,6 +20,7 @@ The runtime produces these spans today:
 | `agent.turn` | One engine run (a full agent turn) |
 | `llm.call` | A single model stream |
 | `tool.dispatch` | An MCP tool dispatch |
+| `contract.call` | The runtime's own call to a plugin that implements a contract (conversations, tasks, files): `contract.id`, `contract.tool`, `contract.principal`, `contract.outcome` and `contract.duration_ms` |
 | HTTP server span | The inbound request; continues an upstream `traceparent` if present |
 
 Spans nest automatically and carry the verified request identity (`user_id`, `workspace_id`, and either `conversation_id` for a chat or `run_id` for a scheduled run) plus the boot-time `tenant_id`. They **never** carry the user's display name, email, secrets, prompts, tool arguments or results, or file contents.
@@ -47,7 +48,7 @@ environment:
 
 ### Propagation
 
-Outbound calls that should extend a trace — minting a service token, fetching an authenticated remote MCP server — inject the active W3C `traceparent` so the trace continues across the hop. Inbound, the HTTP middleware continues any upstream `traceparent` it receives. No configuration is required; this is on whenever a span is active.
+Outbound calls that should extend a trace — minting a service token, fetching an authenticated remote MCP server — inject the active W3C `traceparent` so the trace continues across the hop. Every request to a plugin that implements a contract carries it at `params._meta.traceparent`, so the plugin can join its own spans to the runtime's trace. Inbound, the HTTP middleware continues any upstream `traceparent` it receives. No configuration is required; this is on whenever a span is active.
 
 ## Structured logs
 
@@ -69,6 +70,8 @@ Each JSON line is auto-enriched with:
 | `conversation_id` / `run_id` | What the work belongs to — a chat carries the first, a scheduled run the second, never both |
 
 Identity comes only from the verified request context, never the wire, and never includes the human display name. Logs stay on stderr, so Kubernetes captures them alongside stdout and stdout stays clean for JSON-RPC and piped output.
+
+The runtime reads what each plugin it starts (the built-in conversations, tasks and files plugins, and any system plugin you configure) writes to its stderr, and logs each line at `info` with a `source` field naming the plugin's tools (`conversations`, `tasks`, `files`). A line longer than 4096 characters is cut.
 
 ## Model provider retries
 
@@ -155,6 +158,17 @@ Two gauges say whether a connector works, and they cover different faults, so al
 | `nb_connector_crashed_total` | counter | `source`, `remote` | Health checks that found a connector's transport down. A rate for dashboards; use `nb_connector_unhealthy` to alert on a connector that stays down. |
 
 `source` is the connector's server name. Personal connectors are not counted by either gauge.
+
+### Contract call metrics
+
+The runtime keeps chat, scheduled work and files in plugins it calls over MCP. Every one of those calls has a deadline: 15 s for reading or writing a record, 60 s for `due`, `begin_run`, `end_run`, `complete_upload` and `read`, and 5 minutes for a workspace purge. A call past its deadline is cancelled and fails; a plugin that misses three deadlines in a row is restarted.
+
+| Metric | Type | Labels | What it says |
+|---|---|---|---|
+| `nb_contract_calls_total` | counter | `contract`, `tool`, `outcome` | Calls, by how each ended: `ok`, `tool_error` (the plugin answered an error), `answer_invalid` (an answer outside the contract), `refused`, `timeout`, `aborted` (the caller cancelled it), `unavailable` (the plugin was not running) or `error`. |
+| `nb_contract_call_duration_seconds` | histogram | `contract`, `tool` | How long each call took, whatever its outcome. |
+
+`contract` is the contract's id (such as `ai.nimblebrain.conversations`) and `tool` one of its tools; there is no workspace or user label. Alert on a rising `timeout` rate: a plugin that stops answering slows every chat turn until it is restarted.
 
 ### Task run metrics
 

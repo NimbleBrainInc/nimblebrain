@@ -28,6 +28,11 @@ bound to `ai.nimblebrain.conversations` (ADR-0076): by default the built-in plug
   never shared with the same id in another scope.
 - **Writes are queued per conversation and sent in batches**, in order; a read of a
   conversation waits for its queued writes. Shutdown flushes the queues before the server stops.
+- **A chat turn's signal cancels its reads, never its writes.** `chat()` opens its store with
+  the turn's signal (`forScope(scope, onMutate, signal)`), so a turn cancelled while it loads
+  its conversation or history stops waiting on the server. Writes record the turn, its cancel
+  included, so they carry no signal; each call's deadline bounds them, and a timed-out append
+  is resolved like any answer that never came.
 - **Every append names `expectedSeq`**, the conversation's last `seq` as the adapter last
   wrote it (from `create`'s and each append's answer, read with `events` when it holds none),
   so a batch lands at most once (CONTRACT.md §7). A `seq_conflict` or an answer that never
