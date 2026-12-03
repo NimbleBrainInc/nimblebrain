@@ -4,7 +4,7 @@
 - Date: 2026-11-27
 - Serves: manage skills; orchestrate remote MCP; secure RBAC
 - Amends: [ADR-0068](./0068-a-plugin-is-the-unit-of-install-and-a-catalog-vouches-for-it.md) (the AI Catalog is the install listing; the installed record names the plugin; pins move to installed artifacts)
-- Related: [ADR-0076](./0076-the-kernel-runs-apps-through-declared-interfaces-and-knows-none-by-name.md) (Proposed, and edited to match: a catalog's shape, with an optional pin and a path source; plugins as the managed unit)
+- Related: [ADR-0076](./0076-the-kernel-runs-apps-through-declared-interfaces-and-knows-none-by-name.md) (edited to match: a catalog's shape, with an optional pin and a path source; plugins as the managed unit)
 
 ## Context
 

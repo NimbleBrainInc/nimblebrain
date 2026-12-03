@@ -57,6 +57,11 @@ const ROOTS = [
 const SKIP_DIRS = new Set(["node_modules", "dist", ".astro", "_generated"]);
 const TEXT = /\.(ts|tsx|js|mjs|json|md|mdx|ya?ml|sh)$|Dockerfile$/;
 const SELF = relative(ROOT, import.meta.path);
+/** The boot warning names a retired variable that is still set, so an upgrade does not drop it silently. */
+const NAMES_LEFTOVERS = new Set([
+  "src/runtime/legacy-data.ts",
+  "test/unit/runtime/legacy-data.test.ts",
+]);
 
 function* files(path: string): Generator<string> {
   let stat: ReturnType<typeof lstatSync>;
@@ -86,7 +91,7 @@ describe("the retired catalog machinery", () => {
     for (const root of ROOTS) {
       for (const path of files(join(ROOT, root))) {
         const rel = relative(ROOT, path);
-        if (rel === SELF) continue;
+        if (rel === SELF || NAMES_LEFTOVERS.has(rel)) continue;
         const lines = readFileSync(path, "utf-8").split("\n");
         lines.forEach((line, i) => {
           const match = pattern.exec(line);

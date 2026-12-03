@@ -1,6 +1,6 @@
 # schemas/
 
-`schemas/` is exactly the tree served at `https://schemas.nimblebrain.ai`: a file at `schemas/<path>` is served at `/<path>`. `.github/workflows/schema-deploy.yml` publishes every file here on push to `main` (the guide files, `*.md`, excepted), so editing a file ships it.
+`schemas/` is exactly the tree served at `https://schemas.nimblebrain.ai`: a file at `schemas/<path>` is served at `/<path>`. `.github/workflows/schema-deploy.yml` publishes every file here (the guide files, `*.md`, excepted), by dispatch only until the plugin engine's first GA (`RELEASING.md` §4e), so editing a file ships it at the next publish.
 
 - **Each file is authored here or emitted here by a script.** An emitted file is never edited by hand; its generator has a check (a `--check` mode or a drift test) that fails when the committed file differs from what the source builds.
 - **Paths are `/<thing>/v<major>/<file>`**: `v` plus the major, after the thing (`config/v1/config.schema.json`).

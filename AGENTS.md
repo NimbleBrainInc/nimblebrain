@@ -260,7 +260,7 @@ Do not edit these manually:
 
 ## Published Schemas
 
-`schemas/` is exactly the tree served at `schemas.nimblebrain.ai`, at `/<thing>/v<major>/<file>`; `.github/workflows/schema-deploy.yml` publishes it on push to `main`, so editing a file there ships it. Runtime code that validates against a published schema reads it from `schemas/`. Layout, versioning, legacy aliases, and each file's drift guard: [`schemas/AGENTS.md`](./schemas/AGENTS.md).
+`schemas/` is exactly the tree served at `schemas.nimblebrain.ai`, at `/<thing>/v<major>/<file>`; `.github/workflows/schema-deploy.yml` publishes it, by dispatch only until the plugin engine's first GA (RELEASING.md §4e), so editing a file there ships it at the next publish. Runtime code that validates against a published schema reads it from `schemas/`. Layout, versioning, legacy aliases, and each file's drift guard: [`schemas/AGENTS.md`](./schemas/AGENTS.md).
 
 ## Releasing
 
