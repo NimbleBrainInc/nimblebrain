@@ -61,8 +61,8 @@ and form elicitation (#2234) are later decisions.
   shows the connector, every argument, and the account when it is known. Vendor
   text is untrusted.
 - A new kernel provider holds requests, with a conformance suite: compare-and-set
-  claim, expiry, and deletion by workspace and by person. At boot, a claim left by
-  an earlier process becomes `unknown`.
+  claim, expiry, retention, and deletion by workspace and by person. A claim
+  whose process is gone becomes `unknown`.
 - The provider drops its copy of the arguments when the request settles. The
   conversation may keep the call, as it does for any tool.
 
@@ -99,11 +99,49 @@ A tool listed as task-required cannot be set to `ask`.
 The person's next message says only which request was decided. The agent reads the
 outcome with a read-only tool, so vendor output never becomes the person's words.
 
-### Audit
+### The record
 
-Named events record the request, the decision and the send, and are added to the
-workspace log's list. They carry who, which tool, when, the outcome and a keyed
-digest of the arguments, since a plain digest of short arguments can be guessed.
+The workspace log is best effort: a failed write is dropped and the action still
+runs. So it is a copy, and the request itself is the record.
+
+- **A decision is durable before its effect.** The claim is flushed to disk before
+  the send; the filesystem provider does not use `writeJsonAtomic` for it, which
+  does not flush. If the claim cannot be stored, nothing is sent.
+- **A claim reads as `sending` while its send runs.** If the send ended and its
+  outcome could not be stored, or its process is gone, it reads as `unknown`. A
+  live process retries storing the outcome. A `multiProcess` provider settles
+  another process's claim only after its lease expires.
+- **A settled request keeps** its id, workspace, conversation, run, requester,
+  decider, the client when the credential names one, connection, tool, each
+  state's time, the outcome, and a keyed digest of the arguments with the key's
+  id. A plain digest of short arguments can be guessed, so the key is one the
+  kernel generates for this and keeps in the credential store; without it the
+  digest is omitted. The arguments, and any vendor text, are not kept.
+- **A person's change to a tool's policy is recorded**: who, when, the connector
+  and tool, and the old and new value. The record is stored before the change and
+  marked applied after; if it cannot be stored, the change is refused.
+  `PermissionStore` does this, given the actor, and serializes writes per owner. At
+  boot an unmarked record becomes `unverified`, with the value then stored.
+- **Removing a connector or purging a workspace is never blocked.** It is recorded
+  with the person or the system as actor; a record that cannot be stored is counted
+  and logged. Grants, and changes an older runtime makes, are not recorded.
+- **Records are kept 365 days** by default, under one operator setting. Purging a
+  workspace removes its records. Removing a person removes their pending
+  requests and keeps settled records, which name them only by id.
+- **The request id** is on every record, event, log line and trace of the request.
+
+### Observability
+
+- Named audit events for the request, the decision, the outcome and a policy change
+  go through the workspace sink and `log`. Both are copies that can lose a line.
+  They carry ids, the tool and the state, and never arguments, vendor text, names
+  or email addresses. A failed record write logs at `error`, `unknown` at `warn`.
+- Counters: requests by state, time to decide, failed record writes, and requests
+  waiting. Labels are bounded: never an id, a tool the vendor named, or an argument.
+- An operator alerts on a failed record write and on `unknown`.
+
+The records show what the kernel did. They do not prove that nobody with access to
+the disk changed them.
 
 ### Rollback
 
@@ -137,7 +175,8 @@ reaches a runtime that cannot read it.
 Two approvals of one request; a crash before and after the claim; a lost connection,
 a timeout and a 401, each sent once; `ask` changed to `disallow`; a changed schema, connection, grant, policy or
 membership; expiry; another member deciding; every door and view; a model calling
-approve; resource arguments; a rollback; hostile vendor text in the card.
+approve; a failed write before and after the send, and before a policy change; a connector
+removed while the store fails; no argument in any record, log or label; resource arguments; a rollback; hostile vendor text in the card.
 
 ## Alternatives considered
 
