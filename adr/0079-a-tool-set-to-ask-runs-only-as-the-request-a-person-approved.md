@@ -98,12 +98,18 @@ A tool listed as task-required cannot be set to `ask`.
 
 The person's next message says only which request was decided. The agent reads the
 outcome with a read-only tool, so vendor output never becomes the person's words.
+The server's answer is kept, bounded in size, apart from the settled record. Only the
+requester's agent in that conversation can read it, and it is deleted after 24 hours.
+After that the tool returns only the state. A workspace purge, or removing the
+requester, deletes it at once.
 
 ### The record
 
 The workspace log is best effort: a failed write is dropped and the action still
 runs. So it is a copy, and the request itself is the record.
 
+- **The states.** `pending` becomes `declined`, `expired` or `claimed`. `claimed`
+  becomes `refused`, `succeeded`, `failed` or `unknown`.
 - **A decision is durable before its effect.** The claim is flushed to disk before
   the send; the filesystem provider does not use `writeJsonAtomic` for it, which
   does not flush. If the claim cannot be stored, nothing is sent.
@@ -113,18 +119,9 @@ runs. So it is a copy, and the request itself is the record.
   another process's claim only after its lease expires.
 - **A settled request keeps** its id, workspace, conversation, run, requester,
   decider, the client when the credential names one, connection, tool, each
-  state's time, the outcome, and a keyed digest of the arguments with the key's
-  id. A plain digest of short arguments can be guessed, so the key is one the
-  kernel generates for this and keeps in the credential store; without it the
-  digest is omitted. The arguments, and any vendor text, are not kept.
-- **A person's change to a tool's policy is recorded**: who, when, the connector
-  and tool, and the old and new value. The record is stored before the change and
-  marked applied after; if it cannot be stored, the change is refused.
-  `PermissionStore` does this, given the actor, and serializes writes per owner. At
-  boot an unmarked record becomes `unverified`, with the value then stored.
-- **Removing a connector or purging a workspace is never blocked.** It is recorded
-  with the person or the system as actor; a record that cannot be stored is counted
-  and logged. Grants, and changes an older runtime makes, are not recorded.
+  state's time and the outcome. It keeps no arguments and no server answer, so it
+  says which tool was approved and not what it acted on. The conversation or the
+  vendor's log may say that.
 - **Records are kept 365 days** by default, under one operator setting. Purging a
   workspace removes its records. Removing a person removes their pending
   requests and keeps settled records, which name them only by id.
@@ -132,12 +129,15 @@ runs. So it is a copy, and the request itself is the record.
 
 ### Observability
 
-- Named audit events for the request, the decision, the outcome and a policy change
-  go through the workspace sink and `log`. Both are copies that can lose a line.
-  They carry ids, the tool and the state, and never arguments, vendor text, names
-  or email addresses. A failed record write logs at `error`, `unknown` at `warn`.
+- Named audit events for the request, the decision and the outcome go
+  through the workspace sink and `log`. Both are copies that can lose a line.
+  They carry ids, the tool and the state, and never arguments, server answers,
+  descriptions, people's names or email addresses. A failed record write logs at `error`, `unknown` at `warn`.
 - Counters: requests by state, time to decide, failed record writes, and requests
   waiting. Labels are bounded: never an id, a tool the vendor named, or an argument.
+- A change to a tool's policy emits an event with who, the connector and tool, and
+  the old and new value. Removing a connector emits one too. It is best effort and
+  never blocks; a durable policy history is its own decision.
 - An operator alerts on a failed record write and on `unknown`.
 
 The records show what the kernel did. They do not prove that nobody with access to
@@ -147,9 +147,10 @@ the disk changed them.
 
 A runtime that does not know `ask` reads an unknown value as `allow`. So `ask` is
 always stored per tool as `disallow` in `tools`, with `ask` in a separate
-`approval` map. The pair means `ask`; otherwise `tools` decides. A write sets
-both halves together: setting `allow` or `disallow` removes that tool's `approval`
-entry and keeps other tools'. An older runtime
+`approval` map. The pair means `ask`; otherwise `tools` decides. All writes to
+an owner's permissions file, including grants, are serialized, so one cannot drop
+another's `ask`. A write sets both halves together: setting `allow` or `disallow`
+removes that tool's `approval` entry and keeps other tools'. An older runtime
 refuses the tool. If it rewrites the record it drops the map, and the tool stays
 `disallow` unless a person there allows it.
 
@@ -164,7 +165,7 @@ reaches a runtime that cannot read it.
 - The kernel may say `unknown` when nothing was sent, which is the safe direction.
 - A tool added or renamed by its vendor starts as `allow`.
 - Removing a connector deletes its policy, so a reinstall starts without `ask`.
-- A vendor's log names the connected account. The kernel's audit names the approver.
+- A vendor's log names the connected account. The kernel's record names the approver.
 - A tool that can run any action shows only its arguments, which may be unclear.
 - Approval does not narrow what the credential may do at the vendor.
 - "At most once" is the kernel's promise. A vendor may still act twice.
@@ -173,10 +174,11 @@ reaches a runtime that cannot read it.
 ## Must be tested
 
 Two approvals of one request; a crash before and after the claim; a lost connection,
-a timeout and a 401, each sent once; `ask` changed to `disallow`; a changed schema, connection, grant, policy or
-membership; expiry; another member deciding; every door and view; a model calling
-approve; a failed write before and after the send, and before a policy change; a connector
-removed while the store fails; no argument in any record, log or label; resource arguments; a rollback; hostile vendor text in the card.
+a timeout and a 401, each sent once; a failed record write before and after the send;
+two policy writes at once; `ask` changed to `disallow`; a changed schema, connection,
+grant, policy or membership; expiry; another member deciding; every door and view; a
+model calling approve; resource arguments; no argument in any settled record, log or
+label; a rollback; hostile vendor text in the card.
 
 ## Alternatives considered
 
