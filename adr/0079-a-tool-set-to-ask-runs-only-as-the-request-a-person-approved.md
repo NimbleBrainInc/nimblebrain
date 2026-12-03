@@ -12,30 +12,50 @@ A tool is on or off. A skill that says "ask first" is guidance a model can skip,
 and most connectors are run by their vendor, so the check cannot depend on vendor
 code.
 
-A call that waits for a person is already stored: it is a tool call in the
-conversation. Only the host can append to a conversation, and `expectedSeq` lets an
-append land only if nothing else was written first.
+A conversation is already an append-only log that only the host can write, and
+`expectedSeq` lets an append land only if nothing else was written first. The tool
+call stored there cannot be what a person approves: a provider's tool-call id can
+repeat, and the model's arguments are checked and may be rewritten before they are
+sent.
 
 ## Decision
 
 **A tool's policy may be `ask`. In chat, the agent's call does not run. The person
-approves or declines it there, the decision is an event in the conversation, and an
-approval sends that stored call once.**
+approves or declines it there. The request, the decision and the result are events in
+the conversation, and an approval sends the requested call once.**
 
-- **Asking.** The call returns `approval_pending` and the agent ends its turn. It is
-  treated as a held call (ADR-0053). The check is last, after every other gate.
-- **The card** shows the stored call: connector, tool and arguments. Vendor text is
+- **Asking.** The router checks `ask` after its other gates, so a person is asked only
+  about a call that would run. The host appends a request event: its own id, the run,
+  the tool-call id, the tool, and the arguments as they would be sent. The call returns
+  `approval_pending`. It does not run and is not a tool failure, and unlike a held call
+  (ADR-0053) it stays visible.
+- **Stopping.** The model gets one more reply, to say it is waiting. No tool call in that
+  reply runs, and the run ends. Other calls made beside the request follow their own
+  policies. The engine acts on a host-owned marker no connector can set.
+- **The card** shows the request event: connector, tool and arguments. Vendor text is
   untrusted.
 - **Deciding.** Approve and decline are app-only, so an agent cannot call them. Only
-  the conversation's owner can. Approval trusts every first-party client.
-- **Once.** The decision event is appended on the `expectedSeq` it was judged at, and
-  only while no decision for that call exists. On `seq_conflict` the host reads again
-  and decides again. It never blindly re-sends the append. The event lands before
-  the call is sent.
-- **Sending.** The gates and the arguments are checked again. The call is sent with
-  no recovery and no resend after a 401. The result is an event in the conversation,
-  as any tool result is. A decision with no result, not still running, reads as
-  "may have happened" and is not sent again.
+  the conversation's owner can. Approval trusts every first-party client. A decision
+  holds the conversation's turn lock while it is stored. While a turn runs it is
+  refused, and the person tries again.
+- **Once.** The decision event is appended on the `expectedSeq` it was judged at, over
+  every page of the conversation, and only while that request has no decision. On
+  `seq_conflict` or a lost answer the host reads again and decides again. Any other
+  error wrote nothing and ends the attempt. It never blindly re-sends the append. The
+  event lands before the call is sent.
+- **Sending.** The gates are checked again, and the request's arguments are sent as they
+  are. One `tools/call` may reach the network, counted below recovery, the SDK's resend
+  after a 401 or 403, and redirects. Anything thrown after it left reads as "may have
+  happened", a server's error included: it may have acted first. The turn lock is not
+  held while sending, so the chat stays usable.
+- **The result** is an event, appended as any other is. It is bounded and holds no binary
+  content, as a tool result does. It replays as that call's own tool result, so a
+  connector's words never gain a person's authority. A decision with no result, not
+  still running, reads as "may have happened" and is not sent again.
+- **Telling the agent.** After a decision the client starts the person's next message,
+  naming the request, as in ADR-0070. The host writes its text from the stored events:
+  what was decided and whether it ran, and no connector text, because compaction keeps
+  a person's message verbatim as their instruction.
 - **Everywhere else refuses.** An unattended run, an outside MCP client, a view and
   REST get `approval_required` for an `ask` tool.
 
@@ -44,8 +64,9 @@ and the result live and are deleted with the conversation. The decision and a ch
 to a tool's policy also emit an audit event through the sink that exists.
 
 **Rollback.** A runtime that does not know `ask` reads an unknown value as `allow`.
-So `ask` is stored as `disallow` in `tools`, with `ask` in a separate `approval` map.
-An older runtime refuses the tool. Writes to the permissions file are serialized.
+So `ask` is stored as `disallow` in `tools` and `ask` in a separate `approval` map, and
+applies only when both are there. An older runtime refuses the tool, and one that edits
+the connector drops `approval`, so the tool stays off. Writes to the permissions file are serialized.
 
 ## Consequences
 
@@ -57,6 +78,9 @@ An older runtime refuses the tool. Writes to the permissions file are serialized
 - Once depends on the conversations implementation judging `expectedSeq` across every
   writer. The default plugin does that within one process, and one process owns its
   data directory. Two on one directory can each store a decision, and both send.
+- A conversation compacted after the request keeps the outcome the person's message
+  states, and may lose the connector's reply.
+- A resource named by URI in the arguments is read when the call is sent.
 - A tool its vendor adds starts as `allow`.
 
 ## Not decided here
@@ -66,14 +90,18 @@ durable history of policy changes (#2374).
 
 ## To settle before building
 
-- Where an external agent runtime's call arguments are stored, so its calls can be
-  approved. Until then they are refused.
-- That an older runtime ignores the new event when it replays a conversation.
+- An external agent runtime's calls are refused at first. They can be added by appending
+  the same request event after that runtime's own gate.
+- A real downgrade. An older runtime's replay ignores the new events; its store and UI
+  were not exercised.
 
 ## Alternatives considered
 
 - **A separate request store.** It copies what the conversation holds, and then needs
   its own retention, expiry and cleanup.
+- **Send the stored tool call.** Its id can repeat and its arguments are the model's, so
+  the wrong call could be sent.
+- **Put the connector's reply in the person's message.** It would carry their authority.
 - **The model repeats the call after approval.** The arguments can change.
 - **A skill asks, or the vendor confirms.** Nothing enforces the first, and not every
   vendor does the second.
