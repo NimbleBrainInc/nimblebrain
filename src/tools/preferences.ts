@@ -80,8 +80,10 @@ export function effectivePreferences(
  * with a message naming `null`, the one spelling of a clear.
  */
 export function preferencesInputError(input: SetPreferencesInput): string | null {
-  if (input.displayName !== undefined && !input.displayName.trim()) {
-    return "displayName cannot be empty.";
+  // A name has no default to fall back to, so null is refused like a blank one.
+  // The schema refuses null first; a direct caller of the handler reaches this.
+  if (input.displayName !== undefined && !input.displayName?.trim()) {
+    return "Display name can't be empty.";
   }
   for (const key of ["timezone", "locale", "theme", "model"] as const) {
     const value = input[key];

@@ -6,6 +6,7 @@ import { clearable, StringEnum } from "./_shared.ts";
 // A patch (src/platform/AGENTS.md §1.3): an omitted field is left alone, a
 // value sets it, and `null` clears it, so the deployment's default applies
 // again. `""` is not a clear; the handler refuses it and names `null`.
+// `displayName` has no default, so it takes no `null`.
 
 export const THEMES = ["system", "light", "dark"] as const;
 export type Theme = (typeof THEMES)[number];
@@ -15,7 +16,7 @@ export const SetPreferencesInput = Type.Object(
     displayName: Type.Optional(
       Type.String({
         description:
-          "User's display name (e.g., 'Matt'). Not clearable: a person always has a name.",
+          "User's display name (e.g., 'Matt'). Not clearable: null is refused, because a person always has a name.",
       }),
     ),
     timezone: clearable(
