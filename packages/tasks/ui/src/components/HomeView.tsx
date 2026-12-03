@@ -1,4 +1,4 @@
-import { type ReactNode, useCallback, useEffect, useId, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useState } from "react";
 import {
   byUrgency,
   type HealthAction,
@@ -22,6 +22,7 @@ import type {
 import { useTool } from "../useTool.ts";
 import { asDict, formatWhen, relativeTime, toolErrorText } from "../utils.ts";
 import { PageHeader } from "./Chrome.tsx";
+import { NewDialog } from "./NewDialog.tsx";
 import { RunsView } from "./RunsView.tsx";
 import { SkeletonRows } from "./Skeleton.tsx";
 import { TEMPLATES, type Template } from "./templates.ts";
@@ -329,86 +330,30 @@ const FILTERS: { id: Trigger | "all"; label: string }[] = [
   { id: "demand", label: "On demand" },
 ];
 
-/**
- * Say what it should do, in a sentence: the agent sets it up in chat and shows
- * what it saved. Where the host takes no message, the sentence seeds the form.
- */
-export function DescribeBox({
-  onCreate,
-  onDescribe,
-  showExamples,
-  compact = false,
-}: {
-  onCreate: (template?: Template) => void;
-  onDescribe?: (sentence: string) => void;
-  showExamples: boolean;
-  /** Above a board: no heading, and the hint folded into the input's line. */
-  compact?: boolean;
-}) {
-  const id = useId();
-  const canChat = !!onDescribe;
-  const [text, setText] = useState("");
-
-  function submit() {
-    const sentence = text.trim();
-    if (!sentence) return;
-    if (onDescribe) {
-      onDescribe(sentence);
-    } else {
-      onCreate({ id: "described", sentence, name: "", prompt: sentence, schedule: null });
-    }
-    setText("");
-  }
-
+/** Examples as the board's own rows, each one click from being set up. */
+function StarterRows({ onCreate, onDescribe }: Pick<HomeActions, "onCreate" | "onDescribe">) {
   return (
-    <div className={`describe${compact ? " compact" : ""}`}>
-      <label className={compact ? "sr-only" : "describe-label"} htmlFor={`${id}-say`}>
-        What should run, and when?
-      </label>
-      {/* No <form>: the host's sandbox withholds allow-forms, so a submit is
-          blocked before any handler runs. Enter and the button call `submit`. */}
-      <div className="describe-box">
-        <input
-          id={`${id}-say`}
-          className="describe-input"
-          value={text}
-          placeholder={
-            compact
-              ? "Schedule something new: “every Monday at 8, review the pipeline and email me”"
-              : "Every weekday at 7am, summarize my unread email and post it in #team"
-          }
-          onChange={(e) => setText(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" && !e.nativeEvent.isComposing) {
-              e.preventDefault();
-              submit();
-            }
-          }}
-        />
-        <button type="button" className="btn btn-primary" disabled={!text.trim()} onClick={submit}>
-          Set it up
-        </button>
-      </div>
-      {showExamples && (
-        <ul className="describe-examples" aria-label="Examples">
-          {TEMPLATES.map((t) => (
-            <li key={t.id}>
-              <button type="button" className="example-chip" onClick={() => setText(t.sentence)}>
-                {t.sentence}
-              </button>
-            </li>
-          ))}
-        </ul>
-      )}
-      {!compact && (
-        <p className="hint">
-          {canChat ? "The agent sets it up in chat and shows you what it saved. " : ""}
-          <button type="button" className="link-btn" onClick={() => onCreate()}>
-            Fill in a form instead
+    <ul className="board" aria-label="Examples">
+      {TEMPLATES.map((t) => (
+        <li key={t.id} className="board-row starter-row">
+          <span className="light hollow" aria-hidden="true" />
+          <div className="board-who">
+            <span className="starter-name">{t.name}</span>
+            <span className="board-when">
+              {t.when}. {t.summary}
+            </span>
+          </div>
+          <button
+            type="button"
+            className="btn"
+            aria-label={`Set up ${t.name}`}
+            onClick={() => (onDescribe ? onDescribe(t.sentence) : onCreate(t))}
+          >
+            Set up
           </button>
-        </p>
-      )}
-    </div>
+        </li>
+      ))}
+    </ul>
   );
 }
 
@@ -426,27 +371,23 @@ function HomeEmpty({
 }) {
   if (loading) {
     return (
-      <div className="view-pad" aria-busy="true">
+      <div aria-busy="true">
         <SkeletonRows count={4} />
       </div>
     );
   }
+  if (error) {
+    return (
+      <div className="error-banner" role="alert">
+        {error}
+      </div>
+    );
+  }
   return (
-    <div className="view-pad">
-      {error ? (
-        <div className="error-banner" role="alert">
-          {error}
-        </div>
-      ) : (
-        <div className="empty-block">
-          <h2 className="empty-state-title">Nothing scheduled yet</h2>
-          <p className="empty-state-desc">
-            The agent can do work for you on a schedule, or whenever something happens, and leave
-            the result here.
-          </p>
-          <DescribeBox onCreate={onCreate} onDescribe={onDescribe} showExamples />
-        </div>
-      )}
+    <div className="starters">
+      <h2 className="starters-title">Nothing scheduled yet. Start with one of these.</h2>
+      <StarterRows onCreate={onCreate} onDescribe={onDescribe} />
+      <p className="hint">Want something else? Choose New and describe it.</p>
     </div>
   );
 }
@@ -486,10 +427,23 @@ export function HomeBody({
   runs?: ReactNode;
 }) {
   const [filter, setFilter] = useState<Trigger | "all">("all");
+  const [describing, setDescribing] = useState(false);
+  // New asks for a sentence; a host without chat gets the form.
   const newTask = (
-    <button type="button" className="btn btn-primary" onClick={() => actions.onCreate()}>
+    <button
+      type="button"
+      className="btn btn-primary"
+      onClick={() => (actions.onDescribe ? setDescribing(true) : actions.onCreate())}
+    >
       New
     </button>
+  );
+  const newDialog = describing && actions.onDescribe && (
+    <NewDialog
+      onDescribe={actions.onDescribe}
+      onCreate={actions.onCreate}
+      onClose={() => setDescribing(false)}
+    />
   );
   if (tab === "runs") {
     return (
@@ -501,6 +455,7 @@ export function HomeBody({
             {runs}
           </div>
         </main>
+        {newDialog}
       </>
     );
   }
@@ -509,18 +464,17 @@ export function HomeBody({
       <>
         <PageHeader title="Scheduled" actions={newTask} />
         <main className="content">
-          {!loading && (
-            <div className="view-pad">
-              <TabSwitch tab={tab} onTab={onTab} />
-            </div>
-          )}
-          <HomeEmpty
-            loading={loading}
-            error={error}
-            onCreate={actions.onCreate}
-            onDescribe={actions.onDescribe}
-          />
+          <div className="view-pad home">
+            {!loading && <TabSwitch tab={tab} onTab={onTab} />}
+            <HomeEmpty
+              loading={loading}
+              error={error}
+              onCreate={actions.onCreate}
+              onDescribe={actions.onDescribe}
+            />
+          </div>
         </main>
+        {newDialog}
       </>
     );
   }
@@ -541,12 +495,6 @@ export function HomeBody({
             <div className="note-banner">Some of what's below may be missing: {readError}</div>
           )}
           <TabSwitch tab={tab} onTab={onTab} />
-          <DescribeBox
-            onCreate={actions.onCreate}
-            onDescribe={actions.onDescribe}
-            showExamples={false}
-            compact
-          />
           <div className="board-bar">
             <fieldset className="board-filters">
               <legend className="sr-only">Show</legend>
@@ -573,6 +521,7 @@ export function HomeBody({
           </ul>
         </div>
       </main>
+      {newDialog}
     </>
   );
 }
