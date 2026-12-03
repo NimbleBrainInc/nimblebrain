@@ -146,6 +146,8 @@ gh run list --workflow=schema-deploy.yml --limit 1   # then: gh run watch <id> -
 
 **Expected:** both succeed, and docs.nimblebrain.ai shows the engine's pages.
 
+Once both runs are green, open a PR that restores each workflow's `push:` trigger (`branches: [main]` and its `paths:` list, as in the commit that removed them) and drops the dispatch-only note from its header comment, `AGENTS.md`, `schemas/AGENTS.md` and `docs/README.md`. Until it merges, a docs or `schemas/**` change on `main` publishes only when dispatched.
+
 ## 5. One-time visibility flip for new image names
 
 When a *new* image name is first published to GHCR (not a new version of an existing name), GitHub creates the package as **private** by default. The public `docker pull` in §4d will fail until the package is flipped to public.

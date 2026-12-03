@@ -1,9 +1,11 @@
 /**
  * Data an earlier release wrote that this runtime does not read, named once at
- * boot. The runtime never reads, moves or removes it: an earlier release
- * promised to keep it until an operator removes it, and an upgrade that leaves
- * conversations, files or tasks behind would otherwise look like an empty
- * install. The warning carries names and counts only, never content.
+ * boot, so an upgrade that leaves conversations, files or tasks behind does not
+ * look like an empty install. The runtime never reads or moves it. `archived/`
+ * is never removed: the release that wrote it promised to keep it until an
+ * operator does. A legacy directory under `workspaces/<ws>/` goes only with its
+ * workspace, when a deleted workspace is purged. The warning carries names and
+ * counts only, never content.
  */
 
 import { type Dirent, readdirSync } from "node:fs";
@@ -55,6 +57,6 @@ export function warnOfLegacyData(workDir: string, env: NodeJS.ProcessEnv = proce
   const found = findLegacyData(workDir, env);
   if (found.length === 0) return;
   log.warn(
-    `[runtime] An earlier release's data is here and is not read: ${found.join(", ")}. It is left in place; nothing removes it. Upgrade notes: ${UPGRADE_NOTES_URL}`,
+    `[runtime] An earlier release's data is here and is not read: ${found.join(", ")}. It is left in place; only deleting and purging its workspace removes it, and nothing removes archived/. Upgrade notes: ${UPGRADE_NOTES_URL}`,
   );
 }
