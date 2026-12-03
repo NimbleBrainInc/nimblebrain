@@ -26,12 +26,14 @@ the conversation, and an approval sends the requested call once.**
 
 - **Asking.** The router checks `ask` after its other gates, so a person is asked only
   about a call that would run. The host appends a request event: its own id, the run,
-  the tool-call id, the tool, and the arguments as they would be sent. The call returns
+  the tool-call id, the connector it routed to, the tool, and the arguments as they
+  would be sent. The call returns
   `approval_pending`. It does not run and is not a tool failure, and unlike a held call
   (ADR-0053) it stays visible.
 - **Stopping.** The model gets one more reply, to say it is waiting. No tool call in that
   reply runs, and the run ends. Other calls made beside the request follow their own
-  policies. The engine acts on a host-owned marker no connector can set.
+  policies. The engine acts on a host-owned marker no connector can set, and the loop guard and
+  after-call hook do not judge the pending result.
 - **The card** shows the request event: connector, tool and arguments. Vendor text is
   untrusted.
 - **Deciding.** Approve and decline are app-only, so an agent cannot call them. Only
@@ -43,18 +45,20 @@ the conversation, and an approval sends the requested call once.**
   `seq_conflict` or a lost answer the host reads again and decides again. Any other
   error wrote nothing and ends the attempt. It never blindly re-sends the append. The
   event lands before the call is sent.
-- **Sending.** The gates are checked again, and the request's arguments are sent as they
-  are. One `tools/call` may reach the network, counted below recovery, the SDK's resend
-  after a 401 or 403, and redirects. Anything thrown after it left reads as "may have
+- **Sending.** The gates are checked again, the connector must be the one requested, and the
+  arguments are sent as they are. One `tools/call` may reach the network, counted below recovery, the SDK's resend
+  after a 401 or 403, and redirects. A transport fetch that resends on its own does not
+  do so for this call. Anything thrown after it left reads as "may have
   happened", a server's error included: it may have acted first. The turn lock is not
   held while sending, so the chat stays usable.
 - **The result** is an event, appended as any other is. It is bounded and holds no binary
-  content, as a tool result does. It replays as that call's own tool result, so a
-  connector's words never gain a person's authority. A decision with no result, not
+  content, as a tool result does. Every decided request replays in that call's own
+  tool result: the outcome in host words, then the connector's reply. So a decided call
+  never reads as pending, and a connector's words never gain a person's authority. A decision with no result, not
   still running, reads as "may have happened" and is not sent again.
 - **Telling the agent.** After a decision the client starts the person's next message,
   naming the request, as in ADR-0070. The host writes its text from the stored events:
-  what was decided and whether it ran, and no connector text, because compaction keeps
+  the outcome in fixed words once the send has ended, with no connector text, because compaction keeps
   a person's message verbatim as their instruction.
 - **Everywhere else refuses.** An unattended run, an outside MCP client, a view and
   REST get `approval_required` for an `ask` tool.
