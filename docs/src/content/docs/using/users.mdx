@@ -77,6 +77,8 @@ Where an edit is written depends on the adapter:
 
 Under `workos`, making someone an admin sets their organization role to the first slug in `auth.adminRoleSlugs` (default `admin`), and making them a member sets it to `member`. Both roles must exist in your WorkOS environment, or the save fails with WorkOS's reason.
 
+Changing your own name, in your profile or through `nb__set_preferences`, writes it to the same place. A name has no default to return to, so an empty one or `null` is refused. If the provider refuses the name, nothing in that call is saved.
+
 Under `dev`, every request is the built-in developer. Its display name and preferences (timezone, locale, theme, model) come from its stored record, so a change you make in your profile or through `nb__set_preferences` applies from the next request. `nb__set_preferences` is a patch: `null` on `timezone`, `locale`, `theme` or `model` clears it, so the deployment's default applies again, and its result names each preference in force and whether it is the person's own or the default. Its ID, email, and role do not: editing them changes the stored record, but you are still signed in as `usr_default`, an org admin.
 
 ## Org roles

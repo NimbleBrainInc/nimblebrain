@@ -175,6 +175,21 @@ describe("check-catalog-dcr checkEntry reachability", () => {
     expect(formatStatus(r)).toBe("✗ FAIL — unreachable (HTTP 410)");
   });
 
+  test("a 404 on HEAD and GET is not trusted when POST answers", async () => {
+    globalThis.fetch = vendor(
+      (method) => new Response(null, { status: method === "POST" ? 401 : 404 }),
+    );
+    const r = await checkEntry(entry, REDIRECT);
+    expect(r.pass).toBe(true);
+  });
+
+  test("a 404 on every method fails", async () => {
+    globalThis.fetch = vendor(() => new Response(null, { status: 404 }));
+    const r = await checkEntry(entry, REDIRECT);
+    expect(r.pass).toBe(false);
+    expect(formatStatus(r)).toBe("✗ FAIL — unreachable (HTTP 404)");
+  });
+
   test("a 404 on HEAD alone is not trusted when GET answers", async () => {
     globalThis.fetch = vendor(
       (method) => new Response(null, { status: method === "HEAD" ? 404 : 401 }),
