@@ -54,6 +54,9 @@ An older runtime refuses the tool. Writes to the permissions file are serialized
 - Deleting the conversation deletes the decision. The audit event may remain.
 - The default conversations plugin does not flush an append to disk. A machine crash
   just after a decision can lose it, and the person could approve again.
+- Once depends on the conversations implementation judging `expectedSeq` across every
+  writer. The default plugin does that within one process, and one process owns its
+  data directory. Two on one directory can each store a decision, and both send.
 - A tool its vendor adds starts as `allow`.
 
 ## Not decided here
