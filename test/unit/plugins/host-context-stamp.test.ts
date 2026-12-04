@@ -114,6 +114,8 @@ describe("stamped", () => {
   });
 
   test("a request sent inside a span carries its traceparent beside the context; outside one, none", async () => {
+    // The exporter is the whole process's, so it may hold another file's spans.
+    spanExporter.reset();
     const { transport, sent } = recording();
     stamped(transport, "1.0");
     let ids = { traceId: "", spanId: "" };
