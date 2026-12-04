@@ -1,7 +1,5 @@
 import { rmSync } from "node:fs";
-import { join } from "node:path";
 import { oauthClientIdentity } from "../../brand/index.ts";
-import { resolvePluginCatalogConfig } from "../../config/plugin-catalog.ts";
 import type { AccountLookup } from "../../connectors/catalog/account-lookup.ts";
 import type { CatalogEntriesReader } from "../../connectors/catalog/binding.ts";
 import type { ManagedConnectorProvider } from "../../connectors/providers/managed-provider.ts";
@@ -15,10 +13,8 @@ import { IdentityConnectorStore } from "../../identity/connector-store.ts";
 import { mcpAuthCallbackUrl } from "../../oauth/mcp-callback-url.ts";
 import { log } from "../../observability/log.ts";
 import type { PlacementRegistry } from "../../runtime/placement-registry.ts";
-import { resolveServerSkills } from "../../skills/connector-skill-resolver.ts";
 import {
   CONNECTOR_SKILLS_SUBDIR,
-  materializeConnectorSkill,
   removeConnectorSkillsForServer,
 } from "../../skills/connector-skill-store.ts";
 import { personalConnectorWireName } from "../../tools/identity-sources.ts";
@@ -63,13 +59,7 @@ import {
   resolveRefTransport,
   startConnectorSource,
 } from "./startup.ts";
-import type {
-  BrokeredRef,
-  ConnectorInstance,
-  ConnectorRef,
-  ConnectorSkillLockEntry,
-  ConnectorUiMeta,
-} from "./types.ts";
+import type { BrokeredRef, ConnectorInstance, ConnectorRef, ConnectorUiMeta } from "./types.ts";
 
 /**
  * The message a person reads when a connect attempt fails.
@@ -298,13 +288,6 @@ export class ConnectorLifecycleManager {
   private onConnectionRunning: ((wsId: string, serverName: string) => void) | null = null;
 
   /**
-   * Fetch used to read curated connector skills from the plugin catalog. Defaults to
-   * global `fetch`; tests inject a fixture via {@link setConnectorSkillFetch}
-   * so overlay binding stays hermetic (no network).
-   */
-  private connectorSkillFetch: typeof fetch = fetch;
-
-  /**
    * The runtime's resolved work directory (`resolveWorkDir(config)`), wired by
    * Runtime after construction. Connector-skill cleanup on uninstall must use
    * THIS — not `defaultWorkDir()` — so it matches where install
@@ -333,11 +316,6 @@ export class ConnectorLifecycleManager {
     private eventSink: EventSink,
     private allowInsecureRemotes = false,
   ) {}
-
-  /** Inject the fetch used for connector-skill overlay resolution (tests). */
-  setConnectorSkillFetch(fetchImpl: typeof fetch): void {
-    this.connectorSkillFetch = fetchImpl;
-  }
 
   /** Wire the runtime's resolved work directory (called by Runtime after construction). */
   setWorkDir(workDir: string): void {
@@ -471,85 +449,12 @@ export class ConnectorLifecycleManager {
     return this.instances.delete(`${serverName}|${wsId}`);
   }
 
-  // ---- Connector-skill binding -------------------------------------
+  // ---- Connector skills -------------------------------------------
 
   /**
-   * Resolve and materialize the curated skills bound to a connector's server,
-   * from the server's plugin in the pinned catalog (ADR-0068). Called at install
-   * and by the boot reconcile; the returned lock entries are recorded on the
-   * connector's `ConnectorRef.skillsLock` so uninstall can clean up and the
-   * dedupe path knows the connector has an overlay.
-   *
-   * `server` is the connector's registry name (`com.google/gmail`), which the
-   * plugin names; `serverName` is this install's namespace.
-   *
-   * Best-effort and NON-FATAL: a server no plugin binds a skill to, an
-   * unparseable skill, or any fetch/integrity/IO error returns `[]` and never
-   * throws. The connector install must not fail because its optional guidance
-   * couldn't be fetched. The skills materialize into the workspace's
-   * `connector-skills/` store and surface into the conversation only on a
-   * matching tool call.
-   */
-  async syncBoundSkills(
-    server: string,
-    serverName: string,
-    wsId: string,
-    workDir: string,
-  ): Promise<ConnectorSkillLockEntry[]> {
-    try {
-      const config = resolvePluginCatalogConfig();
-      const resolved = await resolveServerSkills(server, {
-        cacheDir: join(workDir, "cache", "plugin-catalog"),
-        catalogUrl: config.url,
-        pin: config.sha256,
-        fetchImpl: this.connectorSkillFetch,
-      });
-      if (resolved.length === 0) return []; // No curated skill for this server — no-op.
-
-      const connectorSkillsDir = new WorkspaceContext({ wsId, workDir }).getDataPath(
-        CONNECTOR_SKILLS_SUBDIR,
-      );
-      const now = new Date().toISOString();
-      const lock: ConnectorSkillLockEntry[] = [];
-      for (const skill of resolved) {
-        const plugin = `${skill.plugin}@${skill.catalog}`;
-        const materialized = materializeConnectorSkill({
-          connectorSkillsDir,
-          serverName,
-          overlayBody: skill.body,
-          source: `plugin:${plugin}:${skill.skill}`,
-          now,
-        });
-        if (!materialized) continue;
-        lock.push({
-          plugin,
-          server,
-          skill: skill.skill,
-          version: config.sha256,
-          digest: skill.digest,
-          sha: skill.sha,
-        });
-      }
-      if (lock.length > 0) {
-        log.debug("mcp", `[connector-skills] bound ${server} → ${serverName} (${wsId})`);
-      }
-      return lock;
-    } catch (err) {
-      // Non-fatal: the connector is installed regardless. Surface the reason so
-      // an operator can see why an expected overlay didn't bind.
-      log.warn(
-        `[connector-skills] failed to bind skills for ${server} (${serverName}): ${
-          err instanceof Error ? err.message : String(err)
-        }`,
-      );
-      return [];
-    }
-  }
-
-  /**
-   * Remove every materialized connector overlay bound to a server. Called
-   * on uninstall; the `ConnectorRef.skillsLock` itself is dropped with the connector
-   * entry. Best-effort — a missing store is a no-op.
+   * Remove every skill materialized for a connection in the owner's
+   * `connector-skills/<serverName>/`. Called on uninstall. Best-effort — a
+   * missing store is a no-op.
    */
   removeBoundSkills(serverName: string, wsId: string, workDir: string): void {
     try {
@@ -608,11 +513,10 @@ export class ConnectorLifecycleManager {
       await this.cleanupConnectorCredentials(instance, serverName);
     }
 
-    // Step 4d — Remove materialized connector-skill overlays. Keyed on
-    // serverName so it cleans up even when the instance was already lost; the
-    // `skillsLock` on the dropped ConnectorRef goes with the config entry above.
+    // Step 4d — Remove the connection's materialized connector skills. Keyed on
+    // serverName so it cleans up even when the instance was already lost.
     // Uses the runtime's resolved workDir (NOT `defaultWorkDir()`) so it
-    // targets the same `connector-skills/` store install/load wrote to under a
+    // targets the same `connector-skills/` store install and load use under a
     // `nimblebrain.json` `workDir`. See `resolvedWorkDir`.
     this.removeBoundSkills(
       serverName,
@@ -1118,15 +1022,18 @@ export class ConnectorLifecycleManager {
         url: new URL(ref.url),
         // Resolved like the boot path, so Reconnect / `/v1/mcp-auth/initiate`
         // builds the same transport a restart would.
-        transportConfig: (await resolveRefTransport(ref, this.catalogReader())).transportConfig,
+        transportConfig: (
+          await resolveRefTransport(ref, this.catalogReader(), { kind: "workspace", wsId })
+        ).transportConfig,
         resolveTransportConfig: async () =>
-          (await resolveRefTransport(ref, this.catalogReader())).transportConfig,
+          (await resolveRefTransport(ref, this.catalogReader(), { kind: "workspace", wsId }))
+            .transportConfig,
         // Honor the per-call flag, same source the OAuth provider above and the
         // startup-time validateConnectorUrl use — not the manager default — so the
         // transport's SSRF guard agrees with what this install was authorized for.
         allowInsecure: opts.allowInsecureRemotes === true,
         authProvider: provider,
-        ...(await catalogTransportOptions(ref)),
+        ...(await catalogTransportOptions(ref, { kind: "workspace", wsId })),
       },
       this.eventSink,
       composeConnectorMcpContext(this.resolveConnectorMcpDeps(wsId), serverName),
@@ -1526,25 +1433,36 @@ export class ConnectorLifecycleManager {
   }
 
   /**
-   * Point an installed connection at a replaced pre-registered OAuth client
-   * (`oauthClient`) and make it sign in again.
+   * Point an installed connection at a ref whose credentials do not carry
+   * over (a replaced pre-registered OAuth client, or a new endpoint, client or
+   * scopes from a plugin update) and make it sign in again.
    *
-   * Tokens, the PKCE verifier, and any identity were minted for the previous
-   * client, which the vendor will not accept from the new one, so every OAuth
-   * record goes. Nothing is revoked upstream: revocation authenticates as the
-   * client that minted the tokens, and its secret has already been replaced.
-   * The connection lands in `not_authenticated`, so the next Connect runs
-   * `startAuth` with `ref`'s client.
+   * Tokens, the PKCE verifier, the DCR registration and any identity were
+   * minted for the previous settings, which the vendor will not accept under
+   * the new ones (and which must never be sent to another origin), so every
+   * OAuth record goes. Nothing is revoked upstream: revocation authenticates as
+   * the client that minted the tokens, which may already be replaced. The
+   * connection lands in `not_authenticated`, so the next Connect runs
+   * `startAuth` with `ref`.
    *
-   * The caller persists `ref` to the workspace record; this updates the copy the
-   * live instance reads. No-op when the connector is not installed here.
+   * The caller persists `ref` to the workspace record; run before that write,
+   * an interruption never leaves the new settings stored beside the old
+   * credentials. This updates the copy the live instance reads. With no live
+   * instance only the records go. A record that cannot be deleted throws, and
+   * the live instance keeps its previous ref, matching what is stored.
    */
-  async replaceOAuthClient(serverName: string, wsId: string, ref: ConnectorRef): Promise<void> {
+  async replaceConnectionRef(serverName: string, wsId: string, ref: ConnectorRef): Promise<void> {
     const instance = this.instances.get(`${serverName}|${wsId}`);
+    const previous = instance?.ref;
+    if (instance) instance.ref = { ...ref };
+    try {
+      if (instance) await this.teardownConnectionSource(serverName, wsId);
+      await new McpOAuthRecords({ owner: { type: "workspace", wsId }, serverName }).deleteAll();
+    } catch (err) {
+      if (instance) instance.ref = previous;
+      throw err;
+    }
     if (!instance) return;
-    instance.ref = { ...ref };
-    await this.teardownConnectionSource(serverName, wsId);
-    await new McpOAuthRecords({ owner: { type: "workspace", wsId }, serverName }).deleteAll();
     this.recordConnectionStateChange(
       serverName,
       wsId,
@@ -1552,6 +1470,17 @@ export class ConnectorLifecycleManager {
       "not_authenticated",
       { authorizationUrl: undefined },
     );
+  }
+
+  /**
+   * Point the live instance back at `ref`, the one stored, after a
+   * {@link replaceConnectionRef} whose caller then failed to store the new
+   * ref. Its sign-in stays gone, as the records do. No-op when the connector
+   * has no live instance here.
+   */
+  restoreConnectionRef(serverName: string, wsId: string, ref: ConnectorRef): void {
+    const instance = this.instances.get(`${serverName}|${wsId}`);
+    if (instance) instance.ref = { ...ref };
   }
 
   /**
@@ -2172,12 +2101,15 @@ export class ConnectorLifecycleManager {
         {
           type: "remote",
           url: new URL(ref.url),
-          transportConfig: (await resolveRefTransport(ref, this.catalogReader())).transportConfig,
+          transportConfig: (
+            await resolveRefTransport(ref, this.catalogReader(), { kind: "person", userId })
+          ).transportConfig,
           resolveTransportConfig: async () =>
-            (await resolveRefTransport(ref, this.catalogReader())).transportConfig,
+            (await resolveRefTransport(ref, this.catalogReader(), { kind: "person", userId }))
+              .transportConfig,
           allowInsecure: opts.allowInsecureRemotes === true,
           authProvider: provider,
-          ...(await catalogTransportOptions(ref)),
+          ...(await catalogTransportOptions(ref, { kind: "person", userId })),
         },
         this.eventSink,
         composeConnectorMcpContext(undefined, serverName),

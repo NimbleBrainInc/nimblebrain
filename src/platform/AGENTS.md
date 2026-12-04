@@ -36,11 +36,18 @@ its shape.
 
 Register a new app in `index.ts`. Its UI, if it has one, is picked up by
 `build:platform-apps`, `check:platform-apps`, and the image build from the
-`src/platform/*/ui` glob — there is no list to add it to. The typecheck needs
+`src/platform/*/ui` glob — there is no list to add it to. A plugin's screen
+(`packages/<plugin>/ui`, such as the conversations plugin's) is built the same
+way from the `packages/*/ui` glob beside it. The typecheck needs
 two configs in the UI package: `tsconfig.json` for the shipped source (browser
 libs, no Bun types, tests excluded) and `tsconfig.test.json` extending it with
 `types: ["vite/client", "bun"]` so `bun:test` resolves. Copy both from an
 existing app; `scripts/check-platform-apps.ts` says why each exists.
+
+Conversations is not a platform app: it is a plugin the default configuration
+binds (`packages/conversations`, `src/plugins/AGENTS.md`), and the kernel reaches
+it through its contract. A capability a deployment may replace or turn off is a
+plugin, not a directory here.
 
 An app's placements are the `placements:` array passed to `defineInProcessApp`,
 and that is the only copy the runtime reads. Do not add a `manifest.json`
@@ -102,7 +109,7 @@ Tools that author a persistent thing use:
 
 - `manifest` mirrors the on-disk metadata field-for-field. For skills,
   it's the YAML frontmatter; for tasks, the stored Task
-  config; for files, the FileEntry metadata.
+  config; for a file, its record.
 - `body` is the content payload — markdown for skills, prompt for
   tasks, base64 for files.
 - `scope` (when present) selects where to write — typically
@@ -125,10 +132,8 @@ For update-style tools, the shape is:
 
 **Every update tool is a patch, and `null` clears.** Write a new update
 tool this way, and move an existing one onto it when you change its fields,
-under `src/platform/` or `src/tools/` (`set_model_config` is the reference).
-Not every tool follows it yet: `set_preferences` has no clear for its
-scalar fields (a display name cannot be cleared), and its `model` field also takes `""`, because `get_config`
-reports an unset preference as `""` and a client writes back what it read.
+under `src/platform/` or `src/tools/` (`set_model_config` and
+`set_preferences` are the references).
 
 | Caller sends | Meaning |
 |---|---|
@@ -146,7 +151,9 @@ reports an unset preference as `""` and a client writes back what it read.
 - A clear deletes the stored key, on disk and in the live process alike. A
   stored `null` reads back as a choice the operator never made.
 - Every settable field needs its clear, or "unset" is a state an operator can
-  leave but never return to.
+  leave but never return to. The exception is a required field with no default,
+  such as `displayName` in `set_preferences`: its schema takes no `null`, and
+  the handler refuses a blank.
 - Each field validates and applies on its own, so a caller (a settings form
   saving one field at a time) can send any single field. If two fields must
   change together, name the pair in the tool description and validate it.
@@ -181,9 +188,7 @@ full shape including operator fields. The tool handler becomes a thin
 wrapper that narrows the input and stamps `source: "agent"`. Internal
 callers (CLI, lifecycle.ts) call the domain directly via a runtime-
 exposed getter. **The CLI does not call the LLM-facing tool — that path
-silently no-ops or strips operator fields.** See
-`src/platform/tasks/domain.ts` for the reference implementation
-and `src/runtime/runtime.ts::registerTasksContext` for the wiring.
+silently no-ops or strips operator fields.**
 
 The cost of doing this once per domain: one extra file. The cost of not
 doing it: connector install loses connector-contributed schedules, CLI pause/

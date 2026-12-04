@@ -1,9 +1,4 @@
 import { describe, expect, it } from "bun:test";
-import {
-  collectDeliveredSkillNames,
-  deriveUsageMetrics,
-  reconstructMessages,
-} from "../../src/conversation/event-reconstructor.ts";
 import type {
   ConversationEvent,
   LlmResponseEvent,
@@ -15,6 +10,11 @@ import type {
   ToolStartEvent,
   UserMessageEvent,
 } from "../../src/conversation/types.ts";
+import {
+  collectDeliveredSkillNames,
+  deriveUsageMetrics,
+  reconstructMessages,
+} from "../../src/history/event-reconstructor.ts";
 
 type StoredPart = Exclude<StoredMessage["content"], string>[number];
 
@@ -1377,7 +1377,7 @@ function connectorSkillInjected(
 ): ConversationEvent {
   return {
     ts: ts(3),
-    type: "connector.skill.injected",
+    type: "ai.nimblebrain.connector.skill.injected",
     toolName: opts?.toolName ?? "gmail__send",
     skillName,
     skillBody,
@@ -1517,7 +1517,7 @@ describe("reconstructMessages — connector.skill.injected (P4)", () => {
       toolDone("run-1", "tc-1", "nb__use_skill", "<activated-skill>...</activated-skill>"),
       {
         ts: ts(4),
-        type: "skill.activated",
+        type: "ai.nimblebrain.skill.activated",
         runId: "run-1",
         toolCallId: "tc-1",
         skillName: "runbook",
@@ -1606,7 +1606,7 @@ function skillActivated(
 ): ConversationEvent {
   return {
     ts: opts?.ts ?? ts(4),
-    type: "skill.activated",
+    type: "ai.nimblebrain.skill.activated",
     runId,
     toolCallId,
     skillName,
@@ -1636,7 +1636,7 @@ describe("reconstructMessages — skill.activated", () => {
     expect(marked[0]!.role).toBe("tool");
     expect(marked[0]!.metadata?.skill).toBe("runbook");
     const withoutActivation = reconstructMessages(
-      events.filter((e) => e.type !== "skill.activated"),
+      events.filter((e) => e.type !== "ai.nimblebrain.skill.activated"),
     );
     expect(messages).toHaveLength(withoutActivation.length);
   });
@@ -1702,7 +1702,7 @@ describe("collectDeliveredSkillNames", () => {
       runDone("run-1"),
       {
         ts: "2026-02-01T00:00:00.000Z",
-        type: "history.compacted",
+        type: "ai.nimblebrain.history.compacted",
         summary: "Earlier turns summarized.",
         compactedThroughTs: "2026-01-15T00:00:00.000Z",
         summarizedMessageCount: 3,

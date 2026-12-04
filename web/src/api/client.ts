@@ -159,14 +159,16 @@ export function workspacePath(suffix: string, workspaceId?: string): string {
 }
 
 /**
- * Build the browser URL for a stored file. File ids are globally unique, so the
- * bare id addresses the file — the server resolves which workspace it lives in
- * from the id (within the caller's own files). No workspace in the URL: the id
- * already locates it, and a link to a file stays valid whichever workspace is
- * active when it is opened.
+ * The browser URL of a stored file: the caller's own file in a workspace,
+ * `/v1/workspaces/<wsId>/files/<id>`. A file belongs to the workspace it was
+ * stored in and is served from there alone, so the URL names it; a link to a
+ * file opens it in that workspace whichever is active. Null when no workspace
+ * is given or active.
  */
-export function fileUrl(fileId: string): string {
-  return `${API_BASE}/v1/files/${encodeURIComponent(fileId)}`;
+export function fileUrl(fileId: string, workspaceId?: string): string | null {
+  const wsId = workspaceId ?? activeWorkspaceId;
+  if (!wsId) return null;
+  return `${API_BASE}${workspacePath(`/files/${encodeURIComponent(fileId)}`, wsId)}`;
 }
 
 /** Register a callback invoked on 401 responses. */
@@ -1205,14 +1207,28 @@ export async function setConnectorOAuthClient(
   catalogId: string,
   clientId: string,
   clientSecret: string,
+  /** A Browse row's address, when its server is a plugin's not installed yet. */
+  address?: string,
 ): Promise<{ ok: boolean; catalogId: string; clientId: string }> {
   const result = await callTool("nb", "manage_connectors", {
     action: "set_oauth_client",
     catalogId,
     clientId,
     clientSecret,
+    ...(address ? { address } : {}),
   });
   return unwrapStructured(result, "set_oauth_client");
+}
+
+/**
+ * A Browse row with its full install action. A row marked `setupFromArtifact`
+ * shows only its server's auth; the server reads the rest (an OAuth client
+ * portal and secret key, a broker's fields, secret headers) from that one
+ * plugin's verified artifact. Any other row comes back as listed.
+ */
+export async function getCatalogSetup(address: string): Promise<CatalogListing> {
+  const result = await callTool("nb", "manage_connectors", { action: "get_setup", address });
+  return unwrapStructured<{ entry: CatalogListing }>(result, "get_setup").entry;
 }
 
 /**

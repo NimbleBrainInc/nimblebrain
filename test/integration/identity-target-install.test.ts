@@ -3,7 +3,6 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { NoopEventSink } from "../../src/adapters/noop-events.ts";
-import { ConnectorCatalog } from "../../src/connectors/catalog/catalog.ts";
 import type { CatalogListing } from "../../src/connectors/catalog/types.ts";
 import { _resetComposioConfigForTest } from "../../src/connectors/providers/composio/config.ts";
 import { buildManagedConnectorRegistry } from "../../src/connectors/providers/registry.ts";
@@ -23,6 +22,7 @@ import { ToolRegistry } from "../../src/tools/registry.ts";
 import { WorkspaceContext } from "../../src/workspace/context.ts";
 import { WorkspaceStore } from "../../src/workspace/workspace-store.ts";
 import { CONNECTOR_FIXTURE_DIR } from "../helpers/connector-fixtures.ts";
+import { connectorListPluginRuntime } from "../helpers/connector-list-catalog.ts";
 import {
   installTestCredentialStore,
   resetTestCredentialStore,
@@ -150,12 +150,16 @@ async function buildHarness(hostLoopback: string | null = null): Promise<Harness
   // Per-tool allow/deny policies, keyed serverName — the user-scope
   // `connectors[serverName]` block a disconnect must also clear.
   const toolPolicies: Record<string, unknown> = {};
+  const fixture = connectorListPluginRuntime(CONNECTOR_FIXTURE_DIR, {
+    workDir,
+    workspaces: workspaceStore,
+  });
   const runtime = stub<Runtime>({
     getWorkDir: () => workDir,
     getEventSink: () => eventSink,
     getWorkspaceStore: () => workspaceStore,
     getWorkspaceContext: (id: string) => new WorkspaceContext({ wsId: id, workDir }),
-    getConnectorCatalog: () => new ConnectorCatalog(CONNECTOR_FIXTURE_DIR),
+    ...fixture,
     getLifecycle: () => lifecycle,
     getRegistryForWorkspace: (_id: string) => workspaceRegistry,
     getPermissionStore: () =>
@@ -650,7 +654,6 @@ describe("manage_connectors.list_personal_catalog — the curated personal-conne
   test("withholds a brokered connector whose provider is unconfigured", async () => {
     delete process.env.COMPOSIO_API_KEY;
     _resetComposioConfigForTest();
-
     const result = await h.tool.handler({ action: "list_personal_catalog" });
     const ids = (result.structuredContent as { catalog: Array<{ id: string }> }).catalog.map(
       (e) => e.id,

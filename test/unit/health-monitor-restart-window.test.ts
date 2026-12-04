@@ -131,17 +131,13 @@ describe("a restart in flight is not a deliberate stop", () => {
       checkIntervalMs: 60_000,
       baseDelayMs: 1,
     });
-    try {
-      const restarting = source.restart();
-      const checking = monitor.check();
-      expect(monitor.getStatus()[0]?.state).not.toBe("dead");
-      release();
-      await Promise.all([restarting, checking]);
-      await monitor.check();
-      expect(monitor.getStatus()[0]?.state).toBe("healthy");
-    } finally {
-      monitor.stop();
-    }
+    const restarting = source.restart();
+    const checking = monitor.check();
+    expect(monitor.getStatus()[0]?.state).not.toBe("dead");
+    release();
+    await Promise.all([restarting, checking]);
+    await monitor.check();
+    expect(monitor.getStatus()[0]?.state).toBe("healthy");
   });
 });
 
@@ -180,7 +176,6 @@ describe("a restart asked for mid-connect or mid-restart is joined", () => {
       expect(stop).not.toHaveBeenCalled();
       expect(source.isAlive()).toBe(true);
     } finally {
-      monitor.stop();
       stop.mockRestore();
       await source.stop();
     }

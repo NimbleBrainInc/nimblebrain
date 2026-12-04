@@ -1,19 +1,22 @@
 import { afterAll, beforeAll, describe, expect, it, spyOn } from "bun:test";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ChatResponse } from "../../src/api/schemas/responses.ts";
-import { EventSourcedConversationStore } from "../../src/conversation/event-sourced-store.ts";
-import { workspaceConversationsDir } from "../../src/conversation/paths.ts";
+import { conversationKey } from "../../src/conversation/contract-store.ts";
 import { DEV_IDENTITY } from "../../src/identity/providers/dev.ts";
 import { ModelAuthError } from "../../src/model/model-auth.ts";
 import { ConversationNotFoundError, RunInProgressError } from "../../src/runtime/errors.ts";
 import type { BufferedRunEvent, RunStatus } from "../../src/runtime/run-bus.ts";
 import { Runtime } from "../../src/runtime/runtime.ts";
+import { ownerConversationsDir } from "../helpers/conversation-store.ts";
 import { devProvider } from "../helpers/dev-provider.ts";
 import { createEchoModel } from "../helpers/echo-model.ts";
 import { createMockModel } from "../helpers/mock-model.ts";
 import { provisionTestWorkspace, TEST_WORKSPACE_ID } from "../helpers/test-workspace.ts";
+
+/** The scope the dev identity's turns in the test workspace run in. */
+const SCOPE = { workspaceId: TEST_WORKSPACE_ID, ownerId: DEV_IDENTITY.id };
 
 let runtime: Runtime;
 const testDir = join(tmpdir(), `nimblebrain-detached-${Date.now()}`);
@@ -41,8 +44,8 @@ afterAll(async () => {
 async function awaitTurn(
   conversationId: string,
 ): Promise<{ events: BufferedRunEvent[]; status: RunStatus }> {
-  await waitFor(() => !runtime.isTurnActive(conversationId));
-  const events = runtime.getTurnReplay(conversationId, 0);
+  await waitFor(() => !runtime.isTurnActive(SCOPE, conversationId));
+  const events = runtime.getTurnReplay(SCOPE, conversationId, 0);
   const last = events[events.length - 1];
   const status: RunStatus =
     last?.type === "done" ? "done" : last?.type === "cancelled" ? "cancelled" : "error";
@@ -110,7 +113,7 @@ describe("detached turns (server-authoritative streaming)", () => {
     const spy = spyOn(runtime, "announceIdentitySourceChange").mockImplementation(
       (name: string, userId: string) => {
         if (name === "conversations" && userId === ownerId) {
-          activeAtAnnounce.push(runtime.isTurnActive(created.id));
+          activeAtAnnounce.push(runtime.isTurnActive(SCOPE, created.id));
         }
         original(name, userId);
       },
@@ -122,7 +125,7 @@ describe("detached turns (server-authoritative streaming)", () => {
         conversationId: created.id,
         workspaceId: TEST_WORKSPACE_ID,
       });
-      await waitFor(() => !runtime.isTurnActive(created.id));
+      await waitFor(() => !runtime.isTurnActive(SCOPE, created.id));
       await waitFor(() => activeAtAnnounce.at(-1) === false);
 
       expect(activeAtAnnounce).toContain(true);
@@ -139,7 +142,7 @@ describe("detached turns (server-authoritative streaming)", () => {
       workspaceId: TEST_WORKSPACE_ID,
     });
     // Never attach — wait for the run to end purely via server state.
-    await waitFor(() => !runtime.isTurnActive(conversationId));
+    await waitFor(() => !runtime.isTurnActive(SCOPE, conversationId));
 
     const conv = await runtime.findConversation(TEST_WORKSPACE_ID, conversationId, {
       userId: DEV_IDENTITY.id,
@@ -151,35 +154,59 @@ describe("detached turns (server-authoritative streaming)", () => {
       conversationId,
       DEV_IDENTITY.id,
     );
-    expect(store).toBeInstanceOf(EventSourcedConversationStore);
+    expect(store).not.toBeNull();
     const events = await store!.readEvents(conversationId);
     expect(events.length).toBeGreaterThan(0);
+  });
+
+  // A viewer that reloads on `done` reads the stored conversation, so the reply
+  // is stored by the time `done` is published.
+  it("has stored the reply when it publishes `done`", async () => {
+    let storedAtDone: string | undefined;
+    const prev = runtime.onTurnEvent;
+    runtime.onTurnEvent = (key, e) => {
+      prev?.(key, e);
+      if (e.type !== "done") return;
+      const id = (e.data as ChatResponse).conversationId;
+      storedAtDone = readFileSync(
+        join(ownerConversationsDir(testDir, TEST_WORKSPACE_ID, DEV_IDENTITY.id), `${id}.jsonl`),
+        "utf-8",
+      );
+    };
+    try {
+      const { conversationId } = await runtime.startTurn({
+        identity: DEV_IDENTITY,
+        message: "Store me before done",
+        workspaceId: TEST_WORKSPACE_ID,
+      });
+      await waitFor(() => !runtime.isTurnActive(SCOPE, conversationId));
+      expect(storedAtDone).toContain('"type":"run.done"');
+    } finally {
+      runtime.onTurnEvent = prev;
+    }
   });
 
   it("refuses an unknown provided id without creating it or reserving a run", async () => {
     // A provided id is only ever resumed. One that is not in the workspace is
     // `ConversationNotFoundError`, before `begin`, and nothing is written.
-    const createSpy = spyOn(EventSourcedConversationStore.prototype, "create");
-    try {
-      const id = "conv_face0000face0001"; // conv_ + 16 hex, not on disk
-      await expect(
-        runtime.startTurn({
-          identity: DEV_IDENTITY,
-          message: "a",
-          conversationId: id,
-          workspaceId: TEST_WORKSPACE_ID,
-        }),
-      ).rejects.toBeInstanceOf(ConversationNotFoundError);
-      expect(createSpy.mock.calls.filter((c) => (c[0] as { id?: string })?.id === id)).toHaveLength(
-        0,
-      );
-      expect(runtime.isTurnActive(id)).toBe(false);
-      expect(
-        await runtime.findConversation(TEST_WORKSPACE_ID, id, { userId: DEV_IDENTITY.id }),
-      ).toBeNull();
-    } finally {
-      createSpy.mockRestore();
-    }
+    const id = "conv_face0000face0001"; // conv_ + 16 hex, never created
+    await expect(
+      runtime.startTurn({
+        identity: DEV_IDENTITY,
+        message: "a",
+        conversationId: id,
+        workspaceId: TEST_WORKSPACE_ID,
+      }),
+    ).rejects.toBeInstanceOf(ConversationNotFoundError);
+    expect(
+      existsSync(
+        join(ownerConversationsDir(testDir, TEST_WORKSPACE_ID, DEV_IDENTITY.id), `${id}.jsonl`),
+      ),
+    ).toBe(false);
+    expect(runtime.isTurnActive(SCOPE, id)).toBe(false);
+    expect(
+      await runtime.findConversation(TEST_WORKSPACE_ID, id, { userId: DEV_IDENTITY.id }),
+    ).toBeNull();
   });
 
   it("serializes concurrent starts on the same existing conversation", async () => {
@@ -218,7 +245,7 @@ describe("detached turns (server-authoritative streaming)", () => {
     // Seed the foreign conversation in a workspace of its owner's
     // (`workspaces/<wsId>/conversations/<ownerId>/`).
     const foreignOwner = "usr_someone_else";
-    const convDir = workspaceConversationsDir(testDir, "ws_006f297ff466f8d6", foreignOwner);
+    const convDir = ownerConversationsDir(testDir, "ws_006f297ff466f8d6", foreignOwner);
     mkdirSync(convDir, { recursive: true });
     writeFileSync(
       join(convDir, `${convId}.jsonl`),
@@ -241,7 +268,7 @@ describe("detached turns (server-authoritative streaming)", () => {
       }),
     ).rejects.toBeInstanceOf(ConversationNotFoundError);
     // The run was never reserved.
-    expect(runtime.isTurnActive(convId)).toBe(false);
+    expect(runtime.isTurnActive(SCOPE, convId)).toBe(false);
   });
 
   it("allows a new turn on the same conversation once idle", async () => {
@@ -301,6 +328,33 @@ describe("cancel delivers a terminal frame to live viewers (Stop button)", () =>
     rmSync(dir, { recursive: true, force: true });
   });
 
+  it("keys a turn by its scope: the same id in another scope shares none of its state", async () => {
+    const captured: string[] = [];
+    rt.onTurnEvent = (key) => captured.push(key);
+    const { conversationId } = await rt.startTurn({
+      identity: DEV_IDENTITY,
+      message: "hang",
+      workspaceId: TEST_WORKSPACE_ID,
+    });
+    await waitFor(() => rt.isTurnActive(SCOPE, conversationId));
+
+    for (const other of [
+      { workspaceId: "ws_ffffffffffffffff", ownerId: DEV_IDENTITY.id },
+      { workspaceId: TEST_WORKSPACE_ID, ownerId: "usr_someone_else" },
+    ]) {
+      expect(rt.isTurnActive(other, conversationId)).toBe(false);
+      expect(rt.turnSeq(other, conversationId)).toBe(0);
+      expect(rt.getTurnReplay(other, conversationId, 0)).toEqual([]);
+      expect(rt.cancelTurn(other, conversationId)).toBe(false);
+    }
+    // Live events fan out under the turn's own scope only.
+    expect(new Set(captured)).toEqual(new Set([conversationKey(SCOPE, conversationId)]));
+    expect(rt.isTurnActive(SCOPE, conversationId)).toBe(true);
+    expect(rt.getTurnReplay(SCOPE, conversationId, 0).length).toBeGreaterThan(0);
+
+    expect(rt.cancelTurn(SCOPE, conversationId)).toBe(true);
+  });
+
   it("publishes `cancelled` on the live onTurnEvent path (not just RunBus onEnd)", async () => {
     // Capture the SSE feed path: server.ts wires runtime.onTurnEvent →
     // ConversationEventManager. This is the channel the bug bypassed.
@@ -312,14 +366,14 @@ describe("cancel delivers a terminal frame to live viewers (Stop button)", () =>
       message: "hang",
       workspaceId: TEST_WORKSPACE_ID,
     });
-    await waitFor(() => rt.isTurnActive(conversationId));
+    await waitFor(() => rt.isTurnActive(SCOPE, conversationId));
 
-    const ok = rt.cancelTurn(conversationId);
+    const ok = rt.cancelTurn(SCOPE, conversationId);
     expect(ok).toBe(true);
     // The terminal frame must reach live viewers — RunBus.cancel ends the run
     // synchronously, so publishing after it (engine's catch) would no-op.
     expect(captured.some((e) => e.type === "cancelled")).toBe(true);
-    expect(rt.isTurnActive(conversationId)).toBe(false);
+    expect(rt.isTurnActive(SCOPE, conversationId)).toBe(false);
   });
 });
 
@@ -351,8 +405,8 @@ describe("a missing or rejected model key ends the turn with a structured error 
       message: "What can you help me with?",
       workspaceId: TEST_WORKSPACE_ID,
     });
-    await waitFor(() => !rt.isTurnActive(conversationId));
-    const last = rt.getTurnReplay(conversationId, 0).at(-1);
+    await waitFor(() => !rt.isTurnActive(SCOPE, conversationId));
+    const last = rt.getTurnReplay(SCOPE, conversationId, 0).at(-1);
     expect(last?.type).toBe("error");
     const data = last?.data as { error: string; message: string };
     expect(data.error).toBe("model_auth_failed");
@@ -394,8 +448,8 @@ describe("a runtime with no model provider configured", () => {
       message: "What can you help me with?",
       workspaceId: TEST_WORKSPACE_ID,
     });
-    await waitFor(() => !rt.isTurnActive(conversationId));
-    const last = rt.getTurnReplay(conversationId, 0).at(-1);
+    await waitFor(() => !rt.isTurnActive(SCOPE, conversationId));
+    const last = rt.getTurnReplay(SCOPE, conversationId, 0).at(-1);
     expect(last?.type).toBe("error");
     const data = last?.data as { error: string; message: string };
     expect(data.error).toBe("model_auth_failed");
@@ -409,8 +463,8 @@ describe("a runtime with no model provider configured", () => {
       model: "openai:gpt-5",
       workspaceId: TEST_WORKSPACE_ID,
     });
-    await waitFor(() => !rt.isTurnActive(conversationId));
-    const data = rt.getTurnReplay(conversationId, 0).at(-1)?.data as { error: string };
+    await waitFor(() => !rt.isTurnActive(SCOPE, conversationId));
+    const data = rt.getTurnReplay(SCOPE, conversationId, 0).at(-1)?.data as { error: string };
     expect(data.error).toBe("model_auth_failed");
   });
 });
@@ -450,7 +504,7 @@ describe("shutdown aborts in-flight detached turns (RunBus teardown)", () => {
       // captured) — `isTurnActive` flips true on `runBus.begin()`, before
       // `doStream`, so it alone would race the capture.
       await waitFor(() => capturedSignal !== undefined);
-      expect(rt.isTurnActive(conversationId)).toBe(true);
+      expect(rt.isTurnActive(SCOPE, conversationId)).toBe(true);
       expect(capturedSignal?.aborted).toBe(false);
 
       // Shutdown must abort the in-flight turn (RunBus.reset) so it stops
@@ -458,7 +512,7 @@ describe("shutdown aborts in-flight detached turns (RunBus teardown)", () => {
       await rt.shutdown();
 
       expect(capturedSignal?.aborted).toBe(true);
-      expect(rt.isTurnActive(conversationId)).toBe(false);
+      expect(rt.isTurnActive(SCOPE, conversationId)).toBe(false);
     } finally {
       release(); // let the parked engine task unwind
       rmSync(dir, { recursive: true, force: true });

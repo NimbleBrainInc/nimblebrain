@@ -57,7 +57,7 @@ export function runtimeContextHead(prompt: LanguageModelV4CallOptions["prompt"])
  * The onTextDelta callback is NOT wired (since the engine uses the stream,
  * not the mock's internal signaling). Text deltas are emitted as stream parts.
  */
-/** The system prompt a conversation's title is written with (`src/conversation/auto-title.ts`). */
+/** The system prompt a conversation's title is written with (`src/history/auto-title.ts`). */
 export const TITLE_PROMPT_PREFIX = "Generate a 3-6 word title";
 
 /**

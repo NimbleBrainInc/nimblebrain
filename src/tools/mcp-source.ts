@@ -30,6 +30,8 @@ import {
 import { ListResourcesRequestSchema, ReadResourceRequestSchema } from "@modelcontextprotocol/core";
 import type { ReadResourceResult, Server } from "@modelcontextprotocol/server";
 import { brandName } from "../brand/index.ts";
+import { NIMBLEBRAIN_HOST_META_KEY } from "../connectors/catalog/server-detail.ts";
+import { sanitizePlacements } from "../connectors/runtime/defaults.ts";
 import type { PlacementDeclaration, RemoteTransportConfig } from "../connectors/runtime/types.ts";
 import { textContent } from "../engine/content-helpers.ts";
 import {
@@ -82,6 +84,7 @@ import { createRemoteTransport } from "./remote-transport.ts";
 import { RemoteResponseTooLargeError } from "./response-budget.ts";
 import { scrubArgsForDispatch } from "./scrub-args.ts";
 import {
+  announceResourceListChangedFor,
   RELAYED_SERVER_NOTIFICATIONS,
   relayableParams,
   type ServerNotification,
@@ -256,6 +259,8 @@ const HOST_RESOURCES_NO_CALL_IN_SCOPE = -32003;
 const NbReadResourceParamsSchema = ReadResourceRequestSchema.shape.params;
 const NbListResourcesParamsSchema = ListResourcesRequestSchema.shape.params;
 
+const NO_HIDDEN_TOOLS: ReadonlySet<string> = new Set();
+
 /** How this runtime names itself to every server it connects to. */
 const CLIENT_INFO: Implementation = { name: "nimblebrain", version: "0.1.0" };
 
@@ -342,6 +347,49 @@ export type McpTransportMode =
        * changes across restarts.
        */
       placements?: PlacementDeclaration[];
+    }
+  | {
+      type: "plugin";
+      /**
+       * Builds a fresh transport to a system plugin's server on each start and
+       * restart. The kernel's plugin binding owns it (`src/plugins/`): it starts
+       * the server's process and stamps every request's host context.
+       */
+      createTransport: () => Transport;
+      /**
+       * Tools this source never lists and refuses to call: the server's private
+       * tools, which only the kernel's own contract client calls, on the
+       * client this source holds. Bare names.
+       */
+      hiddenTools: ReadonlySet<string>;
+      /**
+       * Tools the contract marks `unattended: "refused"`, by bare name. A call
+       * made inside an unattended run (`RequestContext.unattended`) is refused
+       * here, before the server sees it; the server's own refusal is the
+       * boundary, this keeps the call from reaching it.
+       */
+      refusedUnattended?: ReadonlySet<string>;
+      /**
+       * Tools whose successful call changes what the caller's views show (the
+       * contract's tools that author, start or stop work). Each is announced to
+       * the calling owner as `notifications/resources/list_changed`, as the
+       * kernel announces its own writes, since the server's own notification
+       * names no user. Bare names.
+       */
+      announceAfter?: ReadonlySet<string>;
+      /**
+       * Facts only the host knows, laid over a call's result before it reaches
+       * its caller (an agent, the door, an app). The contract the server
+       * implements says which results the host completes; the kernel's plugin
+       * binding supplies this.
+       */
+      resultOverlay?: (toolName: string, result: ToolResult) => ToolResult;
+      /**
+       * The host's refusal of a call before it reaches the server, or null to
+       * let it through: a workspace the kernel is purging takes no call. Read
+       * at dispatch, with the call's request context in scope.
+       */
+      refuseCall?: (toolName: string) => string | null;
     };
 
 /**
@@ -528,6 +576,9 @@ export function toolListChanged(a: readonly Tool[], b: readonly Tool[]): boolean
  * every other request passes through untouched.
  */
 class EraCapabilitiesClient extends Client {
+  /** The `_meta` of the last `initialize` result: the 2025 era's server descriptor. */
+  private initializeResultMeta: Record<string, unknown> | undefined;
+
   constructor(
     clientInfo: Implementation,
     options: ClientOptions,
@@ -558,7 +609,24 @@ class EraCapabilitiesClient extends Client {
     // The implementation signature is wider than either SDK overload, so the
     // super call goes through the overload-erased shape both funnel into.
     const send = super.request as (r: JsonRpcRequest, ...a: unknown[]) => Promise<unknown>;
-    return send.call(this, sent, ...rest);
+    const answer = send.call(this, sent, ...rest);
+    if (request.method !== "initialize") return answer;
+    this.initializeResultMeta = undefined;
+    return answer.then((result) => {
+      const meta = (result as { _meta?: unknown } | undefined)?._meta;
+      if (meta && typeof meta === "object") {
+        this.initializeResultMeta = meta as Record<string, unknown>;
+      }
+      return result;
+    });
+  }
+
+  /**
+   * The `_meta` the server answered the handshake with: the `server/discover`
+   * result's on the 2026-07-28 era, the `initialize` result's on the 2025 era.
+   */
+  handshakeMeta(): Record<string, unknown> | undefined {
+    return this.getDiscoverResult()?._meta ?? this.initializeResultMeta;
   }
 }
 
@@ -645,6 +713,12 @@ export class McpSource implements ToolSource {
   private _serverVersion: string | undefined;
   /** Sanitized `serverInfo.title` from the same response, on the same terms. */
   private _serverTitle: string | undefined;
+  /**
+   * The server's own `ai.nimblebrain/host` block, from its handshake result's
+   * `_meta`, read for a plugin's server only. Untrusted; its placements are
+   * sanitized where they are read ({@link getPlacements}).
+   */
+  private _hostMeta: unknown;
   /**
    * The server's `resources/templates/list`, fetched on first ask after each
    * connect and kept until the next one. Null means no successful answer on
@@ -897,6 +971,12 @@ export class McpSource implements ToolSource {
     const reportedTitle = serverInfo?.title;
     this._serverTitle =
       typeof reportedTitle === "string" ? sanitizeReportedTitle(reportedTitle) : undefined;
+    // A plugin's server declares its own placements in its handshake; a
+    // connector's come from its catalog entry or server card instead.
+    this._hostMeta =
+      this.mode.type === "plugin" && this.client instanceof EraCapabilitiesClient
+        ? this.client.handshakeMeta()?.[NIMBLEBRAIN_HOST_META_KEY]
+        : undefined;
 
     this.startTaskSweeper();
 
@@ -945,6 +1025,12 @@ export class McpSource implements ToolSource {
       // that retry: the close fires before McpSource catches
       // `UnauthorizedError`, marks the source dead, and HealthMonitor
       // starts restart attempts that fight our own retry.
+    } else if (this.mode.type === "plugin") {
+      // A system plugin's server: the binding starts its process with each
+      // transport, so a restart is a new process. Its close is a crash from the
+      // moment it exists; a close during the handshake fails the start first.
+      this.transport = this.mode.createTransport();
+      this.transport.onclose = () => this.emitSourceCrashed("Plugin server exited");
     } else {
       // In-process: the factory builds a fresh InMemoryTransport pair and an
       // already-connected Server on each call, so restart is a clean slate.
@@ -1429,12 +1515,9 @@ export class McpSource implements ToolSource {
    * ({@link registerConnectorHandlers}). A source without one (an in-process
    * platform source, or a remote connector started on a path that does not
    * thread the host-resources deps) claims nothing it would not answer
-   * (ADR-0023).
-   */
-  private static readonly INITIALIZE_EXTENSIONS: NonNullable<ClientCapabilities["extensions"]> =
-    hostExtensions();
-
-  /**
+   * (ADR-0023). The capability names the schemes the resolver serves when the
+   * client is built: none while no files plugin is bound.
+   *
    * The client this source connects with. One builder, called on the initial
    * start and again on the OAuth retry rebuild.
    *
@@ -1448,7 +1531,7 @@ export class McpSource implements ToolSource {
     return new EraCapabilitiesClient(
       CLIENT_INFO,
       { capabilities: this.clientCapabilities(), versionNegotiation: { mode: "auto" } },
-      this.connectorContext ? McpSource.INITIALIZE_EXTENSIONS : {},
+      this.connectorContext ? hostExtensions(this.connectorContext.hostResources.schemes()) : {},
     );
   }
 
@@ -1461,7 +1544,7 @@ export class McpSource implements ToolSource {
    *
    * These are server→client requests, a channel only the 2025 era has: on a
    * 2026-07-28 connection the SDK drops inbound requests. The capability is
-   * claimed in the 2025 `initialize` only (`INITIALIZE_EXTENSIONS`), so a
+   * claimed in the 2025 `initialize` only (`buildClient`), so a
    * connector sees it exactly where it can call these methods.
    *
    * Handlers do four things, in order: refuse a request that is not inside
@@ -2010,10 +2093,12 @@ export class McpSource implements ToolSource {
    * for routing to subscribers (clients that issued `resources/subscribe` are
    * filtered server-side). Callers do not need to track per-subscriber state.
    *
-   * Only meaningful for `inProcess` sources, where this `McpSource` owns the
-   * server end of the linked-pair transport. For `remote` mode the source
-   * is a *client* of an external server and has nothing to emit on — call
-   * becomes a silent no-op.
+   * For `inProcess` sources, where this `McpSource` owns the server end of
+   * the linked-pair transport, the server emits it. For a `plugin` server the
+   * kernel announces its own writes through the contract, so the change is
+   * fanned out to this source's subscribers as if the server had sent it.
+   * For `remote` mode the source is a *client* of an external server and has
+   * nothing to emit on — call becomes a silent no-op.
    *
    * Drops silently between `stop()` and the next successful `start()` (the
    * `inProcessServer` field is cleared in those windows). This matches the
@@ -2021,6 +2106,10 @@ export class McpSource implements ToolSource {
    * missed one re-fetches via `resources/list` or `resources/read`.
    */
   notifyResourceListChanged(): void {
+    if (this.mode.type === "plugin") {
+      this.emitServerNotification({ method: "notifications/resources/list_changed" });
+      return;
+    }
     const server = this.inProcessServer;
     if (!server) return;
     void server.notification({ method: "notifications/resources/list_changed" }).catch((err) => {
@@ -2059,17 +2148,26 @@ export class McpSource implements ToolSource {
   }
 
   /**
-   * UI placements declared by this source. Populated for `inProcess` mode
-   * (platform built-ins); `[]` for remote sources, whose placements
-   * come from the connector manifest and are tracked separately by the
-   * connector lifecycle.
+   * UI placements declared by this source: an in-process platform app's from
+   * its definition, a plugin's server's from its own `ai.nimblebrain/host`
+   * handshake metadata (sanitized, as every server-declared placement is).
+   * `[]` for a remote connector, whose placements come from its catalog entry
+   * and are tracked by the connector lifecycle.
    *
    * Read by the runtime at start time to register placements in the
-   * platform `PlacementRegistry`. Static — doesn't change across restarts.
+   * platform `PlacementRegistry`.
    */
   getPlacements(): PlacementDeclaration[] {
     if (this.mode.type === "inProcess") {
       return this.mode.placements ?? [];
+    }
+    if (this.mode.type === "plugin") {
+      const host = this._hostMeta as { placements?: unknown } | undefined;
+      // `sanitizePlacements` type-checks every field of every element before
+      // reading it, so the unchecked array is safe to hand it.
+      return Array.isArray(host?.placements)
+        ? sanitizePlacements(host.placements as PlacementDeclaration[])
+        : [];
     }
     return [];
   }
@@ -2100,24 +2198,27 @@ export class McpSource implements ToolSource {
       throw new Error(`McpSource "${this.name}" not started`);
     }
     const client = this.client;
+    const hidden = this.hiddenTools();
     const p = (async () => {
       const response = await client.listTools();
-      return response.tools.map((t) => {
-        const rawExec = (t as { execution?: unknown }).execution;
-        const execution = isExecutionMeta(rawExec)
-          ? { taskSupport: rawExec.taskSupport }
-          : undefined;
-        return {
-          name: `${this.name}__${t.name}`,
-          description: t.description ?? "",
-          inputSchema: (t.inputSchema ?? {}) as Record<string, unknown>,
-          outputSchema: t.outputSchema as Record<string, unknown> | undefined,
-          source: `mcp:${this.name}`,
-          meta: t._meta as Record<string, unknown> | undefined,
-          annotations: t.annotations,
-          execution,
-        };
-      });
+      return response.tools
+        .filter((t) => !hidden.has(t.name))
+        .map((t) => {
+          const rawExec = (t as { execution?: unknown }).execution;
+          const execution = isExecutionMeta(rawExec)
+            ? { taskSupport: rawExec.taskSupport }
+            : undefined;
+          return {
+            name: `${this.name}__${t.name}`,
+            description: t.description ?? "",
+            inputSchema: (t.inputSchema ?? {}) as Record<string, unknown>,
+            outputSchema: t.outputSchema as Record<string, unknown> | undefined,
+            source: `mcp:${this.name}`,
+            meta: t._meta as Record<string, unknown> | undefined,
+            annotations: t.annotations,
+            execution,
+          };
+        });
     })();
     this.toolsFetchInFlight = p;
     return p.finally(() => {
@@ -2131,6 +2232,14 @@ export class McpSource implements ToolSource {
         return this.revalidateTools(this.cachedTools);
       }
       return this.cachedTools;
+    }
+    // A restart clears the memo before it connects again. A read in that window
+    // waits for the connection the restart is making instead of answering that
+    // the source is not started, as a tool call waits for it. A first start is
+    // not waited for: a remote one can park on an interactive sign-in.
+    if (this.restartInFlight && !this.client?.getServerCapabilities()) {
+      await this.restartInFlight.catch(() => false);
+      if (this.cachedTools) return this.cachedTools;
     }
     const fetched = await this.fetchToolList();
     this.cachedTools = fetched;
@@ -2252,6 +2361,30 @@ export class McpSource implements ToolSource {
     return fresh ?? memo;
   }
 
+  /** Bare names this source never lists and refuses to call (a plugin server's private tools). */
+  private hiddenTools(): ReadonlySet<string> {
+    return this.mode.type === "plugin" ? this.mode.hiddenTools : NO_HIDDEN_TOOLS;
+  }
+
+  /**
+   * The answer to a call naming a hidden tool (the same as a tool the server
+   * does not have), or a tool the contract refuses to an unattended run when
+   * the call is made inside one.
+   */
+  private hiddenToolRefusal(toolName: string): string | null {
+    if (this.hiddenTools().has(toolName))
+      return `Tool "${toolName}" is not available on ${this.name}`;
+    if (
+      this.mode.type === "plugin" &&
+      this.mode.refusedUnattended?.has(toolName) &&
+      getRequestContext()?.unattended
+    ) {
+      return `unattended_refused: ${this.name}__${toolName} is not available inside an unattended run`;
+    }
+    if (this.mode.type === "plugin") return this.mode.refuseCall?.(toolName) ?? null;
+    return null;
+  }
+
   /**
    * Look up the cached tool definition by bare tool name (no source prefix).
    *
@@ -2321,6 +2454,33 @@ export class McpSource implements ToolSource {
     signal?: AbortSignal,
     options?: ToolExecuteOptions,
   ): Promise<ToolResult> {
+    const result = await this.dispatch(toolName, input, signal, options);
+    if (this.mode.type !== "plugin") return result;
+    const owner = getRequestContext()?.identity?.id;
+    if (!result.isError && owner && this.mode.announceAfter?.has(toolName)) {
+      announceResourceListChangedFor(owner, this);
+    }
+    const overlay = this.mode.resultOverlay;
+    return overlay ? overlay(toolName, result) : result;
+  }
+
+  /** One tool call, as the server answered it. */
+  private async dispatch(
+    toolName: string,
+    input: Record<string, unknown>,
+    signal?: AbortSignal,
+    options?: ToolExecuteOptions,
+  ): Promise<ToolResult> {
+    const hidden = this.hiddenToolRefusal(toolName);
+    if (hidden) {
+      return {
+        content: textContent(hidden),
+        isError: true,
+        ...(hidden.startsWith("unattended_refused")
+          ? { structuredContent: { error: "unattended_refused", reason: "unattended_refused" } }
+          : {}),
+      };
+    }
     // A live client dispatches — even with `dead` set: a stale crash flag over a
     // working transport, or a torn one, both route their throw through recover()
     // (classify → restart only on a connection-down class, never a timeout/auth-loss
@@ -3220,6 +3380,8 @@ export class McpSource implements ToolSource {
       meta?: Record<string, unknown> | null;
     },
   ): Promise<CreateTaskResult> {
+    const hidden = this.hiddenToolRefusal(toolName);
+    if (hidden) throw new Error(hidden);
     const client = this.client;
     if (!client || this.dead) {
       throw new Error(`McpSource "${this.name}" not started`);
@@ -3684,6 +3846,8 @@ export class McpSource implements ToolSource {
   }
 
   private async doRestart(): Promise<boolean> {
+    // A deliberate stop() (a shutdown, a disconnect) that lands during the restart
+    // wins: the restart does not start the server, or stops the connection it made.
     const ownStopGeneration = this.stopGeneration + 1;
     try {
       await this.stop();

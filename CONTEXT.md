@@ -16,8 +16,8 @@ it belongs in an MCP server, a Synapse app, or upstream MCP — not the runtime.
 
 1. **Manage skills** — discover, compose, and apply `SKILL.md`-format guidance
    into the agent's prompt without busting the prompt cache. *(Domain terms:
-   skill, role/channel, skill index, provenance, plugin. ADRs 0009–0019,
-   0068.)*
+   skill, role/channel, skill index, provenance, plugin, catalog, managed
+   skill. ADRs 0009–0019, 0068, 0077.)*
 2. **Orchestrate over remote MCP servers** — treat every tool/resource provider
    (a directly-addressed server, a gateway-brokered one, a Synapse app) as an
    interchangeable MCP source through one boundary, and keep those connections
@@ -58,8 +58,10 @@ URL is the only thing that names a workspace: bootstrap returns the caller's
 workspaces and no focus (ADR-0044). A kernel tool that acts on the caller or
 the org needs no workspace and is called without one (ADR-0043).
 
-A workspace exists because `create` made it and stops existing because `delete`
-archived it. **No write brings one into being**: a writer may create paths
+A workspace exists because `create` made it. `delete` makes it a tombstone that
+every door answers as not found and that an org admin can restore, as it was,
+until the retention window passes; then the kernel purges it, each plugin's
+records for it and its own. **No write brings one into being**: a writer may create paths
 inside a workspace root, and fails naming the workspace when the root is gone.
 So a workspace directory on disk is always one a create produced, which is what
 lets `list()` treat an unparseable `workspace.json` as corruption rather than as
@@ -112,7 +114,8 @@ data; both are true at once, and the wall is the second one.
 
 ### Primitive (conversation / file / task)
 Workspace-owned, stored at `workspaces/<wsId>/<primitive>/<ownerId>/`
-(ADR-0003). The path is authoritative; `workspaceId`/`ownerId` on the record are
+(ADR-0003); conversations at that path inside the conversations plugin's data
+directory. The path is authoritative; `workspaceId`/`ownerId` on the record are
 denormalised. Private to the owner by default (ADR-0004). **Active use**
 (resuming a conversation, running a task, reaching the workspace's tools)
 requires **current membership** of the primitive's workspace — checked at session
@@ -120,10 +123,10 @@ establishment, so offboarding revokes reach; **reading** your own authored
 primitive stays owner-gated (ADR-0007).
 
 ### File
-A workspace-owned primitive with a globally-unique id (`fl_<24 hex>`). Addressed
-by the bare id: the server resolves its workspace from the id within the caller's
-own owner partitions, via the `FileLocator` (ADR-0002). The owner partition is
-both the gate and the search scope.
+A record and a body the files contract's implementation keeps, private to its owner in its
+workspace, with an id the implementation mints. Addressed as `files://<id>`, bare: the
+workspace comes from the door that reads it and the owner from its identity, so the same URI
+resolves for its owner in its workspace and nowhere else (`contracts/files/CONTRACT.md` §4).
 
 ### Notification
 A fact a connector recorded that nobody asked for, pulled from an outbox the
@@ -138,8 +141,9 @@ fields it defined and never the server's opaque `data`.
 ### Source
 Any tool/resource provider behind the MCP boundary. Every source is one
 `McpSource` over one transport union (ADR-0022): a remote server over HTTPS, or
-one of the kernel's own capabilities — conversations, files, tasks,
-skills — served by a real MCP server on an in-memory linked-pair transport. The
+one of the kernel's own capabilities — files, skills — served by a real
+MCP server on an in-memory linked-pair transport, or a system plugin's server
+the runtime starts over stdio (conversations, tasks). The
 platform's own capabilities are MCP servers to themselves, so nothing above the
 source can tell them apart.
 
@@ -155,8 +159,7 @@ the process, which is what host-owned `_meta` markers are conditioned on
 
 ### Platform app
 One of the kernel's own capabilities, expressed as a source:
-conversations, files, tasks, usage, skills, instructions, hooks,
-notifications, compose. Each is an in-process MCP server the runtime hosts
+files, usage, skills, instructions, hooks, notifications, compose. Each is an in-process MCP server the runtime hosts
 rather than connects to — there is no URL, no credential, and no connection
 to supervise, so none of what the *Connection* entry below describes applies
 to one.
@@ -219,8 +222,8 @@ unmodified, with the runtime's own configuration nested under
 the filesystem, from an MCP server's `skills/list` under the MCP Skills
 Extension (a peer, not a lesser kind; its body fetched when needed and verified
 against the listed digest — ADR-0011), or from a curated connector overlay
-(ADR-0013). A connector's curated guidance is a skill in that connector's plugin
-in the pinned catalog, bound to the server it names (ADR-0068, see *Plugin*).
+(ADR-0013). A connector's curated guidance is a skill in that connector's plugin,
+bound to the server it names (ADR-0068); installed, it is a *managed skill*.
 
 ### Role / channel
 A skill's declared `loading-strategy`, and the prompt channel that follows from
@@ -243,17 +246,62 @@ written to disk. `vendored` is not: it is the trust marker for platform-shipped
 skills, stamped in memory at load on the platform's own source-tree directories
 and absent from the on-disk schema, so a file cannot forge it (ADR-0012).
 
-### Plugin *(decided, ADR-0068; not yet built)*
-The unit of install: an Agent Plugins directory that bundles servers (named in
-`mcp.json`, or by a `ServerDetail` in its `ai.nimblebrain` extension) and
-skills. A **catalog** is a curated set of plugins someone vouches for, and
-`name@catalog` addresses a plugin in it (`linear@nimblebrain`). The operator's
-policy names which catalogs an instance trusts. The runtime reconciles a
-declared list of plugins into installed connectors and skills, and records the
-result in a lock. A plugin's servers are remote; one that names a `stdio`
-server is not installable. A workspace or a person owns a plugin: it is
-whichever declared list holds it (ADR-0069). Today connectors and skills
-install separately, as *Source* and *Skill* describe.
+### Plugin *(ADR-0068 and ADR-0077; install, uninstall and update from a catalog are built)*
+The unit of install, and the only thing the runtime installs from a catalog: an
+Agent Plugins directory that bundles servers and skills. `name@catalog`
+addresses one (`linear@nimblebrain`). A single skill or connector a catalog
+lists installs as a one-item plugin with a generated manifest, so there is one
+install path; the person sees a skill or a connector. A plugin's servers are
+remote; one that names a `stdio` server is not installable. A workspace or a
+person owns a plugin (ADR-0069). Not plugins: a person's own authored skills and
+connectors added by URL, which are theirs, and system plugins, which share the
+format and reader but are bound by the operator.
+
+### Catalog *(ADR-0077; built)*
+`{source, policy, sha256?}` in the operator's configuration: `source` an AI
+Catalog listing URL or a mounted path, `policy` `required` or `available`
+(*Catalog policy*), `sha256` a pin of the listing, which a `required` catalog
+must carry. An entry lists a plugin, skill or connector with what Browse shows
+and gates on (`extensions["ai.nimblebrain"]`: `iconUrl`, `category`, `servers`
+with each server's auth, `nimblebrainOnly`). Browse reads listings, never
+artifacts. An entry selects what installs (its `url`, `digest` or inline
+`data`), so the catalog source is trusted for selection; what an install
+produces comes only from the artifact verified against that digest. That is why
+a `required` catalog must be pinned. Catalogs sit side by side, with no
+precedence between them. A path source reads a listing the operator mounts;
+it is how a deployment offers servers a public catalog cannot carry, each
+listed as a bare connector whose inline record carries its setup.
+
+### Installed plugin record *(ADR-0077; built)*
+One per install per owner, beside the owner's connectors: `name@catalog`, the
+digest of the artifact fetched, and exactly what it produced (connectors, each
+with its server record; skills; conversation starters). It is written last, and
+every install step before it converges when run again. A plugin's server records
+are its owner's alone: what an owner's connection reads (display, placements,
+hooks, admin tools) comes from that owner's records, never another owner's.
+Uninstall removes what it lists; a connection that two installed plugins name
+stays until the last is removed, its `ServerDetail` re-read from the next
+remaining plugin in install order. Update replaces the digest and what the
+plugin owns. Readers of installed state (conversation starters, the plugin
+list, a connection's managed skills) read records; nothing scans artifacts. A
+connector a catalog installed before records existed (one carrying a field only
+a catalog install wrote, and neither a plugin's `installedBy` nor its owner's
+`addedBy` mark) is adopted at boot when exactly one listing entry names its
+server and that entry's verified artifact contains it at the connector's
+endpoint; otherwise it stays a plain connector with no catalog skill (the
+skills its old binding materialized go), as does any connector its owner added.
+A plain connector reads its server's record, read-only, from the one listing
+entry that serves it at its endpoint.
+Every install from a catalog writes a record: an install by id installs the one
+listing entry that names the server, and nothing installs from a connector list.
+The pin of what is installed is the record's digest, never one compiled into
+the image or set for the whole deployment.
+
+### Managed skill *(ADR-0077)*
+A skill an installed plugin produced, marked with its plugin and read-only; one
+that names none of the plugin's servers loads as `plugin:<name>@<catalog>:<skill>`.
+Update replaces it and uninstall removes it. A person who wants to change one
+makes their own copy, which no plugin touches.
 
 ### App
 A view a plugin's server places (`ui://`, MCP Apps). A plugin is what is
@@ -272,15 +320,72 @@ plugin into the workspace's registry, so other members gain nothing. It
 replaces ADR-0006's per-connector grant, which is what the runtime enforces
 today.
 
-### Storage provider *(decided, ADR-0075; not yet built)*
-The configured backend behind the runtime's records. Every record (a
-conversation, a task or run, a workspace, a notification, a skill, a file, a
-usage entry) is read and written through a **domain store**, an interface of
-that domain's operations that names no medium. One provider, named by
-`storage.provider`, serves a deployment's records: `filesystem` by default, a
-database when configured. Large write-once bodies go to a separately configured
-**blob store**. Configuration files are not records, and secrets stay behind
-their own backend (ADR-0035). Today most domains read and write files directly.
+### System plugin *(ADR-0076)*
+A plugin the operator lists as `system` in the instance's configuration: it holds
+records the kernel relies on, such as conversations, and sees data from other plugins by
+design, so a tenant cannot add, remove or replace one. It is an Agent Plugin like any
+other, and implements each contract with one MCP server named in its `mcp.json`: the
+server's **public tools** and screen serve people and agents, and its **private tools**
+serve the kernel. The server refuses a private tool to any principal but `host` (the
+runtime itself), and the runtime never offers private tools to agents. The built-in
+conversations, tasks and files plugins are system plugins, run by default.
+
+### Catalog policy *(ADR-0076; built)*
+How far a catalog's items reach, set by the operator when attaching the catalog:
+`required` installs every item in it in every workspace, including workspaces created
+later, and a workspace cannot remove one; `available` offers them to install. Policy
+decides presence, not authorization: a plugin that needs each person to sign in still
+asks each person. The kernel reconciles every workspace to its required plugins, so an
+item dropped from a `required` catalog, or the catalog itself, is uninstalled
+everywhere; an item dropped from an `available` catalog stays installed, shown as no
+longer offered (ADR-0077). Required applies to workspaces: a person does not
+install a required item for themselves, and a workspace's record of one is
+marked required, so no person uninstalls it. A catalog cannot implement a kernel contract or make a plugin a system plugin.
+
+### Contract *(ADR-0076)*
+The versioned, language-neutral interface between the kernel and whatever implements a
+capability it consumes: a permanent reverse-DNS name (`ai.nimblebrain.conversations`), a
+`major.minor` version, a cardinality (`singleton` or `additive`), its tools with their
+visibility (public or private), whether an unattended run may call each (`allowed` or
+`refused`) and whether its success records run consent (and where the host reads what it records), JSON Schemas per tool, error codes (one JSON document per
+version, at the URL its `$id` states), the rule that every
+call carries a scope and a principal (`host` or `person`), and a conformance runner over
+MCP. The scope and principal are the **host context**, one spec shared by every contract
+(`contracts/host-context/CONTEXT.md`): the host stamps it at
+`params._meta["ai.nimblebrain/context"]` on every request, and a server believes it only
+from an authenticated host transport. A
+plugin declares the contracts it `implements` and `requires`; the kernel names
+contracts, never plugins. Chat is on exactly when an enabled plugin implements the
+conversations contract; the default configuration binds the built-in one. Scheduled and
+unattended work is on exactly when an enabled plugin implements the tasks contract
+(`ai.nimblebrain.tasks`); the default configuration binds the built-in one, and the kernel's run
+worker runs what it says is due. Files are on exactly when an enabled plugin implements the files contract
+(`ai.nimblebrain.files`); the default configuration binds the built-in one (`packages/files`).
+The implementation owns every agent-facing file tool, the records, visibility, text
+extraction and the bytes and their storage, and the kernel owns upload intake and serving. Bytes
+move between them by short-lived URLs the implementation issues: the kernel streams an upload to
+the URL `begin_upload` answers, and serves a file from the URL `resolve` answers once it finds
+the file.
+
+### Run consent *(ADR-0076, tasks contract)*
+The host's own record that an owner, in a workspace, set up one piece of work under a
+contract, with the tools it may call, to run as them unattended: `(contract, workspace,
+owner, subject) → { tools }`, kept in the kernel's `RunConsents` provider. The host writes it
+after a person's successful call, outside any run, to a tool its contract marks with
+`consent`, from the subject the result names and the tools the arguments state, before it
+releases the answer. At run time it looks the record up by the owner and subject the
+implementation names for the run: none ends the run `consent_missing`; otherwise the run acts
+as that owner, if still a member, and
+reaches only tools matching both the record and the work. It never crosses the contract and
+does not bind the run's prompt. Distinct from a personal connector's grant and from the model
+gateway's per-run grant (ADR-0063).
+
+### Provider *(ADR-0076)*
+Infrastructure the kernel uses and no agent calls: the work queue, pub/sub, leases.
+Configured behind a kernel interface, local by default and replaceable for
+scale. Distinct from a plugin, which is a capability agents and people use. The work queue
+is built (`src/providers/queue/`). File bytes are not a provider: the files implementation
+owns them.
 
 ## Decisions
 
@@ -307,7 +412,8 @@ Foundational (secure RBAC):
 - [0044](adr/0044-the-url-is-the-only-thing-that-names-a-workspace.md) — the URL is the only thing that names a workspace; the server chooses none
 - [0069](adr/0069-a-plugin-belongs-to-a-workspace-or-a-person-and-a-personal-plugin-acts-only-where-its-owner-grants-it.md) — a plugin belongs to a workspace or a person; a personal plugin acts in a workspace only while its owner grants it there, and the grant covers its connectors and skills (amended by 0070)
 - [0070](adr/0070-a-models-request-to-use-a-personal-plugin-returns-at-once-and-the-answer-is-the-persons-next-message.md) — a model's request to use a personal plugin returns at once; the person answers in the client, and the model learns the answer as their next message
-- [0075](adr/0075-stored-records-go-through-domain-stores-that-a-configured-storage-provider-supplies.md) — every record goes through a domain store that names no medium, and one configured storage provider (files by default) serves a deployment's records; blobs are a separate store
+- [0075](adr/0075-stored-records-go-through-domain-stores-that-a-configured-storage-provider-supplies.md) — *(superseded by 0076)* every record goes through a domain store that names no medium, and one configured storage provider (files by default) serves a deployment's records; blobs are a separate store
+- [0076](adr/0076-the-kernel-runs-apps-through-declared-interfaces-and-knows-none-by-name.md) — the kernel owns boot, identity and scope, the door, governance and hosting, and names no plugin; capabilities are Agent Plugins behind versioned contracts, system plugins are the operator's, infrastructure is configured providers; supersedes 0075 (related: 0077)
 
 Manage skills:
 
@@ -326,7 +432,8 @@ Manage skills:
 - [0053](adr/0053-a-bound-skill-reaches-the-model-before-its-tools-first-call.md) — a skill bound to a tool reaches the model before that tool's first call; the engine holds the call until it does
 - [0055](adr/0055-guidance-for-one-app-is-a-skill-bound-to-its-tools.md) — guidance for one app is a skill bound to its tools
 - [0072](adr/0072-a-person-turns-their-own-skill-off-in-one-workspace-on-their-own-record.md) — a person's own skill applies in every workspace unless they turn it off in one; the off is stored on their record and dropped where the user tier is collected (proposed)
-- [0068](adr/0068-a-plugin-is-the-unit-of-install-and-a-catalog-vouches-for-it.md) — a plugin is the unit of install, a catalog vouches for it, and the runtime reconciles what is installed
+- [0068](adr/0068-a-plugin-is-the-unit-of-install-and-a-catalog-vouches-for-it.md) — a plugin is the unit of install, a catalog vouches for it, and the runtime reconciles what is installed (amended by 0077)
+- [0077](adr/0077-everything-installed-from-a-catalog-is-a-plugin-and-its-record-says-what-it-owns.md) — everything installed from a catalog is a plugin with a record of what it produced; a catalog is an AI Catalog listing, `{source, policy, sha256?}`, the only thing Browse reads; pins live on installed records
 
 Orchestrate over remote MCP:
 
@@ -355,3 +462,4 @@ Orchestrate over remote MCP:
 - [0052](adr/0052-a-view-opens-what-it-names-by-uri.md) — a view or the agent opens a place by URI (`ai.nimblebrain/open`) and the host finds who shows it: a kernel scheme, an app's `ui://` root, or the one app whose resource template matches; opening one's own connector settings is a separate parameterless request
 - [0056](adr/0056-an-agent-runtime-executes-what-the-door-decided.md) — the door decides a run and an agent runtime executes it, narrowing and never widening; which runtime is installation configuration; no agent runs as a child of the runtime; an external agent reaches tools only through a per-run projection of the router (amended by 0057)
 - [0057](adr/0057-an-external-agent-runs-out-of-process-on-credentials-only-the-runtime-mints.md) — an external agent runs out of process in a pool of long-lived workers, one session per turn, or as a durable job when a run must survive a restart; its tools travel on its ACP connection, through the run's projection, with no listener and no tool credential; the runtime mints each turn a model credential, and the installation's model gateway holds the keys and the meter
+- [0078](adr/0078-the-kernel-ages-out-ended-runs-by-a-cutoff-it-passes-to-the-tasks-contract.md) — the operator owns how long ended runs are kept, the kernel passes the bound tasks implementation a cutoff, and it removes nothing by age on its own; conversations and files are kept until a call removes them

@@ -6,6 +6,7 @@ import { getValidator } from "../config/index.ts";
 import { localModelFromEnv } from "../config/local-model.ts";
 import { providersFromEnv } from "../config/model-providers.ts";
 import { deriveOverridePath, mergeConfigs, OVERRIDE_WRITABLE_KEYS } from "../config/overrides.ts";
+import { RUNS_CONFIG_KEYS } from "../config/runs.ts";
 import { log } from "../observability/log.ts";
 import type { RuntimeConfig } from "../runtime/types.ts";
 
@@ -20,6 +21,30 @@ export interface CliFlags {
   config?: string;
   /** Default workDir when neither config file nor NB_WORK_DIR specifies one. */
   defaultWorkDir?: string;
+}
+
+/**
+ * Top-level keys the runtime renamed or removed, each with what to write
+ * instead. An unknown key only warns, so a config written for a newer runtime
+ * still boots; a retired key is a known operator mistake whose settings would
+ * otherwise be dropped without a word, so the seed config is refused.
+ */
+const RETIRED_KEYS: Readonly<Record<string, string>> = {
+  tasks: `\`tasks\` is now \`runs\` (${RUNS_CONFIG_KEYS.join(", ")}); \`tasks.runRetentionDays\` is now \`runs.retentionDays\``,
+};
+
+/**
+ * Throw when the operator's config still names a retired key. Not applied to
+ * the override file: its one writer never wrote these keys, and `mergeConfigs`
+ * drops any key it cannot write.
+ */
+function refuseRetiredKeys(config: Record<string, unknown>, path: string): void {
+  const errors = Object.keys(config)
+    .filter((key) => Object.hasOwn(RETIRED_KEYS, key))
+    .map((key) => `${key}: ${RETIRED_KEYS[key]}`);
+  if (errors.length > 0) {
+    throw new Error(`Invalid config in ${path}:\n  - ${errors.join("\n  - ")}`);
+  }
 }
 
 /**
@@ -94,6 +119,7 @@ type FileConfig = Partial<RuntimeConfig> & Record<string, unknown>;
 function loadSeedConfig(configPath: string, flags: CliFlags): Record<string, unknown> {
   if (existsSync(configPath)) {
     const seedConfig: Record<string, unknown> = JSON.parse(readFileSync(configPath, "utf-8"));
+    refuseRetiredKeys(seedConfig, configPath);
     validateConfig(seedConfig, configPath);
     return seedConfig;
   }
@@ -220,8 +246,11 @@ export function loadConfig(flags: CliFlags = {}): RuntimeConfig {
     features: fileConfig.features as RuntimeConfig["features"],
     connectors: fileConfig.connectors as RuntimeConfig["connectors"],
     files: fileConfig.files as RuntimeConfig["files"],
-    tasks: fileConfig.tasks as RuntimeConfig["tasks"],
+    runs: fileConfig.runs as RuntimeConfig["runs"],
+    workspaces: fileConfig.workspaces as RuntimeConfig["workspaces"],
     execution: fileConfig.execution as RuntimeConfig["execution"],
+    plugins: fileConfig.plugins as RuntimeConfig["plugins"],
+    catalogs: fileConfig.catalogs as RuntimeConfig["catalogs"],
     usage: fileConfig.usage as RuntimeConfig["usage"],
     notifications: fileConfig.notifications as RuntimeConfig["notifications"],
     // Pass config path for connector install/uninstall persistence

@@ -365,9 +365,9 @@ describe("the door, holding a credentialed chat turn to the installation's longe
 
   test("ends a stalled turn at the limit with RunDeadlineExceededError", async () => {
     // The configured ceiling's floor is 10s; a shorter one keeps the test fast.
-    const tasks = runtime.getTasksConfig();
-    const ceiling = spyOn(runtime, "getTasksConfig").mockReturnValue({
-      ...tasks,
+    const runs = runtime.getRunsConfig();
+    const ceiling = spyOn(runtime, "getRunsConfig").mockReturnValue({
+      ...runs,
       maxRunDurationMs: 1_000,
     });
     try {
@@ -379,7 +379,7 @@ describe("the door, holding a credentialed chat turn to the installation's longe
       });
       expect(await rejectionOf(turn)).toBeInstanceOf(RunDeadlineExceededError);
       expect(await rejectionOf(turn)).toMatchObject({
-        message: expect.stringContaining("reached its 1s limit (tasks.maxRunDurationMs)"),
+        message: expect.stringContaining("reached its 1s limit (runs.maxRunDurationMs)"),
       });
       expect(Date.now() - started).toBeGreaterThanOrEqual(1_000);
     } finally {

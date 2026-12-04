@@ -145,7 +145,26 @@ mock.module("../src/api/client", () => ({
               : LOADED
             : id === "conv_skills"
               ? LOADED_WITH_SKILLS
-              : LOADED;
+              : id === "conv_stops"
+                ? [
+                    { role: "user", content: "a", blocks: [], timestamp: "t1" },
+                    {
+                      role: "assistant",
+                      content: "x",
+                      blocks: [],
+                      timestamp: "t2",
+                      stopReason: "complete",
+                    },
+                    { role: "user", content: "b", blocks: [], timestamp: "t3" },
+                    {
+                      role: "assistant",
+                      content: "y",
+                      blocks: [],
+                      timestamp: "t4",
+                      stopReason: "max_iterations",
+                    },
+                  ]
+                : LOADED;
     return Promise.resolve({
       isError: false,
       structuredContent: { metadata: { id }, messages },
@@ -406,6 +425,16 @@ describe("chat-store viewer", () => {
     expect(snap.messages).toEqual(LOADED);
     expect(snap.error).toBeNull();
     expect(lastAssistant(snap.messages)?.error).toBeUndefined();
+  });
+
+  it("notes a loaded run's stopReason only when it did not complete", async () => {
+    const store = createChatStore();
+    await store.loadConversation("conv_stops");
+    const stops = store
+      .getSnapshot("conv_stops")
+      .messages.filter((m) => m.role === "assistant")
+      .map((m) => ("stopReason" in m ? m.stopReason : "(none)"));
+    expect(stops).toEqual(["(none)", "max_iterations"]);
   });
 
   it("reports canRetry false for a settled disk-loaded turn, true after a send", async () => {

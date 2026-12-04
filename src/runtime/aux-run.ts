@@ -15,9 +15,9 @@
  * `src/runtime/AGENTS.md`). Only where it executes changes.
  */
 
-import type { Complete } from "../conversation/completion.ts";
 import type { ToolRouter } from "../engine/types.ts";
 import type { AgentRuntime } from "../execution/types.ts";
+import type { Complete } from "../history/completion.ts";
 import { DEFAULT_MAX_INPUT_TOKENS } from "../limits.ts";
 
 /** A run's router with no tools: an internal run calls none. */

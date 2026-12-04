@@ -3,7 +3,6 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { NoopEventSink } from "../../src/adapters/noop-events.ts";
-import { ConnectorCatalog } from "../../src/connectors/catalog/catalog.ts";
 import type { CatalogListing } from "../../src/connectors/catalog/types.ts";
 import {
   _resetConnectorsConfigForTest,
@@ -35,6 +34,11 @@ import { ToolRegistry } from "../../src/tools/registry.ts";
 import { WorkspaceContext } from "../../src/workspace/context.ts";
 import { WorkspaceStore } from "../../src/workspace/workspace-store.ts";
 import { CONNECTOR_FIXTURE_DIR } from "../helpers/connector-fixtures.ts";
+import {
+  connectorListCatalog,
+  connectorListListings,
+  connectorListPluginRuntime,
+} from "../helpers/connector-list-catalog.ts";
 import { installTestCredentialStore } from "../helpers/credential-store.ts";
 import { stub } from "../helpers/stub.ts";
 import { seedWorkspace } from "../helpers/test-workspace.ts";
@@ -173,7 +177,7 @@ function buildHarness(): Harness {
     getCredentialStore: () => credStore,
     getWorkspaceStore: () => workspaceStore,
     getWorkspaceContext: (id: string) => new WorkspaceContext({ wsId: id, workDir }),
-    getConnectorCatalog: () => new ConnectorCatalog(CONNECTOR_FIXTURE_DIR),
+    ...connectorListPluginRuntime(CONNECTOR_FIXTURE_DIR, { workDir, workspaces: workspaceStore }),
     getLifecycle: () => lifecycle,
     getRegistryForWorkspace: (_id: string) => workspaceRegistry,
     // Minimal stubs for the runtime services list_installed touches
@@ -624,6 +628,18 @@ describe("manage_connectors.remove_oauth_client", () => {
 });
 
 // ─────────────────────────────────────────────────────────────────────
+
+/**
+ * Point the harness's Browse at the fixture connector list, converted to the
+ * path catalog an operator mounts. Set just before a Browse read: an install
+ * by id with a listing in place goes through plugin install, which this stub
+ * runtime does not carry.
+ */
+function browseFixtureListings(h: Harness): void {
+  const listings = connectorListListings(CONNECTOR_FIXTURE_DIR, join(h.workDir, "browse"));
+  h.runtime.getCatalogListings = () => listings;
+}
+
 // list_directory — oauthClientConfigured flag for static entries
 // ─────────────────────────────────────────────────────────────────────
 
@@ -641,6 +657,7 @@ describe("manage_connectors.list_directory", () => {
 
   test("aggregates entries from the catalog directory by default", async () => {
     const tool = buildTool(h, ADMIN_USER);
+    browseFixtureListings(h);
     const result = await tool.handler({ action: "list_directory" });
     expect(result.isError).toBe(false);
     const entries = structured(result).entries ?? [];
@@ -649,6 +666,7 @@ describe("manage_connectors.list_directory", () => {
 
   test("static entry shows oauthClientConfigured: false before set_oauth_client runs", async () => {
     const tool = buildTool(h, ADMIN_USER);
+    browseFixtureListings(h);
     const result = await tool.handler({ action: "list_directory" });
     const dropbox = (structured(result).entries ?? []).find((e) => e.id === DROPBOX_ID);
     expect(dropbox).toBeDefined();
@@ -664,6 +682,7 @@ describe("manage_connectors.list_directory", () => {
       clientSecret: "sec",
     });
 
+    browseFixtureListings(h);
     const result = await tool.handler({ action: "list_directory" });
     const dropbox = (structured(result).entries ?? []).find((e) => e.id === DROPBOX_ID);
     expect(dropbox?.oauthClientConfigured).toBe(true);
@@ -829,6 +848,65 @@ describe("manage_connectors.set_oauth_client on an installed connector", () => {
     expect(instance?.connections?.get("_workspace")?.state).toBe("not_authenticated");
   });
 
+  test("a sign-out that fails stops the save, leaving the old client and secret stored", async () => {
+    const original = h.credStore.delete.bind(h.credStore);
+    h.credStore.delete = async (scope, key) => {
+      if (key.startsWith(`mcp-oauth.${SERVER}.`)) throw new Error("simulated credential delete");
+      return original(scope, key);
+    };
+    try {
+      await expect(
+        buildTool(h, ADMIN_USER).handler({
+          action: "set_oauth_client",
+          catalogId: DROPBOX_ID,
+          clientId: "cid-new",
+          clientSecret: "sec-new",
+        }),
+      ).rejects.toThrow("simulated credential delete");
+    } finally {
+      h.credStore.delete = original;
+    }
+
+    expect(registeredClientId((await installedRef())?.oauthClient)).toBe("cid-old");
+    const ws = await h.workspaceStore.get(h.wsId);
+    expect(ws?.oauthClients?.[DROPBOX_ID]?.clientId).toBe("cid-old");
+    const secret = await h.credStore.get(scope(), DROPBOX_SECRET_KEY, {
+      caller: "test",
+      purpose: "assert the secret was not rotated",
+    });
+    expect(secret?.reveal()).toBe("sec-old");
+    expect(registeredClientId(h.lifecycle.getInstance(SERVER, h.wsId)?.ref?.oauthClient)).toBe(
+      "cid-old",
+    );
+  });
+
+  test("the new client is stored only after the old sign-in is gone", async () => {
+    const order: string[] = [];
+    const del = h.credStore.delete.bind(h.credStore);
+    const update = h.workspaceStore.update.bind(h.workspaceStore);
+    h.credStore.delete = async (scope, key) => {
+      if (key.startsWith(`mcp-oauth.${SERVER}.`)) order.push("delete");
+      return del(scope, key);
+    };
+    h.workspaceStore.update = async (...args: Parameters<typeof update>) => {
+      order.push("save");
+      return update(...args);
+    };
+    try {
+      await buildTool(h, ADMIN_USER).handler({
+        action: "set_oauth_client",
+        catalogId: DROPBOX_ID,
+        clientId: "cid-new",
+        clientSecret: "sec-new",
+      });
+    } finally {
+      h.credStore.delete = del;
+      h.workspaceStore.update = update;
+    }
+    expect(order.includes("delete")).toBe(true);
+    expect(order.lastIndexOf("delete")).toBeLessThan(order.indexOf("save"));
+  });
+
   test("the same client id with a new secret keeps the sign-in", async () => {
     await buildTool(h, ADMIN_USER).handler({
       action: "set_oauth_client",
@@ -909,6 +987,7 @@ describe("manage_connectors.uninstall of a static-auth connector", () => {
   });
 
   async function oauthClientConfigured(): Promise<boolean | undefined> {
+    browseFixtureListings(h);
     const result = await buildTool(h, ADMIN_USER).handler({ action: "list_directory" });
     return (structured(result).entries ?? []).find((e) => e.id === DROPBOX_ID)
       ?.oauthClientConfigured;
@@ -1271,13 +1350,19 @@ describe("manage_connectors.install", () => {
         ],
       }),
     );
-    h.runtime.getConnectorCatalog = () => new ConnectorCatalog(dir);
+    Object.assign(
+      h.runtime,
+      connectorListPluginRuntime(dir, { workDir: h.workDir, workspaces: h.workspaceStore }),
+    );
     const stored = {
       placements: [{ slot: "sidebar.apps", resourceUri: "ui://app/stored", route: "stored" }],
     };
     const reattach = async (url: string) => {
       await h.workspaceStore.update(h.wsId, {
-        connectors: [{ url, serverName: "ai-example-app", ui: stored }],
+        // Made by the plugin install that is now run again.
+        connectors: [
+          { url, serverName: "ai-example-app", ui: stored, installedBy: "ai-example-app@test" },
+        ],
       });
       const result = await buildTool(h, ADMIN_USER).handler({
         action: "install",
@@ -2077,7 +2162,7 @@ async function declareDropboxInstanceClient(): Promise<void> {
     oauthClients: { [DROPBOX_ID]: { clientId: "inst-cid", clientSecret: "inst-sec" } },
   });
   await bindInstanceOAuthClients(() =>
-    new ConnectorCatalog(CONNECTOR_FIXTURE_DIR).catalogByIdMap(),
+    connectorListCatalog(CONNECTOR_FIXTURE_DIR).catalogByIdMap(),
   );
 }
 
@@ -2097,6 +2182,7 @@ describe("manage_connectors with an instance OAuth client", () => {
 
   test("Browse reports the entry configured with no workspace setup", async () => {
     await declareDropboxInstanceClient();
+    browseFixtureListings(h);
     const result = await buildTool(h, ADMIN_USER).handler({ action: "list_directory" });
     const dropbox = (structured(result).entries ?? []).find((e) => e.id === DROPBOX_ID);
     expect(dropbox?.oauthClientConfigured).toBe(true);
@@ -2190,6 +2276,7 @@ describe("manage_connectors with an instance OAuth client", () => {
 
   test("the personal catalog offers a static entry only when the instance holds its client", async () => {
     const tool = buildTool(h, NON_ADMIN_USER);
+    browseFixtureListings(h);
     const ids = async () =>
       (
         (await tool.handler({ action: "list_personal_catalog" })).structuredContent as {

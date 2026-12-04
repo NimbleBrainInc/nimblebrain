@@ -112,8 +112,8 @@ A route that acts on a workspace names it in its path, `/v1/workspaces/:wsId/…
 | POST | /v1/workspaces/:wsId/tools/call | Yes | Direct tool invocation |
 | POST | /v1/workspaces/:wsId/resources/read | Yes | Read an MCP resource |
 | POST | /v1/workspaces/:wsId/resources | Yes | Upload files (multipart) |
+| GET | /v1/workspaces/:wsId/files/:fileId | Yes | Serve a stored file (one `Range` honoured) |
 | GET | /v1/workspaces/:wsId/shell | Yes | Shell configuration (placements, endpoints) |
-| GET | /v1/files/:fileId | Yes | Serve uploaded file (the id locates its workspace) |
 | GET | /v1/events | Yes | SSE workspace event stream |
 | GET | /v1/auth/authorize | No | OAuth authorization redirect |
 | GET | /v1/auth/callback | No | OAuth callback handler |
@@ -184,7 +184,7 @@ supply-chain review lives where a server is built and published, not in a proces
 that also holds tenant credentials. Every connector is aggregated into the same
 unified tool namespace by the `ToolRegistry`.
 
-No connectors are installed by default. Platform apps (conversations, files, usage, tasks, and the rest) are built in as in-process MCP sources (see `src/platform/`). Install connectors from the connectors catalog. Tool visibility follows the tiered surfacing rules described under [Tiered Tool Surfacing](#tiered-tool-surfacing).
+No connectors are installed by default. Conversations and scheduled tasks are built-in plugins the runtime starts by default (`packages/conversations`, `packages/tasks`); the other platform apps (files, usage, and the rest) are built in as in-process MCP sources (see `src/platform/`). Install connectors from the connectors catalog. Tool visibility follows the tiered surfacing rules described under [Tiered Tool Surfacing](#tiered-tool-surfacing).
 
 ## Configuration
 
@@ -222,7 +222,6 @@ A fully specified example:
   },
   "http":      { "port": 27247, "host": "127.0.0.1" },
   "logging":   { "dir": "~/.nimblebrain/logs", "level": "normal", "retentionDays": 30 },
-  "store":     { "type": "jsonl", "dir": "~/.nimblebrain/conversations" },
   "telemetry": { "enabled": false },
   "files":     { "maxFileSize": 26214400, "maxFilesPerMessage": 10 },
   "features":  { "toolDiscovery": true },
@@ -307,8 +306,8 @@ The working directory is set via `NB_WORK_DIR` (see Environment Variables).
 | `ALLOWED_ORIGINS` | Comma-separated allowed CORS origins (for cookie-based auth) |
 | `NB_CHAT_RATE_LIMIT` | Chat requests per minute per user (default: 20) |
 | `NB_TOOL_RATE_LIMIT` | Tool calls per minute per user (default: 60) |
+| `NB_TIMEZONE` | Default IANA timezone for people whose profile names none (default: `UTC`); a profile's own timezone wins |
 | `NB_CONNECTOR_START_CONCURRENCY` | Max connectors started in parallel at boot (default: 4, set to 1 for sequential) |
-| `NB_TIMEZONE` | Default IANA timezone for time-aware features |
 | `NB_HOST_URL` | Public host URL for OAuth redirects |
 | `NB_HSTS` | `Strict-Transport-Security` value (default: `max-age=31536000; includeSubDomains`). Set to `""` to disable — e.g., when a reverse proxy already emits this header |
 | `NB_CSP` | `Content-Security-Policy` value (default: `default-src 'none'; frame-ancestors 'none'; base-uri 'none'`). Set to `""` to disable |
@@ -348,7 +347,6 @@ interface ChatRequest {
   workspaceId?: string;     // Target workspace
   fileRefs?: FileReference[];  // Attached files for context
   contentParts?: ContentPart[];
-  metadata?: Record<string, unknown>;
 }
 
 interface ChatResult {
@@ -429,11 +427,10 @@ src/
 │   ├── matcher.ts        Two-phase matching (triggers → keywords)
 │   ├── types.ts          Skill, SkillManifest, SkillMetadata
 │   └── core/             Core skills (always injected, e.g. bootstrap.md)
-├── conversation/         Message persistence
-│   ├── event-sourced-store.ts  Event-sourced store (persists engine events)
-│   ├── memory-store.ts   In-memory (ephemeral)
-│   ├── window.ts         History windowing (sliceHistory)
-│   └── types.ts          ConversationStore interface
+├── conversation/         The kernel's conversation store
+│   ├── contract-store.ts The store over the conversations contract, called on its bound plugin
+│   ├── events.ts         What a turn stores: engine events and messages as conversation events
+│   └── types.ts          ConversationEventStore interface
 ├── prompt/               System prompt composition
 │   └── compose.ts        Multi-layer: identity → core skills → apps → skill
 ├── model/                LLM provider management
@@ -510,10 +507,13 @@ When total tools ≤30, all are surfaced directly. Above 30 with no skill matche
 
 ### Conversation Storage
 
-- **`InMemoryConversationStore`** — default for programmatic use
-- **`EventSourcedConversationStore`** — the runtime's store: one JSONL file per conversation, a metadata header on line 1 and engine events after it. Append-only after creation. Token totals, cost, and last model derived at read time from `llm.response` events via `deriveUsageMetrics()`. Supports multi-user conversations with ownership, visibility (private/shared), and participant management.
+Conversations are kept by the plugin bound to the conversations contract (`contracts/conversations/CONTRACT.md`), by default the built-in plugin in `packages/conversations`: one JSONL file per conversation under `<workDir>/plugin-data/conversations/`, a header on line 1 and engine events after it, append-only. The runtime writes and reads every turn through the contract (`src/conversation/contract-store.ts`); with no plugin bound (`plugins: { conversations: false }`) chat is off. Each conversation is single-owner and workspace-owned.
 
 User-uploaded files are persisted in the workspace `FileStore` and referenced from `user.message` events as MCP `resource_link` blocks (`{type:"resource_link", uri:"files://<id>", mimeType, name}`) — the conversation log never carries inline bytes. At the `model.doStream` boundary the runtime rehydrates image links to AI SDK V3 `file` parts with bytes loaded from the store, so vision content survives across multi-turn agent loops without inflating the JSONL. Files are also addressable as MCP resources at `files://<id>` (any client can fetch via `resources/read`).
+
+### Task Storage
+
+Scheduled and unattended work is kept by the plugin bound to the tasks contract (`contracts/tasks/CONTRACT.md`), by default the built-in plugin in `packages/tasks`, under `<workDir>/plugin-data/tasks/`. The runtime's run worker (`src/runtime/run-worker.ts`) asks it what is due, runs each run through the run-start door as its owner, and reports how it ended; with no plugin bound (`plugins: { tasks: false }`) there are no tasks.
 
 ### Identity System
 
@@ -619,12 +619,11 @@ All default to `true`. What `false` does depends on the flag: most withhold a to
 |------|----------|---------------------|
 | `skillManagement` | Create, edit, delete, and activate skills | `skills__create`, `skills__update`, `skills__delete`, `skills__activate`, `skills__deactivate`, `skills__history`, `skills__restore`, `skills__set_status` are never built |
 | `toolDiscovery` | Tool search | `nb__search` stays; `scope: "tools"` returns an error |
-| `fileContext` | File upload, serving, and context extraction | The file endpoints refuse (404, or 415 on a multipart upload) |
 | `userManagement` | Create, update, and delete users | `nb__manage_users` is not registered |
 | `workspaceManagement` | Workspaces and members | `nb__manage_workspaces` is not registered |
-| `compaction` | Folding the oldest turns of a long conversation into a summary at run start | Full history replays every turn (event-sourced stores only) |
+| `compaction` | Folding the oldest turns of a long conversation into a summary at run start | Full history replays every turn |
 
-**Enforcement.** For the flags that withhold a tool, three layers: (1) the tool is not built into its source at startup, so it reaches no tool list and no dispatcher; (2) `POST /v1/workspaces/:wsId/tools/call` returns `403 feature_disabled`; (3) MCP `tools/list` filters it and `tools/call` returns an error. `toolDiscovery` and `fileContext` are enforced inside the handler instead — the tool or endpoint is present and refuses. `compaction` gates no call path at all. Tools outside the table (`nb__status`, the read-only platform surfaces, `nb__search` itself) are never gated.
+**Enforcement.** For the flags that withhold a tool, three layers: (1) the tool is not built into its source at startup, so it reaches no tool list and no dispatcher; (2) `POST /v1/workspaces/:wsId/tools/call` returns `403 feature_disabled`; (3) MCP `tools/list` filters it and `tools/call` returns an error. `toolDiscovery` is enforced inside the handler instead — the tool or endpoint is present and refuses. `compaction` gates no call path at all. Tools outside the table (`nb__status`, the read-only platform surfaces, `nb__search` itself) are never gated.
 
 Full reference: [Feature flags](https://docs.nimblebrain.ai/config/features/) on docs.nimblebrain.ai.
 
@@ -683,7 +682,8 @@ These are non-negotiable patterns. Violating them causes production bugs:
 | Work directory | `~/.nimblebrain` |
 | HTTP port | 27247 |
 | HTTP host | `127.0.0.1` |
-| Conversation store | JSONL in `~/.nimblebrain/conversations/` |
+| Conversation store | the built-in conversations plugin, JSONL in `~/.nimblebrain/plugin-data/conversations/` |
+| Task store | the built-in tasks plugin, in `~/.nimblebrain/plugin-data/tasks/` |
 | Conversation store (programmatic) | In-memory |
 
 ### Dependencies

@@ -352,11 +352,6 @@
           "description": "Enable tool search via nb__search scope=tools. Default: true.",
           "default": true
         },
-        "fileContext": {
-          "type": "boolean",
-          "description": "Enable file context (workspace files, chat attachments). Default: true.",
-          "default": true
-        },
         "userManagement": {
           "type": "boolean",
           "description": "Enable user create/delete via nb__manage_users (admin only). Default: true.",
@@ -540,22 +535,117 @@
       },
       "additionalProperties": false
     },
-    "tasks": {
-      "description": "Guardrails for unattended (task) runs: how many runs the process holds in flight and waiting, across every workspace, the most any one run may spend, and how long an ended run's data is kept. The per-run ceilings bound each task's own caps, and the runtime defaults for caps it leaves unset, at execution time.",
+    "plugins": {
+      "description": "The Agent Plugins this instance runs as part of the runtime, by plugin name: where each comes from, whether it is a system plugin, and where its servers already run. The runtime runs its default plugins (the built-in conversations plugin, which turns chat on, the built-in tasks plugin, which turns scheduled work on, and the built-in files plugin, which turns files and attachments on, each as a system plugin) with these entries over them: an entry of a default's name replaces it, and false turns it off. Each plugin's plugin.json is validated against the Agent Plugins 1.0.0 schema and its ai.nimblebrain extension, and the contracts the plugins implement and require are checked, at boot; a plugin that fails refuses the boot with the plugin and field named. The runtime starts the server of each plugin that implements a contract it consumes. Experimental.",
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^(?!.*(?:--|\\.\\.))[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$",
+        "maxLength": 64
+      },
+      "additionalProperties": {
+        "oneOf": [
+          {
+            "const": false,
+            "description": "The plugin is off."
+          },
+          {
+            "type": "object",
+            "properties": {
+              "source": {
+                "type": "string",
+                "minLength": 1,
+                "description": "builtin for the plugin of this name shipped with the runtime, or a directory holding its plugin.json, relative to this file's directory. The manifest's name must equal the plugin's key here."
+              },
+              "system": {
+                "type": "boolean",
+                "default": false,
+                "description": "A system plugin holds records the kernel relies on and sees other plugins' data by design, and only a system plugin's stdio servers are started by the runtime. Only this field makes a plugin a system plugin; a manifest cannot. Default: false."
+              },
+              "servers": {
+                "type": "object",
+                "description": "Servers of the plugin that already run, so the runtime reaches them instead of starting them, keyed by the server's key in the plugin (its mcp.json key).",
+                "additionalProperties": {
+                  "type": "object",
+                  "properties": {
+                    "url": {
+                      "type": "string",
+                      "minLength": 1,
+                      "description": "The server's MCP endpoint, reached over Streamable HTTP (http or https)."
+                    }
+                  },
+                  "required": ["url"],
+                  "additionalProperties": false
+                }
+              },
+              "transferOrigins": {
+                "type": "array",
+                "description": "Origins (scheme://host[:port], http or https, no path) the plugin's bindings issue transfer URLs from, beside their own server's origin: an object store's, for presigned URLs. A contract that moves bytes by URL (ai.nimblebrain.files) is fetched only from these, the binding's own server origin, and loopback for a server the runtime starts. Every transfer refuses redirects, and a name that resolves to a loopback, link-local, unspecified or multicast address.",
+                "items": { "type": "string", "minLength": 1 },
+                "uniqueItems": true
+              }
+            },
+            "required": ["source"],
+            "additionalProperties": false
+          }
+        ]
+      }
+    },
+    "catalogs": {
+      "description": "The AI Catalog listings this instance offers to install from (ADR-0077), side by side with no precedence: Browse lists every catalog's items, each addressed name@catalog. Absent: NimbleBrain's catalog, read at <NB_PLUGIN_CATALOG_URL>/.well-known/ai-catalog.json (https://catalog.nimblebrain.ai by default). An empty list reads no listings; until install reads an item's own archive, the connector list's records still show under the reserved catalog curated. Read from this file only; the override file cannot set it.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "source": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Where the listing is read: an https URL (http only to a loopback host) of an AI Catalog document, or a path the operator mounts, either a file holding one or a directory holding ai-catalog.json or .well-known/ai-catalog.json. A relative path resolves against this file's directory."
+          },
+          "policy": {
+            "enum": ["required", "available"],
+            "description": "required: reconciled into every workspace, and must carry sha256. available: offered to install."
+          },
+          "sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "description": "sha256 (lowercase hex) of the listing's bytes. Bytes that do not match are refused and the last good copy is kept. A pinned listing is read once and never refreshed. Required when policy is required."
+          },
+          "name": {
+            "type": "string",
+            "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+            "maxLength": 64,
+            "description": "The catalog part of an item's address, name@catalog. Default: derived from source (a URL's domain label before its last, e.g. nimblebrain for catalog.nimblebrain.ai; a path's last segment). curated is reserved."
+          },
+          "refreshMinutes": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1440,
+            "default": 15,
+            "description": "How often an unpinned listing is read again, in minutes. Default 15."
+          }
+        },
+        "required": ["source", "policy"],
+        "additionalProperties": false,
+        "if": { "properties": { "policy": { "const": "required" } }, "required": ["policy"] },
+        "then": { "required": ["sha256"] }
+      }
+    },
+    "runs": {
+      "description": "Guardrails for unattended runs (a task's runs, and any other run started without a person in the loop): how many the process holds in flight and waiting, across every workspace, the most any one run may spend, and how long an ended run is kept. Chat is not affected, except that maxRunDurationMs bounds a turn on an external runtime. The per-run ceilings bound the caps a run's work names, and the runtime defaults for caps it leaves unset, when the run starts.",
       "type": "object",
       "properties": {
         "maxConcurrentRuns": {
           "type": "integer",
           "minimum": 1,
           "maximum": 100,
-          "description": "Unattended runs in flight at once, across every workspace: scheduled, Run now, and event task runs, and any other run started without a person in the loop. Chat turns do not take a slot. Default: 2.",
+          "description": "Unattended runs in flight at once, across every workspace. Chat turns do not take a slot. A run waits on the work queue until a slot is free. Default: 2.",
           "default": 2
         },
         "maxQueuedRuns": {
           "type": "integer",
           "minimum": 0,
           "maximum": 1000,
-          "description": "Runs held waiting for a slot once maxConcurrentRuns are in flight (Run now and event runs; a scheduled run defers instead). A freed slot goes to the waiting run whose workspace holds the fewest slots, oldest first among equals. Beyond it a run is refused and recorded as skipped. 0 refuses at the limit. The queue is in memory: runs still queued when the runtime stops are recorded as skipped. Default: 50.",
+          "description": "Runs held waiting in memory for a slot once maxConcurrentRuns are in flight, for a caller that waits at the door itself. A freed slot goes to the waiting run whose workspace holds the fewest slots, oldest first among equals. 0 refuses at the limit. Task runs wait on the work queue instead and are not counted here. Default: 50.",
           "default": 50
         },
         "maxRunIterations": {
@@ -578,18 +668,32 @@
           "description": "Ceiling on one run's wall-clock time, in milliseconds. A task's own maxRunDurationMs above it is lowered to it. Default: 600000 (10 min).",
           "default": 600000
         },
-        "runRetentionDays": {
+        "retentionDays": {
           "type": "integer",
           "minimum": 1,
           "maximum": 36500,
-          "description": "Days an ended run's data is kept. A sweep that runs shortly after start and then daily deletes, once older than this: each task's archived runs a whole month at a time (the newest 1,000 runs of a task are never deleted), a requested run's handle with its idempotency key, and a one-off task with its runs. Nothing belonging to a run in flight or to a batch that is running or paused is deleted. The maximum keeps everything for a century. Default: 90.",
+          "description": "Days an ended run is kept: its record, its result and its idempotency key are deleted once it ended longer ago, and a one-off task with its last run. Shortening it permanently deletes everything older at the first pass, 10 to 20 minutes after the next boot. Default: 180.",
           "default": 180
         }
       },
       "additionalProperties": false
     },
+    "workspaces": {
+      "description": "Deleted workspaces. Deleting a workspace makes it a tombstone that nobody can open; an org admin can restore it until the retention window passes, and then the runtime purges it: every plugin's records for it, its connectors' grants, its secrets and its files.",
+      "type": "object",
+      "properties": {
+        "deletedRetentionDays": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 3650,
+          "description": "Days a deleted workspace can be restored before it is purged. 0 purges it at once. Default: 30.",
+          "default": 30
+        }
+      },
+      "additionalProperties": false
+    },
     "files": {
-      "description": "File context configuration for workspace file uploads.",
+      "description": "Limits and the type allowlist the runtime applies when it takes files in (chat attachments and uploads) and serves them, and when it puts an attachment's text in a prompt. Files are on while a plugin implements ai.nimblebrain.files (plugins.files: false turns them off).",
       "type": "object",
       "properties": {
         "maxFileSize": {
@@ -609,8 +713,17 @@
         },
         "maxExtractedTextSize": {
           "type": "number",
-          "description": "Maximum extracted text size per file in bytes. Default: 204800 (200 KB).",
+          "description": "The most bytes of an attachment's text the runtime asks the files plugin's read for and puts in a prompt, at most 1048576. Default: 204800 (200 KB).",
           "default": 204800
+        },
+        "allowedTypes": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9!#$&^_.+-]+/[A-Za-z0-9!#$&^_.+-]+$"
+          },
+          "uniqueItems": true,
+          "description": "The runtime's own type allowlist, as bare MIME types (no parameters), compared case-insensitively: the types its intake takes in (chat attachments and uploads; any other is refused before the files plugin is called) and the types its download door serves as themselves (any other is served as application/octet-stream). The files plugin keeps its own list of the types it accepts. Default: the text, data, document, image, font and archive types NimbleBrain ships with (see the docs)."
         }
       },
       "additionalProperties": false

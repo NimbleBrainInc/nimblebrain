@@ -146,11 +146,13 @@ runtime-native kinds, `dcr` and `static`, put no third party in the trust path a
 ### Platform apps
 
 NimbleBrain installs no connectors by default, and it still has tools on a fresh install.
-The kernel's own capabilities — conversations, files, tasks, usage, skills,
-instructions, hooks, notifications, compose — are **platform apps**: in-process MCP servers
-the runtime hosts, reached over the same MCP boundary as a remote server. Nothing above the
-source can tell them apart, which is why the platform needs only one extension mechanism.
-Install connectors from the catalog to give the agent domain-specific tools.
+The kernel's own capabilities — usage, skills, hooks, notifications, compose — are
+**platform apps**: in-process MCP servers the runtime hosts, reached over the same MCP
+boundary as a remote server. Conversations, files and scheduled tasks are **system plugins**:
+separate MCP servers the runtime starts and reaches through published contracts (see
+[Architecture](/concepts/architecture/)). Nothing above the source can tell any of them apart
+from a remote server, which is why the platform needs only one extension mechanism. Install
+connectors from the catalog to give the agent domain-specific tools.
 
 ### Connector options
 
@@ -269,13 +271,13 @@ Conversations persist across messages so the agent remembers context.
 
 ### Storage
 
-Conversations are workspace-owned. Every turn is written to a per-conversation JSONL file under the workspace it ran in:
+Conversations are kept by the conversations plugin, which every instance runs by default (see [`plugins`](/config/nimblebrain-json/#plugins)). Conversations are workspace-owned: the built-in plugin writes every turn to a per-conversation JSONL file under the workspace it ran in, in its data directory:
 
 ```
-~/.nimblebrain/workspaces/<wsId>/conversations/<ownerId>/<convId>.jsonl
+~/.nimblebrain/plugin-data/conversations/workspaces/<wsId>/conversations/<ownerId>/<convId>.jsonl
 ```
 
-The owner (`ownerId`) is the authorization principal — only they can read or resume the conversation — while the workspace (`wsId`) is where it is stored. Persistence is automatic; there is nothing to configure.
+The owner (`ownerId`) is the authorization principal — only they can read or resume the conversation — while the workspace (`wsId`) is where it is stored. Persistence is automatic; there is nothing to configure. Turning the plugin off turns chat off.
 
 ### JSONL format
 
@@ -320,6 +322,7 @@ This means NimbleBrain is both an MCP **client** (connecting to installed connec
 import { CardGrid, LinkCard } from '@astrojs/starlight/components';
 
 <CardGrid>
+  <LinkCard title="Architecture" description="The kernel, the system plugins and their contracts, and how scheduled tasks fire" href="/concepts/architecture" />
   <LinkCard title="MCP Apps" description="Interactive UIs inside the host via the ext-apps spec" href="/concepts/mcp-apps" />
   <LinkCard title="Chat" description="Send messages and work with the agent" href="/using/chat" />
   <LinkCard title="Connectors" description="Browse and connect remote MCP servers" href="/using/connectors" />

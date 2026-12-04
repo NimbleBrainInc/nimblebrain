@@ -8,6 +8,7 @@ import { mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { WorkosIdentityProvider } from "../../../src/identity/providers/workos.ts";
+import type { SetPreferencesOutput } from "../../../src/platform/schemas/preferences.ts";
 import { runWithRequestContext } from "../../../src/runtime/request-context.ts";
 import { Runtime } from "../../../src/runtime/runtime.ts";
 import { createCoreToolDefs } from "../../../src/tools/core-source.ts";
@@ -88,6 +89,38 @@ describe("set_preferences display name", () => {
       const stored = await t.stored();
       expect(stored?.displayName).toBe("bo@example.com");
       expect(stored?.preferences).toEqual({});
+    } finally {
+      await t.runtime.shutdown();
+    }
+  });
+
+  it("saves the name and clears another preference in one call", async () => {
+    const t = await start("name-and-clear");
+    try {
+      await t.set({ timezone: "Pacific/Honolulu", locale: "fr-FR" });
+      const res = await t.set({ displayName: " Bo  Van Dyke ", timezone: null });
+      expect(res.isError).toBe(false);
+      const out = res.structuredContent as SetPreferencesOutput;
+      // The name as the provider stored it, beside the cleared preference's default.
+      expect(out.displayName).toBe("Bo Van Dyke");
+      expect(out.preferences).toEqual({ locale: "fr-FR" });
+      expect(out.effective.timezone.source).toBe("default");
+
+      const next = await t.resolve();
+      expect(next?.displayName).toBe("Bo Van Dyke");
+      expect(next?.preferences).toEqual({ locale: "fr-FR" });
+    } finally {
+      await t.runtime.shutdown();
+    }
+  });
+
+  it("keeps a preference the same call would clear when the provider write fails", async () => {
+    const t = await start("fails-clear", { failUpdate: true });
+    try {
+      await t.set({ timezone: "Pacific/Honolulu" });
+      const res = await t.set({ displayName: "Bo", timezone: null });
+      expect(res.isError).toBe(true);
+      expect((await t.stored())?.preferences).toEqual({ timezone: "Pacific/Honolulu" });
     } finally {
       await t.runtime.shutdown();
     }

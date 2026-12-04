@@ -8,15 +8,14 @@ import { ORG_ADMIN_ROLES, type OrgRole } from "../identity/types.ts";
 export interface FeatureFlags {
   skillManagement?: boolean;
   toolDiscovery?: boolean;
-  fileContext?: boolean;
   userManagement?: boolean;
   workspaceManagement?: boolean;
   /**
    * Default on. Long conversations are compacted at run start — the oldest
    * turns folded into a summary, operator messages retained verbatim — to
-   * bound context growth without per-turn cache thrash. Event-sourced stores
-   * only; set false to replay the full history every turn. See
-   * `conversation/compaction.ts`.
+   * bound context growth without per-turn cache thrash. Set false to replay
+   * the full history every turn. See
+   * `history/compaction.ts`.
    */
   compaction?: boolean;
 }
@@ -27,7 +26,6 @@ export type ResolvedFeatures = Required<FeatureFlags>;
 const DEFAULTS: ResolvedFeatures = {
   skillManagement: true,
   toolDiscovery: true,
-  fileContext: true,
   userManagement: true,
   workspaceManagement: true,
   compaction: true,
@@ -39,7 +37,6 @@ export function resolveFeatures(config?: FeatureFlags): ResolvedFeatures {
   return {
     skillManagement: config.skillManagement ?? true,
     toolDiscovery: config.toolDiscovery ?? true,
-    fileContext: config.fileContext ?? true,
     userManagement: config.userManagement ?? true,
     workspaceManagement: config.workspaceManagement ?? true,
     compaction: config.compaction ?? true,
@@ -69,6 +66,7 @@ export const FEATURE_TOOL_MAP: Record<string, keyof FeatureFlags> = {
   skills__restore: "skillManagement",
   skills__set_status: "skillManagement",
   skills__set_here: "skillManagement",
+  skills__copy: "skillManagement",
   // Unprefixed names (used during system tool registration)
   manage_users: "userManagement",
   manage_workspaces: "workspaceManagement",

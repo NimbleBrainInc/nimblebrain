@@ -1,5 +1,7 @@
-import { describe, expect, it } from "bun:test";
+import { describe, expect, it, spyOn } from "bun:test";
 import type { EngineEvent, EventSink } from "../../src/engine/types.ts";
+import { createFakeClock } from "../../src/scheduling/fake-clock.ts";
+import { createScheduler } from "../../src/scheduling/scheduler.ts";
 import { HealthMonitor } from "../../src/tools/health-monitor.ts";
 import type { McpSource } from "../../src/tools/mcp-source.ts";
 import { payloadsOf } from "../helpers/engine-events.ts";
@@ -121,8 +123,6 @@ describe("HealthMonitor", () => {
     const status = monitor.getStatus();
     expect(status[0]!.state).toBe("healthy");
     expect(status[0]!.restartCount).toBe(1);
-
-    monitor.stop();
   });
 
   it("backs off to cooldown after the quick-retry budget — not terminal — and stops hammering", async () => {
@@ -165,8 +165,6 @@ describe("HealthMonitor", () => {
     await monitor.check();
     expect(source.restartCalls).toBe(restartsBefore);
     expect(eventNames(sink).filter((e) => e === "connector.crashed").length).toBe(crashedBefore);
-
-    monitor.stop();
   });
 
   it("self-heals: after the cooldown window elapses it retries and recovers", async () => {
@@ -201,8 +199,6 @@ describe("HealthMonitor", () => {
     expect(source.restartCalls).toBeGreaterThan(restartsAtCooldown);
     // A recovery event fires once the source comes back — no operator action.
     expect(eventNames(sink)).toContain("connector.recovered");
-
-    monitor.stop();
   });
 
   it("a deliberate stop while cooling goes terminal dead (not re-probed)", async () => {
@@ -233,8 +229,6 @@ describe("HealthMonitor", () => {
     const restartsBefore = source.restartCalls;
     await monitor.check();
     expect(source.restartCalls).toBe(restartsBefore);
-
-    monitor.stop();
   });
 
   it("a cooling source that comes back out of band goes healthy within one tick", async () => {
@@ -263,8 +257,6 @@ describe("HealthMonitor", () => {
     source.alive = true;
     await monitor.check();
     expect(monitor.getStatus()[0]!.state).toBe("healthy");
-
-    monitor.stop();
   });
 
   it("resets restartCount after sustained recovery so a flapping-but-recovering source never dies", async () => {
@@ -302,8 +294,6 @@ describe("HealthMonitor", () => {
       .map((d) => d.delayMs);
     expect(delays.length).toBe(8);
     for (const d of delays) expect(d).toBe(1);
-
-    monitor.stop();
   });
 
   it("does not reset restartCount when recovery is not sustained — still escalates to cooldown", async () => {
@@ -334,8 +324,6 @@ describe("HealthMonitor", () => {
     expect(monitor.getStatus()[0]!.state).toBe("cooldown");
     expect(eventNames(sink)).toContain("connector.cooldown");
     expect(eventNames(sink)).not.toContain("connector.dead");
-
-    monitor.stop();
   });
 
   it("getStatus reflects current state for each connector", async () => {
@@ -366,8 +354,6 @@ describe("HealthMonitor", () => {
     expect(status[1]!.state).toBe("healthy"); // recovered
     expect(status[1]!.restartCount).toBe(1);
     expect(status[1]!.uptime).not.toBeNull();
-
-    monitor.stop();
   });
 
   it("does not restart healthy connectors", async () => {
@@ -386,31 +372,33 @@ describe("HealthMonitor", () => {
     const status = monitor.getStatus();
     expect(status[0]!.state).toBe("healthy");
     expect(status[0]!.restartCount).toBe(0);
-
-    monitor.stop();
   });
 
-  it("stop() clears the interval so no more checks run", async () => {
+  it("checks every interval with no jitter, first one interval in, until cancelled", async () => {
     const source = makeMockSource("interval-connector");
     const sink = makeEventCollector();
-    // Use a very short interval
     const monitor = new HealthMonitor(() => [source], sink, {
-      checkIntervalMs: 10,
+      checkIntervalMs: 30_000,
       baseDelayMs: 1,
     });
+    const clock = createFakeClock();
+    const scheduler = createScheduler({ clock, random: () => 0.99 });
+    const check = spyOn(monitor, "check");
+    const handle = monitor.schedule(scheduler);
+    scheduler.start();
+    await clock.advance(29_999);
+    expect(check).toHaveBeenCalledTimes(0);
+    await clock.advance(1);
+    expect(check).toHaveBeenCalledTimes(1);
+    await clock.advance(30_000);
+    expect(check).toHaveBeenCalledTimes(2);
+    expect(scheduler.status()[0]).toMatchObject({ name: "connectors.health", exclusive: false });
 
-    monitor.start();
-    monitor.stop();
-
-    // Kill the subprocess after stopping
+    await handle.cancel();
     source.alive = false;
-
-    // Wait longer than the interval
-    await new Promise((r) => setTimeout(r, 50));
-
-    // No events should have been emitted after stop
+    await clock.advance(10 * 30_000);
+    expect(check).toHaveBeenCalledTimes(2);
     expect(sink.events).toHaveLength(0);
-    expect(source.restartCalls).toBe(0);
   });
 });
 
@@ -463,7 +451,6 @@ describe("HealthMonitor — same-named sources are distinct records", () => {
       expect(down.restartCalls).toBe(1);
       expect(healthy.restartCalls).toBe(0);
     } finally {
-      monitor.stop();
     }
   });
 });
@@ -486,7 +473,6 @@ describe("HealthMonitor — follows the live set of sources", () => {
       expect(installed.restartCalls).toBe(1);
       expect(monitor.getStatus().find((s) => s.name === "installed-later")?.state).toBe("healthy");
     } finally {
-      monitor.stop();
     }
   });
 
@@ -508,7 +494,6 @@ describe("HealthMonitor — follows the live set of sources", () => {
       expect(monitor.getStatus()).toHaveLength(2);
       expect(replaced.restartCalls).toBe(0);
     } finally {
-      monitor.stop();
     }
   });
 
@@ -526,7 +511,6 @@ describe("HealthMonitor — follows the live set of sources", () => {
       // The backoff counter is per outage, so a sync must not reset it.
       expect(monitor.getStatus()[0]?.restartCount).toBe(2);
     } finally {
-      monitor.stop();
     }
   });
 });

@@ -1,14 +1,17 @@
 import { NoopEventSink } from "../adapters/noop-events.ts";
+import { browseCatalog } from "../catalogs/browse.ts";
 import { isToolEnabled, type ResolvedFeatures } from "../config/features.ts";
 import type { CatalogListing } from "../connectors/catalog/types.ts";
 import { textContent } from "../engine/content-helpers.ts";
 import type { EventSink, ToolPromotionControls, ToolResult, ToolSchema } from "../engine/types.ts";
 import { isModelVisible, NON_ADVANCING_META_KEY } from "../engine/types.ts";
+import { ORG_ADMIN_ROLES } from "../identity/types.ts";
 import { MAX_TOOL_RESULT_CHARS } from "../limits.ts";
 import { log } from "../observability/log.ts";
 import { createUseSkillToolDef } from "../platform/skills/source.ts";
 import { getRequestContext } from "../runtime/request-context.ts";
 import type { Runtime } from "../runtime/runtime.ts";
+import { formatJobs, reportJobs } from "../scheduling/report.ts";
 import { hydrateSkill } from "../skills/connector-skills.ts";
 import { approxTokens } from "../skills/tokens.ts";
 import type { Skill } from "../skills/types.ts";
@@ -339,15 +342,15 @@ function createStatusTool(
     name: "status",
     annotations: READ_ONLY,
     description:
-      "Get platform status. Default scope shows a concise overview. Use 'connectors' for per-connector health, 'skills' for loaded skills, or 'config' for model and limit details.",
+      "Get platform status. Default scope shows a concise overview. Use 'connectors' for per-connector health, 'skills' for loaded skills, 'config' for model and limit details, or 'jobs' (org admins only) for the runtime's periodic jobs.",
     inputSchema: {
       type: "object",
       properties: {
         scope: {
           type: "string",
-          enum: ["overview", "connectors", "skills", "config"],
+          enum: ["overview", "connectors", "skills", "config", "jobs"],
           description:
-            "What to report. 'overview' (default): concise self-portrait. 'connectors': per-connector health/version. 'skills': loaded skills by category. 'config': model slots, providers, limits.",
+            "What to report. 'overview' (default): concise self-portrait. 'connectors': per-connector health/version. 'skills': loaded skills by category. 'config': model slots, providers, limits. 'jobs': each periodic job the runtime runs, its last run and its next (org admins only).",
         },
         name: {
           type: "string",
@@ -401,6 +404,9 @@ async function resolveStatusScope(
   }
   if (scope === "config") {
     return handleConfigStatus(runtime);
+  }
+  if (scope === "jobs") {
+    return handleJobsStatus(runtime);
   }
   return handleOverviewStatus(getRegistry, getSkills, runtime);
 }
@@ -632,6 +638,23 @@ function buildSkillSection<T>(
   return lines.join("\n");
 }
 
+/**
+ * `status` scope=jobs: the scheduler's job list, for an org admin only. It
+ * names every workspace a keyed job serves, which only someone who governs the
+ * whole organization may see.
+ */
+function handleJobsStatus(runtime?: Runtime): ToolResult {
+  const identity = runtime?.getCurrentIdentity();
+  if (!runtime || !identity || !ORG_ADMIN_ROLES.has(identity.orgRole)) {
+    return {
+      content: textContent("Only an org admin can see the runtime's jobs."),
+      isError: true,
+    };
+  }
+  const jobs = reportJobs(runtime.getScheduler().status());
+  return { content: textContent(formatJobs(jobs)), structuredContent: { jobs }, isError: false };
+}
+
 function handleConfigStatus(runtime?: Runtime): ToolResult {
   if (!runtime) {
     return { content: textContent("Config status not available."), isError: false };
@@ -835,22 +858,27 @@ function checkSearchScopeGate(scope: string, features?: ResolvedFeatures): ToolR
 /** `search` scope=catalog — keyword-match installable entries from the connector catalog. */
 async function searchCatalog(runtime: Runtime | undefined, query: string): Promise<ToolResult> {
   try {
-    // Route agent discovery through the SAME method Browse uses —
-    // ConnectorCatalog.list(). It reads the catalog directory, runs the
-    // icon/URL safety scrub, projects, dedups and caches. One method, not
-    // two parallel read/filter paths, so the sets cannot drift — and the
-    // projection is load-bearing here, not incidental: it is what drops an
-    // entry this runtime cannot install, so the agent is never shown a
-    // connector whose install would be refused downstream.
+    // Route agent discovery through the SAME function Browse uses —
+    // `browseCatalog`. One read path, not two, so the sets cannot drift, and
+    // it is what drops an entry this runtime cannot install, so the agent is
+    // never shown a connector whose install would be refused downstream. Each
+    // result names the catalog item's address, which is what install takes.
     //
     // No runtime (non-agent/test paths) ⇒ no catalog ⇒ no results;
     // the production agent always has one.
-    const catalog = runtime?.getConnectorCatalog();
-    const aggregated = catalog ? await catalog.list() : null;
-    const results = matchEntriesByQuery(aggregated?.entries ?? [], query);
+    const aggregated = runtime
+      ? await browseCatalog({
+          listings: runtime.getCatalogListings(),
+          brokers: runtime.getManagedConnectorRegistry(),
+        })
+      : null;
+    // Match every row first: each catalog's row carries its own searchable
+    // text, so a server matches when any catalog's description of it does.
+    const matched = matchEntriesByQuery(aggregated?.entries ?? [], query);
+    const results = [...new Map(matched.map((e) => [e.address ?? e.id, e])).values()];
     if (results.length === 0) {
       // Distinguish "the catalog could not be read" from "no such server".
-      // list() collects a file-level failure into `errors` instead of
+      // Browse collects a read failure into `errors` instead of
       // throwing, so an unreadable catalog yields zero entries silently. If
       // a file errored and we got nothing back at all, surface a failure
       // rather than telling the agent the server doesn't exist. When one
@@ -869,7 +897,8 @@ async function searchCatalog(runtime: Runtime | undefined, query: string): Promi
     }
     const lines = [`Found ${results.length} result(s) for "${query}":\n`];
     for (const r of results) {
-      lines.push(`- **${r.id}** (${r.name}): ${r.description ?? ""}`);
+      const at = r.address ? `, ${r.address}` : "";
+      lines.push(`- **${r.id}** (${r.name}${at}): ${r.description ?? ""}`);
     }
     return { content: textContent(lines.join("\n")), isError: false };
   } catch {

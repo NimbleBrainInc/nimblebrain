@@ -1,11 +1,8 @@
 import type { Static, TSchema } from "@sinclair/typebox";
 import * as Compose from "./compose.ts";
-import * as Conversations from "./conversations.ts";
-import * as Files from "./files.ts";
 import * as ManageTools from "./manage-tools.ts";
 import * as Notifications from "./notifications.ts";
 import * as Skills from "./skills.ts";
-import * as Tasks from "./tasks.ts";
 import * as Usage from "./usage.ts";
 
 // Registry mapping (source, tool) → input schema. The web client and any
@@ -24,6 +21,7 @@ export const PlatformToolCatalog = {
     create: { input: Skills.SkillsCreateInput },
     update: { input: Skills.SkillsUpdateInput },
     delete: { input: Skills.SkillsDeleteInput },
+    copy: { input: Skills.SkillsCopyInput },
     activate: { input: Skills.SkillsActivateInput },
     deactivate: { input: Skills.SkillsDeactivateInput },
     set_here: { input: Skills.SkillsSetHereInput },
@@ -35,40 +33,12 @@ export const PlatformToolCatalog = {
     effective_context: { input: Compose.ComposeEffectiveContextInput },
     assembled_context: { input: Compose.ComposeAssembledContextInput },
   },
-  tasks: {
-    create: { input: Tasks.TasksCreateInput },
-    update: { input: Tasks.TasksUpdateInput },
-    delete: { input: Tasks.TasksDeleteInput },
-    list: { input: Tasks.TasksListInput },
-    status: { input: Tasks.TasksStatusInput },
-    runs: { input: Tasks.TasksRunsInput },
-    run: { input: Tasks.TasksRunInput },
-    cancel: { input: Tasks.TasksCancelInput },
-    assess: { input: Tasks.TasksAssessInput },
-  },
-  conversations: {
-    list: { input: Conversations.ConversationsListInput },
-    get: { input: Conversations.ConversationsGetInput },
-    search: { input: Conversations.ConversationsSearchInput },
-    update: { input: Conversations.ConversationsUpdateInput },
-    stats: { input: Conversations.ConversationsStatsInput },
-    export: { input: Conversations.ConversationsExportInput },
-  },
   notifications: {
     list: { input: Notifications.NotificationsListInput },
     mark_read: { input: Notifications.NotificationsMarkReadInput },
     settings: { input: Notifications.NotificationsSettingsInput },
     set_source_level: { input: Notifications.NotificationsSetSourceLevelInput },
     set_routes: { input: Notifications.NotificationsSetRoutesInput },
-  },
-  files: {
-    list: { input: Files.FilesListInput },
-    search: { input: Files.FilesSearchInput },
-    read: { input: Files.FilesReadInput },
-    create: { input: Files.FilesCreateInput },
-    info: { input: Files.FilesInfoInput },
-    tag: { input: Files.FilesTagInput },
-    delete: { input: Files.FilesDeleteInput },
   },
 } as const satisfies Record<string, Record<string, { input: TSchema }>>;
 

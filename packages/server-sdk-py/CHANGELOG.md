@@ -1,14 +1,20 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+
+- `host_context(ctx)` reads the host context a call carries (`params._meta["ai.nimblebrain/context"]`) as a `HostContext`: the principal, workspace, owner, conversation, run, `unattended`, the host's `now` and the `contract_version` the host binds the server under. It accepts exactly what the `host-context/v1` schema accepts and reads anything else as `None`. `read_host_context(meta)`, `is_host`, `Principal` and `HOST_CONTEXT_META_KEY` come with it. `contract_version_met(own, context)` says whether a server at its contract version meets the call's, and `VERSION_UNSUPPORTED` is the `data.code` of the `-32602` refusal of one it does not. See [Host context](https://docs.nimblebrain.ai/server-sdk/host-context/).
+
+### Changed
+
+- A surfaced `not_found`, `conflict` and `forbidden` error is logged at `WARNING` rather than `ERROR`, as `bad_input` already was. `auth_required` and every other code stay at `ERROR`. `service_errors_total` is unchanged. See [Errors](https://docs.nimblebrain.ai/server-sdk/errors/).
+
 ## [0.9.1]
 
 ### Fixed
 
 - `host(ctx).read` and `.list` send their request on the stream of the tool call they serve. The host answers host-resources requests only there, for the user that call was made for, and refuses one on the connection's standalone stream with `-32003`. See [Host Resources](https://docs.nimblebrain.ai/extensions/host-resources/).
-
-### Changed
-
-- A surfaced `not_found`, `conflict` and `forbidden` error is logged at `WARNING` rather than `ERROR`, as `bad_input` already was. `auth_required` and every other code stay at `ERROR`. `service_errors_total` is unchanged. See [Errors](https://docs.nimblebrain.ai/server-sdk/errors/).
 
 ## [0.9.0]
 

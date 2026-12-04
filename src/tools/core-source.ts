@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { readFile, rename, writeFile } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { resolve } from "node:path";
 import { artifactResolutionsTotal } from "../api/metrics.ts";
 import { OVERRIDE_WRITABLE_KEYS } from "../config/overrides.ts";
 import { structuredContent, textContent } from "../engine/content-helpers.ts";
@@ -15,12 +15,13 @@ import {
 } from "../host-resources/artifacts/index.ts";
 import { updateUserRecord } from "../identity/provider.ts";
 import { ORG_ADMIN_ROLES } from "../identity/types.ts";
+import type { UserPreferences } from "../identity/user.ts";
 import { getAvailableModels, isModelAllowed, isModelInPolicy } from "../model/catalog.ts";
 import { unqualifiedModelIdError } from "../model/model-id.ts";
 import { isModelSlot, MODEL_SLOTS } from "../model/slots.ts";
 import type { Runtime } from "../runtime/runtime.ts";
 import { TelemetryLockedError } from "../telemetry/manager.ts";
-import { type InProcessTool, READ_ONLY } from "./in-process-app.ts";
+import { type InProcessTool, READ_ONLY, typedTool } from "./in-process-app.ts";
 import { McpSource } from "./mcp-source.ts";
 import { createOpenAppTool } from "./open-app.ts";
 import { SharedSourceRef } from "./registry.ts";
@@ -30,15 +31,22 @@ const pkg = JSON.parse(readFileSync(pkgPath, "utf-8")) as { version: string };
 // Prefer the build-time-injected git tag; fall back to package.json for local dev.
 const VERSION = process.env.NB_VERSION || pkg.version;
 
-import { resolvePluginCatalogConfig } from "../config/plugin-catalog.ts";
 import type {
   BriefingItem,
   BriefingOutput,
   ConversationStartersOutput,
 } from "../platform/schemas/home.ts";
+import { SetPreferencesInput, SetPreferencesOutput } from "../platform/schemas/preferences.ts";
 import { createBriefingCollector } from "../services/briefing-collector.ts";
 import { workspaceConversationStarters } from "../services/workspace-conversation-starters.ts";
-import { resolveServerConversationStarters } from "../skills/connector-skill-resolver.ts";
+import {
+  applyPreferencesPatch,
+  effectivePreferences,
+  hasPreferenceFields,
+  ownPreferences,
+  preferenceDefaults,
+  preferencesInputError,
+} from "./preferences.ts";
 import { WORKSPACE_OPTIONAL_META } from "./workspace-optional.ts";
 
 // --- set_model_config helpers -------------------------------------------------
@@ -314,74 +322,33 @@ function buildModelConfigRuntimePatch(input: Record<string, unknown>): Record<st
 
 // --- set_preferences helpers --------------------------------------------------
 
-const PREFERENCE_FIELDS = ["timezone", "locale", "theme"];
-
 /**
- * Coerce the allowed preference inputs into a patch, skipping unset fields.
- *
- * The scalar fields stringify; `model` does not travel with them. It is the
- * one preference that has to be a structured value on the user record
- * (`preferences.models.default`), and running it through the same `String()`
- * path would store `[object Object]`.
- */
-function buildPreferencesPatch(input: Record<string, unknown>): Record<string, unknown> {
-  const patch: Record<string, unknown> = {};
-  for (const [key, value] of Object.entries(input)) {
-    if (PREFERENCE_FIELDS.includes(key) && value !== undefined) {
-      patch[key] = String(value);
-    }
-  }
-  if (input.model !== undefined) {
-    // Null and empty both clear. Empty matters because `get_config` reports an
-    // unset preference as `""`, so a client that reads preferences and writes
-    // them back sends exactly that — and storing it would pin the user to an
-    // empty model id they cannot correct without a working turn.
-    const chosen = typeof input.model === "string" ? input.model.trim() : "";
-    patch.models = chosen ? { default: chosen } : {};
-  }
-  return patch;
-}
-
-/**
- * The display name to save: undefined when not given, `""` when it names
- * nothing (blank or null), which the caller refuses. It is a field of the user
- * record, which the identity provider may own, so it is never a preference.
- */
-function displayNameInput(input: Record<string, unknown>): string | undefined {
-  if (input.displayName === undefined) return undefined;
-  return typeof input.displayName === "string" ? input.displayName.trim() : "";
-}
-
-/** Why this input is refused, or null. Checked before anything is written. */
-function preferenceInputError(input: Record<string, unknown>, runtime: Runtime): string | null {
-  if (displayNameInput(input) === "") return "Display name can't be empty.";
-  return preferredModelError(input, runtime);
-}
-
-/**
- * Save the name and the preferences, and return the preferences now stored, or
- * null for a user with no profile. The name goes first: it is the write that
- * can be refused, and a refusal must leave the preferences as they were.
+ * Save the display name and the preferences, and return what is now stored, or
+ * null for a user with no profile. The name goes first: it is the write the
+ * identity provider can refuse, and a refusal must leave the preferences as
+ * they were. Takes input `preferencesInputError` has passed.
  */
 async function savePreferences(
   runtime: Runtime,
   userId: string,
-  displayName: string | undefined,
-  patch: Record<string, unknown>,
-): Promise<Record<string, unknown> | null> {
+  input: SetPreferencesInput,
+): Promise<{ displayName: string; preferences: UserPreferences } | null> {
   const userStore = runtime.getUserStore();
+  const { displayName: name, ...preferencePatch } = input;
+  const displayName = name?.trim();
   const user = displayName
     ? await updateUserRecord(runtime.getIdentityProvider(), userStore, userId, { displayName })
     : await userStore.get(userId);
   if (!user) return null;
-
-  const preferences = { ...user.preferences, ...patch };
-  if (Object.keys(patch).length > 0) {
-    await userStore.update(userId, { preferences });
-    // The cached identity carries the old preferences.
-    runtime.invalidateUserCache(userId);
+  if (!hasPreferenceFields(preferencePatch)) {
+    return { displayName: user.displayName, preferences: user.preferences };
   }
-  return preferences;
+
+  const preferences = applyPreferencesPatch(user.preferences, preferencePatch);
+  await userStore.update(userId, { preferences });
+  // The cached identity carries the old preferences.
+  runtime.invalidateUserCache(userId);
+  return { displayName: user.displayName, preferences };
 }
 
 /**
@@ -390,10 +357,9 @@ async function savePreferences(
  * on the next turn. `getModelSlots` re-checks on read for the case this cannot
  * cover: an allowlist narrowed after the preference was saved.
  */
-function preferredModelError(input: Record<string, unknown>, runtime: Runtime): string | null {
+function preferredModelError(input: SetPreferencesInput, runtime: Runtime): string | null {
   if (typeof input.model !== "string") return null;
   const chosen = input.model.trim();
-  if (chosen === "") return null; // clearing, nothing to validate
   const unqualified = unqualifiedModelIdError(chosen);
   if (unqualified) return unqualified;
   if (runtime.isModelPermitted(chosen)) return null;
@@ -517,7 +483,7 @@ export function createCoreToolDefs(runtime: Runtime): InProcessTool[] {
   // workspace, server and facet, never by the member who asked.
   const briefingCollector = createBriefingCollector({
     resolveSource: (wsId, serverName) => workspaceMcpSource(runtime, wsId, serverName),
-    connectorTitles: () => runtime.connectorTitles(),
+    connectorTitles: (wsId) => runtime.connectorTitles({ kind: "workspace", wsId }),
   });
 
   const toolDefs: InProcessTool[] = [
@@ -533,7 +499,6 @@ export function createCoreToolDefs(runtime: Runtime): InProcessTool[] {
       handler: async (): Promise<ToolResult> => {
         try {
           const identity = runtime.getCurrentIdentity();
-          const preferences = identity?.preferences ?? {};
           return {
             content: textContent("Current runtime configuration."),
             structuredContent: {
@@ -566,21 +531,15 @@ export function createCoreToolDefs(runtime: Runtime): InProcessTool[] {
                 runtime.getProviderConfigs(),
                 runtime.getModelPolicy(),
               ),
+              // What the person set, each field absent when unset, beside what
+              // an unset one falls back to, so a client shows the person's own
+              // value or the default and never mistakes one for the other.
+              // Theme matters most: the shell applies any theme it is given.
               preferences: {
                 displayName: identity?.displayName ?? "",
-                timezone: preferences.timezone ?? "",
-                locale: preferences.locale ?? "en-US",
-                // Absent when unset, as in /v1/bootstrap. The shell applies any
-                // theme it is given, so reporting "system" for a user who never
-                // chose one overrode the theme their browser holds whenever a
-                // `config.changed` event made it re-read this. A brand's
-                // `defaultTheme` reaches the shell through `/v1/brand.js` instead,
-                // so it is never mistaken for the person's own choice.
-                ...(preferences.theme ? { theme: preferences.theme } : {}),
-                // Empty when unset, so a client can tell "following the
-                // configured default" from "chose this model deliberately".
-                model: preferences.models?.default ?? "",
+                ...ownPreferences(identity?.preferences),
               },
+              preferenceDefaults: preferenceDefaults(runtime),
             },
             isError: false,
           };
@@ -740,46 +699,30 @@ export function createCoreToolDefs(runtime: Runtime): InProcessTool[] {
         }
       },
     },
-    {
+    typedTool({
       name: "set_preferences",
       description:
-        "Set user preferences: display name, timezone, locale, theme, or the model this user's new conversations run on. Use this when the user says their name, asks to change timezone/language/theme, or asks to use a particular model.",
+        "Set user preferences: display name, timezone, locale, theme, or the model this user's new conversations run on. Use this when the user says their name, asks to change timezone/language/theme, or asks to use a particular model. A patch: omit a field to leave it, pass a value to set it, or pass null to clear it so the deployment's default applies again (when the user asks to go back to the default). The display name has no default, so null is refused for it. The result reports each preference in force and whether it is the user's own or the default.",
       meta: { ...WORKSPACE_OPTIONAL_META },
-      inputSchema: {
-        type: "object",
-        properties: {
-          displayName: { type: "string", description: "User's display name (e.g., 'Matt')." },
-          timezone: { type: "string", description: "IANA timezone (e.g., 'Pacific/Honolulu')." },
-          locale: { type: "string", description: "BCP 47 locale (e.g., 'en-US')." },
-          theme: { type: "string", enum: ["system", "light", "dark"], description: "Color theme." },
-          model: {
-            type: ["string", "null"],
-            description:
-              "Model for this user's new conversations, as `provider:model-id`. Applies to conversations started after the change — an existing one keeps the model it was created with. Null clears the choice and follows the configured default. Auxiliary models (title generation, briefing, compaction) are operator-configured and not settable here.",
-          },
-        },
-      },
-      handler: async (input): Promise<ToolResult> => {
+      inputSchema: SetPreferencesInput,
+      outputSchema: SetPreferencesOutput,
+      handler: async (input) => {
         try {
           const identity = runtime.getCurrentIdentity();
           if (!identity) {
             return { content: textContent("No authenticated user."), isError: true };
           }
-
-          const inputError = preferenceInputError(input, runtime);
+          if (!hasPreferenceFields(input)) {
+            return { content: textContent("No preference fields provided."), isError: true };
+          }
+          const inputError = preferencesInputError(input) ?? preferredModelError(input, runtime);
           if (inputError) return { content: textContent(inputError), isError: true };
 
-          const displayName = displayNameInput(input);
-          const patch = buildPreferencesPatch(input);
-          const changed = [...(displayName ? ["displayName"] : []), ...Object.keys(patch)];
-          if (changed.length === 0) {
-            return { content: textContent("No valid preference fields provided."), isError: true };
-          }
-
-          const updatedPrefs = await savePreferences(runtime, identity.id, displayName, patch);
-          if (!updatedPrefs) {
+          const saved = await savePreferences(runtime, identity.id, input);
+          if (!saved) {
             return { content: textContent("User profile not found."), isError: true };
           }
+          const { displayName, preferences } = saved;
 
           // Emit event so the web client can refresh
           runtime.getEventSink().emit({
@@ -787,9 +730,23 @@ export function createCoreToolDefs(runtime: Runtime): InProcessTool[] {
             data: { fields: ["preferences"] },
           });
 
+          const effective = effectivePreferences(preferences, preferenceDefaults(runtime), (m) =>
+            runtime.isModelPermitted(m),
+          );
+          const changed = Object.keys(input).filter(
+            (k) => input[k as keyof SetPreferencesInput] !== undefined,
+          );
+          const inForce = Object.entries(effective)
+            .map(([k, e]) => `${k}: ${e.value}${e.source === "default" ? " (default)" : ""}`)
+            .join("; ");
           return {
-            content: textContent(`Preferences updated: ${changed.join(", ")}.`),
-            structuredContent: { success: true, preferences: updatedPrefs },
+            content: textContent(`Preferences updated: ${changed.join(", ")}. Now ${inForce}.`),
+            structuredContent: {
+              success: true as const,
+              displayName,
+              preferences: ownPreferences(preferences),
+              effective,
+            },
             isError: false,
           };
         } catch (err) {
@@ -801,7 +758,7 @@ export function createCoreToolDefs(runtime: Runtime): InProcessTool[] {
           };
         }
       },
-    },
+    }),
     {
       name: "workspace_info",
       description:
@@ -993,25 +950,15 @@ export function createCoreToolDefs(runtime: Runtime): InProcessTool[] {
     {
       name: "conversation_starters",
       description:
-        "List conversation starters for this workspace: a few for each installed plugin, from its entry in the plugin catalog, each a short title and the text to send. The same for every member. Empty when no installed plugin has any.",
+        "List conversation starters for this workspace: a few for each installed plugin, as its install recorded them, each a short title and the text to send. The same for every member. Empty when no installed plugin has any.",
       meta: { ui: { visibility: ["app"] } },
       annotations: READ_ONLY,
       inputSchema: { type: "object", properties: {} },
       handler: async (): Promise<ToolResult> => {
         const wsId = runtime.requireWorkspaceId();
-        const catalog = runtime.getConnectorCatalog();
         const conversationStarters = await workspaceConversationStarters(wsId, {
           connectors: async (id) => (await runtime.getWorkspaceStore().get(id))?.connectors ?? [],
-          catalogByIdMap: () => catalog.catalogByIdMap(),
-          catalogByUrl: () => catalog.catalogByUrl(),
-          resolveConversationStarters: (servers) => {
-            const config = resolvePluginCatalogConfig();
-            return resolveServerConversationStarters(servers, {
-              cacheDir: join(runtime.getWorkDir(), "cache", "plugin-catalog"),
-              catalogUrl: config.url,
-              pin: config.sha256,
-            });
-          },
+          records: (id) => runtime.getPluginRecords().list({ kind: "workspace", wsId: id }),
         });
         const output: ConversationStartersOutput = { conversationStarters };
         return {
