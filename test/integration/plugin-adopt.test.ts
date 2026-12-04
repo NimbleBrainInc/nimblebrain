@@ -289,6 +289,37 @@ describe("adopting existing installs at boot", () => {
     expect(rt.listConnectorOverlays(WS)).toEqual([]);
   });
 
+  test("a boot that cannot read a listing removes no skill, and a later boot adopts", async () => {
+    const ref = preRecordRef(NOTION, NOTION_SERVER);
+    await seedPreRecordWorkspace([ref]);
+    // No listing file at the catalog's path: the catalog cannot be read.
+    const first = await boot();
+    expect(readdirSync(join(connectorSkillsDir(), NOTION_SERVER)).sort()).toEqual([
+      "notion.md",
+      "retired.md",
+    ]);
+    expect((await workspaceRecord(first)).connectors).toEqual([ref]);
+    await stop();
+
+    writeListing([publish("notion", notionPlugin(), NOTION_CLAIM)]);
+    const rt = await boot();
+    expect((await workspaceRecord(rt)).connectors[0]?.installedBy).toBe("notion@test");
+    expect(readdirSync(join(connectorSkillsDir(), NOTION_SERVER))).toEqual(["notion.md"]);
+  });
+
+  test("a boot that cannot read the claiming artifact removes no skill", async () => {
+    const ref = preRecordRef(NOTION, NOTION_SERVER);
+    await seedPreRecordWorkspace([ref]);
+    writeListing([publish("notion", notionPlugin(), NOTION_CLAIM)]);
+    objects.clear();
+    const rt = await boot();
+    expect((await workspaceRecord(rt)).connectors).toEqual([ref]);
+    expect(readdirSync(join(connectorSkillsDir(), NOTION_SERVER)).sort()).toEqual([
+      "notion.md",
+      "retired.md",
+    ]);
+  });
+
   test("an unmatched connector is adopted on a later boot whose listing names it", async () => {
     const ref = preRecordRef(NOTION, NOTION_SERVER);
     await seedPreRecordWorkspace([ref]);
@@ -322,6 +353,7 @@ describe("adopting existing installs at boot", () => {
     const ws = await workspaceRecord(rt);
     expect(ws.connectors).toEqual([ref]);
     expect(ws.plugins ?? []).toEqual([]);
+    expect(existsSync(join(connectorSkillsDir(), NOTION_SERVER))).toBe(false);
 
     const result = await adoptExistingInstalls({
       workDir,
@@ -351,6 +383,7 @@ describe("adopting existing installs at boot", () => {
     const ws = await workspaceRecord(rt);
     expect(ws.connectors).toEqual([ref]);
     expect(ws.plugins ?? []).toEqual([]);
+    expect(existsSync(join(connectorSkillsDir(), NOTION_SERVER))).toBe(false);
   });
 
   test("a catalog install with no lock and no display is adopted, and reads its record after", async () => {

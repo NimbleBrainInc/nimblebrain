@@ -97,7 +97,9 @@ registry, and resolving the plugins an operator configures (ADR-0068, ADR-0076).
   `installedBy` with the lock dropped. Anything else stays a plain connector, logged with its
   claimants: its lock stays as provenance for a later boot, and the skill files its old binding
   materialized are removed, so it carries no catalog skill (nothing else would ever update them),
-  unless a committed record names it. A record that names a connector not yet marked is an
+  unless a committed record names it. Only a connector the boot judged plain on what it read loses
+  them (no entry or two name its server, or the claiming artifact was read and lacks it): a boot
+  whose listing or artifact read failed removes nothing. A record that names a connector not yet marked is an
   adoption that stopped: it is marked with no fetch, and a skill the record lists that is missing
   is written again from the artifact at the record's digest. Artifacts are fetched only for connectors being adopted, a few at
   a time and a bounded number per boot.
