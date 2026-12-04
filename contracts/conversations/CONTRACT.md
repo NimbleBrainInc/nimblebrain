@@ -375,6 +375,11 @@ is [`contracts/VERSIONING.md`](../VERSIONING.md), shared by every contract. A mi
 contract may also add a type to the event vocabulary (always an unprefixed `<noun>.<verb>`,
 §4), or a field to a vocabulary entry: a reader written against the earlier minor ignores both.
 
+- **1.0 is fixed.** It is the version v0.88.0, the first release to serve it, publishes, and the
+  version hosts and implementations are built against. It changes only by a minor that adds
+  (`contracts/VERSIONING.md` §2); a removal, a rename, a narrowing or a changed meaning is a new
+  major at `v2/`, and `v1/` stays served.
+
 ## 10. Conformance
 
 `runner/conformance.ts` checks an implementation black-box. It speaks only MCP to the URL it is

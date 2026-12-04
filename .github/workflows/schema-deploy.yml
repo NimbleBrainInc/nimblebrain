@@ -9,7 +9,7 @@ name: Deploy Schemas
 # release before it, so the schemas publish with that GA (RELEASING.md §4e).
 #
 # Every file under `schemas/` is served at its path relative to `schemas/`:
-# `schemas/config/v1/config.schema.json` -> /config/v1/config.schema.json. A new
+# `schemas/config/v2/config.schema.json` -> /config/v2/config.schema.json. A new
 # file or a new `<thing>/v<major>/` directory publishes with no change here.
 # The guide files (`*.md`) are not published. `schemas/AGENTS.md` has the
 # layout and versioning rules.
@@ -49,6 +49,8 @@ env:
   CACHE_CONTROL: 'public, max-age=300, must-revalidate'
   # `<legacy key> <file under schemas/>`, one per line. Existing configs and
   # manifests point at these keys, so each is served as a copy of its file.
+  # The config alias serves config/v1, not v2: a config naming it was written
+  # for a release before v0.88.0, which validates against v1.
   LEGACY_ALIASES: |
     v1/nimblebrain-config.schema.json config/v1/config.schema.json
     v1/nimblebrain-host.schema.json host/v1/host.schema.json
