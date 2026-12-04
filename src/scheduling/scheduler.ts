@@ -16,6 +16,7 @@ import {
   type Clock,
   DEFAULT_JITTER,
   DeadlineExceededError,
+  JOB_OUTCOMES,
   type Job,
   JobCancelledError,
   type JobHandle,
@@ -211,6 +212,10 @@ class KernelScheduler implements Scheduler {
     validate(job);
     const entry = new Entry(job);
     this.entries.set(job.name, entry);
+    // Every outcome from 0, so its first run is an increase like any other.
+    // Only a registered job is exported; the series stay after `cancel()`,
+    // since another scheduler in the process may hold a job of the same name.
+    for (const outcome of JOB_OUTCOMES) jobRunsTotal.inc({ job: job.name, outcome }, 0);
     if (this.started) this.startEntry(entry);
     return {
       wake: (opts = {}) => this.wake(entry, opts),
