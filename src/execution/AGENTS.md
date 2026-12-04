@@ -52,7 +52,11 @@ An ACP agent runs as an installation's worker with no more than a short driver w
 2. **Takes the run's tools on its ACP connection** (`mcpCapabilities.acp`) and has no tools of its own, or lets a session turn them off, so its driver can declare `toolSurface: "projection"`.
 3. **Takes model access per session or per connection**: a credential and a base URL per provider, each one the installation's gateway, so its driver can declare `modelCredential: "session"`.
 
-An agent short of 2 needs the bridge beside it (ADR-0057); one short of 3 runs chat only, on a credential per pool. nimblebrain-agent meets all three, and its driver is the reference. Prefer ACP's standard fields to a driver's `_meta` wherever the spec has one, so the next agent needs less driver.
+Optional, for the agent's prompt cache:
+
+4. **Says on each `tools/call` which model call it is**: `_meta["ai.nimblebrain/tool-call-id"]`, the tool-use id its model gave the call (`TOOL_CALL_ID_META_KEY`), and `_meta["ai.nimblebrain/model-message-id"]` (`MODEL_MESSAGE_ID_META_KEY`). The projection records the call under that id when it is well formed and new to the conversation, so a later turn replays it as the model wrote it. Without it the call is recorded under a minted id, and each later turn misses the provider's cache from its first tool call. The id grants nothing: no gate, hold or skill delivery reads it. A call the agent refuses before it sends `tools/call` never reaches the record.
+
+An agent short of 2 needs the bridge beside it (ADR-0057); one short of 3 runs chat only, on a credential per pool. nimblebrain-agent meets all four, and its driver is the reference. Prefer ACP's standard fields to a driver's `_meta` wherever the spec has one, so the next agent needs less driver.
 
 ## Tests
 

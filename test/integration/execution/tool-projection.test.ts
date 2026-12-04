@@ -1,13 +1,17 @@
 import { describe, expect, spyOn, test } from "bun:test";
+import { Client } from "@modelcontextprotocol/client";
 import { StaticToolRouter } from "../../../src/adapters/static-router.ts";
 import { estimateToolDescriptionTokens } from "../../../src/engine/token-estimate.ts";
 import {
   type ConnectorSkillCandidate,
   type EngineEvent,
   SKILL_ACTIVATED_META_KEY,
+  TOOL_CALL_ID_META_KEY,
+  type ToolCall,
   type ToolSchema,
 } from "../../../src/engine/types.ts";
 import {
+  collectToolCallIds,
   openToolProjection,
   type ToolProjectionOptions,
 } from "../../../src/execution/tool-projection.ts";
@@ -372,5 +376,149 @@ describe("tool projection", () => {
       await client.close();
       await projection.close();
     }
+  });
+});
+
+describe("the id a call is recorded under", () => {
+  /** A projection over one tool, and an agent that sends each call's `_meta` as given. */
+  async function offering(historyCallIds: string[] = []) {
+    const ran: ToolCall[] = [];
+    const events: EngineEvent[] = [];
+    const observed: ToolCall[] = [];
+    const projection = await openProjection({
+      runId: "run_ids",
+      router: new StaticToolRouter(
+        [{ name: "echo", description: "Echo", inputSchema: { type: "object", properties: {} } }],
+        (call) => {
+          ran.push(call);
+          return { content: [{ type: "text", text: "ok" }], isError: false };
+        },
+      ),
+      historyCallIds,
+      events: { emit: (e) => events.push(e) },
+      observer: { callStarting: (c) => observed.push(c) },
+    });
+    const client = new Client(
+      { name: "agent", version: "1" },
+      { capabilities: {}, versionNegotiation: { mode: "auto" } },
+    );
+    await client.connect(channelMcpServer("nimblebrain", projection.channel()).transport());
+    return {
+      ran,
+      /** Call `name`, offering `id` when given; the ids `tool.start`, `tool.done`, the observer and the record carry. */
+      async call(name: string, id?: unknown) {
+        const result = await client.callTool({
+          name,
+          arguments: {},
+          ...(id !== undefined ? { _meta: { [TOOL_CALL_ID_META_KEY]: id } } : {}),
+        });
+        const start = events.filter((e) => e.type === "tool.start").at(-1);
+        const done = events.filter((e) => e.type === "tool.done").at(-1);
+        const recorded = {
+          start: start?.data.id,
+          done: done?.data.id,
+          observed: observed.at(-1)?.id,
+          record: projection.calls().at(-1)?.id,
+        };
+        expect(new Set(Object.values(recorded)).size).toBe(1);
+        return { id: recorded.record as string, isError: result.isError === true };
+      },
+      async close() {
+        await client.close();
+        await projection.close();
+      },
+    };
+  }
+
+  const MINTED = /^call_[0-9a-f-]{12}$/;
+
+  test("is the id the agent offers, for a call that runs and one that is refused", async () => {
+    const h = await offering();
+    try {
+      expect(await h.call("echo", "toolu_01AbC-d_9")).toEqual({
+        id: "toolu_01AbC-d_9",
+        isError: false,
+      });
+      expect(await h.call("gone", "toolu_02")).toEqual({ id: "toolu_02", isError: true });
+      expect(h.ran.map((c) => c.id)).toEqual(["toolu_01AbC-d_9"]);
+    } finally {
+      await h.close();
+    }
+  });
+
+  test.each([
+    ["absent", undefined],
+    ["not a string", 42],
+    ["empty", ""],
+    ["with a space", "a b"],
+    ["with a newline", "x\n"],
+    ["over 128 characters", "a".repeat(200)],
+  ])("is minted when the offered id is %s, and the call still runs", async (_what, offered) => {
+    const h = await offering();
+    try {
+      const { id, isError } = await h.call("echo", offered);
+      expect(id).toMatch(MINTED);
+      expect(isError).toBe(false);
+      expect(h.ran).toHaveLength(1);
+    } finally {
+      await h.close();
+    }
+  });
+
+  test("is minted when the run already recorded a call under the offered id", async () => {
+    const h = await offering();
+    try {
+      expect((await h.call("echo", "toolu_same")).id).toBe("toolu_same");
+      const second = await h.call("echo", "toolu_same");
+      expect(second.id).toMatch(MINTED);
+      expect(second.isError).toBe(false);
+      expect(h.ran).toHaveLength(2);
+    } finally {
+      await h.close();
+    }
+  });
+
+  test("is minted when the conversation's history holds the offered id", async () => {
+    const h = await offering(["toolu_old"]);
+    try {
+      const { id, isError } = await h.call("echo", "toolu_old");
+      expect(id).toMatch(MINTED);
+      expect(isError).toBe(false);
+      expect(h.ran).toHaveLength(1);
+    } finally {
+      await h.close();
+    }
+  });
+
+  test("a history's ids are those its calls and results carry", () => {
+    expect(
+      collectToolCallIds([
+        { role: "user", content: [{ type: "text", text: "go" }] },
+        {
+          role: "assistant",
+          content: [
+            { type: "text", text: "calling" },
+            { type: "tool-call", toolCallId: "a", toolName: "echo", input: {} },
+          ],
+        },
+        {
+          role: "tool",
+          content: [
+            {
+              type: "tool-result",
+              toolCallId: "a",
+              toolName: "echo",
+              output: { type: "text", value: "ok" },
+            },
+            {
+              type: "tool-result",
+              toolCallId: "b",
+              toolName: "echo",
+              output: { type: "text", value: "ok" },
+            },
+          ],
+        },
+      ]),
+    ).toEqual(new Set(["a", "b"]));
   });
 });
