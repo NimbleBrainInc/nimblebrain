@@ -4,7 +4,7 @@
 
 - **Each file is authored here or emitted here by a script.** An emitted file is never edited by hand; its generator has a check (a `--check` mode or a drift test) that fails when the committed file differs from what the source builds.
 - **Paths are `/<thing>/v<major>/<file>`**: `v` plus the major, after the thing (`config/v1/config.schema.json`).
-- **A file changes in place in its `v<major>/` directory, a breaking change included, except a contract's: that is a new major directory beside it (`contracts/VERSIONING.md`).** The cache is short and revalidating, so readers pick up a change.
+- **A file changes in place when it only adds; a breaking change is a new major directory beside it, which stays served, except under `config/`, which changes in place with the release it describes (the runtime names a break at boot).** The cache is short and revalidating, so readers pick up a change. A contract's versions follow `contracts/VERSIONING.md`.
 - **A file's `$id` is its served URL, stated in the file.** Nothing derives it from another name.
 - **Runtime code that validates against a published schema reads it from here**, never from a copy elsewhere in the repo.
 - **Legacy `/v1/<name>` keys are served as aliases by the deploy.** Configs and manifests written before this layout point at them, so the workflow's `LEGACY_ALIASES` copies each one from its file here. Never remove an alias.
