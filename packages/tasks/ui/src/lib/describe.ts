@@ -1,5 +1,5 @@
 /**
- * The message the Scheduled page's describe box hands to the agent. It carries
+ * The message the Scheduled page's New dialog and examples hand to the agent. It carries
  * the viewer's timezone when the browser reports one, so the agent reads "9am"
  * on the viewer's clock instead of asking which clock it is.
  */

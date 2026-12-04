@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { describeMessage, stripLabel } from "./describe.ts";
 
-describe("the describe box's message", () => {
+describe("the message New sends to chat", () => {
   test("carries the viewer's timezone, so the agent need not ask", () => {
     expect(describeMessage("Every weekday at 9am, plan my day", "Pacific/Honolulu")).toBe(
       "Set up a scheduled task: Every weekday at 9am, plan my day\n\nMy timezone is Pacific/Honolulu. Ask me anything you need to know, then show me what you set up.",
