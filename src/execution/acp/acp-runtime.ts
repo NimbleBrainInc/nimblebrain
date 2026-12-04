@@ -33,7 +33,7 @@ import {
 } from "../../model/gateway-refusal.ts";
 import { log } from "../../observability/log.ts";
 import { AgentRuntimeError } from "../agent-runtime-error.ts";
-import { openToolProjection, type ToolProjection } from "../tool-projection.ts";
+import { collectToolCallIds, openToolProjection, type ToolProjection } from "../tool-projection.ts";
 import type { AgentRuntime, ResolvedRun, RunIO, RuntimeDescription } from "../types.ts";
 import { AgentConnectionLostError } from "./connection-lost.ts";
 import type {
@@ -283,6 +283,12 @@ async function openSession(
   const projection = await openToolProjection({
     runId: run.runId,
     router: io.tools,
+    tools: run.tools,
+    ...(run.config.toolPromotion
+      ? { isToolEligible: run.config.toolPromotion.isToolEligible }
+      : {}),
+    schemaReads: run.config.schemaReads ?? [],
+    historyCallIds: collectToolCallIds(run.messages),
     events: io.events,
     signal: run.config.signal,
     maxToolResultSize: run.config.maxToolResultSize,
@@ -294,7 +300,7 @@ async function openSession(
     observer: recorder,
   });
   cleanup.push(() => projection.close());
-  const projected = new Set((await io.tools.availableTools()).map((t) => t.name));
+  const projected = new Set(run.tools.map((t) => t.name));
 
   const opened = await agentConnection.open(run);
   cleanup.push(() => opened.close());

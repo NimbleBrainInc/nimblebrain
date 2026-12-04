@@ -2,6 +2,7 @@ import { NoopEventSink } from "../adapters/noop-events.ts";
 import { browseCatalog } from "../catalogs/browse.ts";
 import { isToolEnabled, type ResolvedFeatures } from "../config/features.ts";
 import type { CatalogListing } from "../connectors/catalog/types.ts";
+import { SEARCH_GUIDANCE, searchedInstructions, searchedRead } from "../engine/call-tool.ts";
 import { textContent } from "../engine/content-helpers.ts";
 import type { EventSink, ToolPromotionControls, ToolResult, ToolSchema } from "../engine/types.ts";
 import { isModelVisible, NON_ADVANCING_META_KEY } from "../engine/types.ts";
@@ -236,7 +237,8 @@ function readLimitFor(uri: string): number {
  *
  * Walks every `McpSource` in the current workspace registry and returns the
  * first one that resolves the URI. This lets the LLM consume `skill://` and
- * `ui://` URIs referenced in an app's `<app-instructions>` block. After the
+ * `ui://` URIs referenced in an app's `<app-instructions>` block, which reaches
+ * the model with the app's first tool call. After the
  * platform unified on MCP-everywhere (issue #90), every source is an
  * `McpSource` with a uniform `readResource(uri): Promise<ResourceData|null>`
  * — no shape divergence, no type-guard duck-typing.
@@ -246,7 +248,7 @@ function createReadResourceTool(getRegistry: () => ToolRegistry): InProcessTool 
     name: "read_resource",
     annotations: READ_ONLY,
     description:
-      "Read a resource published by an installed app or by the platform. Use this when an app's instructions tell you to load a specific resource, when you need to inspect platform-published context, or to read one of an app's records whole: the URI shapes an app serves are listed under it in an `app-resource-templates` block, and its tool results often carry a record's `uri`. Supported URI schemes include " +
+      "Read a resource published by an installed app or by the platform. Use this when an app's instructions tell you to load a specific resource, when you need to inspect platform-published context, or to read one of an app's records whole: the URI shapes an app serves arrive in an `app-resource-templates` block with that app's instructions, and its tool results often carry a record's `uri`. Supported URI schemes include " +
       `${READ_RESOURCE_SCHEMES_PROSE}, and any connector-published scheme matching the connector's source name. ` +
       "Pass the full URI; the content comes back as text in the tool result.",
     inputSchema: {
@@ -922,6 +924,8 @@ async function searchTools(
   pluginCtx?: ManageConnectorsContext,
 ): Promise<ToolResult> {
   const found = await rankInstalledTools(runtime, getRegistry, toolEligibilityCtx, query);
+  // A tool's instructions are one tool's whole answer: nothing is added to them.
+  if (searchedRead(found) || found.isError) return found;
   // The caller's own plugins that are off here: named, never their tools, so
   // the model can ask for one (`src/tools/plugin-request.ts`).
   const offHere = pluginCtx ? await discoverUngrantedPlugins(pluginCtx, query) : [];
@@ -943,11 +947,11 @@ async function searchTools(
  * How to call a match, told for the loop the search runs in. The native engine
  * installs its promotion controls on the request context for the length of its
  * run (`EngineConfig.toolPromotion`), and only there can `nb__manage_tools`
- * promote. Without them (an external runtime's tool projection, which offers
- * every tool from the start, or a client outside a run) a match is called
- * directly.
+ * promote. A run on an external runtime calls it through the call tool. Outside
+ * both (a client outside a run) a match is called directly.
  */
 function callGuidance(): string {
+  if (getRequestContext()?.callsUnlistedTools) return SEARCH_GUIDANCE;
   if (getRequestContext()?.toolPromotion === undefined) {
     return "\nCall a match directly by its name: every tool you may use is already offered to you.";
   }
@@ -977,6 +981,10 @@ async function rankInstalledTools(
     (t) => toolEligibilityCtx?.isToolEligible(t) ?? isModelVisible(t),
   );
   if (!q) return groupToolsBySource(all);
+  if (getRequestContext()?.callsUnlistedTools) {
+    const exact = all.find((t) => t.name === query.trim());
+    if (exact) return searchedInstructions(exact, undefined);
+  }
   const matches = rankToolSearchResults(all, q);
   if (matches.length === 0)
     // Mark non-advancing (out-of-band, via `_meta`) so repeated empty

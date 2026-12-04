@@ -9,12 +9,19 @@
  * drops what they carried; it rewrites the prefix anyway.
  */
 import type { StoredMessage } from "../conversation/types.ts";
+import { unwrapCall } from "../engine/call-tool.ts";
 
 export interface ConversationCarry {
   /** The text of each user message, oldest first. */
   userTexts: string[];
   /** Every tool name an assistant message called, in first-call order. */
   calledTools: string[];
+  /**
+   * Whether any user message holds an attachment (`metadata.files` or a
+   * `resource_link`). From then on the conversation keeps `files__read` within
+   * reach, because an attachment's text can point to it on any later turn.
+   */
+  hasFiles: boolean;
 }
 
 export function conversationCarry(
@@ -26,10 +33,19 @@ export function conversationCarry(
     if (!Array.isArray(message.content)) continue;
     for (const part of message.content) {
       if (message.role === "user" && part.type === "text") userTexts.push(part.text);
-      if (message.role === "assistant" && part.type === "tool-call") called.add(part.toolName);
+      if (message.role === "assistant" && part.type === "tool-call") {
+        called.add(unwrapCall(part.toolName, part.input).name);
+      }
     }
   }
-  return { userTexts, calledTools: [...called] };
+  return { userTexts, calledTools: [...called], hasFiles: (history ?? []).some(holdsFile) };
+}
+
+/** Whether a user message carries an attachment: recorded files, or a `resource_link`. */
+function holdsFile(message: StoredMessage): boolean {
+  if (message.role !== "user") return false;
+  if ((message.metadata?.files?.length ?? 0) > 0) return true;
+  return Array.isArray(message.content) && message.content.some((p) => p.type === "resource_link");
 }
 
 /**

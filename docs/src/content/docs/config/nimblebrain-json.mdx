@@ -710,7 +710,7 @@ Deleting a workspace makes it unusable at once, but nothing in it is removed: an
 |-------|------|---------|-------------|
 | `deletedRetentionDays` | `integer` | `30` | Days a deleted workspace can be restored before it is purged. `0` purges it at once, inside the delete. Range: 0--3650. |
 
-A change to the window applies to every deleted workspace whose purge has not begun. A directory a release before this one left under `archived/` is removed once the window has passed since it was archived.
+A change to the window applies to every deleted workspace whose purge has not begun. A directory a release before this one left under `archived/` is never removed by the runtime: it stays until you remove it, and the runtime names it in a warning at boot.
 
 ## execution
 

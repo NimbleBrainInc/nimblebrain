@@ -1,6 +1,7 @@
 import type { LanguageModelV4 } from "@ai-sdk/provider";
 import { escapeClosingTags } from "../conversation/escape-closing-tags.ts";
 import type { HistoryCompactedEvent, StoredMessage } from "../conversation/types.ts";
+import { unwrapCall } from "../engine/call-tool.ts";
 import type { TokenUsage } from "../usage/types.ts";
 import { type Complete, completeWithModel } from "./completion.ts";
 
@@ -116,10 +117,13 @@ export interface CompactionOutcome {
 }
 
 // ~4 chars per token is the standard rough estimate; matches resolve-message-budget.
+// A user message's saved `<runtime-context>` head is replayed to the model with
+// it, so it counts toward the message's size.
 function estimateTokens(message: StoredMessage): number {
   const content =
     typeof message.content === "string" ? message.content : JSON.stringify(message.content);
-  return Math.ceil(content.length / 4);
+  const head = message.metadata?.runtimeContext?.length ?? 0;
+  return Math.ceil((content.length + head) / 4);
 }
 
 export function estimateMessagesTokens(messages: readonly StoredMessage[]): number {
@@ -347,15 +351,19 @@ function safeStringify(value: unknown): string {
   }
 }
 
+/** A call as the tool it reached, with that tool's arguments. */
+function formatToolCall(p: Extract<TranscriptPart, { type: "tool-call" }>): string {
+  const call = unwrapCall(typeof p.toolName === "string" ? p.toolName : "tool", p.input);
+  const args = safeStringify(call.wrapped ? call.input : p.input);
+  return `[tool-call ${call.name}${args ? `(${truncate(args, TOOL_ARG_LIMIT)})` : ""}]`;
+}
+
 function formatPart(p: TranscriptPart): string {
   switch (p.type) {
     case "text":
       return typeof p.text === "string" ? p.text : "";
-    case "tool-call": {
-      const name = typeof p.toolName === "string" ? p.toolName : "tool";
-      const args = safeStringify(p.input);
-      return `[tool-call ${name}${args ? `(${truncate(args, TOOL_ARG_LIMIT)})` : ""}]`;
-    }
+    case "tool-call":
+      return formatToolCall(p);
     case "tool-result": {
       const name = typeof p.toolName === "string" ? p.toolName : "";
       // V4 tool-result output is `{ type, value }`; fall back to whole part.

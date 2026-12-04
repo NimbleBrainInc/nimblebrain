@@ -2,11 +2,7 @@ import { copyFileSync, existsSync, mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import type {
-  LanguageModelV4,
-  LanguageModelV4Message,
-  LanguageModelV4TextPart,
-} from "@ai-sdk/provider";
+import type { LanguageModelV4, LanguageModelV4Message } from "@ai-sdk/provider";
 import { MetricsEventSink } from "../adapters/metrics-events.ts";
 import { NoopEventSink } from "../adapters/noop-events.ts";
 import { WorkspaceLogSink } from "../adapters/workspace-log-sink.ts";
@@ -80,6 +76,7 @@ import {
   type ListOptions,
   type StoredMessage,
 } from "../conversation/types.ts";
+import { collectSchemaReads } from "../engine/call-tool.ts";
 import { textContent } from "../engine/content-helpers.ts";
 import type { AdminToolCallPayload } from "../engine/schemas/events.ts";
 import { estimateMessageTokens, estimateToolDescriptionTokens } from "../engine/token-estimate.ts";
@@ -230,12 +227,13 @@ import {
 } from "../plugins/installed/record.ts";
 import type {
   AppStateInfo,
+  CallToolInfo,
   FocusedAppInfo,
   Layer3SkillEntry,
   PromptAppInfo,
   UserPrefs,
 } from "../prompt/compose.ts";
-import { composeSystemSegments } from "../prompt/compose.ts";
+import { appInstructionsBody, composeSystemSegments } from "../prompt/compose.ts";
 import { renderUnattendedPrompt } from "../prompt/unattended-work.ts";
 import type { RunConsents } from "../providers/consent/types.ts";
 import type { WorkQueue } from "../providers/queue/types.ts";
@@ -253,6 +251,8 @@ import {
   readConnectorSkillCandidates,
 } from "../skills/connector-skill-store.ts";
 import {
+  CONNECTOR_INSTRUCTIONS_SKILL,
+  connectorSkillManifestName,
   connectorToolAffinity,
   type DiscoveredSkill,
   disambiguateSkillNames,
@@ -265,6 +265,7 @@ import {
   publishedSkillInfo,
   reportUnmatchedToolAffinity,
   synthesizeConnectorSkill,
+  withoutReservedSkillNames,
 } from "../skills/connector-skills.ts";
 import {
   loadBuiltinSkills,
@@ -332,7 +333,7 @@ import {
   announceResourceListChangedFor,
   relayIdentitySourceNotifications,
 } from "../tools/server-notifications.ts";
-import { surfaceTools } from "../tools/surfacing.ts";
+import { callToolSurface, FILES_READ, suggestedTools, surfaceTools } from "../tools/surfacing.ts";
 import {
   createSystemTools,
   READ_RESOURCE_TOOL,
@@ -374,6 +375,7 @@ import {
   WorkspaceMembershipRevokedError,
 } from "./errors.ts";
 import { IdentityToolRouter } from "./identity-tool-router.ts";
+import { warnOfLegacyData } from "./legacy-data.ts";
 import { modelGatewayFetch } from "./model-gateway-fetch.ts";
 import { type GatewayProviders, watchGatewayProviders } from "./model-gateway-providers.ts";
 import { PlacementRegistry } from "./placement-registry.ts";
@@ -439,6 +441,7 @@ import { resolveMessageBudget } from "./resolve-message-budget.ts";
 import { resolveThinking } from "./resolve-thinking.ts";
 import { tokenEstimateCorrection } from "./token-estimate-correction.ts";
 import { isToolEligibleForPromotion } from "./tool-eligibility.ts";
+import { foldVolatileHead, sendTurnContext } from "./turn-context.ts";
 import { openWorkQueue } from "./work-queue.ts";
 
 /**
@@ -463,6 +466,17 @@ async function calibrationForConversation(
     recordedHistory: reconstructMessages(events),
     estimateCorrection: tokenEstimateCorrection(events, model),
   };
+}
+
+/**
+ * What the conversation carries into this run. A new conversation has no
+ * recorded history yet, so its opening message is all of it.
+ */
+function carryOf(
+  recordedHistory: StoredMessage[] | undefined,
+  opening: StoredMessage,
+): ConversationCarry {
+  return conversationCarry(recordedHistory ?? [opening]);
 }
 
 /**
@@ -1403,6 +1417,7 @@ export class Runtime {
       dev: identityProvider instanceof DevIdentityProvider,
     });
     warnIfNoModelProvider(config, gateway, agentRuntimes.select(config.execution?.default));
+    warnOfLegacyData(workDir);
     const rt = new Runtime(
       resolveModelFn,
       agentRuntimes,
@@ -2552,7 +2567,7 @@ export class Runtime {
       attended,
       briefingWsId,
       activeWorkspace,
-      carry: conversationCarry(recordedHistory),
+      carry: carryOf(recordedHistory, userMessage),
       promotesTools: agentRuntime.capabilities.promotesTools,
     });
     const { tools, skill, systemPrompt, stableSystem, volatileHead } = composed;
@@ -2616,7 +2631,7 @@ export class Runtime {
     // org/workspace/user + connector always-on; vendored core excluded).
     const composedSkills = composedSkillNames(composed);
     // The tools a run calls read the composed skills from its request context.
-    const runCtx: RequestContext = { ...reqCtx, composedSkills };
+    const runCtx = runRequestContext(reqCtx, composedSkills, agentRuntime);
     const skillsLoaded = buildSkillsLoadedPayload(
       collectLoadedSkills({
         trigger: composed.skillMatch,
@@ -2628,7 +2643,14 @@ export class Runtime {
     // the volatile head moves to the latest user message for caching, but its
     // tokens still belong to the `system_prompt` source in this digest.
     const latestUser = messages.findLast((message) => message.role === "user");
-    const engineSystem = resolveEngineSystem(messages, stableSystem, volatileHead);
+    const engineSystem = sendTurnContext({
+      stored: effectiveHistory,
+      messages,
+      stableSystem,
+      volatileHead,
+      runId,
+      binding,
+    });
     const injectedUser = messages.findLast((message) => message.role === "user");
     const firstWindow = buildTransformContext(
       messageBudget.budget,
@@ -2671,6 +2693,8 @@ export class Runtime {
         ...this.collectInjectedConnectorSkills(effectiveHistory),
         ...composedSkills,
       ],
+      // Also from the un-rehydrated history, for the same reason.
+      schemaReads: collectSchemaReads(effectiveHistory),
       signal: deadline.signal,
     });
 
@@ -2903,6 +2927,14 @@ export class Runtime {
     return completeWithModel(this.resolveModelFn(slot));
   }
 
+  /**
+   * Whether a chat's runtime promotes tools (`RuntimeCapabilities.promotesTools`):
+   * what a chat's prompt says about reaching an unlisted tool follows it.
+   */
+  chatPromotesTools(): boolean {
+    return this.agentRuntimes.select(this.config.execution?.default).capabilities.promotesTools;
+  }
+
   private agentRuntimeFor(spec: RunSpec, runId: string): AgentRuntime {
     const preferred = this.agentRuntimes.select(this.config.execution?.default);
     const unheld = termTheRuntimeCannotHold(preferred, spec, this.holdsByGrant(preferred));
@@ -3080,20 +3112,28 @@ export class Runtime {
     // before the matcher, which takes its `capability` skills as candidates.
     // The partition is threaded into the catalog and candidates below, so
     // discovery happens once per run.
-    const connectorPoolRaw = await this.discoverConnectorSkillsByRole(spec.workspaceId, {
-      // Exclude only the ONE skill `<app-guide>` carries, resolved above — not
-      // the entered server (its other skills must still route by strategy), and
-      // not a same-pathed skill published by any other server.
-      ...(focusedServerName && focusedSkillUri
-        ? { excludeSkill: { serverName: focusedServerName, uri: focusedSkillUri } }
-        : {}),
-    });
+    //
+    // A run that uses the call tool excludes none: its system prompt is the same
+    // with and without an app in focus, so the skill stays in the catalog or the
+    // always-on text, and `focusedGuide` keeps it from being sent twice.
+    // Otherwise exclude only the ONE skill `<app-guide>` carries, resolved above
+    // — not the entered server (its other skills must still route by strategy),
+    // and not a same-pathed skill published by any other server.
+    const excludeSkill = guideSkillRef(focusedServerName, focusedSkillUri);
+    const connectorPoolRaw = await this.discoverConnectorSkillsByRole(
+      spec.workspaceId,
+      ctx.promotesTools && excludeSkill ? { excludeSkill } : {},
+    );
     // Connector guidance is mutable by name too — `listActivatableSkills` puts it
     // in the catalog the model reads, so it is a name the model will pass.
     const connectorPool = {
       context: withoutSuppressed(connectorPoolRaw.context, suppressed),
       capability: withoutSuppressed(connectorPoolRaw.capability, suppressed),
     };
+
+    const guide = focusedGuide(connectorPool, focusedApp, excludeSkill);
+    focusedApp = guide.focusedApp;
+    const { guideSkill } = guide;
 
     // Per-run trigger match, over the run's pool AND the workspace's
     // server-published skills. A connector's skill declares `triggers` in the
@@ -3112,7 +3152,10 @@ export class Runtime {
     let skillMatch: SkillMatch | null = null;
     if (spec.input.matchOn !== undefined) {
       const requestMatcher = new SkillMatcher();
-      requestMatcher.load([...poolCapability, ...connectorPool.capability]);
+      requestMatcher.load([
+        ...poolCapability,
+        ...connectorPool.capability.filter((s) => s !== guideSkill),
+      ]);
       skillMatch = matchConversation(
         (text) => requestMatcher.match(text),
         spec.input.matchOn,
@@ -3131,14 +3174,17 @@ export class Runtime {
     // expensive cache bust. `synthesizeConnectorSkill` stamps no `allowedTools`, so a
     // server-published skill firing does not move the block; a workspace-authored
     // one that declares the field always could, before and after this.
-    const { direct: tools, proxied } = surfaceTools(allTools, skill, {
-      ...buildSurfaceOptions(focusedServerName, spec.input.allowedTools),
+    //
+    // A runtime that does not promote gets the call tool's list instead, which
+    // neither the match nor the focus nor the conversation changes; the tools
+    // they point to are named in the per-turn head.
+    const { tools, hasProxiedTools, callTool } = runToolSurface(allTools, skill, {
+      focusedServerName,
+      requestAllowedTools: spec.input.allowedTools,
       carriedTools: carry.calledTools,
+      hasFiles: carry.hasFiles,
+      promotesTools: ctx.promotesTools,
     });
-    // Promotion guidance describes the native loop. A runtime served by the
-    // tool projection gets every tool from the start, so for it nothing is
-    // proxied, whatever the surfacing held back for a native run.
-    const hasProxiedTools = ctx.promotesTools && proxied.length > 0;
 
     // Per-user preferences, with the person's effective timezone.
     const prefs = await this.promptPrefsFor(identity);
@@ -3174,7 +3220,7 @@ export class Runtime {
     const requestContextSkills = [...poolContext, ...connectorContext];
     // The trigger-matched skill is already in the prompt this turn, so no
     // other channel delivers it again.
-    const composedNames = skill ? [skill.manifest.name] : [];
+    const composedNames = [skill, guideSkill].flatMap((s) => (s ? [s.manifest.name] : []));
 
     // Skill catalog + surface-once candidates share one read of the workspace's
     // connector-overlay store — the pools are all computed above on this path
@@ -3227,6 +3273,7 @@ export class Runtime {
       layer3Entries,
       attended ? "chat" : "task",
       skillCatalog,
+      callTool,
     );
     // Budget + telemetry size counts every segment: the volatile head still
     // consumes context even though it now rides the latest user message instead
@@ -3240,12 +3287,14 @@ export class Runtime {
       skillMatch: composedMatch,
       alwaysOnSkills: requestContextSkills,
       connectorSkillCandidates: boundSkillCandidates({
+        appInstructions: appInstructionsCandidates(apps),
         fsCapability: poolCapability,
         connectorCapability,
         overlays: connectorOverlayCandidates,
         alreadyComposed: composedNames,
       }),
       declaredSkills,
+      guideSkill: guideSkill?.manifest.name ?? null,
       stableSystem,
       volatileHead,
       systemPrompt,
@@ -3724,6 +3773,7 @@ export class Runtime {
     contextAssembled: ContextAssembledPayload;
     connectorSkillCandidates: EngineConfig["connectorSkillCandidates"];
     alreadyInjectedConnectorSkills: EngineConfig["alreadyInjectedConnectorSkills"];
+    schemaReads: EngineConfig["schemaReads"];
     signal: AbortSignal | undefined;
   }): EngineConfig {
     return {
@@ -3745,6 +3795,7 @@ export class Runtime {
       },
       connectorSkillCandidates: opts.connectorSkillCandidates,
       alreadyInjectedConnectorSkills: opts.alreadyInjectedConnectorSkills,
+      ...(opts.schemaReads?.length ? { schemaReads: opts.schemaReads } : {}),
       // Cancellation: thread the caller's signal into the engine, which checks it
       // between iterations and forwards it down to every tool call.
       ...(opts.signal ? { signal: opts.signal } : {}),
@@ -4161,7 +4212,7 @@ export class Runtime {
       if (entry) skills.push(discoveredSkillFromEntry(entry));
       else log.warn("[skill] invalid skills/list entry dropped", { source: source.name });
     }
-    const named = disambiguateSkillNames(skills);
+    const named = withoutReservedSkillNames(disambiguateSkillNames(skills), source.name);
     if (!ok) return { skills: named, shortfall: "enumeration_failed" };
     if (truncated) return { skills: named, shortfall: "enumeration_truncated" };
     return { skills: named };
@@ -5208,8 +5259,9 @@ export class Runtime {
   }
 
   /**
-   * The purge reconcile: purge every deleted workspace whose window has passed,
-   * and every directory an earlier release archived as long ago. Runs at boot
+   * The purge reconcile: purge every deleted workspace whose window has passed.
+   * A directory an earlier release left under `archived/` is not this runtime's
+   * to remove: that release promised to keep it until an operator does. Runs at boot
    * as the job `workspace.purge` (`src/workspace/purge-reconcile.ts`). Idempotent, and a purge that
    * stopped halfway (a crash, a plugin's error) is finished by a later pass.
    */
@@ -5218,10 +5270,6 @@ export class Runtime {
     for (const { id, tombstone } of await this._workspaceStore.listDeleted()) {
       if (this.purgeTimeOf(tombstone) > now) continue;
       results.set(id, await this.purgeWorkspace(id, { at: now }));
-    }
-    const cutoff = new Date(now.getTime() - this.deletedRetentionMs());
-    for (const name of await this._workspaceStore.removeArchivedBefore(cutoff)) {
-      log.info("[workspace] removed an archived workspace directory", { archive: name });
     }
     return results;
   }
@@ -7769,56 +7817,6 @@ function stampDerivedScope(workDir: string, skill: Skill): Skill {
  * verifiable without spinning a full Runtime.
  */
 /**
- * Prepend the volatile "runtime context" head (task identity, current date,
- * app/focused-app state, matched skill) to the latest user message as a leading text part. This
- * keeps per-turn-volatile content OUT of the 1h-cached system block (where any
- * change rewrites the whole prefix at the premium write rate) and on the message
- * stream, which rides the rolling cache instead. Mutates `messages` in place.
- * Returns false when there's no user message to carry it (the caller then folds
- * the head back into the system string so nothing is dropped).
- */
-function prependRuntimeContextToLastUserMessage(
-  messages: LanguageModelV4Message[],
-  volatileHead: string,
-): boolean {
-  for (let i = messages.length - 1; i >= 0; i--) {
-    const m = messages[i];
-    if (m?.role !== "user") continue;
-    const headPart: LanguageModelV4TextPart = { type: "text", text: volatileHead };
-    messages[i] = { ...m, content: [headPart, ...m.content] };
-    return true;
-  }
-  return false;
-}
-
-/**
- * Fold the volatile head back into the system string with the canonical
- * separator. The single source of truth for that separator: the budget/telemetry
- * sizing and the engine-side fallback both go through here, so the two can never
- * drift (a mismatch would desync the token estimate from the prompt sent).
- */
-function foldVolatileHead(stableSystem: string, volatileHead: string): string {
-  return volatileHead ? `${stableSystem}\n\n${volatileHead}` : stableSystem;
-}
-
-/**
- * Resolve the system string handed to the engine: prepend the volatile head to
- * the latest user message (keeping it out of the 1h-cached prefix) and return
- * the stable system unchanged; if there's no user message to carry it, fold the
- * head back into the system string so nothing is dropped. Mutates `messages`.
- */
-function resolveEngineSystem(
-  messages: LanguageModelV4Message[],
-  stableSystem: string,
-  volatileHead: string,
-): string {
-  if (volatileHead && !prependRuntimeContextToLastUserMessage(messages, volatileHead)) {
-    return foldVolatileHead(stableSystem, volatileHead);
-  }
-  return stableSystem;
-}
-
-/**
  * The request context a run executes under.
  *
  * Three sites run inside it — the history fold, `engine.run`, and (via
@@ -7840,9 +7838,11 @@ function resolveEngineSystem(
 function composedSkillNames(composed: {
   declaredSkills: readonly { name: string }[];
   skillMatch: { skill: { manifest: { name: string } } } | null;
+  guideSkill: string | null;
 }): string[] {
   const names = composed.declaredSkills.map((s) => s.name);
   if (composed.skillMatch) names.push(composed.skillMatch.skill.manifest.name);
+  if (composed.guideSkill) names.push(composed.guideSkill);
   return names;
 }
 
@@ -7868,6 +7868,23 @@ function buildRunContext(
     // `unattended: true` on each call it sends) whatever router dispatched it.
     ...(attended ? {} : { unattended: true }),
     runTrigger: spec.trigger,
+  };
+}
+
+/**
+ * The context a run's tools are called in: the run's, the skills its prompt
+ * carries, and, on a runtime that does not promote, that it reaches unlisted
+ * tools through the call tool.
+ */
+function runRequestContext(
+  reqCtx: RequestContext,
+  composedSkills: string[],
+  agentRuntime: AgentRuntime,
+): RequestContext {
+  return {
+    ...reqCtx,
+    composedSkills,
+    ...(agentRuntime.capabilities.promotesTools ? {} : { callsUnlistedTools: true as const }),
   };
 }
 
@@ -8216,10 +8233,13 @@ async function resolveDeclaredSkills(
  * its body is in context and delivering it again would put it there twice. The `<app-guide>` skill never
  * reaches the connector pool, so it needs no exclusion here.
  *
- * Names are unique, the first pool winning in catalog order (filesystem, then
- * server-published, then overlay), so one name is one skill and one delivery.
+ * Names are unique, the first pool winning: each app's instructions entry, then
+ * catalog order (filesystem, then server-published, then overlay), so one name
+ * is one skill and one delivery. The instructions entries go first because
+ * their names are the runtime's own.
  */
 function boundSkillCandidates(pools: {
+  appInstructions: ConnectorSkillCandidate[];
   fsCapability: Skill[];
   connectorCapability: Skill[];
   overlays: ConnectorSkillCandidate[];
@@ -8232,6 +8252,7 @@ function boundSkillCandidates(pools: {
     seen.add(c.name);
     out.push(c);
   };
+  for (const c of pools.appInstructions) add(c);
   for (const s of [...pools.fsCapability, ...pools.connectorCapability]) {
     if (s.manifest.status !== "active") continue;
     add(boundSkillCandidate(s));
@@ -8239,6 +8260,37 @@ function boundSkillCandidates(pools: {
   for (const c of pools.overlays) add(c);
   return out;
 }
+
+/**
+ * Each installed app's MCP `instructions` and record shapes as a bound-skill
+ * entry, so they reach the model once per conversation, the first time it uses
+ * one of the app's tools, instead of in the system text on every call. The
+ * entry is bound to the app's whole namespace like a server's own skill, so a
+ * read-only call runs and the instructions follow it, and a write is held until
+ * they are read. It is not in the skill catalog. Exported for tests.
+ */
+export function appInstructionsCandidates(apps: PromptAppInfo[]): ConnectorSkillCandidate[] {
+  return apps.flatMap((app) => {
+    const body = appInstructionsBody(app);
+    if (!body) return [];
+    return [
+      {
+        name: connectorSkillManifestName(app.name, CONNECTOR_INSTRUCTIONS_SKILL),
+        body,
+        scope: PUBLISHED_SKILL_SCOPE,
+        toolAffinity: [`${app.name}__*`],
+        priority: APP_INSTRUCTIONS_PRIORITY,
+        implicitBinding: true,
+      },
+    ];
+  });
+}
+
+/**
+ * An app's instructions deliver ahead of its other bound skills (lower first),
+ * so they are the first body kept when one delivery's size limit leaves some out.
+ */
+const APP_INSTRUCTIONS_PRIORITY = 5;
 
 /**
  * One skill as a delivery candidate. A server's own skill bound to its whole
@@ -8370,6 +8422,70 @@ function candidatesWithoutSuppressed<T extends { name: string }>(
 }
 
 /** Compose the present-only `surfaceTools` options (focused server + request-allowed tools). */
+/**
+ * A run's tool list and what its prompt says about the rest. A runtime that
+ * promotes gets the surfaced set, with the conversation's carried tools. One
+ * that does not gets the call tool's list, which neither the match, the focus
+ * nor the conversation changes; the tools they point to are named in the
+ * per-turn head instead. Exported for tests.
+ */
+export function runToolSurface(
+  allTools: ToolSchema[],
+  skill: Skill | null,
+  opts: {
+    focusedServerName: string | undefined;
+    requestAllowedTools: string[] | undefined;
+    carriedTools: readonly string[];
+    /** The conversation holds an attachment: `files__read` stays within reach. */
+    hasFiles: boolean;
+    promotesTools: boolean;
+  },
+): { tools: ToolSchema[]; hasProxiedTools: boolean; callTool?: CallToolInfo } {
+  const surfaceOptions = buildSurfaceOptions(opts.focusedServerName, opts.requestAllowedTools);
+  const fileReads = opts.hasFiles ? [FILES_READ] : [];
+  if (!opts.promotesTools) {
+    const tools = callToolSurface(allTools, surfaceOptions);
+    const suggested = suggestedTools(allTools, skill, opts.focusedServerName, tools, fileReads);
+    return { tools, hasProxiedTools: false, callTool: { suggested } };
+  }
+  const { direct, proxied } = surfaceTools(allTools, skill, {
+    ...surfaceOptions,
+    carriedTools: [...opts.carriedTools, ...fileReads],
+  });
+  return { tools: direct, hasProxiedTools: proxied.length > 0 };
+}
+
+/** Which skill `<app-guide>` carries: its server and its URI. */
+function guideSkillRef(
+  serverName: string | undefined,
+  uri: string | undefined,
+): { serverName: string; uri: string } | undefined {
+  return serverName && uri ? { serverName, uri } : undefined;
+}
+
+/**
+ * The open app's guide skill, when the connector pool still holds it (a run
+ * that uses the call tool excludes nothing from the pool). An always-on guide is
+ * in the system prompt already, so the app's section points there. A guide
+ * loaded on demand rides `<app-guide>` this turn, so it is returned to be kept
+ * from every other channel.
+ */
+function focusedGuide(
+  pool: { context: Skill[]; capability: Skill[] },
+  focusedApp: FocusedAppInfo | undefined,
+  guide: { serverName: string; uri: string } | undefined,
+): { focusedApp: FocusedAppInfo | undefined; guideSkill: Skill | undefined } {
+  if (!guide || !focusedApp) return { focusedApp, guideSkill: undefined };
+  const isGuide = (s: Skill) =>
+    s.sourcePath === guide.uri &&
+    parseConnectorSkillName(s.manifest.name)?.connector === guide.serverName;
+  if (pool.context.some(isGuide)) {
+    const { skillResource: _inSystemPrompt, ...rest } = focusedApp;
+    return { focusedApp: { ...rest, guideInSystemPrompt: true }, guideSkill: undefined };
+  }
+  return { focusedApp, guideSkill: pool.capability.find(isGuide) };
+}
+
 function buildSurfaceOptions(
   focusedServerName: string | undefined,
   requestAllowedTools: string[] | undefined,

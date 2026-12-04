@@ -381,8 +381,18 @@ export const ToolStartPayload = Type.Object({
   id: Type.String(),
   resourceUri: maybe(Type.String({ description: "The tool's inline `ui://` binding." })),
   input: Type.Record(Type.String(), Type.Unknown()),
+  unwrapped: Type.Optional(
+    Type.Literal(true, {
+      description:
+        "The model made this call through `nb__call_tool`; `name` and `input` are the tool it called.",
+    }),
+  ),
 });
 export type ToolStartPayload = Static<typeof ToolStartPayload>;
+
+/** The instructions a model read for one tool, identified by their hash. */
+export const SchemaRead = Type.Object({ name: Type.String(), hash: Type.String() });
+export type SchemaRead = Static<typeof SchemaRead>;
 
 /** A tool call finished. */
 export const ToolDonePayload = Type.Object({
@@ -402,9 +412,16 @@ export const ToolDonePayload = Type.Object({
   trippedTool: Type.Optional(Type.String()),
   held: Type.Optional(
     Type.Literal(true, {
-      description: "The call did not run; it waits for guidance the model has not read yet.",
+      description:
+        "The call did not run; it waits for guidance or instructions the model has not read yet.",
     }),
   ),
+  heldReason: Type.Optional(
+    Type.Literal("tool_schema_pending", {
+      description: "Why it was held; absent when it waits for skill guidance.",
+    }),
+  ),
+  schemaRead: Type.Optional(SchemaRead),
   consecutiveRepeats: Type.Optional(Type.Number()),
   workspaceId: Type.Optional(
     Type.String({ description: "The workspace the call ran in, stamped by the runtime." }),

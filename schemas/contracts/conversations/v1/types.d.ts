@@ -474,6 +474,8 @@ export type EventToolStart = {
   runId: string;
   /** The tool call's id: an llm.response tool-call part's toolCallId. */
   id: string;
+  /** The tool the call reached; when present it is shown in place of the tool-call part's toolName. */
+  name?: string;
   /** The call's arguments, as an object or its JSON text; when present it is shown in place of the tool-call part's input. */
   input?: unknown;
   [key: string]: unknown;
@@ -503,7 +505,7 @@ export type EventToolDone = {
     description?: string;
     [key: string]: unknown;
   }[];
-  /** The call did not run: it was held for its tool's guidance. Projections leave it out; its re-issue is the call shown. */
+  /** The call did not run: it was held for its tool's guidance or instructions. Projections leave it out; its re-issue is the call shown. */
   held?: true;
   [key: string]: unknown;
 };

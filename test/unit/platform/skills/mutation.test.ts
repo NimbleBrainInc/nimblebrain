@@ -2142,6 +2142,26 @@ describe("a skill that loads on its own is written only from the web shell", () 
     expect(text).not.toContain("add `tool-affinity` or `triggers`");
   });
 
+  test("the refusal of an always-on skill says to draft the standing rule for the user", async () => {
+    const client = (await buildSource()).getClient()!;
+    const result = await runWithRequestContext(CHAT, () =>
+      client.callTool({
+        name: "create",
+        arguments: {
+          scope: "org",
+          manifest: { name: "french", description: "Answer in French", loadingStrategy: "always" },
+          body: "Answer in French.",
+        },
+      }),
+    );
+    const text = textOf(result);
+    expect(codeOf(result)).toBe(REFUSED);
+    expect(text).toContain("standing rule");
+    expect(text).toContain("Draft its exact text for the user");
+    expect(text).toContain("Skills settings");
+    expect(text).toContain("memory app");
+  });
+
   test("create cannot reach an auto-load signal through pasted frontmatter", async () => {
     const client = (await buildSource()).getClient()!;
     for (const [name, nb] of [

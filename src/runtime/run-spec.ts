@@ -321,6 +321,8 @@ export interface RunComposition {
   connectorSkillCandidates: ConnectorSkillCandidate[];
   /** The skills the run declared, with the bodies its system prompt carries. */
   declaredSkills: DeclaredSkill[];
+  /** The focused app's guide skill, when `<app-guide>` carries its body this turn. */
+  guideSkill: string | null;
   /** The cached system prefix. */
   stableSystem: string;
   /** The per-run head that rides the latest user message instead of the prefix. */

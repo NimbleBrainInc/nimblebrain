@@ -146,6 +146,7 @@ All system tools are prefixed with `nb__` (the `nb` source name + `__` separator
 | `nb__read_resource` | Read a resource from an installed app's MCP server: a `skill://` or `ui://` resource, or one of the app's records by URI |
 | `nb__set_preferences` | Set user preferences (name, timezone, theme) |
 | `nb__manage_tools` | Promote/release tools in the active set |
+| `nb__call_tool` | Call a tool that is not in the tool list, for an agent whose tool list cannot change (the first call reads the tool's schema; see ADR-0080) |
 
 Additional internal tools (UI-only, hidden from LLM) are listed in [Architecture Reference](#internal-system-tools-ui-only-hidden-from-llm).
 

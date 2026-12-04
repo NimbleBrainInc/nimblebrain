@@ -139,6 +139,9 @@ function buildPerCallContext(
     // running on answers from the run rather than from config.
     ...(outer?.model !== undefined ? { model: outer.model } : {}),
     ...(outer?.toolPromotion !== undefined ? { toolPromotion: outer.toolPromotion } : {}),
+    // How the run reaches an unlisted tool rides the restamp so `nb__search`
+    // describes its matches for the loop it runs in.
+    ...(outer?.callsUnlistedTools ? { callsUnlistedTools: true as const } : {}),
     // The skills the turn composed ride the restamp so `nb__use_skill`, called
     // below the top level, does not deliver one of them a second time.
     ...(outer?.composedSkills !== undefined ? { composedSkills: outer.composedSkills } : {}),

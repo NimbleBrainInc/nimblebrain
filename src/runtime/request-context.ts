@@ -115,6 +115,12 @@ export interface RequestContext {
   agentRuntime?: string;
   toolPromotion?: ToolPromotionControls;
   /**
+   * The run reaches the tools it was not sent through the call tool
+   * (`src/engine/call-tool.ts`), so `nb__search` says so, and answers an exact
+   * tool name with that tool's instructions. Set by the run door.
+   */
+  callsUnlistedTools?: true;
+  /**
    * Skills this turn's prompt already carries: the run's declared skills and
    * the trigger-matched one. `nb__use_skill` answers "already loaded" for these,
    * since no conversation event records a composed skill.

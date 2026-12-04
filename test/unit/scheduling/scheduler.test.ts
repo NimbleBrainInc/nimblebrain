@@ -8,6 +8,7 @@ import { createFakeClock, type FakeClock } from "../../../src/scheduling/fake-cl
 import { createScheduler } from "../../../src/scheduling/scheduler.ts";
 import {
   DeadlineExceededError,
+  JOB_OUTCOMES,
   type Job,
   JobCancelledError,
   type JobContext,
@@ -80,6 +81,14 @@ function setup(random = 0.5) {
 
 function job(over: Partial<Job> & Pick<Job, "run">): Job {
   return { name: uniqueName("job"), every: MINUTE, jitter: 0, deadlineMs: 10 * MINUTE, ...over };
+}
+
+/** The `nb_job_runs_total` series exported for one job, by outcome. */
+async function seriesOf(name: string): Promise<Record<string, number>> {
+  const { values } = await jobRunsTotal.get();
+  return Object.fromEntries(
+    values.filter((v) => v.labels.job === name).map((v) => [String(v.labels.outcome), v.value]),
+  );
 }
 
 async function counterValue(name: string, outcome: string): Promise<number> {
@@ -703,6 +712,48 @@ describe("Scheduler: status and metrics", () => {
     expect(duration?.value).toBe(1);
     const success = (await jobLastSuccessTimestamp.get()).values.find((v) => v.labels.job === name);
     expect(success?.value).toBe(t0 / 1000);
+    await scheduler.stop(0);
+  });
+
+  it("exports every outcome of a job at 0 from its registration, before any run", async () => {
+    const { scheduler } = setup();
+    const name = uniqueName("zeroed");
+    scheduler.register(job({ name, keys: async () => ["ws_a", "ws_b"], run: async () => {} }));
+    // Not started: nothing has run, and every outcome is already a series.
+    expect(await seriesOf(name)).toEqual({ ok: 0, error: 0, deadline: 0, not_owner: 0 });
+    expect(Object.keys(await seriesOf(name)).sort()).toEqual([...JOB_OUTCOMES].sort());
+    // A key never becomes a label: still one series per outcome.
+    const { values } = await jobRunsTotal.get();
+    for (const v of values.filter((x) => x.labels.job === name)) {
+      expect(Object.keys(v.labels).sort()).toEqual(["job", "outcome"]);
+    }
+    await scheduler.stop(0);
+  });
+
+  it("counts the first run of an outcome as an increase from 0", async () => {
+    const { clock, scheduler } = setup();
+    const name = uniqueName("first-error");
+    scheduler.register(
+      job({
+        name,
+        atBoot: true,
+        run: async () => {
+          throw new Error("boom");
+        },
+      }),
+    );
+    expect(await seriesOf(name)).toEqual({ ok: 0, error: 0, deadline: 0, not_owner: 0 });
+    scheduler.start();
+    await clock.flush();
+    expect(await seriesOf(name)).toEqual({ ok: 0, error: 1, deadline: 0, not_owner: 0 });
+    await scheduler.stop(0);
+  });
+
+  it("exports nothing for a job its registration rejects", async () => {
+    const { scheduler } = setup();
+    const name = uniqueName("rejected");
+    expect(() => scheduler.register(job({ name, every: 0, run: async () => {} }))).toThrow();
+    expect(await seriesOf(name)).toEqual({});
     await scheduler.stop(0);
   });
 });

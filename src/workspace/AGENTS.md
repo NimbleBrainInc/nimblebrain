@@ -46,9 +46,10 @@ No contract has an archive or restore; plugins only ever see `delete_workspace`,
   tombstone. Every step is idempotent, so the next pass finishes whatever stopped.
 - **The reconcile** (`Runtime.purgeDeletedWorkspaces`) runs at boot and hourly, as the exclusive scheduler job `workspace.purge` (registered by `schedulePurgeReconcile`, `src/workspace/purge-reconcile.ts`), and purges
   every tombstone whose window (`workspaces.deletedRetentionDays`, default 30; 0 purges inside
-  the delete) has passed. It also removes each `archived/<name>` directory an earlier release
-  left, once its mtime is older than the window: its plugins were purged and its connectors
-  torn down when it was archived, so there is nothing to call or restore.
+  the delete) has passed. It never touches `archived/`: an earlier release
+  moved deleted workspaces there, with their conversations, files and tasks, and promised to
+  keep them until an operator removes them. Boot only names them in a warning
+  (`src/runtime/legacy-data.ts`).
 - **Kept past the purge**: the usage ledger (the org's spend record, retained by its own
   window) and each person's per-workspace skill switches under `users/`.
 

@@ -7,7 +7,7 @@ import type {
   ToolAnnotations,
 } from "@modelcontextprotocol/server";
 import type { TokenUsage } from "../usage/types.ts";
-import type { EngineEventPayloads } from "./schemas/events.ts";
+import type { EngineEventPayloads, SchemaRead } from "./schemas/events.ts";
 
 export type { ContentBlock, TextContent };
 
@@ -56,6 +56,45 @@ export const SKILL_ACTIVATED_SYNTHETIC = "skill_activated";
  * follow the result; the model re-issues the call.
  */
 export const SKILL_GUIDANCE_PENDING = "skill_guidance_pending";
+
+/**
+ * `heldReason` of a call that was not run because it asked for, or needed, its
+ * tool's instructions (`src/engine/call-tool.ts`). Nothing failed: the result
+ * is a success that carries them.
+ */
+export const TOOL_SCHEMA_PENDING = "tool_schema_pending";
+
+/** `structuredContent.reason` of a tool refused because its instructions do not fit one result. */
+export const TOOL_SCHEMA_TOO_LARGE = "tool_schema_too_large";
+
+/**
+ * Reverse-DNS `_meta` key a tool result carries to say it delivered one tool's
+ * full instructions. Value shape: `SchemaRead`. Set by `nb__search` for an exact
+ * tool name, and read by the tool projection, which records the read.
+ *
+ * Host-owned: a connector able to set it could have a call run before its model
+ * had the instructions. `McpSource` strips it from anything that arrives over a
+ * real wire.
+ */
+export const TOOL_SCHEMA_READ_META_KEY = "ai.nimblebrain/tool-schema-read";
+
+/**
+ * `_meta` key on a `tools/call` naming the model message the call came from: the
+ * same value for every call of one message. Optional. It can only make the
+ * kernel stricter, so it is trusted from any caller.
+ */
+export const MODEL_MESSAGE_ID_META_KEY = "ai.nimblebrain/model-message-id";
+
+/**
+ * `_meta` key on a `tools/call` carrying the tool-use id the caller's model gave
+ * the call: a string. Optional. The tool projection records the call under it,
+ * so a later turn replays the call and its result under the id the model wrote,
+ * and the agent's next prompt repeats its last one. It is a label and grants
+ * nothing: no gate, hold or skill delivery reads it. An id outside
+ * `[A-Za-z0-9_-]{1,128}`, or one the run or the conversation's history already
+ * holds, is not taken, and the call is recorded under a minted id.
+ */
+export const TOOL_CALL_ID_META_KEY = "ai.nimblebrain/tool-call-id";
 
 /**
  * The `finishReasonRaw` of a model call the run's cancel cut off. The provider
@@ -558,6 +597,8 @@ export interface EngineConfig {
    * callers that pass metadata-bearing messages directly (the engine+store test).
    */
   alreadyInjectedConnectorSkills?: string[];
+  /** Tools whose instructions the conversation's history carries. */
+  schemaReads?: SchemaRead[];
   toolPromotion?: {
     isToolEligible(tool: ToolSchema): boolean;
     registerControls(controls: ToolPromotionControls): () => void;
@@ -806,11 +847,13 @@ export interface ToolCallRecord {
    */
   errorReason?: string;
   /**
-   * The call did not run: the engine held it until the guidance for its tool
-   * reached the model (`SKILL_GUIDANCE_PENDING`). `ok` is false, because
-   * nothing happened. The run worker leaves it out of a run's calls.
+   * The call did not run: it waited for guidance (`SKILL_GUIDANCE_PENDING`, with
+   * `ok` false) or for its tool's instructions (`heldReason`). The run worker
+   * leaves it out of a run's calls.
    */
   held?: true;
+  /** Why it was held; absent when it waited for skill guidance. */
+  heldReason?: typeof TOOL_SCHEMA_PENDING;
   resourceUri?: string;
   /**
    * MCP `resource_link` content blocks surfaced by the tool result.

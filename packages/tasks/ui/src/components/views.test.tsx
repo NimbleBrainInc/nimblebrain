@@ -122,14 +122,14 @@ describe("Home", () => {
   test("loading shows skeletons", () => {
     expect(body({ loading: true })).toContain('aria-busy="true"');
   });
-  test("empty asks what should run, with examples and the form a click away", () => {
+  test("empty offers the examples as rows to set up, and no text box", () => {
     const html = body({});
     expect(html).toContain("Nothing scheduled yet");
-    expect(html).toContain("What should run, and when?");
-    expect(html).toContain("Every Friday at 4pm, recap the week");
-    expect(html).toContain("Fill in a form instead");
-    // The host's sandbox withholds allow-forms: a <form> submit never fires.
-    expect(html).not.toContain("<form");
+    expect(html).toContain('aria-label="Set up Weekly recap"');
+    expect(html).not.toContain("<input");
+  });
+  test("the board has no text box", () => {
+    expect(body({ tasks: [live] })).not.toContain("<input");
   });
   test("an error with nothing loaded says so", () => {
     expect(body({ error: "boom" })).toContain('role="alert"');
@@ -266,12 +266,6 @@ describe("Home", () => {
     expect(html).toContain('Scheduled <span class="muted">1</span>');
     expect(html).toContain('On demand <span class="muted">1</span>');
     expect(html).not.toContain("On events");
-  });
-  test("describing one goes to chat where the host takes a message, else to the form", () => {
-    expect(body({ actions: { ...ACTIONS, onDescribe: noop } })).toContain(
-      "The agent sets it up in chat",
-    );
-    expect(body({})).not.toContain("The agent sets it up in chat");
   });
 });
 

@@ -33,6 +33,8 @@ import {
 } from "./types.ts";
 
 const SERVER = "nimblebrain";
+/** The runtime's call tool, which reaches every tool a run is not sent. */
+const CALL_TOOL = "nb__call_tool";
 
 export function createCodexBackend(
   opts: { bin?: string; model?: string; log?: string; noteMs?: number } = {},
@@ -116,7 +118,15 @@ async function runCodex(
     // An internal session (a title, a summary) attaches no MCP server.
     ...(input.purpose === "internal" || input.mcpUrl === undefined
       ? []
-      : ["-c", `mcp_servers.${SERVER}.url=${JSON.stringify(input.mcpUrl)}`]),
+      : [
+          "-c",
+          `mcp_servers.${SERVER}.url=${JSON.stringify(input.mcpUrl)}`,
+          // Under `approval_policy="never"` Codex refuses a tool it would ask
+          // about, and the call tool is not marked read-only (it reaches tools
+          // that write). The runtime checks every call it carries.
+          "-c",
+          `mcp_servers.${SERVER}.tools.${CALL_TOOL}.approval_mode="approve"`,
+        ]),
     ...(model ? ["-m", model] : []),
     "-",
   ];

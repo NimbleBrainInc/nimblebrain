@@ -2,9 +2,9 @@
  * What the model is told about reaching its tools matches the run's tool
  * surface (`RuntimeCapabilities.promotesTools`). A native run with proxied tools
  * is told to find them with `nb__search` and promote them with
- * `nb__manage_tools`; a run on an ACP runtime, which the tool projection serves
- * every tool from the start, is told nothing about promoting, and its search
- * results say to call a match directly.
+ * `nb__manage_tools`; a run on an ACP runtime, which reaches the tools it is not
+ * sent through `nb__call_tool`, is told that instead, and its search results say
+ * so too.
  */
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
@@ -136,17 +136,19 @@ describe("tool guidance follows the run's tool surface", () => {
     expect(nativeSearches.at(0)).toContain("activate it with nb__manage_tools first");
   });
 
-  test("a run the projection serves is told nothing about promoting, and calls matches directly", async () => {
+  test("a run the projection serves is told to reach unlisted tools through nb__call_tool", async () => {
     config.execution = { default: "scripted-acp" };
     await chat("find the widget tools");
 
     const text = JSON.stringify(agentLog.systemPrompts.at(-1));
     expect(text).toContain("## Installed Apps");
-    expect(text).not.toContain(PROMOTION_GUIDANCE);
+    expect(text).toContain("then call a match through `nb__call_tool`");
+    expect(text).toContain("Your tool list is only a small part of what you can use.");
+    expect(text).not.toContain("nb__manage_tools");
 
     const search = JSON.stringify(agentLog.toolResults.at(-1));
     expect(search).toContain("widgets__widget_");
-    expect(search).toContain("Call a match directly");
+    expect(search).toContain("Call any other through nb__call_tool");
     expect(search).not.toContain("nb__manage_tools");
   });
 });

@@ -151,7 +151,9 @@ under `src/platform/` or `src/tools/` (`set_model_config` and
 - A clear deletes the stored key, on disk and in the live process alike. A
   stored `null` reads back as a choice the operator never made.
 - Every settable field needs its clear, or "unset" is a state an operator can
-  leave but never return to.
+  leave but never return to. The exception is a required field with no default,
+  such as `displayName` in `set_preferences`: its schema takes no `null`, and
+  the handler refuses a blank.
 - Each field validates and applies on its own, so a caller (a settings form
   saving one field at a time) can send any single field. If two fields must
   change together, name the pair in the tool description and validate it.

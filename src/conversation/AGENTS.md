@@ -69,6 +69,16 @@ bound to `ai.nimblebrain.conversations` (ADR-0076): by default the built-in plug
   `conversationEventOf` (`events.ts`) maps each to its stored type, and the adapter refuses to
   store a type that is neither the vocabulary's (read from the contract document) nor
   prefixed (`isStorableEventType`).
+- **A run's `<runtime-context>` head is stored for replay only, never projected.** The door
+  writes `ai.nimblebrain.turn.context` (`TURN_CONTEXT`: `{runId, text}`) with
+  `store.appendEvent` once the head is on the run's opening message, never as an engine event,
+  so it never streams to a client. History rebuild puts `text` in `metadata.runtimeContext` on
+  the user message just before that run's `run.start`, matched by `runId`; replay
+  (`src/runtime/turn-context.ts`) puts it back as the same leading text part the live turn
+  sent, so the next turn's prefix hits the provider's cache. It is never in a message's
+  `content`, so carry, titles and the summarizer never read it. `get`, `export` and search
+  omit it, as every kernel type; `delete` and `delete_workspace` remove it. A store that drops
+  it replays the message without its head: a cache miss, nothing worse.
 - **Host facts are added at the REST door, never relayed as the plugin's.** The contract's
   outputs name no owner, workspace, bound model or liveness. `handleToolCall` passes a
   conversations `list` or `get` through `Runtime.withRestHostFacts` (`withRestHostFacts` in

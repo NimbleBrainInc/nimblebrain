@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync } from "node:fs";
-import { readdir, readFile, rm, stat, unlink } from "node:fs/promises";
+import { readdir, readFile, rm, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import { log } from "../observability/log.ts";
 import { writeJsonAtomic } from "../util/atomic-json.ts";
@@ -149,7 +149,6 @@ export interface DeletedWorkspace {
 
 export class WorkspaceStore {
   private workspacesDir: string;
-  private archivedDir: string;
   private membershipChangeHandlers = new Set<MembershipChangeHandler>();
   private readonly createdHandlers = new Set<(workspace: Workspace) => void>();
   private readonly memberAddedHandlers = new Set<
@@ -159,9 +158,6 @@ export class WorkspaceStore {
 
   constructor(workDir: string) {
     this.workspacesDir = join(workDir, "workspaces");
-    // Where earlier releases moved a deleted workspace. Nothing writes here; the
-    // purge removes what is left once the retention window has passed.
-    this.archivedDir = join(workDir, "archived");
     if (!existsSync(this.workspacesDir)) {
       mkdirSync(this.workspacesDir, { recursive: true });
     }
@@ -455,32 +451,6 @@ export class WorkspaceStore {
     if (!this.isDeleted(id)) throw new Error(`Workspace "${id}" is not deleted`);
     await rm(this.wsPath(id), { force: true });
     await rm(join(this.workspacesDir, id), { recursive: true, force: true });
-  }
-
-  /**
-   * Remove each directory an earlier release moved under `archived/` on delete
-   * whose archive time (its mtime) is at or before `cutoff`. Its connectors were
-   * torn down and its conversations and tasks purged when it was archived, so
-   * there is nothing to call and nothing it could be restored to. Returns the
-   * names removed.
-   */
-  async removeArchivedBefore(cutoff: Date): Promise<string[]> {
-    let names: string[];
-    try {
-      names = await readdir(this.archivedDir);
-    } catch (err: unknown) {
-      if ((err as NodeJS.ErrnoException).code === "ENOENT") return [];
-      throw err;
-    }
-    const removed: string[] = [];
-    for (const name of names) {
-      const dir = join(this.archivedDir, name);
-      const st = await stat(dir);
-      if (!st.isDirectory() || st.mtime > cutoff) continue;
-      await rm(dir, { recursive: true, force: true });
-      removed.push(name);
-    }
-    return removed;
   }
 
   // ── Member operations ──────────────────────────────────────────

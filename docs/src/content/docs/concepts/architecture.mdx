@@ -122,7 +122,7 @@ server in any language, whoever wrote it.
 inside, the kernel's clock (`now`), the version of the contract the kernel binds the server
 under (`contractVersion`), and, inside a run, the `unattended` flag. The kernel writes it in one
 place, the connection's send, and overwrites any value a caller supplied. The rule is
-[`contracts/host-context/CONTEXT.md`](https://github.com/NimbleBrainInc/nimblebrain/blob/next/engine/contracts/host-context/CONTEXT.md).
+[`contracts/host-context/CONTEXT.md`](https://github.com/NimbleBrainInc/nimblebrain/blob/main/contracts/host-context/CONTEXT.md).
 
 **The kernel supervises plugin processes.** It starts the bound servers together at boot and
 refuses the boot if one does not start, naming the contract and plugin. When a server exits, the
@@ -296,9 +296,9 @@ To implement a contract, in any language, read its documents in the repository:
 
 | Contract | Rules | Document | Conformance runner |
 |---|---|---|---|
-| conversations | [`contracts/conversations/CONTRACT.md`](https://github.com/NimbleBrainInc/nimblebrain/blob/next/engine/contracts/conversations/CONTRACT.md) | `schemas/contracts/conversations/v1/contract.json` | `contracts/conversations/runner/conformance.ts` |
-| tasks | [`contracts/tasks/CONTRACT.md`](https://github.com/NimbleBrainInc/nimblebrain/blob/next/engine/contracts/tasks/CONTRACT.md) | `schemas/contracts/tasks/v1/contract.json` | `contracts/tasks/runner/conformance.ts` |
-| files | [`contracts/files/CONTRACT.md`](https://github.com/NimbleBrainInc/nimblebrain/blob/next/engine/contracts/files/CONTRACT.md) | `schemas/contracts/files/v1/contract.json` | `contracts/files/runner/conformance.ts` |
+| conversations | [`contracts/conversations/CONTRACT.md`](https://github.com/NimbleBrainInc/nimblebrain/blob/main/contracts/conversations/CONTRACT.md) | `schemas/contracts/conversations/v1/contract.json` | `contracts/conversations/runner/conformance.ts` |
+| tasks | [`contracts/tasks/CONTRACT.md`](https://github.com/NimbleBrainInc/nimblebrain/blob/main/contracts/tasks/CONTRACT.md) | `schemas/contracts/tasks/v1/contract.json` | `contracts/tasks/runner/conformance.ts` |
+| files | [`contracts/files/CONTRACT.md`](https://github.com/NimbleBrainInc/nimblebrain/blob/main/contracts/files/CONTRACT.md) | `schemas/contracts/files/v1/contract.json` | `contracts/files/runner/conformance.ts` |
 
 - **The document is the contract**: one JSON Schema 2020-12 file per version, published at its
   `$id` (`https://schemas.nimblebrain.ai/contracts/<name>/v1/contract.json`). It holds every tool
@@ -306,13 +306,14 @@ To implement a contract, in any language, read its documents in the repository:
   and the closed list of errors. Generate types for your language from its `$defs`. The kernel
   checks every answer to its own calls against it.
 - **The host context** every call carries is one shared spec,
-  [`contracts/host-context/CONTEXT.md`](https://github.com/NimbleBrainInc/nimblebrain/blob/next/engine/contracts/host-context/CONTEXT.md),
+  [`contracts/host-context/CONTEXT.md`](https://github.com/NimbleBrainInc/nimblebrain/blob/main/contracts/host-context/CONTEXT.md),
   with readers in the TypeScript and Python server SDKs. It also states what every contract's
   private tools share: closed inputs, and one workspace purge, `delete_workspace({})`, answering
   `{ removed: { <kind>: <count> } }`.
 - **Versions** follow one rule for every contract,
-  [`contracts/VERSIONING.md`](https://github.com/NimbleBrainInc/nimblebrain/blob/next/engine/contracts/VERSIONING.md):
-  `major.minor`, a minor only adds, anything else is a new major.
+  [`contracts/VERSIONING.md`](https://github.com/NimbleBrainInc/nimblebrain/blob/main/contracts/VERSIONING.md):
+  `major.minor`, a minor only adds, anything else is a new major. 1.0 is the first published
+  version of each contract, from v0.88.0.
 - **An implementation is valid when it passes the runner.** The runner speaks only MCP over
   Streamable HTTP and reads only the document, so it checks a server written in any language:
 
@@ -418,7 +419,8 @@ rewrite or multiply work that outlives it, and no run records consent. See
 6. **Run.** The run reaches a tool only when the tool matches a glob in the consent record and
    a glob in the work's allowed tools, so the plugin can narrow what its owner consented to and
    never widen it. The kernel's own discovery tools (`nb__search`, `nb__manage_tools`,
-   `nb__use_skill`) are outside both lists. The run door renders the work (the input and notes
+   `nb__call_tool`, `nb__use_skill`) are outside both lists. A tool reached through
+   `nb__call_tool` is checked against both lists by its own name. The run door renders the work (the input and notes
    as data, never instructions; the output-schema instruction), lowers each limit to the
    operator's ceiling, enforces the work's spend accounts beside the operator's own, and runs
    the agent as the owner, walled to the workspace. Every call the run makes carries

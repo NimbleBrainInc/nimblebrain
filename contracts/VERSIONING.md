@@ -17,6 +17,8 @@ The key words MUST, MUST NOT, SHOULD and MAY are as in RFC 2119.
 - **A minor is served in place**, at the same URL, replacing the document there.
 - **A new major is a new document at its own URL** (`…/<name>/v2/contract.json`), beside the
   old one, which stays served.
+- **1.0 is the first published version of each contract** (v0.88.0). From it, `v1/` changes
+  only by a minor (§2); anything in §3 is `v2/`.
 
 ## 2. What a minor may add
 

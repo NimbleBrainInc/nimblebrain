@@ -26,7 +26,7 @@ bun run preview   # Preview the production build
 
 ## Deployment
 
-Pushes to `main` automatically deploy to GitHub Pages via the [deploy workflow](.github/workflows/deploy.yml).
+The site deploys to GitHub Pages through the [docs workflow](../.github/workflows/docs-pages.yml) on push to `main`.
 
 ## License
 

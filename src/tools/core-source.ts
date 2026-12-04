@@ -13,7 +13,9 @@ import {
   getArtifactResolver,
   InvalidArtifactUriError,
 } from "../host-resources/artifacts/index.ts";
+import { updateUserRecord } from "../identity/provider.ts";
 import { ORG_ADMIN_ROLES } from "../identity/types.ts";
+import type { UserPreferences } from "../identity/user.ts";
 import { getAvailableModels, isModelAllowed, isModelInPolicy } from "../model/catalog.ts";
 import { unqualifiedModelIdError } from "../model/model-id.ts";
 import { isModelSlot, MODEL_SLOTS } from "../model/slots.ts";
@@ -319,6 +321,35 @@ function buildModelConfigRuntimePatch(input: Record<string, unknown>): Record<st
 }
 
 // --- set_preferences helpers --------------------------------------------------
+
+/**
+ * Save the display name and the preferences, and return what is now stored, or
+ * null for a user with no profile. The name goes first: it is the write the
+ * identity provider can refuse, and a refusal must leave the preferences as
+ * they were. Takes input `preferencesInputError` has passed.
+ */
+async function savePreferences(
+  runtime: Runtime,
+  userId: string,
+  input: SetPreferencesInput,
+): Promise<{ displayName: string; preferences: UserPreferences } | null> {
+  const userStore = runtime.getUserStore();
+  const { displayName: name, ...preferencePatch } = input;
+  const displayName = name?.trim();
+  const user = displayName
+    ? await updateUserRecord(runtime.getIdentityProvider(), userStore, userId, { displayName })
+    : await userStore.get(userId);
+  if (!user) return null;
+  if (!hasPreferenceFields(preferencePatch)) {
+    return { displayName: user.displayName, preferences: user.preferences };
+  }
+
+  const preferences = applyPreferencesPatch(user.preferences, preferencePatch);
+  await userStore.update(userId, { preferences });
+  // The cached identity carries the old preferences.
+  runtime.invalidateUserCache(userId);
+  return { displayName: user.displayName, preferences };
+}
 
 /**
  * Reject a model choice the deployment does not permit, so a person is told at
@@ -671,7 +702,7 @@ export function createCoreToolDefs(runtime: Runtime): InProcessTool[] {
     typedTool({
       name: "set_preferences",
       description:
-        "Set user preferences: display name, timezone, locale, theme, or the model this user's new conversations run on. Use this when the user says their name, asks to change timezone/language/theme, or asks to use a particular model. A patch: omit a field to leave it, pass a value to set it, or pass null to clear it so the deployment's default applies again (when the user asks to go back to the default). The result reports each preference in force and whether it is the user's own or the default.",
+        "Set user preferences: display name, timezone, locale, theme, or the model this user's new conversations run on. Use this when the user says their name, asks to change timezone/language/theme, or asks to use a particular model. A patch: omit a field to leave it, pass a value to set it, or pass null to clear it so the deployment's default applies again (when the user asks to go back to the default). The display name has no default, so null is refused for it. The result reports each preference in force and whether it is the user's own or the default.",
       meta: { ...WORKSPACE_OPTIONAL_META },
       inputSchema: SetPreferencesInput,
       outputSchema: SetPreferencesOutput,
@@ -687,19 +718,11 @@ export function createCoreToolDefs(runtime: Runtime): InProcessTool[] {
           const inputError = preferencesInputError(input) ?? preferredModelError(input, runtime);
           if (inputError) return { content: textContent(inputError), isError: true };
 
-          const userStore = runtime.getUserStore();
-          const user = await userStore.get(identity.id);
-          if (!user) {
+          const saved = await savePreferences(runtime, identity.id, input);
+          if (!saved) {
             return { content: textContent("User profile not found."), isError: true };
           }
-
-          const preferences = applyPreferencesPatch(user.preferences, input);
-          // displayName is a top-level User field, not a preference.
-          const displayName = input.displayName?.trim() ?? user.displayName;
-          await userStore.update(identity.id, { preferences, displayName });
-
-          // Invalidate cached identity so next request picks up new preferences
-          runtime.invalidateUserCache(identity.id);
+          const { displayName, preferences } = saved;
 
           // Emit event so the web client can refresh
           runtime.getEventSink().emit({
