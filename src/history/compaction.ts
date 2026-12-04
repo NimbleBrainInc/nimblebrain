@@ -117,10 +117,13 @@ export interface CompactionOutcome {
 }
 
 // ~4 chars per token is the standard rough estimate; matches resolve-message-budget.
+// A user message's saved `<runtime-context>` head is replayed to the model with
+// it, so it counts toward the message's size.
 function estimateTokens(message: StoredMessage): number {
   const content =
     typeof message.content === "string" ? message.content : JSON.stringify(message.content);
-  return Math.ceil(content.length / 4);
+  const head = message.metadata?.runtimeContext?.length ?? 0;
+  return Math.ceil((content.length + head) / 4);
 }
 
 export function estimateMessagesTokens(messages: readonly StoredMessage[]): number {

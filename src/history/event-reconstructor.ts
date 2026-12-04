@@ -19,6 +19,7 @@ import type {
   UserContentPart,
   UserMessageEvent,
 } from "../conversation/types.ts";
+import { TURN_CONTEXT } from "../conversation/types.ts";
 import { unwrapCall } from "../engine/call-tool.ts";
 import { boundToolResultForModel } from "../engine/content-helpers.ts";
 import { guidanceByToolCall, withGuidance } from "../engine/skill-delivery.ts";
@@ -246,6 +247,9 @@ interface CollectedRun extends RunCollections {
 
 function buildMessagesFromEvents(events: readonly ConversationEvent[]): StoredMessage[] {
   const messages: StoredMessage[] = [];
+  const heads = savedHeadsByRun(events);
+  // The user message a run opened on: the last one since the previous run.start.
+  let opening: number | undefined;
 
   for (let i = 0; i < events.length; ) {
     const event = events[i];
@@ -255,12 +259,18 @@ function buildMessagesFromEvents(events: readonly ConversationEvent[]): StoredMe
     }
 
     if (event.type === "user.message") {
+      opening = messages.length;
       messages.push(buildUserMessage(event));
       i++;
       continue;
     }
 
     if (event.type === "run.start") {
+      const head = heads.get(event.runId);
+      if (head !== undefined && opening !== undefined) {
+        messages[opening] = withSavedHead(messages[opening] as StoredMessage, head);
+      }
+      opening = undefined;
       i = appendRunMessages(events, i, messages);
       continue;
     }
@@ -270,6 +280,24 @@ function buildMessagesFromEvents(events: readonly ConversationEvent[]): StoredMe
   }
 
   return messages;
+}
+
+/**
+ * Each run's saved `<runtime-context>` head, by run id. Keyed by run, not by
+ * position, so another event written between the user message and the run's
+ * start cannot detach a head from its message.
+ */
+function savedHeadsByRun(events: readonly ConversationEvent[]): Map<string, string> {
+  const heads = new Map<string, string>();
+  for (const e of events) {
+    if (e.type === TURN_CONTEXT) heads.set(e.runId, e.text);
+  }
+  return heads;
+}
+
+/** A user message with its run's saved head in metadata, never in its content. */
+function withSavedHead(message: StoredMessage, head: string): StoredMessage {
+  return { ...message, metadata: { ...message.metadata, runtimeContext: head } };
 }
 
 /** Verbatim text of a user-message event — its text parts joined; non-text

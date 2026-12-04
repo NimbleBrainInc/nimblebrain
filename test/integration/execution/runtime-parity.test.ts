@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { LanguageModelV4Message } from "@ai-sdk/provider";
@@ -17,6 +17,9 @@ import { AgentConnectionLostError } from "../../../src/execution/acp/connection-
 import type { AcpDriver, AcpOutcome } from "../../../src/execution/acp/driver.ts";
 import { createNativeRuntime } from "../../../src/execution/native-runtime.ts";
 import type { AgentRuntime, ResolvedRun, RunIO } from "../../../src/execution/types.ts";
+import { DEV_IDENTITY } from "../../../src/identity/providers/dev.ts";
+import { Runtime } from "../../../src/runtime/runtime.ts";
+import type { RuntimeConfig } from "../../../src/runtime/types.ts";
 import type { TokenUsage } from "../../../src/usage/types.ts";
 import { rejectionOf } from "../../helpers/acp/rejection.ts";
 import {
@@ -27,7 +30,10 @@ import {
   stepsFrom,
 } from "../../helpers/acp/scripted-agent.ts";
 import { conversationStore } from "../../helpers/conversation-store.ts";
+import { devProvider } from "../../helpers/dev-provider.ts";
 import { createEchoModel, type EchoModelResponse } from "../../helpers/echo-model.ts";
+import { recordingModel } from "../../helpers/recording-model.ts";
+import { provisionTestWorkspace, TEST_WORKSPACE_ID } from "../../helpers/test-workspace.ts";
 
 // The same resolved run through the native runtime and through the generic
 // ACP runtime must leave the same record: the reply, the tool calls, and events
@@ -626,4 +632,108 @@ describe("how the agent reaches the projection", () => {
       expect(sink.of("run.error")).toHaveLength(1);
     },
   );
+});
+
+// Through the door: each turn's user message leads with the `<runtime-context>`
+// head it was sent with, and a later turn sends that message back with the same
+// bytes. So turn 2's first request starts with turn 1's last request, up to the
+// rolling cache breakpoint at the end of turn 1, and the provider's cache holds.
+
+/** A message list as sent, without cache markers: those move every call by design. */
+const wire = (messages: LanguageModelV4Message[]) =>
+  JSON.stringify(messages, (key, value) => (key === "providerOptions" ? undefined : value));
+
+/** The text of every leading `<runtime-context>` part, one per user message that has one. */
+const headsOf = (messages: LanguageModelV4Message[]) =>
+  messages.flatMap((m) =>
+    m.role === "user" &&
+    m.content[0]?.type === "text" &&
+    m.content[0].text.startsWith("<runtime-context>")
+      ? [m.content[0].text]
+      : [],
+  );
+
+/** A runtime through the door, its work directory, and two turns on one conversation. */
+async function twoTurnsThroughTheDoor(config: Partial<RuntimeConfig>) {
+  const workDir = mkdtempSync(join(tmpdir(), "turn-head-"));
+  const runtime = await Runtime.start({
+    identityProvider: devProvider,
+    logging: { disabled: true },
+    workDir,
+    telemetry: { enabled: false },
+    ...config,
+  });
+  try {
+    await provisionTestWorkspace(runtime);
+    const first = await runtime.chat({
+      identity: DEV_IDENTITY,
+      workspaceId: TEST_WORKSPACE_ID,
+      message: "What is the answer?",
+    });
+    await runtime.chat({
+      identity: DEV_IDENTITY,
+      workspaceId: TEST_WORKSPACE_ID,
+      conversationId: first.conversationId,
+      message: "And again?",
+    });
+  } finally {
+    await runtime.shutdown();
+    rmSync(workDir, { recursive: true, force: true });
+  }
+}
+
+describe("a later turn sends each earlier head back unchanged", () => {
+  test("native: turn 2's first model call starts with turn 1's last call, byte for byte", async () => {
+    const recorder = recordingModel(
+      createEchoModel({
+        responses: [
+          // A tool the door serves, so the live call and its replay agree.
+          { toolCalls: [{ toolCallId: "c1", toolName: "nb__status", input: "{}" }] },
+          { text: "All good." },
+          { text: "Still good." },
+        ],
+      }),
+    );
+    await twoTurnsThroughTheDoor({ languageModel: recorder.model });
+
+    // Turn 1 made two calls (the tool call, then the answer); turn 2 made one.
+    expect(recorder.calls).toHaveLength(3);
+    const turnOneLast = recorder.calls[1]?.prompt ?? [];
+    const turnTwoFirst = recorder.calls[2]?.prompt ?? [];
+    expect(wire(turnTwoFirst.slice(0, turnOneLast.length))).toBe(wire(turnOneLast));
+    // Both user messages lead with a head; the fresh one is on the newest message.
+    expect(headsOf(turnTwoFirst)).toHaveLength(2);
+    expect(headsOf(turnTwoFirst)[0]).toBe(headsOf(turnOneLast)[0]);
+  });
+
+  test("acp: turn 2's run starts with turn 1's run, and the agent reads the old head", async () => {
+    const log = emptyLog();
+    const scripted = createAcpRuntime(
+      "scripted-acp",
+      scriptedDriver(),
+      scriptedConnection({ script: () => [{ text: "ok" }], log }),
+    );
+    const runs: LanguageModelV4Message[][] = [];
+    const recorded: AgentRuntime = {
+      ...scripted,
+      execute(run, runIo) {
+        runs.push(structuredClone(run.messages));
+        return scripted.execute(run, runIo);
+      },
+    };
+    await twoTurnsThroughTheDoor({
+      languageModel: createEchoModel(),
+      execution: { default: "scripted-acp" },
+      agentRuntimes: [recorded],
+    });
+
+    expect(runs).toHaveLength(2);
+    const [turnOne = [], turnTwo = []] = runs;
+    expect(wire(turnTwo.slice(0, turnOne.length))).toBe(wire(turnOne));
+    const [oldHead] = headsOf(turnOne);
+    expect(oldHead).toBeDefined();
+    expect(headsOf(turnTwo)[0]).toBe(oldHead);
+    // Plain ACP carries history as text: the old head reaches the agent verbatim.
+    expect(log.prompts[1]).toContain(`User: ${oldHead}`);
+  });
 });

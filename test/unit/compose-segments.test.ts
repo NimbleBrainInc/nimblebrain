@@ -6,6 +6,7 @@ import {
   type FocusedAppInfo,
   type Layer3SkillEntry,
   type PromptAppInfo,
+  RUNTIME_CONTEXT_NOTE,
   TASK_IDENTITY,
   type UserPrefs,
   type WorkspaceContext,
@@ -103,7 +104,9 @@ describe("composeSystemSegments", () => {
     expect(stableSystem).not.toContain("## Current App State");
     expect(stableSystem).not.toContain("## Active App");
     expect(stableSystem).not.toContain("<skill-instructions>");
-    expect(stableSystem).not.toContain("<runtime-context>");
+    // The cached block names the tag in one stable line, but holds no head.
+    expect(stableSystem).not.toContain("</runtime-context>");
+    expect(stableSystem).toContain(RUNTIME_CONTEXT_NOTE);
     // Stable-prefix ordering preserved (identity → apps).
     expect(stableSystem.indexOf("I am Nira.")).toBeLessThan(
       stableSystem.indexOf("## Installed Apps"),

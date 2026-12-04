@@ -263,6 +263,13 @@ interface StoredMessageMetadata {
    * the message.
    */
   schemaRead?: SchemaRead;
+  /**
+   * On a user message: the `<runtime-context>` head its run sent before the
+   * message's own content (`TurnContextEvent`). Replay puts it back as that
+   * leading text part. It is never part of `content`, so nothing that reads a
+   * message's text (carry, titles, the summarizer) sees it.
+   */
+  runtimeContext?: string;
   toolCalls?: Array<{
     id: string;
     name: string;
@@ -339,7 +346,8 @@ export type ConversationEventType =
   | "metadata.title"
   | "ai.nimblebrain.history.compacted"
   | "aux.usage"
-  | typeof MODEL_BOUND;
+  | typeof MODEL_BOUND
+  | typeof TURN_CONTEXT;
 
 export interface UserMessageEvent {
   ts: string;
@@ -500,6 +508,30 @@ export interface ModelBoundEvent {
   ts: string;
   type: typeof MODEL_BOUND;
   model: string;
+}
+
+/**
+ * The type of a run's saved `<runtime-context>` head. A kernel type, so every
+ * projection of the contract (`get`, `export`, search) ignores it.
+ */
+export const TURN_CONTEXT = `${KERNEL_EVENT_PREFIX}turn.context` as const;
+
+/**
+ * The `<runtime-context>` head a run's opening user message carried to the
+ * model, saved so later turns replay that message with the same bytes and the
+ * provider's prompt cache still matches. Written by the run's door, never by the
+ * engine, so it never streams to a client. Rebuilding history puts `text` on
+ * the user message just before the `run.start` with the same `runId`, as
+ * `metadata.runtimeContext`, never in the message's content. A store that drops
+ * it leaves that message without its head, which costs a cache miss and
+ * nothing else.
+ */
+export interface TurnContextEvent {
+  ts: string;
+  type: typeof TURN_CONTEXT;
+  runId: string;
+  /** The head exactly as it was sent: one leading text part of the user message. */
+  text: string;
 }
 
 export interface TitleChangeEvent {
@@ -688,4 +720,5 @@ export type ConversationEvent =
   | TitleChangeEvent
   | HistoryCompactedEvent
   | AuxUsageEvent
-  | ModelBoundEvent;
+  | ModelBoundEvent
+  | TurnContextEvent;

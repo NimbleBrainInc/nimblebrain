@@ -835,6 +835,7 @@ describe("composeSystemPromptTraced", () => {
       "user_context_skill",
       "user_prefs",
       "current_date",
+      "runtime_context_note",
       "participants",
       "workspace_context",
       "layer3_skills",

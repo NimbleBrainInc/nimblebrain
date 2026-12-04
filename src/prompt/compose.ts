@@ -61,6 +61,7 @@ export type TracedLayerKind =
   | "user_context_skill"
   | "user_prefs"
   | "current_date"
+  | "runtime_context_note"
   | "workspace_context"
   | "layer3_skills"
   | "skill_catalog"
@@ -338,6 +339,7 @@ export function composeSystemPromptTraced(
   // Layer 1.5a: stable user identity. Layer 1.5b: always-emitted volatile date.
   layers.push(...userIdentityLayers(userPrefs));
   layers.push(...currentDateLayers(userPrefs));
+  layers.push(runtimeContextNoteLayer());
 
   // No participants section: a conversation has exactly one owner.
 
@@ -536,6 +538,24 @@ function currentDateLayers(userPrefs?: UserPrefs): PendingLayer[] {
       tokens: approxTokens(dateText),
     },
   ];
+}
+
+/**
+ * The model's guide to the `<runtime-context>` heads: STABLE, so it costs one
+ * cached sentence. Each user message keeps the head it was sent with, so earlier
+ * heads stay in history unchanged and this line says which one is current.
+ */
+export const RUNTIME_CONTEXT_NOTE =
+  "A user message may open with a runtime-context block. Only the one on the latest message is current; earlier ones record past turns.";
+
+function runtimeContextNoteLayer(): PendingLayer {
+  return {
+    kind: "runtime_context_note",
+    id: "nb:runtime-context-note",
+    source: "runtime — which runtime-context block is current",
+    text: RUNTIME_CONTEXT_NOTE,
+    tokens: approxTokens(RUNTIME_CONTEXT_NOTE),
+  };
 }
 
 /**
