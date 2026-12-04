@@ -35,6 +35,13 @@
  * an old binding materialized in `connector-skills/` are removed, except for a
  * connector a committed record names, and its `skillsLock` stays as
  * provenance, so a later boot whose listings name its server adopts it then.
+ * They are removed only when this boot judged it plain on what it read (no
+ * entry or two name its server, or the claiming artifact was read and does not
+ * serve it): a boot that could not read a listing or the artifact removes
+ * nothing, since the next one may adopt it. The files go at all because the
+ * runtime loads every file there as a connector skill while only a record
+ * suppresses the server's own published one, so a kept copy would double the
+ * guidance and never be updated.
  *
  * **What adoption writes**, per plugin and owner, under the owner's lifecycle
  * lock (`oneAtATime`, shared with install, uninstall and update):
@@ -297,13 +304,17 @@ async function adoptForOwner(
     await restoreMissingSkills(deps.workDir, owner, record, shared);
   }
   if (candidates.length === 0) return;
-  try {
-    await adoptCandidates(deps, identity, owner, shared, result, candidates);
-  } finally {
-    await retireOldBindings(deps, owner, candidates);
-  }
+  const plain = await adoptCandidates(deps, identity, owner, shared, result, candidates);
+  await retireOldBindings(deps, owner, plain);
 }
 
+/**
+ * Adopt what qualifies, and answer the candidates this boot judged plain on
+ * what it read: no listing entry or more than one names the server, or the
+ * claiming artifact was read and does not serve it. A candidate this boot could
+ * not judge (a listing or its artifact unread) is not among them, so its old
+ * skills stay until a boot that can.
+ */
 async function adoptCandidates(
   deps: PluginAdoptionDeps,
   identity: IdentityConnectorStore,
@@ -311,12 +322,14 @@ async function adoptCandidates(
   shared: SharedReads,
   result: PluginAdoptionResult,
   candidates: readonly Candidate[],
-): Promise<void> {
+): Promise<Candidate[]> {
+  const plain: Candidate[] = [];
   const entries = await shared.entries();
-  if (!entries) return;
-  const groups = byClaimant(candidates, entries, (c, claimants, why) =>
-    leave(result, owner, c, claimants, why),
-  );
+  if (!entries) return plain;
+  const groups = byClaimant(candidates, entries, (c, claimants, why) => {
+    plain.push(c);
+    leave(result, owner, c, claimants, why);
+  });
   const reads = [...groups.values()].map(async (g) => ({
     ...g,
     read: await shared.artifact(g.entry),
@@ -325,16 +338,18 @@ async function adoptCandidates(
     const adopted = adoptable(group, read, (c, why) =>
       leave(result, owner, c, [entry.address], why),
     );
+    if (typeof read !== "string") plain.push(...group.filter((c) => !adopted.includes(c)));
     if (typeof read === "string" || adopted.length === 0) continue;
     await adoptInto(deps, identity, owner, entry, read, adopted);
     for (const c of adopted) {
       result.adopted.push({ owner, serverName: c.serverName, address: entry.address });
     }
   }
+  return plain;
 }
 
 /**
- * A connector this boot leaves plain has no catalog skill: what the old
+ * A connector this boot judged plain has no catalog skill: what the old
  * binding materialized for it goes, so it loads as a plain connector, with its
  * server's own published skills. Its `skillsLock` stays, as the provenance a
  * later boot adopts it by, and adoption then writes the plugin's skills.
