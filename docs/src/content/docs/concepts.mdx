@@ -254,12 +254,12 @@ NimbleBrain uses tiered tool surfacing to keep the LLM's tool list manageable:
 | Condition | What the LLM sees |
 |-----------|-------------------|
 | Total tools ≤ 30 | All tools surfaced directly |
-| Total tools > 30, no skill matched | A small core set: `nb__search`, `nb__manage_tools`, `nb__request_plugin`, `nb__status`, `nb__use_skill`, `files__read`, `files__create`, `files__list`. Everything else is found with `nb__search` (`scope: "tools"`) and activated on demand. |
+| Total tools > 30, no skill matched | A small core set: `nb__search`, `nb__manage_tools`, `nb__request_plugin`, `nb__status`, `nb__use_skill`, `nb__open_app`. Everything else is found with `nb__search` (`scope: "tools"`) and activated on demand. Once a conversation has an attachment, `files__read` joins the set for the rest of it. |
 | Skill matched with `allowed-tools` | The core set plus the tools the skill names. A message about tasks (scheduling, "every weekday", "remind me") matches the built-in task skill, which brings the `tasks__*` tools. |
 
 The threshold is configurable via `maxDirectTools` (default: 30).
 
-An external agent (one that runs over ACP) cannot add tools during a run. It always gets the same short list: the core set without `nb__manage_tools`, plus `nb__call_tool`. It calls every other tool through `nb__call_tool`. The first call to a tool returns the tool's schema instead of running it, so the model knows what arguments to send. Then the next call runs. The list never changes, so the agent's prompt cache keeps working for the whole conversation.
+An external agent (one that runs over ACP) cannot add tools during a run. It always gets the same short list: the core set without `nb__manage_tools`, plus `nb__call_tool`. A task also gets the tools its allowed tools name, when they fit within `maxDirectTools`. It calls every other tool through `nb__call_tool`. The first call to a tool returns the tool's schema instead of running it, so the model knows what arguments to send. Then the next call runs. The list never changes, so the agent's prompt cache keeps working for the whole conversation.
 
 Within a conversation, the set only grows. A skill a message matched stays loaded until a later message matches another one, and a tool the conversation has called stays in the list for the rest of the conversation. The tool list sits at the front of every model request, so keeping it fixed lets the provider's prompt cache reuse it turn after turn.
 

@@ -69,6 +69,39 @@ const DEFAULT_CONNECTOR_LOADING_STRATEGY: SkillLoadingStrategy = "dynamic";
  */
 const CONNECTOR_SKILL_NAME_PREFIX = "connector:";
 
+/**
+ * The name, within one connector, of the entry that delivers its MCP server's
+ * `instructions` and record shapes ({@link CONNECTOR_INSTRUCTIONS_SKILL}).
+ * Names that start with {@link RESERVED_SKILL_NAME_PREFIX} are the runtime's:
+ * a server-published skill whose name starts with it is dropped at discovery,
+ * so no server skill can take this one's place.
+ */
+export const CONNECTOR_INSTRUCTIONS_SKILL = "_instructions";
+
+/** The first character of a connector skill name the runtime keeps for itself. */
+export const RESERVED_SKILL_NAME_PREFIX = "_";
+
+/**
+ * Drop the skills a server published under a reserved name, with a warning.
+ * Runs after names are made distinct, so a name built from a skill path is
+ * checked too.
+ */
+export function withoutReservedSkillNames<T extends { name: string; uri: string }>(
+  skills: T[],
+  serverName: string,
+): T[] {
+  return skills.filter((skill) => {
+    if (!skill.name.startsWith(RESERVED_SKILL_NAME_PREFIX)) return true;
+    log.warn("[skill] server skill dropped: its name starts with a reserved character", {
+      event: "skills.name.reserved",
+      server: serverName,
+      skill: skill.name,
+      uri: skill.uri,
+    });
+    return false;
+  });
+}
+
 /** Manifest name (identity) for a skill published by `connector`. */
 export function connectorSkillManifestName(connector: string, skillName: string): string {
   return `${CONNECTOR_SKILL_NAME_PREFIX}${connector}:${skillName}`;

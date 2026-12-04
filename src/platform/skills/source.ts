@@ -2303,23 +2303,32 @@ function buildUpdatePatch(
  * draws for `set_status`.
  *
  * `stored` (the live manifest, absent on create) picks the message: the agent
- * cannot make a skill load on its own, nor change one that already does.
+ * cannot make a skill load on its own, nor change one that already does. A new
+ * always-on skill is a standing rule, so its message says how to hand one to
+ * the user: this refusal is where a model that tried to write one learns it.
  */
 function autoLoadWriteRefusal(
   resulting: LoadingSignals,
   stored: LoadingSignals | undefined,
 ): ToolErrorResult | null {
-  if (resolveLoadingMechanism(resulting) === "on_request") return null;
+  const mechanism = resolveLoadingMechanism(resulting);
+  if (mechanism === "on_request") return null;
   if (getRequestContext()?.shellCall) return null;
   const message =
     stored && resolveLoadingMechanism(stored) !== "on_request"
       ? `Not saved: this skill loads on its own (${autoLoadReach(resolveLoadingMechanism(stored))}), ` +
         "so changes to it are made by the user in Skills settings. Give the user the exact " +
         "change and ask them to make it there."
-      : `Not saved: this skill would load on its own (${autoLoadReach(resolveLoadingMechanism(resulting))}), ` +
-        "and only the user sets that, in Skills settings. Save it without `loading-strategy: always`, " +
-        "`tool-affinity` or `triggers` (the catalog lists it and you load it when the job needs it), " +
-        "then give the user the trigger or tool-affinity you would use and ask them to add it there.";
+      : mechanism === "always"
+        ? `Not saved: a skill that is always on (${autoLoadReach(mechanism)}) is a standing rule, ` +
+          "and only the user adds one, in Skills settings. Draft its exact text for the user, " +
+          "fitted to the always-on skills already in your context, and point them to Skills " +
+          "settings to add it. A fact to remember goes to a memory app instead, when the " +
+          "workspace has one."
+        : `Not saved: this skill would load on its own (${autoLoadReach(mechanism)}), ` +
+          "and only the user sets that, in Skills settings. Save it without `loading-strategy: always`, " +
+          "`tool-affinity` or `triggers` (the catalog lists it and you load it when the job needs it), " +
+          "then give the user the trigger or tool-affinity you would use and ask them to add it there.";
   return {
     content: textContent(message),
     structuredContent: { error: message, code: "auto_load_set_by_user" },

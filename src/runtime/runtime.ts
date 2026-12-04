@@ -233,7 +233,7 @@ import type {
   PromptAppInfo,
   UserPrefs,
 } from "../prompt/compose.ts";
-import { composeSystemSegments } from "../prompt/compose.ts";
+import { appInstructionsBody, composeSystemSegments } from "../prompt/compose.ts";
 import { renderUnattendedPrompt } from "../prompt/unattended-work.ts";
 import type { RunConsents } from "../providers/consent/types.ts";
 import type { WorkQueue } from "../providers/queue/types.ts";
@@ -251,6 +251,8 @@ import {
   readConnectorSkillCandidates,
 } from "../skills/connector-skill-store.ts";
 import {
+  CONNECTOR_INSTRUCTIONS_SKILL,
+  connectorSkillManifestName,
   connectorToolAffinity,
   type DiscoveredSkill,
   disambiguateSkillNames,
@@ -263,6 +265,7 @@ import {
   publishedSkillInfo,
   reportUnmatchedToolAffinity,
   synthesizeConnectorSkill,
+  withoutReservedSkillNames,
 } from "../skills/connector-skills.ts";
 import {
   loadBuiltinSkills,
@@ -330,7 +333,7 @@ import {
   announceResourceListChangedFor,
   relayIdentitySourceNotifications,
 } from "../tools/server-notifications.ts";
-import { callToolSurface, suggestedTools, surfaceTools } from "../tools/surfacing.ts";
+import { callToolSurface, FILES_READ, suggestedTools, surfaceTools } from "../tools/surfacing.ts";
 import {
   createSystemTools,
   READ_RESOURCE_TOOL,
@@ -463,6 +466,17 @@ async function calibrationForConversation(
     recordedHistory: reconstructMessages(events),
     estimateCorrection: tokenEstimateCorrection(events, model),
   };
+}
+
+/**
+ * What the conversation carries into this run. A new conversation has no
+ * recorded history yet, so its opening message is all of it.
+ */
+function carryOf(
+  recordedHistory: StoredMessage[] | undefined,
+  opening: StoredMessage,
+): ConversationCarry {
+  return conversationCarry(recordedHistory ?? [opening]);
 }
 
 /**
@@ -2553,7 +2567,7 @@ export class Runtime {
       attended,
       briefingWsId,
       activeWorkspace,
-      carry: conversationCarry(recordedHistory),
+      carry: carryOf(recordedHistory, userMessage),
       promotesTools: agentRuntime.capabilities.promotesTools,
     });
     const { tools, skill, systemPrompt, stableSystem, volatileHead } = composed;
@@ -3168,6 +3182,7 @@ export class Runtime {
       focusedServerName,
       requestAllowedTools: spec.input.allowedTools,
       carriedTools: carry.calledTools,
+      hasFiles: carry.hasFiles,
       promotesTools: ctx.promotesTools,
     });
 
@@ -3272,6 +3287,7 @@ export class Runtime {
       skillMatch: composedMatch,
       alwaysOnSkills: requestContextSkills,
       connectorSkillCandidates: boundSkillCandidates({
+        appInstructions: appInstructionsCandidates(apps),
         fsCapability: poolCapability,
         connectorCapability,
         overlays: connectorOverlayCandidates,
@@ -4196,7 +4212,7 @@ export class Runtime {
       if (entry) skills.push(discoveredSkillFromEntry(entry));
       else log.warn("[skill] invalid skills/list entry dropped", { source: source.name });
     }
-    const named = disambiguateSkillNames(skills);
+    const named = withoutReservedSkillNames(disambiguateSkillNames(skills), source.name);
     if (!ok) return { skills: named, shortfall: "enumeration_failed" };
     if (truncated) return { skills: named, shortfall: "enumeration_truncated" };
     return { skills: named };
@@ -8217,10 +8233,13 @@ async function resolveDeclaredSkills(
  * its body is in context and delivering it again would put it there twice. The `<app-guide>` skill never
  * reaches the connector pool, so it needs no exclusion here.
  *
- * Names are unique, the first pool winning in catalog order (filesystem, then
- * server-published, then overlay), so one name is one skill and one delivery.
+ * Names are unique, the first pool winning: each app's instructions entry, then
+ * catalog order (filesystem, then server-published, then overlay), so one name
+ * is one skill and one delivery. The instructions entries go first because
+ * their names are the runtime's own.
  */
 function boundSkillCandidates(pools: {
+  appInstructions: ConnectorSkillCandidate[];
   fsCapability: Skill[];
   connectorCapability: Skill[];
   overlays: ConnectorSkillCandidate[];
@@ -8233,6 +8252,7 @@ function boundSkillCandidates(pools: {
     seen.add(c.name);
     out.push(c);
   };
+  for (const c of pools.appInstructions) add(c);
   for (const s of [...pools.fsCapability, ...pools.connectorCapability]) {
     if (s.manifest.status !== "active") continue;
     add(boundSkillCandidate(s));
@@ -8240,6 +8260,37 @@ function boundSkillCandidates(pools: {
   for (const c of pools.overlays) add(c);
   return out;
 }
+
+/**
+ * Each installed app's MCP `instructions` and record shapes as a bound-skill
+ * entry, so they reach the model once per conversation, the first time it uses
+ * one of the app's tools, instead of in the system text on every call. The
+ * entry is bound to the app's whole namespace like a server's own skill, so a
+ * read-only call runs and the instructions follow it, and a write is held until
+ * they are read. It is not in the skill catalog. Exported for tests.
+ */
+export function appInstructionsCandidates(apps: PromptAppInfo[]): ConnectorSkillCandidate[] {
+  return apps.flatMap((app) => {
+    const body = appInstructionsBody(app);
+    if (!body) return [];
+    return [
+      {
+        name: connectorSkillManifestName(app.name, CONNECTOR_INSTRUCTIONS_SKILL),
+        body,
+        scope: PUBLISHED_SKILL_SCOPE,
+        toolAffinity: [`${app.name}__*`],
+        priority: APP_INSTRUCTIONS_PRIORITY,
+        implicitBinding: true,
+      },
+    ];
+  });
+}
+
+/**
+ * An app's instructions deliver ahead of its other bound skills (lower first),
+ * so they are the first body kept when one delivery's size limit leaves some out.
+ */
+const APP_INSTRUCTIONS_PRIORITY = 5;
 
 /**
  * One skill as a delivery candidate. A server's own skill bound to its whole
@@ -8376,27 +8427,30 @@ function candidatesWithoutSuppressed<T extends { name: string }>(
  * promotes gets the surfaced set, with the conversation's carried tools. One
  * that does not gets the call tool's list, which neither the match, the focus
  * nor the conversation changes; the tools they point to are named in the
- * per-turn head instead.
+ * per-turn head instead. Exported for tests.
  */
-function runToolSurface(
+export function runToolSurface(
   allTools: ToolSchema[],
   skill: Skill | null,
   opts: {
     focusedServerName: string | undefined;
     requestAllowedTools: string[] | undefined;
     carriedTools: readonly string[];
+    /** The conversation holds an attachment: `files__read` stays within reach. */
+    hasFiles: boolean;
     promotesTools: boolean;
   },
 ): { tools: ToolSchema[]; hasProxiedTools: boolean; callTool?: CallToolInfo } {
   const surfaceOptions = buildSurfaceOptions(opts.focusedServerName, opts.requestAllowedTools);
+  const fileReads = opts.hasFiles ? [FILES_READ] : [];
   if (!opts.promotesTools) {
     const tools = callToolSurface(allTools, surfaceOptions);
-    const suggested = suggestedTools(allTools, skill, opts.focusedServerName, tools);
+    const suggested = suggestedTools(allTools, skill, opts.focusedServerName, tools, fileReads);
     return { tools, hasProxiedTools: false, callTool: { suggested } };
   }
   const { direct, proxied } = surfaceTools(allTools, skill, {
     ...surfaceOptions,
-    carriedTools: opts.carriedTools,
+    carriedTools: [...opts.carriedTools, ...fileReads],
   });
   return { tools: direct, hasProxiedTools: proxied.length > 0 };
 }

@@ -37,7 +37,36 @@ describe("conversationCarry", () => {
   });
 
   it("is empty for a conversation with no history", () => {
-    expect(conversationCarry(undefined)).toEqual({ userTexts: [], calledTools: [] });
+    expect(conversationCarry(undefined)).toEqual({
+      userTexts: [],
+      calledTools: [],
+      hasFiles: false,
+    });
+  });
+
+  it("holds files once any user message carries an attachment, and keeps them", () => {
+    const linked: StoredMessage = {
+      role: "user",
+      content: [
+        { type: "text", text: "what is in this?" },
+        { type: "resource_link", uri: "files://fl_1", mimeType: "image/png", name: "a.png" },
+      ],
+      timestamp,
+    };
+    const recorded: StoredMessage = {
+      ...user("summarise it"),
+      metadata: {
+        files: [
+          { id: "fl_2", filename: "a.zip", mimeType: "application/zip", size: 9, extracted: false },
+        ],
+      },
+    };
+
+    expect(conversationCarry([user("hello")]).hasFiles).toBe(false);
+    expect(conversationCarry([user("hello"), linked]).hasFiles).toBe(true);
+    expect(conversationCarry([recorded]).hasFiles).toBe(true);
+    // A later turn without an attachment keeps it.
+    expect(conversationCarry([linked, called("nb__search"), user("and now?")]).hasFiles).toBe(true);
   });
 });
 
