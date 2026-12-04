@@ -86,6 +86,17 @@ export const TOOL_SCHEMA_READ_META_KEY = "ai.nimblebrain/tool-schema-read";
 export const MODEL_MESSAGE_ID_META_KEY = "ai.nimblebrain/model-message-id";
 
 /**
+ * `_meta` key on a `tools/call` carrying the tool-use id the caller's model gave
+ * the call: a string. Optional. The tool projection records the call under it,
+ * so a later turn replays the call and its result under the id the model wrote,
+ * and the agent's next prompt repeats its last one. It is a label and grants
+ * nothing: no gate, hold or skill delivery reads it. An id outside
+ * `[A-Za-z0-9_-]{1,128}`, or one the run or the conversation's history already
+ * holds, is not taken, and the call is recorded under a minted id.
+ */
+export const TOOL_CALL_ID_META_KEY = "ai.nimblebrain/tool-call-id";
+
+/**
  * The `finishReasonRaw` of a model call the run's cancel cut off. The provider
  * never reported its usage, so the engine records it from estimates (see
  * `recordCutOffCall` in `engine.ts`); this tells that record from a reported call.

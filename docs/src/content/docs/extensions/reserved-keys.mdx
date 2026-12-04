@@ -31,11 +31,12 @@ One more key is set by the host's own components and scoped to a single hop:
 |---|---|---|
 | `ai.nimblebrain/source` | `tools/call`, `resources/read`, and task requests at the [MCP endpoint](/connect/mcp-endpoint/) | Names the server a request is for. A workspace endpoint serves many servers behind one URL, and two servers can use the same resource URI. The app bridge always sets it to the app's own server, whatever the app asks for. A `tools/call` that names a source may reach only that server's tools, and only those whose `ui.visibility` includes `"app"`. It counts as the app's call only under a first-party credential (the web app's own session); a token issued to an external MCP client is treated as an agent's whatever it names, so it never reaches a tool without `"model"`. |
 
-## Agent request key
+## Agent request keys
 
 | Key | Set on | Meaning |
 |---|---|---|
 | `ai.nimblebrain/model-message-id` | `params._meta` of a `tools/call` an external agent sends to its run's tools | The model message the call came from. Calls with the same id were made together, so only one of them gets a tool's schema and the rest get one line. An agent that sends none is grouped by arrival time instead. |
+| `ai.nimblebrain/tool-call-id` | `params._meta` of a `tools/call` an external agent sends to its run's tools | The tool-use id the agent's model gave the call. The run records the call under it, so a later turn sends the call and its result back under the id the model wrote and the agent's prompt cache holds. An id outside `[A-Za-z0-9_-]{1,128}`, or one the run or the conversation already holds, is not used. The call is then recorded under an id the host mints, as for an agent that sends none. The id grants nothing. |
 
 ## Host context key
 

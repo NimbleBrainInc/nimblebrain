@@ -948,5 +948,55 @@ describe.each(Object.entries(UNRUN_CALLS))(
         expect(replayed.map((o) => o.type === "error-text")).toEqual(log.toolErrors);
       },
     );
+
+    test.if(acp !== undefined)(
+      "acp: turn 2 replays each call and its result under the id the agent sent",
+      async () => {
+        const log = emptyLog();
+        const turns = [stepsFrom(structuredClone(acp ?? [])), stepsFrom([{ text: "Again." }])];
+        const scripted = createAcpRuntime(
+          "scripted-acp",
+          scriptedDriver(),
+          scriptedConnection({ script: () => turns.shift() ?? [], log, sendToolCallIds: true }),
+        );
+        const runs: LanguageModelV4Message[][] = [];
+        await twoTurnsThroughTheDoor({
+          languageModel: createEchoModel(),
+          execution: { default: "scripted-acp" },
+          agentRuntimes: [
+            {
+              ...scripted,
+              execute(run, runIo) {
+                runs.push(structuredClone(run.messages));
+                return scripted.execute(run, runIo);
+              },
+            },
+          ],
+        });
+
+        const turnTwo = runs[1] ?? [];
+        expect(log.toolCallIds).toHaveLength((acp ?? []).flatMap((r) => r.toolCalls ?? []).length);
+        expect(log.toolErrors).toContain(true);
+        expect(toolCallIdsOf(turnTwo, "tool-call")).toEqual(log.toolCallIds);
+        expect(toolCallIdsOf(turnTwo, "tool-result")).toEqual(log.toolCallIds);
+        expect(toolCallNamesOf(turnTwo)).toEqual(log.toolCallIds.map(() => "nb__call_tool"));
+      },
+    );
   },
 );
+
+/** The ids of a message list's tool calls or tool results, in order. */
+const toolCallIdsOf = (messages: LanguageModelV4Message[], type: "tool-call" | "tool-result") =>
+  messages.flatMap((m) =>
+    m.role === "assistant" || m.role === "tool"
+      ? m.content.flatMap((p) => (p.type === type ? [p.toolCallId] : []))
+      : [],
+  );
+
+/** The tool names of a message list's tool calls, in order. */
+const toolCallNamesOf = (messages: LanguageModelV4Message[]) =>
+  messages.flatMap((m) =>
+    m.role === "assistant"
+      ? m.content.flatMap((p) => (p.type === "tool-call" ? [p.toolName] : []))
+      : [],
+  );
