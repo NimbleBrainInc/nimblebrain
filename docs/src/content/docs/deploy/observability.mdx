@@ -140,7 +140,7 @@ The runtime's periodic jobs (the purge of deleted workspaces, connector health c
 
 | Metric | What it says |
 |---|---|
-| `nb_job_runs_total{job,outcome}` | Runs, by how each ended: `ok`, `error`, `deadline` (overran its deadline) or `not_owner`. Every outcome of a registered job is exported at 0 from its registration, so `increase()` counts a job's first failure; a job the configuration does not register has no series. |
+| `nb_job_runs_total{job,outcome}` | Runs, by how each ended: `ok`, `error`, `deadline` (overran its deadline) or `not_owner`. Every outcome of a registered job is exported at 0 from its registration, so once the 0 has been scraped, `increase()` counts a job's first failure; a job the configuration does not register has no series. |
 | `nb_job_duration_seconds{job}` | How long each run took. |
 | `nb_job_last_success_timestamp{job}` | When the job last finished a run without error, in epoch seconds. `time() - nb_job_last_success_timestamp` past a job's interval means it has stopped succeeding. |
 | `nb_job_next_run_timestamp{job}` | When the job next runs, in epoch seconds: the earliest planned run among its slots. A job running now, or one that runs per workspace and serves none, has no series. |

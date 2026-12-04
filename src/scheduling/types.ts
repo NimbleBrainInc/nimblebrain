@@ -92,7 +92,8 @@
  * Every run is recorded, labelled by job name and never by key (keys are
  * unbounded): `nb_job_runs_total{job,outcome}` with outcome `ok`, `error`,
  * `deadline` or `not_owner`, each exported at 0 from the job's registration,
- * so a rate or an increase over it never has to guess at a first run; `nb_job_duration_seconds{job}`; and
+ * so once the 0 has been scraped, an increase over it counts the first run
+ * like any other; `nb_job_duration_seconds{job}`; and
  * `nb_job_last_success_timestamp{job}`, the epoch seconds of the last run that
  * returned; and `nb_job_next_run_timestamp{job}`, the epoch seconds of the
  * job's earliest planned run, read from `status()` at scrape time.

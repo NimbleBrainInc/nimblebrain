@@ -749,13 +749,11 @@ describe("Scheduler: status and metrics", () => {
     await scheduler.stop(0);
   });
 
-  it("exports nothing for a job that is never registered", async () => {
+  it("exports nothing for a job its registration rejects", async () => {
     const { scheduler } = setup();
-    const registered = uniqueName("registered");
-    const skipped = uniqueName("skipped");
-    scheduler.register(job({ name: registered, run: async () => {} }));
-    expect(Object.keys(await seriesOf(registered))).toHaveLength(JOB_OUTCOMES.length);
-    expect(await seriesOf(skipped)).toEqual({});
+    const name = uniqueName("rejected");
+    expect(() => scheduler.register(job({ name, every: 0, run: async () => {} }))).toThrow();
+    expect(await seriesOf(name)).toEqual({});
     await scheduler.stop(0);
   });
 });
