@@ -419,7 +419,8 @@ rewrite or multiply work that outlives it, and no run records consent. See
 6. **Run.** The run reaches a tool only when the tool matches a glob in the consent record and
    a glob in the work's allowed tools, so the plugin can narrow what its owner consented to and
    never widen it. The kernel's own discovery tools (`nb__search`, `nb__manage_tools`,
-   `nb__use_skill`) are outside both lists. The run door renders the work (the input and notes
+   `nb__call_tool`, `nb__use_skill`) are outside both lists. A tool reached through
+   `nb__call_tool` is checked against both lists by its own name. The run door renders the work (the input and notes
    as data, never instructions; the output-schema instruction), lowers each limit to the
    operator's ceiling, enforces the work's spend accounts beside the operator's own, and runs
    the agent as the owner, walled to the workspace. Every call the run makes carries

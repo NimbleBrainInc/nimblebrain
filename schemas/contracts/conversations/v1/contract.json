@@ -1597,6 +1597,10 @@
           "description": "The tool call's id: an llm.response tool-call part's toolCallId.",
           "type": "string"
         },
+        "name": {
+          "description": "The tool the call reached; when present it is shown in place of the tool-call part's toolName.",
+          "type": "string"
+        },
         "input": {
           "description": "The call's arguments, as an object or its JSON text; when present it is shown in place of the tool-call part's input."
         }
@@ -1671,7 +1675,7 @@
           }
         },
         "held": {
-          "description": "The call did not run: it was held for its tool's guidance. Projections leave it out; its re-issue is the call shown.",
+          "description": "The call did not run: it was held for its tool's guidance or instructions. Projections leave it out; its re-issue is the call shown.",
           "const": true,
           "type": "boolean"
         }

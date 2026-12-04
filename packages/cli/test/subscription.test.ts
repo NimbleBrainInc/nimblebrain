@@ -239,6 +239,7 @@ describe("the Codex backend", () => {
     expect(args).toContain("--ignore-user-config");
     expect(args[args.indexOf("--sandbox") + 1]).toBe("read-only");
     expect(args).toContain(`mcp_servers.nimblebrain.url="http://127.0.0.1:1/mcp/token"`);
+    expect(args).toContain(`mcp_servers.nimblebrain.tools.nb__call_tool.approval_mode="approve"`);
     expect(updates.map((u) => u.sessionUpdate)).toEqual([
       "tool_call",
       "tool_call_update",

@@ -21,7 +21,8 @@ export const DEFAULT_MAX_OUTPUT_TOKENS = 16_384;
  * Where `surfaceTools` switches tiers at run start: a workspace with at most
  * this many installed tools gets Tier-1 (every tool direct); above it, Tier-2
  * (system tools direct, app tools discoverable via nb__search and promoted with
- * nb__manage_tools).
+ * nb__manage_tools). Only a runtime that promotes tools uses it; one that does
+ * not gets a fixed list and calls the rest through nb__call_tool.
  */
 export const DEFAULT_MAX_DIRECT_TOOLS = 30;
 

@@ -1,3 +1,4 @@
+import { CALL_TOOL, SEARCH_DESCRIPTION } from "../engine/call-tool.ts";
 import { isModelVisible, type ToolSchema } from "../engine/types.ts";
 import { DEFAULT_MAX_DIRECT_TOOLS } from "../limits.ts";
 import type { Skill } from "../skills/types.ts";
@@ -81,6 +82,53 @@ const DIRECT_KERNEL_TOOLS: ReadonlySet<string> = new Set([
 /** A tool is a KERNEL tool, surfaced DIRECT, when it is in {@link DIRECT_KERNEL_TOOLS}. */
 function isKernelTool(t: ToolSchema): boolean {
   return DIRECT_KERNEL_TOOLS.has(t.name);
+}
+
+/**
+ * The list of a run that reaches its other tools through the call tool: the
+ * direct kernel tools, with the call tool in place of `nb__manage_tools`, sorted
+ * by name. It depends on nothing a message changes (the app in focus, a matched
+ * skill, the tools already called, how many tools are installed), so the front
+ * of the prompt stays the same for the life of a conversation (ADR-0080).
+ */
+export function callToolSurface(
+  allTools: ToolSchema[],
+  config: { requestAllowedTools?: string[] } = {},
+): ToolSchema[] {
+  const patterns = config.requestAllowedTools;
+  const direct = allTools.filter(
+    (t) =>
+      isKernelTool(t) &&
+      isModelVisible(t) &&
+      t.name !== "nb__manage_tools" &&
+      (!patterns || isSystemTool(t) || patterns.some((p) => matchToolPattern(t.name, p))),
+  );
+  return [...direct, CALL_TOOL]
+    .map((t) => (t.name === "nb__search" ? { ...t, description: SEARCH_DESCRIPTION } : t))
+    .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+}
+
+/**
+ * The tools a message makes likely and the run's list does not hold: those of
+ * the app in focus, then those a matched skill allows. Their names go at the end
+ * of the prompt, where they change nothing before them.
+ */
+export function suggestedTools(
+  allTools: ToolSchema[],
+  matchedSkill: Skill | null,
+  focusedServerName: string | undefined,
+  served: readonly ToolSchema[],
+): string[] {
+  const listed = new Set(served.map((t) => t.name));
+  const candidates = allTools.filter(
+    (t) => isModelVisible(t) && !listed.has(t.name) && t.name !== "nb__manage_tools",
+  );
+  const focused = focusedServerName
+    ? candidates.filter((t) => t.name.startsWith(`${focusedServerName}__`))
+    : [];
+  const globs = matchedSkill?.manifest.allowedTools ?? [];
+  const matched = candidates.filter((t) => globs.some((glob) => matchToolPattern(t.name, glob)));
+  return [...new Set([...focused, ...matched].map((t) => t.name))];
 }
 
 /**

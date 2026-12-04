@@ -34,6 +34,13 @@ import { addUsage, emptyUsage, tokenUsageFromV4 } from "../usage/types.ts";
 import { mapWithConcurrency } from "../util/concurrency.ts";
 import { splitInnerToolName } from "../util/tool-name.ts";
 import {
+  CALL_TOOL_NAME,
+  createSchemaReads,
+  parseCallTool,
+  type SchemaReads,
+  unavailableInner,
+} from "./call-tool.ts";
+import {
   boundToolResultForModel,
   extractResourceLinks,
   extractTextForModel,
@@ -42,7 +49,7 @@ import {
 } from "./content-helpers.ts";
 import { isContextOverflowError } from "./context-overflow.ts";
 import { withRetry } from "./retry.ts";
-import type { RunErrorPayload } from "./schemas/events.ts";
+import type { RunErrorPayload, SchemaRead } from "./schemas/events.ts";
 import {
   createSkillDelivery,
   guidanceByToolCall,
@@ -75,6 +82,7 @@ import {
   SKILL_SUPPRESSION_META_KEY,
   type StopReason,
   type ThinkingEffort,
+  TOOL_SCHEMA_PENDING,
   type ToolCall,
   type ToolCallRecord,
   type ToolResult,
@@ -982,6 +990,27 @@ function parseToolCallInput(input: LanguageModelV4ToolCall["input"]): Record<str
 }
 
 /**
+ * The name a call is recorded under: the tool it reached, for a call through
+ * the call tool. The result part sent back to the model keeps the name it called.
+ */
+function recordedName(toolCall: LanguageModelV4ToolCall, gatedCall: ToolCall): string {
+  return toolCall.toolName === CALL_TOOL_NAME ? gatedCall.name : toolCall.toolName;
+}
+
+/** A record's `held` and `heldReason`, each present only when set. */
+function heldFields(
+  held: true | undefined,
+  heldReason: typeof TOOL_SCHEMA_PENDING | undefined,
+): Pick<ToolCallRecord, "held" | "heldReason"> {
+  return { ...(held ? { held } : {}), ...(heldReason ? { heldReason } : {}) };
+}
+
+/** Marks `tool.start` of a call made through the call tool. */
+function unwrappedField(toolCall: LanguageModelV4ToolCall): { unwrapped?: true } {
+  return toolCall.toolName === CALL_TOOL_NAME ? { unwrapped: true } : {};
+}
+
+/**
  * The schema a model call is checked against. The iteration map lacks a tool
  * promoted by `nb__manage_tools` in this same assistant message, so fall back
  * to the router-wide map for it.
@@ -1099,13 +1128,14 @@ function buildToolResults(toolResults: ToolExecResult[]): {
     resourceLinks: links,
     modelOutput,
     held,
+    heldReason,
   } of toolResults) {
     const llmText =
       modelOutput ??
       boundToolResultForModel(extractTextForModel(result.content), { hasUiResource: !!uri });
     toolCallRecords.push({
       id: toolCall.toolCallId,
-      name: toolCall.toolName,
+      name: recordedName(toolCall, gatedCall),
       // Reuse the input parsed once in executeToolCall — never re-parse the raw
       // stream string (a malformed input would throw here and abort the run).
       input: gatedCall.input,
@@ -1117,7 +1147,7 @@ function buildToolResults(toolResults: ToolExecResult[]): {
       // can tell an unroutable connector or a rejected call from a tool that
       // ran and errored. See ToolCallRecord.errorReason.
       ...(result.isError ? errorReasonField(result) : {}),
-      ...(held ? { held } : {}),
+      ...heldFields(held, heldReason),
       ...(uri ? { resourceUri: uri } : {}),
       ...(links && links.length > 0 ? { resourceLinks: links } : {}),
     });
@@ -1158,6 +1188,10 @@ interface ToolExecContext {
   runId: string;
   toolMeta: Map<string, Record<string, unknown>>;
   skills: SkillDelivery;
+  /** Tools whose instructions the model has read (`call-tool.ts`). */
+  reads: SchemaReads;
+  /** Names one model message's calls: the iteration they were made in. */
+  messageId: string;
   toolSchemaMap: Map<string, ToolSchema>;
   /**
    * Every router tool's schema: the listing a call must be in to run, and the
@@ -1178,8 +1212,9 @@ interface ToolExecResult {
   resourceUri?: string;
   resourceLinks?: ResourceLinkInfo[];
   modelOutput?: string;
-  /** The call did not run; see {@link SKILL_GUIDANCE_PENDING}. */
+  /** The call did not run; see {@link SKILL_GUIDANCE_PENDING} and {@link TOOL_SCHEMA_PENDING}. */
   held?: true;
+  heldReason?: typeof TOOL_SCHEMA_PENDING;
 }
 
 export class AgentEngine {
@@ -1231,6 +1266,8 @@ export class AgentEngine {
       delivered: injectedConnectorSkills,
       events: this.events,
     });
+
+    const reads = createSchemaReads(config.schemaReads ?? [], config.maxToolResultSize);
 
     const allRouterTools = await this.tools.availableTools();
     const { toolMeta, allToolSchemaMap } = buildToolLookups(allRouterTools);
@@ -1693,6 +1730,8 @@ export class AgentEngine {
           runId,
           toolMeta,
           skills,
+          reads,
+          messageId: `${runId}:${iteration}`,
           toolSchemaMap,
           allToolSchemaMap,
           refreshToolLookups,
@@ -2357,10 +2396,17 @@ export class AgentEngine {
     result: ToolResult,
     parsedInput: Record<string, unknown>,
     ctx: ToolExecContext,
+    read: { heldReason?: typeof TOOL_SCHEMA_PENDING; schemaRead?: SchemaRead } = {},
   ): ToolExecResult {
     this.events.emit({
       type: "tool.start",
-      data: { runId: ctx.runId, name: gatedCall.name, id: gatedCall.id, input: parsedInput },
+      data: {
+        runId: ctx.runId,
+        name: gatedCall.name,
+        id: gatedCall.id,
+        input: parsedInput,
+        ...unwrappedField(toolCall),
+      },
     });
     const outputText = extractTextForModel(result.content);
     this.events.emit({
@@ -2378,9 +2424,18 @@ export class AgentEngine {
         resourceLinks: [],
         verdict: { type: "pass" },
         held: true,
+        ...read,
       }),
     });
-    return { toolCall, gatedCall, result, ms: 0, modelOutput: outputText, held: true };
+    return {
+      toolCall,
+      gatedCall,
+      result,
+      ms: 0,
+      modelOutput: outputText,
+      held: true,
+      ...(read.heldReason ? { heldReason: read.heldReason } : {}),
+    };
   }
 
   /**
@@ -2407,21 +2462,16 @@ export class AgentEngine {
    */
   private async checkAndGate(
     toolCall: LanguageModelV4ToolCall,
-    parsedInput: Record<string, unknown>,
+    offered: ToolCall,
     ctx: ToolExecContext,
   ): Promise<
     | { refused: ToolExecResult }
     | { gatedCall: ToolCall; result: ToolResult; held: true }
     | { gatedCall: ToolCall; result?: ToolResult; held?: undefined }
   > {
-    const offered: ToolCall = {
-      id: toolCall.toolCallId,
-      name: toolCall.toolName,
-      input: parsedInput,
-    };
     const offeredRefusal = agentDoorRefusal(toolCall, offered, await listedTool(ctx, offered.name));
     if (offeredRefusal) return { refused: offeredRefusal };
-    const checked = coerceAndValidateToolInput(parsedInput, toolSchemaFor(ctx, offered.name));
+    const checked = coerceAndValidateToolInput(offered.input, toolSchemaFor(ctx, offered.name));
     const validated: ToolCall = { ...offered, input: checked.input };
     if (checked.errorResult) return { gatedCall: validated, result: checked.errorResult };
     const repeat = repeatOfTrip(toolCall, validated, ctx);
@@ -2461,6 +2511,58 @@ export class AgentEngine {
   }
 
   /**
+   * The call the engine checks and runs: a call to the call tool is the tool it
+   * names, once its instructions have been read (`call-tool.ts`). The engine
+   * does not list the call tool, but a history written on a runtime that does
+   * replays here, and its model calls tools the same way. `done` is a call that
+   * ends here: refused, or answered with the tool's instructions.
+   */
+  private async unwrap(
+    toolCall: LanguageModelV4ToolCall,
+    parsedInput: Record<string, unknown>,
+    ctx: ToolExecContext,
+  ): Promise<{ call: ToolCall } | { done: ToolExecResult }> {
+    const id = toolCall.toolCallId;
+    if (toolCall.toolName !== CALL_TOOL_NAME) {
+      return { call: { id, name: toolCall.toolName, input: parsedInput } };
+    }
+    const parsed = parseCallTool(parsedInput);
+    if ("refusal" in parsed) {
+      const gatedCall = { id, name: toolCall.toolName, input: parsedInput };
+      return { done: { toolCall, gatedCall, result: parsed.refusal, ms: 0 } };
+    }
+    const call: ToolCall = { id, name: parsed.name, input: parsed.arguments ?? {} };
+    const tool = await listedTool(ctx, parsed.name);
+    const eligible =
+      tool &&
+      isAgentCallable(tool) &&
+      (ctx.toolSchemaMap.has(tool.name) ||
+        (ctx.config.toolPromotion?.isToolEligible(tool) ?? true));
+    if (!eligible) {
+      return { done: { toolCall, gatedCall: call, result: unavailableInner(parsed.name), ms: 0 } };
+    }
+    const decision = ctx.reads.decide(tool, {
+      arguments: parsed.arguments,
+      messageId: ctx.messageId,
+      listed: ctx.toolSchemaMap.has(tool.name),
+    });
+    if (decision.type === "run") return { call };
+    if (decision.type === "refused") {
+      return { done: { toolCall, gatedCall: call, result: decision.result, ms: 0 } };
+    }
+    if (decision.read) {
+      ctx.skills.claimFor(tool.name);
+      ctx.reads.answered(tool.name);
+    }
+    return {
+      done: this.finishHeldCall(toolCall, call, decision.result, call.input, ctx, {
+        heldReason: TOOL_SCHEMA_PENDING,
+        ...(decision.read ? { schemaRead: decision.read } : {}),
+      }),
+    };
+  }
+
+  /**
    * Run one tool call end-to-end: check and gate (checkAndGate) → execute →
    * bound → afterToolCall → supervisor → emit. Returns the record the loop
    * needs to build history and telemetry. Called from one phase of the
@@ -2489,7 +2591,11 @@ export class AgentEngine {
       };
     }
 
-    const checked = await this.checkAndGate(toolCall, parsedInput, ctx);
+    const offered = await this.unwrap(toolCall, parsedInput, ctx);
+    if ("done" in offered) return offered.done;
+    parsedInput = offered.call.input;
+
+    const checked = await this.checkAndGate(toolCall, offered.call, ctx);
     if ("refused" in checked) return checked.refused;
     if (checked.held)
       return this.finishHeldCall(toolCall, checked.gatedCall, checked.result, parsedInput, ctx);
@@ -2513,6 +2619,7 @@ export class AgentEngine {
         id: gatedCall.id,
         resourceUri,
         input: parsedInput,
+        ...unwrappedField(toolCall),
       },
     });
 

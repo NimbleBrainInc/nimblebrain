@@ -19,6 +19,7 @@ import type {
   UserContentPart,
   UserMessageEvent,
 } from "../conversation/types.ts";
+import { unwrapCall } from "../engine/call-tool.ts";
 import { boundToolResultForModel } from "../engine/content-helpers.ts";
 import { guidanceByToolCall, withGuidance } from "../engine/skill-delivery.ts";
 import { CONNECTOR_SKILL_SYNTHETIC, SKILL_ACTIVATED_SYNTHETIC } from "../engine/types.ts";
@@ -580,10 +581,11 @@ function buildToolCallMeta(
   toolInputs: Map<string, unknown>,
 ) {
   const done = toolDones.get(tc.toolCallId)!;
+  const call = unwrapCall(tc.toolName, parseToolInput(tc.input));
   return {
     id: tc.toolCallId,
-    name: tc.toolName,
-    input: (toolInputs.get(tc.toolCallId) ?? parseToolInput(tc.input)) as Record<string, unknown>,
+    name: call.name,
+    input: (toolInputs.get(tc.toolCallId) ?? call.input) as Record<string, unknown>,
     output: done.output,
     ok: done.ok ?? true,
     ms: done.ms ?? 0,
@@ -624,8 +626,15 @@ function buildToolResultMessage(
       },
     ],
     timestamp: done.ts ?? fallbackTs,
-    ...(activation
-      ? { metadata: { synthetic: SKILL_ACTIVATED_SYNTHETIC, skill: activation.skillName } }
+    ...(activation || done.schemaRead
+      ? {
+          metadata: {
+            ...(activation
+              ? { synthetic: SKILL_ACTIVATED_SYNTHETIC, skill: activation.skillName }
+              : {}),
+            ...(done.schemaRead ? { schemaRead: done.schemaRead } : {}),
+          },
+        }
       : {}),
   };
 }

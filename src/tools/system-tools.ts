@@ -2,6 +2,7 @@ import { NoopEventSink } from "../adapters/noop-events.ts";
 import { browseCatalog } from "../catalogs/browse.ts";
 import { isToolEnabled, type ResolvedFeatures } from "../config/features.ts";
 import type { CatalogListing } from "../connectors/catalog/types.ts";
+import { SEARCH_GUIDANCE, searchedInstructions, searchedRead } from "../engine/call-tool.ts";
 import { textContent } from "../engine/content-helpers.ts";
 import type { EventSink, ToolPromotionControls, ToolResult, ToolSchema } from "../engine/types.ts";
 import { isModelVisible, NON_ADVANCING_META_KEY } from "../engine/types.ts";
@@ -922,6 +923,8 @@ async function searchTools(
   pluginCtx?: ManageConnectorsContext,
 ): Promise<ToolResult> {
   const found = await rankInstalledTools(runtime, getRegistry, toolEligibilityCtx, query);
+  // A tool's instructions are one tool's whole answer: nothing is added to them.
+  if (searchedRead(found) || found.isError) return found;
   // The caller's own plugins that are off here: named, never their tools, so
   // the model can ask for one (`src/tools/plugin-request.ts`).
   const offHere = pluginCtx ? await discoverUngrantedPlugins(pluginCtx, query) : [];
@@ -943,11 +946,11 @@ async function searchTools(
  * How to call a match, told for the loop the search runs in. The native engine
  * installs its promotion controls on the request context for the length of its
  * run (`EngineConfig.toolPromotion`), and only there can `nb__manage_tools`
- * promote. Without them (an external runtime's tool projection, which offers
- * every tool from the start, or a client outside a run) a match is called
- * directly.
+ * promote. A run on an external runtime calls it through the call tool. Outside
+ * both (a client outside a run) a match is called directly.
  */
 function callGuidance(): string {
+  if (getRequestContext()?.callsUnlistedTools) return SEARCH_GUIDANCE;
   if (getRequestContext()?.toolPromotion === undefined) {
     return "\nCall a match directly by its name: every tool you may use is already offered to you.";
   }
@@ -977,6 +980,10 @@ async function rankInstalledTools(
     (t) => toolEligibilityCtx?.isToolEligible(t) ?? isModelVisible(t),
   );
   if (!q) return groupToolsBySource(all);
+  if (getRequestContext()?.callsUnlistedTools) {
+    const exact = all.find((t) => t.name === query.trim());
+    if (exact) return searchedInstructions(exact, undefined);
+  }
   const matches = rankToolSearchResults(all, q);
   if (matches.length === 0)
     // Mark non-advancing (out-of-band, via `_meta`) so repeated empty

@@ -5,7 +5,13 @@ import type {
   SharedV4ProviderOptions,
 } from "@ai-sdk/provider";
 import type { ResourceLinkInfo } from "../engine/content-helpers.ts";
-import type { ContextAssembledSource, EventSink, SkillsLoadedEntry } from "../engine/types.ts";
+import type { SchemaRead } from "../engine/schemas/events.ts";
+import type {
+  ContextAssembledSource,
+  EventSink,
+  SkillsLoadedEntry,
+  TOOL_SCHEMA_PENDING,
+} from "../engine/types.ts";
 import type { PluginRequestAnswer } from "../platform/schemas/plugins.ts";
 
 /** Re-exported for the runtime, which does not import `platform/` (AGENTS.md, Layering). */
@@ -251,6 +257,12 @@ interface StoredMessageMetadata {
    * output, by skill name. Read beside `synthetic` to dedup re-delivery.
    */
   connectorSkills?: string[];
+  /**
+   * The tool whose instructions this tool result carries, by name and hash. A
+   * later turn reads it to know the model has them; compaction drops it with
+   * the message.
+   */
+  schemaRead?: SchemaRead;
   toolCalls?: Array<{
     id: string;
     name: string;
@@ -395,7 +407,11 @@ export interface ToolStartEvent {
   runId: string;
   name: string;
   id: string;
-  /** Present only when logging.level is "debug". */
+  /**
+   * Present when logging.level is "debug", and always on a call made through the
+   * call tool: the saved block holds the model's own call, so the arguments of
+   * the tool it reached are kept here.
+   */
   input?: unknown;
 }
 
@@ -432,9 +448,13 @@ export interface ToolDoneEvent {
   resourceLinks?: ResourceLinkInfo[];
   /**
    * The call did not run: the engine held it until the guidance for its tool
-   * reached the model. Its `output` is the held notice the model read.
+   * reached the model, or its instructions did (`heldReason`). Its `output` is
+   * what the model read in place of a result.
    */
   held?: true;
+  heldReason?: typeof TOOL_SCHEMA_PENDING;
+  /** The tool whose instructions `output` carries, and their hash. */
+  schemaRead?: SchemaRead;
 }
 
 export interface ToolProgressEvent {

@@ -16,6 +16,11 @@
  * (`errorReason`, `held`), since the run worker reports a run's calls from them
  * whichever runtime ran it.
  *
+ * It serves exactly the run's own list. Every other tool the run may call is
+ * reached through the call tool in that list (`src/engine/call-tool.ts`), which
+ * is unwrapped before any check, so each gate and each record sees the tool it
+ * names.
+ *
  * Skills bound to tools are delivered here as the engine delivers them, by the
  * same module (`src/engine/skill-delivery.ts`): the first call to a bound tool
  * is held until its guidance has been read, and a call that runs first gets the
@@ -33,11 +38,23 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import type { CallToolResult, Tool } from "@modelcontextprotocol/server";
 import { InMemoryTransport, Server } from "@modelcontextprotocol/server";
 import {
+  CALL_TOOL_NAME,
+  createSchemaReads,
+  namingTool,
+  notListedMessage,
+  parseCallTool,
+  type SchemaReads,
+  schemaHash,
+  searchedRead,
+  unavailableInner,
+} from "../engine/call-tool.ts";
+import {
   boundToolResultForModel,
   extractResourceLinks,
   extractTextForModel,
   textContent,
 } from "../engine/content-helpers.ts";
+import type { SchemaRead } from "../engine/schemas/events.ts";
 import { createSkillDelivery, type SkillDelivery } from "../engine/skill-delivery.ts";
 import { estimateToolDescriptionTokens } from "../engine/token-estimate.ts";
 import {
@@ -51,8 +68,10 @@ import {
   type EngineHooks,
   type EventSink,
   isAgentCallable,
+  MODEL_MESSAGE_ID_META_KEY,
   SKILL_ACTIVATED_META_KEY,
   SKILL_SUPPRESSION_META_KEY,
+  TOOL_SCHEMA_PENDING,
   type ToolCall,
   type ToolCallRecord,
   type ToolResult,
@@ -71,13 +90,23 @@ const ENGINE_STATE_TOOLS = new Set(["nb__manage_tools"]);
 
 /** Told of every call, in order, so a runtime can place it in the run's record. */
 export interface ToolProjectionObserver {
-  /** Before `tool.start`: the call has passed its checks and is about to run. */
+  /**
+   * Before `tool.start`: the call has passed its checks and is about to run.
+   * `call` is the one the agent's model made, with the arguments it sent, so a
+   * later turn replays it as it was.
+   */
   callStarting(call: ToolCall): void;
 }
 
 export interface ToolProjectionOptions {
   runId: string;
   router: ToolRouter;
+  /** The run's list (`ResolvedRun.tools`): what `tools/list` answers, in this order. */
+  tools: readonly ToolSchema[];
+  /** Whether the run may call a tool that is not in `tools`. Absent allows every one the router has. */
+  isToolEligible?: (tool: ToolSchema) => boolean;
+  /** Tools whose instructions the conversation's history already carries. */
+  schemaReads?: readonly SchemaRead[];
   events: EventSink;
   signal?: AbortSignal;
   maxToolResultSize?: number;
@@ -145,14 +174,21 @@ export async function openToolProjection(opts: ToolProjectionOptions): Promise<T
     delivered: opts.skills?.delivered ?? [],
     events: opts.events,
   });
-  const tools = await projectedTools(opts.router);
-  const toolsByName = new Map(tools.map((t) => [t.name, t]));
-  logToolSizes(opts.runId, tools, toolsByName);
+  const served = opts.tools.filter((t) => isAgentCallable(t) && !ENGINE_STATE_TOOLS.has(t.name));
+  const catalog = await openCatalog(opts, served);
+  const run: ProjectedRun = {
+    opts,
+    catalog,
+    records,
+    skills,
+    reads: createSchemaReads(opts.schemaReads ?? [], opts.maxToolResultSize),
+  };
+  logToolSizes(opts.runId, served, catalog.callable());
 
   // A call ends with the run or with its own request, whichever is cancelled first.
-  const callTool: CallTool = (name, input, request) => {
+  const callTool: CallTool = (offered, request) => {
     const signal = opts.signal ? AbortSignal.any([opts.signal, request]) : request;
-    return runInRunContext(() => dispatch(opts, toolsByName, records, skills, name, input, signal));
+    return runInRunContext(() => dispatch(run, offered, signal));
   };
 
   let mcp: (McpChannel & { close(): Promise<void> }) | null = null;
@@ -168,7 +204,7 @@ export async function openToolProjection(opts: ToolProjectionOptions): Promise<T
   return {
     channel() {
       if (closed) throw new Error("tool projection is closed");
-      mcp ??= openChannel(() => createServer(tools, callTool));
+      mcp ??= openChannel(() => createServer(served, callTool));
       return mcp;
     },
     calls: () => [...records],
@@ -244,10 +280,62 @@ function openChannel(server: () => Server): McpChannel & { close(): Promise<void
   };
 }
 
-/** The tools an agent may call: the router's set, model-visible, minus engine state. */
-async function projectedTools(router: ToolRouter): Promise<ToolSchema[]> {
-  const all = await router.availableTools();
-  return all.filter((t) => isAgentCallable(t) && !ENGINE_STATE_TOOLS.has(t.name));
+/** One run's projection: what every call reads and adds to. */
+interface ProjectedRun {
+  opts: ToolProjectionOptions;
+  catalog: Catalog;
+  records: ToolCallRecord[];
+  skills: SkillDelivery;
+  reads: SchemaReads;
+}
+
+/** The run's tools by name: those it serves, and those it reaches through the call tool. */
+interface Catalog {
+  /** The run's list holds the call tool. */
+  callsUnlisted: boolean;
+  served(name: string): ToolSchema | undefined;
+  /** A tool by name, re-reading the router once when the name is unknown. */
+  find(name: string): Promise<ToolSchema | undefined>;
+  /** Read the router again. Calls that arrive while it is being read share the read. */
+  refresh(): Promise<void>;
+  callable(): ReadonlyMap<string, ToolSchema>;
+}
+
+async function openCatalog(
+  opts: ToolProjectionOptions,
+  served: readonly ToolSchema[],
+): Promise<Catalog> {
+  const servedByName = new Map(served.map((t) => [t.name, t]));
+  const callsUnlisted = servedByName.has(CALL_TOOL_NAME);
+  let byName = new Map(servedByName);
+  let reading: Promise<void> | undefined;
+
+  const read = async () => {
+    const all = await opts.router.availableTools();
+    const reachable = all.filter(
+      (t) =>
+        isAgentCallable(t) && !ENGINE_STATE_TOOLS.has(t.name) && (opts.isToolEligible?.(t) ?? true),
+    );
+    byName = new Map([...reachable.map((t) => [t.name, t] as const), ...servedByName]);
+  };
+  const refresh = () => {
+    reading ??= read().finally(() => {
+      reading = undefined;
+    });
+    return reading;
+  };
+  if (callsUnlisted) await refresh();
+
+  return {
+    callsUnlisted,
+    served: (name) => servedByName.get(name),
+    async find(name) {
+      if (!byName.has(name)) await refresh();
+      return byName.get(name);
+    },
+    refresh,
+    callable: () => byName,
+  };
 }
 
 /**
@@ -291,11 +379,15 @@ function toolSource(name: string): string {
   return at > 0 ? name.slice(0, at) : name;
 }
 
-type CallTool = (
-  name: string,
-  input: Record<string, unknown>,
-  request: AbortSignal,
-) => Promise<CallToolResult>;
+/** A call as the agent sent it. */
+interface OfferedCall {
+  name: string;
+  input: Record<string, unknown>;
+  /** The model message it came from, when the agent says. */
+  messageId?: string;
+}
+
+type CallTool = (offered: OfferedCall, request: AbortSignal) => Promise<CallToolResult>;
 
 function createServer(tools: ToolSchema[], callTool: CallTool): Server {
   const server = new Server(
@@ -303,13 +395,17 @@ function createServer(tools: ToolSchema[], callTool: CallTool): Server {
     { capabilities: { tools: {} } },
   );
   server.setRequestHandler("tools/list", () => ({ tools: tools.map(toMcpTool) }));
-  server.setRequestHandler("tools/call", (request, ctx) =>
-    callTool(
-      request.params.name,
-      (request.params.arguments ?? {}) as Record<string, unknown>,
+  server.setRequestHandler("tools/call", (request, ctx) => {
+    const messageId = request.params._meta?.[MODEL_MESSAGE_ID_META_KEY];
+    return callTool(
+      {
+        name: request.params.name,
+        input: (request.params.arguments ?? {}) as Record<string, unknown>,
+        ...(typeof messageId === "string" ? { messageId } : {}),
+      },
       ctx.mcpReq.signal,
-    ),
-  );
+    );
+  });
   return server;
 }
 
@@ -325,53 +421,133 @@ function toMcpTool(tool: ToolSchema): Tool {
 }
 
 /**
- * One call, end to end: the checks the engine applies to a model's call, the
- * hold for bound guidance, the router, the result bound, and the record. An
- * unknown or hidden tool is an error result, never a thrown request, so the
- * agent sees why and can recover.
+ * The tool a call reaches: the one it names, or the one the call tool names.
+ * A name the run was not sent is refused with how to reach it.
+ */
+async function resolveCall(
+  run: ProjectedRun,
+  offered: OfferedCall,
+): Promise<
+  | {
+      schema: ToolSchema;
+      /** Set when the call came through the call tool. */
+      unwrapped?: { arguments: Record<string, unknown> | undefined };
+    }
+  | { refusal: ToolResult }
+> {
+  const { catalog } = run;
+  if (offered.name !== CALL_TOOL_NAME || !catalog.callsUnlisted) {
+    const schema = catalog.served(offered.name);
+    if (schema) return { schema };
+    const text = catalog.callsUnlisted
+      ? notListedMessage(offered.name)
+      : `Tool not available: ${offered.name}`;
+    return { refusal: { content: textContent(text), isError: true } };
+  }
+  const parsed = parseCallTool(offered.input);
+  if ("refusal" in parsed) return parsed;
+  const schema = await catalog.find(parsed.name);
+  if (!schema) return { refusal: unavailableInner(parsed.name) };
+  return { schema, unwrapped: { arguments: parsed.arguments } };
+}
+
+/**
+ * One call, end to end: the call tool unwrapped, the read check, the checks the
+ * engine applies to a model's call, the hold for bound guidance, the router,
+ * the result bound, and the record. An unknown or hidden tool is an error
+ * result, never a thrown request, so the agent sees why and can recover.
  */
 async function dispatch(
-  opts: ToolProjectionOptions,
-  toolsByName: Map<string, ToolSchema>,
-  records: ToolCallRecord[],
-  skills: SkillDelivery,
-  name: string,
-  rawInput: Record<string, unknown>,
+  run: ProjectedRun,
+  offered: OfferedCall,
   signal: AbortSignal,
 ): Promise<CallToolResult> {
+  const { opts, skills, reads } = run;
   const id = `call_${crypto.randomUUID().slice(0, 12)}`;
-  const schema = toolsByName.get(name);
-  if (!schema) {
-    return toCallToolResult({ content: textContent(`Tool not available: ${name}`), isError: true });
-  }
-  const { call, refusal, held, denied } = await gate(opts, schema, skills, signal, {
-    id,
-    name,
-    input: rawInput,
-  });
+  const resolved = await resolveCall(run, offered);
+  if ("refusal" in resolved) return toCallToolResult(resolved.refusal);
+  const { schema, unwrapped } = resolved;
+  const { name } = schema;
+  const rawInput = unwrapped ? (unwrapped.arguments ?? {}) : offered.input;
+  const checked = await checkCall(run, offered, resolved, { id, name, input: rawInput }, signal);
+  const { call, held, heldReason } = checked;
   const uiMeta = schema.meta?.ui as Record<string, unknown> | undefined;
   const resourceUri = typeof uiMeta?.resourceUri === "string" ? uiMeta.resourceUri : undefined;
 
-  opts.observer?.callStarting(call);
+  opts.observer?.callStarting({ id, name: offered.name, input: offered.input });
   opts.events.emit({
     type: "tool.start",
-    data: { runId: opts.runId, name, id, resourceUri, input: rawInput },
+    data: {
+      runId: opts.runId,
+      name,
+      id,
+      resourceUri,
+      input: rawInput,
+      ...(unwrapped ? { unwrapped: true as const } : {}),
+    },
   });
-  // A call that runs gets its tool's guidance after it, as in the engine.
-  if (!held && !denied) skills.claimFor(name);
+  // A call that runs gets its tool's guidance after it, as in the engine; a read
+  // gets it with the instructions, so the call that follows is not held for it.
+  if (checked.schemaRead || checked.runs) skills.claimFor(name);
 
   const start = performance.now();
-  let result = refusal ?? (await execute(opts.router, call, signal));
-  result = enforceMaxToolResultSize(result, opts.maxToolResultSize);
+  const ran = await runCall(run, offered, checked, unwrapped !== undefined, signal);
+  let { result } = ran;
+  const { schemaRead } = ran;
   const ms = performance.now() - start;
   if (!held && opts.hooks?.afterToolCall) result = await opts.hooks.afterToolCall(call, result);
 
+  const { modelOutput, bounded } = recordDone(run, {
+    id,
+    call,
+    result,
+    ms,
+    resourceUri,
+    held,
+    heldReason,
+    schemaRead,
+  });
+
+  // The agent's model sees what the native engine's model would: the bounded
+  // text, then any guidance delivered with this call.
+  const guidance = (await skills.settle()).map((d) =>
+    formatConnectorSkillBlock(d.skillName, d.scope, d.skillBody, d.heldToolCallId !== undefined),
+  );
+  if (schemaRead) reads.answered(schemaRead.name);
+  const seen = bounded ? textContent(modelOutput) : result.content;
+  return toCallToolResult({
+    ...result,
+    content: [...seen, ...guidance.flatMap((text) => textContent(text))],
+  });
+}
+
+/** A finished call's `tool.done`, skill markers and record; returns the text the model sees. */
+function recordDone(
+  run: ProjectedRun,
+  done: {
+    id: string;
+    call: ToolCall;
+    result: ToolResult;
+    ms: number;
+    resourceUri: string | undefined;
+    held: true | undefined;
+    heldReason: typeof TOOL_SCHEMA_PENDING | undefined;
+    schemaRead: SchemaRead | undefined;
+  },
+): { modelOutput: string; bounded: boolean } {
+  const { opts, records, skills } = run;
+  const { id, call, result, ms, resourceUri, held, heldReason, schemaRead } = done;
+  const { name } = call;
   const outputText = extractTextForModel(result.content);
   const modelOutput = held
     ? outputText
     : boundToolResultForModel(outputText, { hasUiResource: !!resourceUri });
   const bounded = modelOutput !== outputText;
   const resourceLinks = extractResourceLinks(result.content);
+  const heldFields = {
+    ...(held ? { held: true as const } : {}),
+    ...(heldReason ? { heldReason } : {}),
+  };
 
   opts.events.emit({
     type: "tool.done",
@@ -387,7 +563,8 @@ async function dispatch(
       modelOutput,
       resourceLinks,
       verdict: { type: "pass" },
-      ...(held ? { held: true as const } : {}),
+      ...heldFields,
+      ...(schemaRead ? { schemaRead } : {}),
     }),
   });
   recordSkillMarkers(opts, id, result, skills);
@@ -401,21 +578,103 @@ async function dispatch(
     // The fields the engine's record carries for the run worker: why the
     // call failed, and that it was held rather than run.
     ...(result.isError ? errorReasonField(result) : {}),
-    ...(held ? { held: true as const } : {}),
+    ...heldFields,
     ...(resourceUri ? { resourceUri } : {}),
     ...(resourceLinks.length > 0 ? { resourceLinks } : {}),
   });
 
-  // The agent's model sees what the native engine's model would: the bounded
-  // text, then any guidance delivered with this call.
-  const guidance = (await skills.settle()).map((d) =>
-    formatConnectorSkillBlock(d.skillName, d.scope, d.skillBody, d.heldToolCallId !== undefined),
-  );
-  const seen = bounded ? textContent(modelOutput) : result.content;
-  return toCallToolResult({
-    ...result,
-    content: [...seen, ...guidance.flatMap((text) => textContent(text))],
-  });
+  return { modelOutput, bounded };
+}
+
+/**
+ * A call's checks: for a call through the call tool, whether the model has read
+ * the tool's instructions (a call that has not is held, and gets them), then the
+ * engine's checks on any call that may run.
+ */
+async function checkCall(
+  run: ProjectedRun,
+  offered: OfferedCall,
+  resolved: { schema: ToolSchema; unwrapped?: { arguments: Record<string, unknown> | undefined } },
+  toolCall: ToolCall,
+  signal: AbortSignal,
+): Promise<Gated & { schemaRead?: SchemaRead; runs: boolean }> {
+  const { schema, unwrapped } = resolved;
+  const decision = unwrapped
+    ? run.reads.decide(schema, {
+        arguments: unwrapped.arguments,
+        listed: run.catalog.served(schema.name) !== undefined,
+        ...(offered.messageId !== undefined ? { messageId: offered.messageId } : {}),
+      })
+    : ({ type: "run" } as const);
+  if (decision.type === "run") {
+    const gated = await gate(run.opts, schema, run.skills, signal, toolCall);
+    return { ...gated, runs: !gated.held && !gated.denied };
+  }
+  if (decision.type === "refused") return { call: toolCall, refusal: decision.result, runs: false };
+  return {
+    call: toolCall,
+    refusal: decision.result,
+    held: true,
+    heldReason: TOOL_SCHEMA_PENDING,
+    runs: false,
+    ...(decision.read ? { schemaRead: decision.read } : {}),
+  };
+}
+
+/**
+ * The call's result: the router's answer, or the refusal in its place, bounded.
+ * A search that answered with one tool's instructions is a read of that tool. An
+ * error from a call through the call tool names the tool it reached first.
+ */
+async function runCall(
+  run: ProjectedRun,
+  offered: OfferedCall,
+  checked: Gated & { schemaRead?: SchemaRead },
+  unwrapped: boolean,
+  signal: AbortSignal,
+): Promise<{ result: ToolResult; schemaRead?: SchemaRead }> {
+  const { opts } = run;
+  let result = checked.refusal ?? (await execute(opts.router, checked.call, signal));
+  result = enforceMaxToolResultSize(result, opts.maxToolResultSize);
+  let { schemaRead } = checked;
+  const searched = checked.held ? undefined : await searchedTool(run, result);
+  if (searched && "refusal" in searched) result = searched.refusal;
+  else if (searched) {
+    schemaRead = searched;
+    run.reads.searched(searched, offered.messageId);
+    run.skills.claimFor(searched.name);
+  }
+  if (unwrapped) result = namingTool(checked.call.name, result);
+  return { result, ...(schemaRead ? { schemaRead } : {}) };
+}
+
+/**
+ * The read an exact-name search made, checked against what this run may call:
+ * the marker says which tool the search described, and the run's own catalog
+ * says whether that is a tool it can reach, and the same one.
+ */
+async function searchedTool(
+  run: ProjectedRun,
+  result: ToolResult,
+): Promise<SchemaRead | { refusal: ToolResult } | undefined> {
+  const read = result.isError || !run.catalog.callsUnlisted ? undefined : searchedRead(result);
+  if (!read) return undefined;
+  let tool = await run.catalog.find(read.name);
+  if (!tool) return { refusal: unavailableInner(read.name) };
+  if (schemaHash(tool) !== read.hash) {
+    await run.catalog.refresh();
+    tool = await run.catalog.find(read.name);
+  }
+  return tool && schemaHash(tool) === read.hash ? read : undefined;
+}
+
+/** A checked call: how it runs, or what the agent gets in place of running it. */
+interface Gated {
+  call: ToolCall;
+  refusal?: ToolResult;
+  held?: true;
+  heldReason?: typeof TOOL_SCHEMA_PENDING;
+  denied?: true;
 }
 
 /**
@@ -431,7 +690,7 @@ async function gate(
   skills: SkillDelivery,
   signal: AbortSignal,
   offered: ToolCall,
-): Promise<{ call: ToolCall; refusal?: ToolResult; held?: true; denied?: true }> {
+): Promise<Gated> {
   const checked = coerceAndValidateToolInput(offered.input, schema);
   const call: ToolCall = { ...offered, input: checked.input };
   if (checked.errorResult) return { call, refusal: checked.errorResult };

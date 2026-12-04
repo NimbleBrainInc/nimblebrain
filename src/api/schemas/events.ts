@@ -278,6 +278,8 @@ export interface ToolStartEvent {
   /** The tool's inline `ui://` binding, when it has one. */
   resourceUri?: string;
   input: Record<string, unknown>;
+  /** The model called it through `nb__call_tool`; `name` and `input` are the tool it called. */
+  unwrapped?: true;
 }
 
 /** A tool's raw result, sent when the tool has an inline UI binding. */
@@ -302,8 +304,12 @@ export interface ToolDoneEvent {
   supervisorTripped?: true;
   trippedTool?: string;
   consecutiveRepeats?: number;
-  /** The call did not run; it waits for guidance the model has not read yet. */
+  /** The call did not run; it waits for guidance or instructions the model has not read yet. */
   held?: true;
+  /** Why it was held; absent when it waits for skill guidance. */
+  heldReason?: "tool_schema_pending";
+  /** The tool whose instructions the result carries, and their hash. */
+  schemaRead?: { name: string; hash: string };
   /** The workspace the call ran in. */
   workspaceId?: string;
 }

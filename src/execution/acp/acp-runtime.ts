@@ -283,6 +283,11 @@ async function openSession(
   const projection = await openToolProjection({
     runId: run.runId,
     router: io.tools,
+    tools: run.tools,
+    ...(run.config.toolPromotion
+      ? { isToolEligible: run.config.toolPromotion.isToolEligible }
+      : {}),
+    schemaReads: run.config.schemaReads ?? [],
     events: io.events,
     signal: run.config.signal,
     maxToolResultSize: run.config.maxToolResultSize,
@@ -294,7 +299,7 @@ async function openSession(
     observer: recorder,
   });
   cleanup.push(() => projection.close());
-  const projected = new Set((await io.tools.availableTools()).map((t) => t.name));
+  const projected = new Set(run.tools.map((t) => t.name));
 
   const opened = await agentConnection.open(run);
   cleanup.push(() => opened.close());

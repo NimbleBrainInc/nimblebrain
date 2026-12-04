@@ -10,6 +10,7 @@
  * literally. It is the only thing separating the caller's own account from a
  * same-named workspace source, so `gmail__*` does not reach `my_gmail__send`.
  */
+import { CALL_TOOL_NAME } from "../engine/call-tool.ts";
 
 /**
  * Whether `toolName` matches `pattern`.
@@ -35,8 +36,8 @@ export function toolNameMatchesPattern(toolName: string, pattern: string): boole
 
 /**
  * The tools a run limited to `allowedTools` reaches whatever its list says:
- * search and activation, which are how it finds and promotes the tools it is
- * allowed, and the skill catalog's loader, which only reads guidance the
+ * search, activation and the call tool, which are how it finds and reaches the
+ * tools it is allowed (the tool named inside a call is still held to the list), and the skill catalog's loader, which only reads guidance the
  * workspace already offers every run. Every other `nb__` tool reads or changes
  * something beyond those (a connector's resources, the owner's preferences), so
  * it passes only when the list names it.
@@ -44,6 +45,7 @@ export function toolNameMatchesPattern(toolName: string, pattern: string): boole
 const RUN_DISCOVERY_TOOLS: ReadonlySet<string> = new Set([
   "nb__search",
   "nb__manage_tools",
+  CALL_TOOL_NAME,
   "nb__use_skill",
 ]);
 

@@ -41,6 +41,7 @@ import {
   NON_ADVANCING_META_KEY,
   SKILL_ACTIVATED_META_KEY,
   SKILL_SUPPRESSION_META_KEY,
+  TOOL_SCHEMA_READ_META_KEY,
   type ToolResult,
 } from "../engine/types.ts";
 import {
@@ -4321,12 +4322,13 @@ function infraErrorMeta(): { _meta: Record<string, unknown> } {
  * setting it on its own errors would escape the loop guard permanently. Only
  * `McpSource` itself sets it, on failures it observed in transport.
  *
- * `NON_ADVANCING_META_KEY`, `SKILL_ACTIVATED_META_KEY`, and
- * `SKILL_SUPPRESSION_META_KEY` are stripped from every source that crosses a real
+ * `NON_ADVANCING_META_KEY`, `SKILL_ACTIVATED_META_KEY`,
+ * `SKILL_SUPPRESSION_META_KEY`, and `TOOL_SCHEMA_READ_META_KEY` are stripped from every source that crosses a real
  * transport; in-process sources (`inProcess: true`: the platform's own tools,
  * such as `nb__search` and the skill tools, which legitimately emit them) carry
  * them through. A connector setting the skill keys could mute curated guidance
- * by name. Accepting the non-advancing key from a connector could only tighten
+ * by name; one setting the schema-read key could have its call run before the
+ * model had the tool's instructions. Accepting the non-advancing key from a connector could only tighten
  * the guard on that connector, but no connector sets it, and accepting it would
  * make the supervisor's internals a contract with every server.
  */
@@ -4350,6 +4352,10 @@ function hostOwnedMetaStripped(
   }
   if (!opts.inProcess && SKILL_SUPPRESSION_META_KEY in out) {
     const { [SKILL_SUPPRESSION_META_KEY]: _droppedSuppression, ...rest } = out;
+    out = rest;
+  }
+  if (!opts.inProcess && TOOL_SCHEMA_READ_META_KEY in out) {
+    const { [TOOL_SCHEMA_READ_META_KEY]: _droppedRead, ...rest } = out;
     out = rest;
   }
   return out;

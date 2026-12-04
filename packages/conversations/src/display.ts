@@ -127,6 +127,8 @@ interface ToolStartEvent {
   type: "tool.start";
   runId: string;
   id: string;
+  /** The tool the call reached. */
+  name?: string;
   input?: unknown;
 }
 interface ToolDoneEvent {
@@ -139,7 +141,7 @@ interface ToolDoneEvent {
   output: string;
   resourceUri?: string;
   resourceLinks?: DisplayResourceLink[];
-  /** The call did not run: it was held for its tool's guidance. */
+  /** The call did not run: it was held for its tool's guidance or instructions. */
   held?: true;
 }
 interface SkillsLoadedEvent {
@@ -321,6 +323,7 @@ function reconstruct(events: ReadEvent[]): DisplayMessage[] {
 
 interface RunScan {
   toolDones: Map<string, ToolDoneEvent>;
+  toolNames: Map<string, string>;
   toolInputs: Map<string, unknown>;
   llmResponses: LlmResponseEvent[];
   skillsLoaded: DisplaySkillsContext | undefined;
@@ -375,6 +378,8 @@ function collectRunContent(inner: ReadEvent, runId: string, into: RunScan): void
   if (isLlmResponse(inner) && inner.runId === runId) {
     into.llmResponses.push(inner);
   } else if (isToolStart(inner) && inner.runId === runId) {
+    const name = str(inner.name);
+    if (name && str(inner.id)) into.toolNames.set(inner.id, name);
     if (inner.input !== undefined && str(inner.id)) into.toolInputs.set(inner.id, inner.input);
   } else if (isToolDone(inner) && inner.runId === runId && str(inner.id)) {
     into.toolDones.set(inner.id, inner);
@@ -386,6 +391,7 @@ function collectRunContent(inner: ReadEvent, runId: string, into: RunScan): void
 function scanRun(events: ReadEvent[], start: number, runId: string): RunScan {
   const scan: RunScan = {
     toolDones: new Map(),
+    toolNames: new Map(),
     toolInputs: new Map(),
     llmResponses: [],
     skillsLoaded: undefined,
@@ -436,7 +442,7 @@ function buildToolCall(tc: ContentPart, scan: RunScan): DisplayToolCall {
   const done = scan.toolDones.get(toolCallId);
   const input = parseToolInput(scan.toolInputs.get(toolCallId) ?? tc.input);
   const ok = typeof done?.ok === "boolean" ? done.ok : true;
-  const name = str(tc.toolName) ?? "";
+  const name = scan.toolNames.get(toolCallId) ?? str(tc.toolName) ?? "";
   const text = str(done?.output) ?? "";
   return {
     id: toolCallId,
@@ -465,7 +471,7 @@ function buildRunBlocks(scan: RunScan): { blocks: DisplayBlock[]; toolCalls: Dis
     if (reasoning) blocks.push({ type: "reasoning", text: reasoning });
     const text = extractText(parts);
     if (text) blocks.push({ type: "text", text });
-    // A call held for its tool's guidance ran nothing; its re-issue is the one shown.
+    // A call held for its tool's guidance or instructions ran nothing; its re-issue is the one shown.
     const calls = parts
       .filter(
         (c) => c.type === "tool-call" && scan.toolDones.get(str(c.toolCallId) ?? "")?.held !== true,

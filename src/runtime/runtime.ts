@@ -80,6 +80,7 @@ import {
   type ListOptions,
   type StoredMessage,
 } from "../conversation/types.ts";
+import { collectSchemaReads } from "../engine/call-tool.ts";
 import { textContent } from "../engine/content-helpers.ts";
 import type { AdminToolCallPayload } from "../engine/schemas/events.ts";
 import { estimateMessageTokens, estimateToolDescriptionTokens } from "../engine/token-estimate.ts";
@@ -230,6 +231,7 @@ import {
 } from "../plugins/installed/record.ts";
 import type {
   AppStateInfo,
+  CallToolInfo,
   FocusedAppInfo,
   Layer3SkillEntry,
   PromptAppInfo,
@@ -332,7 +334,7 @@ import {
   announceResourceListChangedFor,
   relayIdentitySourceNotifications,
 } from "../tools/server-notifications.ts";
-import { surfaceTools } from "../tools/surfacing.ts";
+import { callToolSurface, suggestedTools, surfaceTools } from "../tools/surfacing.ts";
 import {
   createSystemTools,
   READ_RESOURCE_TOOL,
@@ -2618,7 +2620,7 @@ export class Runtime {
     // org/workspace/user + connector always-on; vendored core excluded).
     const composedSkills = composedSkillNames(composed);
     // The tools a run calls read the composed skills from its request context.
-    const runCtx: RequestContext = { ...reqCtx, composedSkills };
+    const runCtx = runRequestContext(reqCtx, composedSkills, agentRuntime);
     const skillsLoaded = buildSkillsLoadedPayload(
       collectLoadedSkills({
         trigger: composed.skillMatch,
@@ -2673,6 +2675,8 @@ export class Runtime {
         ...this.collectInjectedConnectorSkills(effectiveHistory),
         ...composedSkills,
       ],
+      // Also from the un-rehydrated history, for the same reason.
+      schemaReads: collectSchemaReads(effectiveHistory),
       signal: deadline.signal,
     });
 
@@ -2905,6 +2909,14 @@ export class Runtime {
     return completeWithModel(this.resolveModelFn(slot));
   }
 
+  /**
+   * Whether a chat's runtime promotes tools (`RuntimeCapabilities.promotesTools`):
+   * what a chat's prompt says about reaching an unlisted tool follows it.
+   */
+  chatPromotesTools(): boolean {
+    return this.agentRuntimes.select(this.config.execution?.default).capabilities.promotesTools;
+  }
+
   private agentRuntimeFor(spec: RunSpec, runId: string): AgentRuntime {
     const preferred = this.agentRuntimes.select(this.config.execution?.default);
     const unheld = termTheRuntimeCannotHold(preferred, spec, this.holdsByGrant(preferred));
@@ -3082,20 +3094,28 @@ export class Runtime {
     // before the matcher, which takes its `capability` skills as candidates.
     // The partition is threaded into the catalog and candidates below, so
     // discovery happens once per run.
-    const connectorPoolRaw = await this.discoverConnectorSkillsByRole(spec.workspaceId, {
-      // Exclude only the ONE skill `<app-guide>` carries, resolved above — not
-      // the entered server (its other skills must still route by strategy), and
-      // not a same-pathed skill published by any other server.
-      ...(focusedServerName && focusedSkillUri
-        ? { excludeSkill: { serverName: focusedServerName, uri: focusedSkillUri } }
-        : {}),
-    });
+    //
+    // A run that uses the call tool excludes none: its system prompt is the same
+    // with and without an app in focus, so the skill stays in the catalog or the
+    // always-on text, and `focusedGuide` keeps it from being sent twice.
+    // Otherwise exclude only the ONE skill `<app-guide>` carries, resolved above
+    // — not the entered server (its other skills must still route by strategy),
+    // and not a same-pathed skill published by any other server.
+    const excludeSkill = guideSkillRef(focusedServerName, focusedSkillUri);
+    const connectorPoolRaw = await this.discoverConnectorSkillsByRole(
+      spec.workspaceId,
+      ctx.promotesTools && excludeSkill ? { excludeSkill } : {},
+    );
     // Connector guidance is mutable by name too — `listActivatableSkills` puts it
     // in the catalog the model reads, so it is a name the model will pass.
     const connectorPool = {
       context: withoutSuppressed(connectorPoolRaw.context, suppressed),
       capability: withoutSuppressed(connectorPoolRaw.capability, suppressed),
     };
+
+    const guide = focusedGuide(connectorPool, focusedApp, excludeSkill);
+    focusedApp = guide.focusedApp;
+    const { guideSkill } = guide;
 
     // Per-run trigger match, over the run's pool AND the workspace's
     // server-published skills. A connector's skill declares `triggers` in the
@@ -3114,7 +3134,10 @@ export class Runtime {
     let skillMatch: SkillMatch | null = null;
     if (spec.input.matchOn !== undefined) {
       const requestMatcher = new SkillMatcher();
-      requestMatcher.load([...poolCapability, ...connectorPool.capability]);
+      requestMatcher.load([
+        ...poolCapability,
+        ...connectorPool.capability.filter((s) => s !== guideSkill),
+      ]);
       skillMatch = matchConversation(
         (text) => requestMatcher.match(text),
         spec.input.matchOn,
@@ -3133,14 +3156,16 @@ export class Runtime {
     // expensive cache bust. `synthesizeConnectorSkill` stamps no `allowedTools`, so a
     // server-published skill firing does not move the block; a workspace-authored
     // one that declares the field always could, before and after this.
-    const { direct: tools, proxied } = surfaceTools(allTools, skill, {
-      ...buildSurfaceOptions(focusedServerName, spec.input.allowedTools),
+    //
+    // A runtime that does not promote gets the call tool's list instead, which
+    // neither the match nor the focus nor the conversation changes; the tools
+    // they point to are named in the per-turn head.
+    const { tools, hasProxiedTools, callTool } = runToolSurface(allTools, skill, {
+      focusedServerName,
+      requestAllowedTools: spec.input.allowedTools,
       carriedTools: carry.calledTools,
+      promotesTools: ctx.promotesTools,
     });
-    // Promotion guidance describes the native loop. A runtime served by the
-    // tool projection gets every tool from the start, so for it nothing is
-    // proxied, whatever the surfacing held back for a native run.
-    const hasProxiedTools = ctx.promotesTools && proxied.length > 0;
 
     // Per-user preferences, with the person's effective timezone.
     const prefs = await this.promptPrefsFor(identity);
@@ -3176,7 +3201,7 @@ export class Runtime {
     const requestContextSkills = [...poolContext, ...connectorContext];
     // The trigger-matched skill is already in the prompt this turn, so no
     // other channel delivers it again.
-    const composedNames = skill ? [skill.manifest.name] : [];
+    const composedNames = [skill, guideSkill].flatMap((s) => (s ? [s.manifest.name] : []));
 
     // Skill catalog + surface-once candidates share one read of the workspace's
     // connector-overlay store — the pools are all computed above on this path
@@ -3229,6 +3254,7 @@ export class Runtime {
       layer3Entries,
       attended ? "chat" : "task",
       skillCatalog,
+      callTool,
     );
     // Budget + telemetry size counts every segment: the volatile head still
     // consumes context even though it now rides the latest user message instead
@@ -3248,6 +3274,7 @@ export class Runtime {
         alreadyComposed: composedNames,
       }),
       declaredSkills,
+      guideSkill: guideSkill?.manifest.name ?? null,
       stableSystem,
       volatileHead,
       systemPrompt,
@@ -3726,6 +3753,7 @@ export class Runtime {
     contextAssembled: ContextAssembledPayload;
     connectorSkillCandidates: EngineConfig["connectorSkillCandidates"];
     alreadyInjectedConnectorSkills: EngineConfig["alreadyInjectedConnectorSkills"];
+    schemaReads: EngineConfig["schemaReads"];
     signal: AbortSignal | undefined;
   }): EngineConfig {
     return {
@@ -3747,6 +3775,7 @@ export class Runtime {
       },
       connectorSkillCandidates: opts.connectorSkillCandidates,
       alreadyInjectedConnectorSkills: opts.alreadyInjectedConnectorSkills,
+      ...(opts.schemaReads?.length ? { schemaReads: opts.schemaReads } : {}),
       // Cancellation: thread the caller's signal into the engine, which checks it
       // between iterations and forwards it down to every tool call.
       ...(opts.signal ? { signal: opts.signal } : {}),
@@ -7839,9 +7868,11 @@ function resolveEngineSystem(
 function composedSkillNames(composed: {
   declaredSkills: readonly { name: string }[];
   skillMatch: { skill: { manifest: { name: string } } } | null;
+  guideSkill: string | null;
 }): string[] {
   const names = composed.declaredSkills.map((s) => s.name);
   if (composed.skillMatch) names.push(composed.skillMatch.skill.manifest.name);
+  if (composed.guideSkill) names.push(composed.guideSkill);
   return names;
 }
 
@@ -7867,6 +7898,23 @@ function buildRunContext(
     // `unattended: true` on each call it sends) whatever router dispatched it.
     ...(attended ? {} : { unattended: true }),
     runTrigger: spec.trigger,
+  };
+}
+
+/**
+ * The context a run's tools are called in: the run's, the skills its prompt
+ * carries, and, on a runtime that does not promote, that it reaches unlisted
+ * tools through the call tool.
+ */
+function runRequestContext(
+  reqCtx: RequestContext,
+  composedSkills: string[],
+  agentRuntime: AgentRuntime,
+): RequestContext {
+  return {
+    ...reqCtx,
+    composedSkills,
+    ...(agentRuntime.capabilities.promotesTools ? {} : { callsUnlistedTools: true as const }),
   };
 }
 
@@ -8369,6 +8417,67 @@ function candidatesWithoutSuppressed<T extends { name: string }>(
 }
 
 /** Compose the present-only `surfaceTools` options (focused server + request-allowed tools). */
+/**
+ * A run's tool list and what its prompt says about the rest. A runtime that
+ * promotes gets the surfaced set, with the conversation's carried tools. One
+ * that does not gets the call tool's list, which neither the match, the focus
+ * nor the conversation changes; the tools they point to are named in the
+ * per-turn head instead.
+ */
+function runToolSurface(
+  allTools: ToolSchema[],
+  skill: Skill | null,
+  opts: {
+    focusedServerName: string | undefined;
+    requestAllowedTools: string[] | undefined;
+    carriedTools: readonly string[];
+    promotesTools: boolean;
+  },
+): { tools: ToolSchema[]; hasProxiedTools: boolean; callTool?: CallToolInfo } {
+  const surfaceOptions = buildSurfaceOptions(opts.focusedServerName, opts.requestAllowedTools);
+  if (!opts.promotesTools) {
+    const tools = callToolSurface(allTools, surfaceOptions);
+    const suggested = suggestedTools(allTools, skill, opts.focusedServerName, tools);
+    return { tools, hasProxiedTools: false, callTool: { suggested } };
+  }
+  const { direct, proxied } = surfaceTools(allTools, skill, {
+    ...surfaceOptions,
+    carriedTools: opts.carriedTools,
+  });
+  return { tools: direct, hasProxiedTools: proxied.length > 0 };
+}
+
+/** Which skill `<app-guide>` carries: its server and its URI. */
+function guideSkillRef(
+  serverName: string | undefined,
+  uri: string | undefined,
+): { serverName: string; uri: string } | undefined {
+  return serverName && uri ? { serverName, uri } : undefined;
+}
+
+/**
+ * The open app's guide skill, when the connector pool still holds it (a run
+ * that uses the call tool excludes nothing from the pool). An always-on guide is
+ * in the system prompt already, so the app's section points there. A guide
+ * loaded on demand rides `<app-guide>` this turn, so it is returned to be kept
+ * from every other channel.
+ */
+function focusedGuide(
+  pool: { context: Skill[]; capability: Skill[] },
+  focusedApp: FocusedAppInfo | undefined,
+  guide: { serverName: string; uri: string } | undefined,
+): { focusedApp: FocusedAppInfo | undefined; guideSkill: Skill | undefined } {
+  if (!guide || !focusedApp) return { focusedApp, guideSkill: undefined };
+  const isGuide = (s: Skill) =>
+    s.sourcePath === guide.uri &&
+    parseConnectorSkillName(s.manifest.name)?.connector === guide.serverName;
+  if (pool.context.some(isGuide)) {
+    const { skillResource: _inSystemPrompt, ...rest } = focusedApp;
+    return { focusedApp: { ...rest, guideInSystemPrompt: true }, guideSkill: undefined };
+  }
+  return { focusedApp, guideSkill: pool.capability.find(isGuide) };
+}
+
 function buildSurfaceOptions(
   focusedServerName: string | undefined,
   requestAllowedTools: string[] | undefined,

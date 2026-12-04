@@ -121,6 +121,12 @@ export const EVENT_VOCABULARY: Record<string, TSchema> = {
     id: Type.String({
       description: "The tool call's id: an llm.response tool-call part's toolCallId.",
     }),
+    name: Type.Optional(
+      Type.String({
+        description:
+          "The tool the call reached; when present it is shown in place of the tool-call part's toolName.",
+      }),
+    ),
     input: Type.Optional(
       Type.Unknown({
         description:
@@ -141,7 +147,7 @@ export const EVENT_VOCABULARY: Record<string, TSchema> = {
     held: Type.Optional(
       Type.Literal(true, {
         description:
-          "The call did not run: it was held for its tool's guidance. Projections leave it out; its re-issue is the call shown.",
+          "The call did not run: it was held for its tool's guidance or instructions. Projections leave it out; its re-issue is the call shown.",
       }),
     ),
   }),

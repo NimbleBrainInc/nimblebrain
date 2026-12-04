@@ -7,13 +7,23 @@ import {
   SKILL_ACTIVATED_META_KEY,
   type ToolSchema,
 } from "../../../src/engine/types.ts";
-import { openToolProjection } from "../../../src/execution/tool-projection.ts";
+import {
+  openToolProjection,
+  type ToolProjectionOptions,
+} from "../../../src/execution/tool-projection.ts";
 import { log } from "../../../src/observability/log.ts";
 import type { Runtime } from "../../../src/runtime/runtime.ts";
 import { ToolRegistry } from "../../../src/tools/registry.ts";
 import { createSystemTools } from "../../../src/tools/system-tools.ts";
 import { channelMcpServer, connectMcpToolRouter } from "../../helpers/acp/mcp-tool-router.ts";
 import { stub } from "../../helpers/stub.ts";
+
+/** A projection that serves every tool its router lists, as a run whose list is the whole router. */
+async function openProjection(
+  opts: Omit<ToolProjectionOptions, "tools"> & { tools?: ToolProjectionOptions["tools"] },
+) {
+  return openToolProjection({ ...opts, tools: opts.tools ?? (await opts.router.availableTools()) });
+}
 
 const router = new StaticToolRouter(
   [
@@ -35,7 +45,7 @@ const router = new StaticToolRouter(
 
 describe("tool projection", () => {
   test("lists only what the agent may call: model-visible, and no engine-state tools", async () => {
-    const projection = await openToolProjection({ runId: "r", router, events: { emit() {} } });
+    const projection = await openProjection({ runId: "r", router, events: { emit() {} } });
     const client = await connectMcpToolRouter([
       channelMcpServer("nimblebrain", projection.channel()),
     ]);
@@ -61,7 +71,7 @@ describe("tool projection", () => {
       meta: { ui: { visibility: ["app"] } },
     };
     const info = spyOn(log, "info").mockImplementation(() => {});
-    const projection = await openToolProjection({
+    const projection = await openProjection({
       runId: "run_sizes",
       router: new StaticToolRouter([small, other, large, hidden], () => ({
         content: [],
@@ -103,7 +113,7 @@ describe("tool projection", () => {
     // The kernel's own `nb` source, as the run's router holds it.
     const registry = new ToolRegistry();
     registry.addSource(await createSystemTools(() => registry, { runtime: stub<Runtime>({}) }));
-    const projection = await openToolProjection({
+    const projection = await openProjection({
       runId: "r",
       router: registry,
       events: { emit() {} },
@@ -148,7 +158,7 @@ describe("tool projection", () => {
       }),
     );
     const events: EngineEvent[] = [];
-    const projection = await openToolProjection({
+    const projection = await openProjection({
       runId: "r",
       router: skillRouter,
       events: { emit: (e) => events.push(e) },
@@ -202,7 +212,7 @@ describe("tool projection", () => {
     const otherSettling = new Promise<void>((resolve) => {
       otherDone = resolve;
     });
-    const projection = await openToolProjection({
+    const projection = await openProjection({
       runId: "r",
       router: concurrentRouter,
       events: {
@@ -253,7 +263,7 @@ describe("tool projection", () => {
       ],
       () => ({ content: [image], isError: false }),
     );
-    const projection = await openToolProjection({
+    const projection = await openProjection({
       runId: "r",
       router: imageRouter,
       events: { emit() {} },
@@ -316,7 +326,7 @@ describe("tool projection", () => {
             }
           : { content: [{ type: "text", text: "page" }], isError: false },
     );
-    const projection = await openToolProjection({
+    const projection = await openProjection({
       runId: "r",
       router: fetchRouter,
       events: { emit() {} },

@@ -117,7 +117,9 @@ function mapToolStart(ts: string, d: ToolStartPayload, debug: boolean): ToolStar
     runId: d.runId,
     name: d.name,
     id: d.id,
-    ...(debug ? { input: d.input } : {}),
+    // A call through the call tool is saved as the call the model made, so its
+    // real input is only here: display reads it, with `name`, in the block's place.
+    ...(debug || d.unwrapped ? { input: d.input } : {}),
   };
 }
 
@@ -144,6 +146,8 @@ function mapToolDone(ts: string, d: ToolDonePayload): ToolDoneEvent {
     ...(d.resourceUri !== undefined ? { resourceUri: d.resourceUri } : {}),
     ...(d.resourceLinks && d.resourceLinks.length > 0 ? { resourceLinks: d.resourceLinks } : {}),
     ...(d.held ? { held: d.held } : {}),
+    ...(d.heldReason ? { heldReason: d.heldReason } : {}),
+    ...(d.schemaRead ? { schemaRead: d.schemaRead } : {}),
   };
 }
 
