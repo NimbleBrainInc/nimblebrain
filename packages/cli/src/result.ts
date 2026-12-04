@@ -36,6 +36,8 @@ export const ERRORS = {
   NEEDS_TERMINAL:
     "A person runs this in their own terminal; it asks for input no agent should give.",
   CANCELLED: "Nothing was changed. Run the command again to go ahead.",
+  CONFIRM_REQUIRED:
+    "Nothing was changed. Tell the person what the message says changes and point them at the upgrade notes; once they agree, run the same command again with --yes.",
   RUNTIME_UNSUPPORTED:
     "Pass a newer runtime with --runtime, or leave it out to install the newest release.",
   NOT_RUNNING: "Run `npx nimblebrain up`, then run this again.",

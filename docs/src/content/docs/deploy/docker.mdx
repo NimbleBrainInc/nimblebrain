@@ -202,6 +202,10 @@ Both images take their tag from `NIMBLEBRAIN_TAG`, which defaults to `latest`. T
 NIMBLEBRAIN_TAG=v1.2.3
 ```
 
+<Aside type="caution">
+A stack on v0.87 or earlier that follows `latest` moves to v0.88.0 or later at the next pull. Those releases do not read the conversations, files and scheduled tasks an earlier one saved, and the `tasks` config block is `runs`; read the [upgrade notes](https://github.com/NimbleBrainInc/nimblebrain/blob/main/CHANGELOG.md#breaking) first, and set `NIMBLEBRAIN_TAG=v0.87.2` to stay where you are until you are ready.
+</Aside>
+
 <Steps>
 
 1. **Pull the images**

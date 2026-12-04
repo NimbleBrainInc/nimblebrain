@@ -37,7 +37,7 @@ import {
 } from "./local-model.ts";
 import { openBrowser } from "./open.ts";
 import { movedLine, type PortMove } from "./ports.ts";
-import { compareVersions, runtimeTag } from "./release.ts";
+import { compareVersions, crossesToEngine, ENGINE_UPGRADE_NOTES, runtimeTag } from "./release.ts";
 import { CliError } from "./result.ts";
 import {
   detectSources,
@@ -224,6 +224,8 @@ async function install(
   if (!record) await refuseForeign(deps, home);
   const tag =
     record && !flags.runtime ? `v${record.version}` : await runtimeTag(deps, flags.runtime);
+  // A resumed install may have started once, so its volume may hold data.
+  if (record) await confirmEngineMove(ctx, `v${record.version}`, tag);
   const composeText = await fetchCompose(deps, tag);
   if (port_moved) deps.say(movedLine(deps, port_moved, "this install"));
   await confirmStart(ctx, tag, port);
@@ -305,6 +307,33 @@ async function withAsk(
   const envText = (await ctx.deps.readText(paths(ctx.home).env)) ?? "";
   const options = await detectSources(ctx.deps, envText, composeText);
   return { ...current, ...sourceAsk(options, invocation(ctx.deps, ctx.home)) };
+}
+
+/**
+ * Moving an install from a release before the engine onto it leaves the
+ * conversations, files and scheduled tasks it saved unread, so the move goes
+ * ahead only on `--yes` or a person's yes at the terminal. With neither, it is
+ * `CONFIRM_REQUIRED`, whose message says what changes, for an agent to pass on.
+ * Every other move is not asked about.
+ */
+async function confirmEngineMove(ctx: Ctx, from: string, to: string): Promise<void> {
+  if (!crossesToEngine(from, to)) return;
+  const lines = [
+    `NimbleBrain ${to} keeps conversations, files and scheduled tasks in plugins.`,
+    `The ones ${from} saved stay on disk but are not read, and the \`tasks\` config block is now \`runs\`.`,
+    `Upgrade notes: ${ENGINE_UPGRADE_NOTES}`,
+  ];
+  if (!ctx.flags.yes && !asks(ctx)) {
+    throw new CliError("CONFIRM_REQUIRED", lines.join(" "), {
+      from,
+      to,
+      upgrade_notes: ENGINE_UPGRADE_NOTES,
+    });
+  }
+  for (const line of lines) ctx.deps.say(line);
+  if (ctx.flags.yes) return;
+  const answer = await ctx.deps.prompt(`Move from ${from} to ${to}? [y/N] `);
+  if (!/^y/i.test(answer.trim())) throw new CliError("CANCELLED", "Nothing was updated.");
 }
 
 async function confirmStart(ctx: Ctx, tag: string, port: number): Promise<void> {
@@ -415,7 +444,8 @@ export async function logs(ctx: Ctx) {
  * names, keeping the data volume, then refreshes the connected agent's skill,
  * so everything the CLI installed is current. The CLI is versioned on its own
  * (ADR-0064), so updating the runtime needs no newer CLI. Refuses to move an
- * install backwards, since a release's data may not read on an older one. The
+ * install backwards, since a release's data may not read on an older one, and
+ * asks before it moves one onto the engine (`confirmEngineMove`). The
  * skill is refreshed on a current runtime too; its refresh never fails `update`.
  */
 export async function update(ctx: Ctx) {
@@ -438,6 +468,7 @@ export async function update(ctx: Ctx) {
       `${tag} is older than the installed ${from}; NimbleBrain does not move backwards.`,
     );
   }
+  await confirmEngineMove(ctx, from, tag);
 
   const composeText = await fetchCompose(deps, tag);
   await writeInstallFiles(deps, home, install.project, tag, install.port, composeText);

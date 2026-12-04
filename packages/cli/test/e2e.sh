@@ -69,6 +69,16 @@ step "init again changes nothing"
 out=$(nb --yes)
 expect "$out" '.already == true' "a rerun reports the install"
 
+step "update stops before moving an install onto the plugin engine"
+installed=$(jq -r .version "$NIMBLEBRAIN_HOME/install.json")
+if [ "$(printf '%s\n0.88.0\n' "$installed" | sort -V | head -1)" != "0.88.0" ]; then
+  # Asked before anything is fetched, so no engine release needs to exist yet.
+  expect "$(nb update --runtime v0.88.0)" '.error == "CONFIRM_REQUIRED" and .from == "v'"$installed"'" and .to == "v0.88.0"' "update without --yes does not cross onto the engine"
+  expect "$(nb status)" '.version == "'"$installed"'" and .health == "ok"' "the install is unchanged and running"
+else
+  echo "skipped: v$installed is on the engine already"
+fi
+
 step "status"
 out=$(nb status)
 expect "$out" '.ok == true and .health == "ok" and .model_key == "missing"' "status reports health and no key"

@@ -22,6 +22,33 @@ const VERSION = /^v\d+\.\d+\.\d+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$/;
 export const MIN_RUNTIME = "v0.73.0";
 
 /**
+ * The first runtime release on the plugin engine. It and every release after it
+ * leave unread the conversations, files and scheduled tasks a release before it
+ * saved, so moving an install across it is the one move `update` asks about.
+ * One fixed point in the release history, not a list of releases: everything
+ * after it is past it, so it never needs another entry. Its pre-releases ran
+ * the engine too, so they count as past it (`onEngine`).
+ */
+export const FIRST_ENGINE_RUNTIME = "v0.88.0";
+
+/**
+ * What moves with the engine, and how to keep the old data. A CLI that is never
+ * updated prints it for as long as it runs, so it names a section that stays put.
+ */
+export const ENGINE_UPGRADE_NOTES =
+  "https://github.com/NimbleBrainInc/nimblebrain/blob/main/CHANGELOG.md#breaking";
+
+/** Whether a release, or a pre-release of one, is `FIRST_ENGINE_RUNTIME` or later. */
+export function onEngine(tag: string): boolean {
+  return compareVersions(tag.replace(/-.*/s, ""), FIRST_ENGINE_RUNTIME) >= 0;
+}
+
+/** Whether moving an install from `from` to `to` crosses onto the engine. */
+export function crossesToEngine(from: string, to: string): boolean {
+  return onEngine(to) && !onEngine(from);
+}
+
+/**
  * The runtime release to install. The CLI is versioned on its own, so it does
  * not carry a runtime: `--runtime` names one, `NIMBLEBRAIN_TAG` pins one, and
  * otherwise it takes the newest plain `vX.Y.Z` release (SDK tags and

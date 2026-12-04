@@ -1,7 +1,15 @@
 import { describe, expect, test } from "bun:test";
 import { keyVars, newProject, providers } from "../src/compose.ts";
 import { run } from "../src/main.ts";
-import { compareVersions, MIN_RUNTIME, newestRelease, runtimeTag } from "../src/release.ts";
+import {
+  compareVersions,
+  crossesToEngine,
+  ENGINE_UPGRADE_NOTES,
+  FIRST_ENGINE_RUNTIME,
+  MIN_RUNTIME,
+  newestRelease,
+  runtimeTag,
+} from "../src/release.ts";
 import { VERSION } from "../src/version.ts";
 import { fail, machine, ok, PROJECT, REPO_COMPOSE, record } from "./fake.ts";
 
@@ -873,6 +881,124 @@ describe("after install", () => {
     for (const cmd of ["up", "down", "logs", "update", "uninstall", "key"]) {
       expect((await json([cmd])).body.error).toBe("NOT_INSTALLED");
     }
+  });
+});
+
+describe("moving an install onto the engine", () => {
+  /** A ready install on the last line before the engine, as `update` finds one. */
+  async function beforeEngine(opts: { interactive?: boolean } = {}) {
+    const m = machine({ env: { NIMBLEBRAIN_TAG: "v0.87.2" }, ...opts });
+    await json(["--yes", "--agent", "none"], m);
+    m.deps.env = {};
+    m.calls.length = 0;
+    return m;
+  }
+  const pulled = (m: ReturnType<typeof machine>) =>
+    m.calls.some((c) => c.endsWith("docker compose pull"));
+  const tagOf = (m: ReturnType<typeof machine>) =>
+    m.files.get(ENV)?.text.match(/^NIMBLEBRAIN_TAG=(.*)$/m)?.[1];
+
+  test("an agent's update stops before it, saying what changes, and changes nothing", async () => {
+    const m = await beforeEngine();
+    const { body, code } = await json(["update", "--runtime", FIRST_ENGINE_RUNTIME], m);
+    expect(code).toBe(1);
+    expect(body).toMatchObject({
+      ok: false,
+      error: "CONFIRM_REQUIRED",
+      from: "v0.87.2",
+      to: FIRST_ENGINE_RUNTIME,
+      upgrade_notes: ENGINE_UPGRADE_NOTES,
+    });
+    expect(body.message).toContain("conversations, files and scheduled tasks");
+    expect(body.message).toContain("`tasks` config block is now `runs`");
+    expect(body.fix).toContain("--yes");
+    expect(tagOf(m)).toBe("v0.87.2");
+    expect(JSON.parse(m.files.get(INSTALL)?.text ?? "").version).toBe("0.87.2");
+    expect(pulled(m)).toBe(false);
+  });
+
+  test("an update to the newest release stops the same way when that is the engine", async () => {
+    const m = await beforeEngine();
+    m.deps.env = { NIMBLEBRAIN_TAG: "v0.89.1" };
+    expect((await json(["update"], m)).body.error).toBe("CONFIRM_REQUIRED");
+    expect(tagOf(m)).toBe("v0.87.2");
+  });
+
+  test("--yes moves it, still saying what changes", async () => {
+    const m = await beforeEngine();
+    const { body } = await json(["update", "--runtime", FIRST_ENGINE_RUNTIME, "--yes"], m);
+    expect(body).toMatchObject({ ok: true, version: "0.88.0", from: "v0.87.2" });
+    expect(tagOf(m)).toBe(FIRST_ENGINE_RUNTIME);
+    expect(pulled(m)).toBe(true);
+    expect(m.said.some((l) => l.includes(ENGINE_UPGRADE_NOTES))).toBe(true);
+  });
+
+  test("a person is asked, and only a yes moves it", async () => {
+    const m = await beforeEngine({ interactive: true });
+    const asked: string[] = [];
+    for (const answer of ["", "n"]) {
+      m.deps.prompt = async (q) => {
+        asked.push(q);
+        return answer;
+      };
+      const declined = await run(["update", "--runtime", FIRST_ENGINE_RUNTIME], m.deps);
+      expect(declined.stdout).toContain("error: Nothing was updated.");
+      expect(tagOf(m)).toBe("v0.87.2");
+    }
+    expect(asked).toEqual(Array(2).fill(`Move from v0.87.2 to ${FIRST_ENGINE_RUNTIME}? [y/N] `));
+    expect(m.said.some((l) => l.includes("not read"))).toBe(true);
+    expect(pulled(m)).toBe(false);
+
+    m.deps.prompt = async () => "y";
+    const moved = await run(["update", "--runtime", FIRST_ENGINE_RUNTIME], m.deps);
+    expect(moved.code).toBe(0);
+    expect(tagOf(m)).toBe(FIRST_ENGINE_RUNTIME);
+  });
+
+  test("--json at a terminal is an agent's run: not asked, CONFIRM_REQUIRED", async () => {
+    const m = await beforeEngine({ interactive: true });
+    m.deps.prompt = async () => {
+      throw new Error("asked");
+    };
+    expect((await json(["update", "--runtime", FIRST_ENGINE_RUNTIME], m)).body.error).toBe(
+      "CONFIRM_REQUIRED",
+    );
+  });
+
+  test("a move that does not cross it is not asked about", async () => {
+    const m = await beforeEngine();
+    // Within the line before the engine.
+    m.deps.env = {};
+    const { body } = await json(["update", "--runtime", "v0.87.3"], m);
+    expect(body).toMatchObject({ ok: true, version: "0.87.3" });
+    // Onto it, then along it.
+    await json(["update", "--runtime", FIRST_ENGINE_RUNTIME, "--yes"], m);
+    const along = await json(["update", "--runtime", "v0.89.0"], m);
+    expect(along.body).toMatchObject({ ok: true, version: "0.89.0", from: "v0.88.0" });
+  });
+
+  test("a fresh install of the engine is not asked about: it has no data", async () => {
+    const m = machine({ env: { NIMBLEBRAIN_TAG: FIRST_ENGINE_RUNTIME } });
+    const { body } = await json(["--yes"], m);
+    expect(body).toMatchObject({ ok: true, version: "0.88.0" });
+  });
+
+  test("an unfinished install resumed onto it is asked about, since it may have started once", async () => {
+    const m = machine({ files: { [INSTALL]: record({ phase: "starting", version: "0.87.2" }) } });
+    const { body } = await json(["--runtime", FIRST_ENGINE_RUNTIME], m);
+    expect(body.error).toBe("CONFIRM_REQUIRED");
+    expect(JSON.parse(m.files.get(INSTALL)?.text ?? "").version).toBe("0.87.2");
+    const yes = await json(["--runtime", FIRST_ENGINE_RUNTIME, "--yes"], m);
+    expect(yes.body).toMatchObject({ ok: true, version: "0.88.0" });
+  });
+
+  test("the crossing is one fixed version, its pre-releases past it", () => {
+    expect(crossesToEngine("v0.87.2", "v0.88.0")).toBe(true);
+    expect(crossesToEngine("v0.73.0", "v1.4.0")).toBe(true);
+    expect(crossesToEngine("v0.87.2", "v0.88.0-beta.3")).toBe(true);
+    expect(crossesToEngine("v0.88.0-beta.3", "v0.88.0")).toBe(false);
+    expect(crossesToEngine("v0.88.0", "v0.90.0")).toBe(false);
+    expect(crossesToEngine("v0.73.0", "v0.87.2")).toBe(false);
   });
 });
 
