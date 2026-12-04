@@ -39,6 +39,7 @@ import {
   textContent,
 } from "../engine/content-helpers.ts";
 import { createSkillDelivery, type SkillDelivery } from "../engine/skill-delivery.ts";
+import { estimateToolDescriptionTokens } from "../engine/token-estimate.ts";
 import {
   buildToolDoneData,
   coerceAndValidateToolInput,
@@ -146,6 +147,7 @@ export async function openToolProjection(opts: ToolProjectionOptions): Promise<T
   });
   const tools = await projectedTools(opts.router);
   const toolsByName = new Map(tools.map((t) => [t.name, t]));
+  logToolSizes(opts.runId, tools, toolsByName);
 
   // A call ends with the run or with its own request, whichever is cancelled first.
   const callTool: CallTool = (name, input, request) => {
@@ -246,6 +248,47 @@ function openChannel(server: () => Server): McpChannel & { close(): Promise<void
 async function projectedTools(router: ToolRouter): Promise<ToolSchema[]> {
   const all = await router.availableTools();
   return all.filter((t) => isAgentCallable(t) && !ENGINE_STATE_TOOLS.has(t.name));
+}
+
+/**
+ * The run's tool surface in one line: what `tools/list` answers (served), what
+ * dispatch accepts (callable), and where the served size comes from. Counts,
+ * estimates and source names only. The estimate is the one the message budget
+ * uses (name, description, input schema), so it compares with
+ * `context.assembled`; it is not what a provider bills.
+ */
+function logToolSizes(
+  runId: string,
+  served: readonly ToolSchema[],
+  callable: ReadonlyMap<string, ToolSchema>,
+): void {
+  const sources = new Map<string, { source: string; tools: number; estimated_tokens: number }>();
+  let servedTokens = 0;
+  for (const tool of served) {
+    const tokens = estimateToolDescriptionTokens(tool);
+    servedTokens += tokens;
+    const source = toolSource(tool.name);
+    const entry = sources.get(source) ?? { source, tools: 0, estimated_tokens: 0 };
+    entry.tools += 1;
+    entry.estimated_tokens += tokens;
+    sources.set(source, entry);
+  }
+  let callableTokens = 0;
+  for (const tool of callable.values()) callableTokens += estimateToolDescriptionTokens(tool);
+  log.info("[projection] tools", {
+    run_id: runId,
+    served_tools: served.length,
+    served_estimated_tokens: servedTokens,
+    callable_tools: callable.size,
+    callable_estimated_tokens: callableTokens,
+    served_by_source: [...sources.values()].sort((a, b) => b.estimated_tokens - a.estimated_tokens),
+  });
+}
+
+/** The source in a `<source>__<tool>` name; a name with no source is its own. */
+function toolSource(name: string): string {
+  const at = name.indexOf("__");
+  return at > 0 ? name.slice(0, at) : name;
 }
 
 type CallTool = (

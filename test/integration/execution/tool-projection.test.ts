@@ -1,5 +1,6 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import { StaticToolRouter } from "../../../src/adapters/static-router.ts";
+import { estimateToolDescriptionTokens } from "../../../src/engine/token-estimate.ts";
 import {
   type ConnectorSkillCandidate,
   type EngineEvent,
@@ -7,6 +8,7 @@ import {
   type ToolSchema,
 } from "../../../src/engine/types.ts";
 import { openToolProjection } from "../../../src/execution/tool-projection.ts";
+import { log } from "../../../src/observability/log.ts";
 import type { Runtime } from "../../../src/runtime/runtime.ts";
 import { ToolRegistry } from "../../../src/tools/registry.ts";
 import { createSystemTools } from "../../../src/tools/system-tools.ts";
@@ -40,6 +42,58 @@ describe("tool projection", () => {
     try {
       expect((await client.availableTools()).map((t) => t.name)).toEqual(["echo"]);
     } finally {
+      await client.close();
+      await projection.close();
+    }
+  });
+
+  test("logs the size of what it serves, by source, and no tool's text", async () => {
+    const schema = (name: string, description: string): ToolSchema => ({
+      name,
+      description,
+      inputSchema: { type: "object", properties: {} },
+    });
+    const small = schema("crm__get", "short text");
+    const other = schema("crm__list", "short text");
+    const large = schema("mail__send", "long text ".repeat(50));
+    const hidden: ToolSchema = {
+      ...schema("mail__approve", "a view's tool"),
+      meta: { ui: { visibility: ["app"] } },
+    };
+    const info = spyOn(log, "info").mockImplementation(() => {});
+    const projection = await openToolProjection({
+      runId: "run_sizes",
+      router: new StaticToolRouter([small, other, large, hidden], () => ({
+        content: [],
+        isError: false,
+      })),
+      events: { emit() {} },
+    });
+    const client = await connectMcpToolRouter([
+      channelMcpServer("nimblebrain", projection.channel()),
+    ]);
+    try {
+      const line = info.mock.calls.find(([message]) => message === "[projection] tools");
+      const crm = estimateToolDescriptionTokens(small) + estimateToolDescriptionTokens(other);
+      const mail = estimateToolDescriptionTokens(large);
+      expect(line?.[1]).toEqual({
+        run_id: "run_sizes",
+        served_tools: 3,
+        served_estimated_tokens: crm + mail,
+        callable_tools: 3,
+        callable_estimated_tokens: crm + mail,
+        served_by_source: [
+          { source: "mail", tools: 1, estimated_tokens: mail },
+          { source: "crm", tools: 2, estimated_tokens: crm },
+        ],
+      });
+      expect((await client.availableTools()).map((t) => t.name)).toEqual([
+        "crm__get",
+        "crm__list",
+        "mail__send",
+      ]);
+    } finally {
+      info.mockRestore();
       await client.close();
       await projection.close();
     }
