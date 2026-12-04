@@ -2439,6 +2439,51 @@ export class AgentEngine {
   }
 
   /**
+   * Record a call refused before it ran (unknown or hidden tool, bad input
+   * JSON, a call-tool refusal, a policy denial, a repeat of a trip):
+   * `tool.start` and a failed `tool.done` carrying the text the model is sent,
+   * so replay sends the call and its error result as the live run did. It
+   * skips everything that reads a call's outcome, as a held call does.
+   */
+  private finishRefusedCall(
+    refused: ToolExecResult,
+    parsedInput: Record<string, unknown>,
+    ctx: ToolExecContext,
+  ): ToolExecResult {
+    const { toolCall, gatedCall, result } = refused;
+    this.events.emit({
+      type: "tool.start",
+      data: {
+        runId: ctx.runId,
+        name: gatedCall.name,
+        id: gatedCall.id,
+        input: parsedInput,
+        // A call tool refused before it named a tool is recorded as itself.
+        ...(gatedCall.name === CALL_TOOL_NAME ? {} : unwrappedField(toolCall)),
+      },
+    });
+    const outputText = extractTextForModel(result.content);
+    const modelOutput = boundToolResultForModel(outputText);
+    this.events.emit({
+      type: "tool.done",
+      data: buildToolDoneData({
+        runId: ctx.runId,
+        name: gatedCall.name,
+        id: gatedCall.id,
+        finalResult: result,
+        ms: 0,
+        resourceUri: undefined,
+        outputText,
+        bounded: modelOutput !== outputText,
+        modelOutput,
+        resourceLinks: [],
+        verdict: { type: "pass" },
+      }),
+    });
+    return { ...refused, modelOutput };
+  }
+
+  /**
    * A `beforeToolCall` hook renamed the call after the hold had checked the
    * name the model sent. The renamed call runs, and its tool's guidance comes
    * after it; record each bound skill that missed the hold.
@@ -2458,7 +2503,7 @@ export class AgentEngine {
    * A valid call that repeats the exact call a tool was tripped on is refused
    * here too, before the gate (see `RunSupervisor.repeatRefusal`); every other
    * call to a tripped tool proceeds. `refused` is a call that ends here,
-   * before tool.start.
+   * without running; the caller records it.
    */
   private async checkAndGate(
     toolCall: LanguageModelV4ToolCall,
@@ -2580,7 +2625,7 @@ export class AgentEngine {
       // stray comma). Surface it as an invalid-input tool result — the same
       // shape a schema-validation failure produces — so the model can correct
       // on the next iteration, rather than throwing and aborting the whole run.
-      return {
+      const refused: ToolExecResult = {
         toolCall,
         gatedCall: { id: toolCall.toolCallId, name: toolCall.toolName, input: {} },
         result: {
@@ -2589,14 +2634,19 @@ export class AgentEngine {
         } as ToolResult,
         ms: 0,
       };
+      return this.finishRefusedCall(refused, {}, ctx);
     }
 
     const offered = await this.unwrap(toolCall, parsedInput, ctx);
-    if ("done" in offered) return offered.done;
+    if ("done" in offered) {
+      return offered.done.held
+        ? offered.done
+        : this.finishRefusedCall(offered.done, offered.done.gatedCall.input, ctx);
+    }
     parsedInput = offered.call.input;
 
     const checked = await this.checkAndGate(toolCall, offered.call, ctx);
-    if ("refused" in checked) return checked.refused;
+    if ("refused" in checked) return this.finishRefusedCall(checked.refused, parsedInput, ctx);
     if (checked.held)
       return this.finishHeldCall(toolCall, checked.gatedCall, checked.result, parsedInput, ctx);
     const { gatedCall } = checked;

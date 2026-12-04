@@ -687,7 +687,6 @@ describe("a later turn sends each earlier head back unchanged", () => {
     const recorder = recordingModel(
       createEchoModel({
         responses: [
-          // A tool the door serves, so the live call and its replay agree.
           { toolCalls: [{ toolCallId: "c1", toolName: "nb__status", input: "{}" }] },
           { text: "All good." },
           { text: "Still good." },
@@ -832,3 +831,122 @@ describe("an attachment keeps files__read within reach", () => {
     }
   });
 });
+
+// A call that does not run still reaches the model with its result, and a later
+// turn must send that exchange back as it was sent: the call, the result's text,
+// and whether it was an error. Each script makes one call per model message,
+// the shape whose live and replayed message lists line up one for one.
+
+const CREATE_DIGEST = {
+  manifest: { name: "Digest", allowedTools: ["files__*"] },
+  body: "Sum up the files.",
+};
+
+const callTool = (toolCallId: string, input: Record<string, unknown>) => ({
+  toolCalls: [{ toolCallId, toolName: "nb__call_tool", input: JSON.stringify(input) }],
+});
+
+interface UnrunCase {
+  /** Turn 1's model messages; turn 2 answers in text. */
+  script: EchoModelResponse[];
+  /**
+   * The calls an agent worker makes for it, when it can: its tools are the
+   * call tool's, and a name it was not sent never leaves the agent.
+   */
+  acp?: EchoModelResponse[];
+}
+
+/** Read a tool through the call tool, call it with bad input, then call it right. */
+const READ_THEN_CREATE: EchoModelResponse[] = [
+  callTool("c1", { name: "tasks__create" }),
+  callTool("c2", { name: "tasks__create", arguments: { manifest: { name: "Digest" } } }),
+  callTool("c3", { name: "tasks__create", arguments: CREATE_DIGEST }),
+  { text: "Saved." },
+];
+
+// The tasks plugin's app instructions are bound to its tools, so its first
+// write is held until they are read.
+const UNRUN_CALLS: Record<string, UnrunCase> = {
+  "a call to a tool the run does not have": {
+    script: [
+      { toolCalls: [{ toolCallId: "c1", toolName: "crm__gone", input: "{}" }] },
+      callTool("c2", { name: "crm__gone", arguments: {} }),
+      { text: "That tool is gone." },
+    ],
+    acp: [callTool("c1", { name: "crm__gone", arguments: {} }), { text: "That tool is gone." }],
+  },
+  "a first call through the call tool, to an app with instructions": {
+    script: READ_THEN_CREATE,
+    acp: READ_THEN_CREATE,
+  },
+  "a call held for its tool's guidance": {
+    script: [
+      {
+        toolCalls: [
+          { toolCallId: "c1", toolName: "tasks__create", input: JSON.stringify(CREATE_DIGEST) },
+        ],
+      },
+      { text: "I read the guidance first." },
+    ],
+    // An agent worker reaches a tool through the call tool, whose read brings the guidance.
+  },
+};
+
+/** The tool results in a message list, in order. */
+const toolResultsOf = (messages: LanguageModelV4Message[]) =>
+  messages.flatMap((m) =>
+    m.role === "tool" ? m.content.flatMap((p) => (p.type === "tool-result" ? [p.output] : [])) : [],
+  );
+
+describe.each(Object.entries(UNRUN_CALLS))(
+  "a later turn replays %s as it was sent",
+  (_case, { script, acp }) => {
+    test("native: turn 2's first model call starts with turn 1's last call, byte for byte", async () => {
+      const recorder = recordingModel(
+        createEchoModel({ responses: [...structuredClone(script), { text: "Again." }] }),
+      );
+      await twoTurnsThroughTheDoor({ languageModel: recorder.model });
+
+      const turnOneLast = recorder.calls.at(-2)?.prompt ?? [];
+      const turnTwoFirst = recorder.calls.at(-1)?.prompt ?? [];
+      const calls = script.flatMap((r) => r.toolCalls ?? []).length;
+      expect(toolResultsOf(turnOneLast)).toHaveLength(calls);
+      expect(toolResultsOf(turnOneLast).some((o) => o.type === "error-text")).toBe(true);
+      expect(wire(turnTwoFirst.slice(0, turnOneLast.length))).toBe(wire(turnOneLast));
+    });
+
+    test.if(acp !== undefined)(
+      "acp: turn 2 replays each result as the agent received it",
+      async () => {
+        const calls = acp ?? [];
+        const log = emptyLog();
+        const turns = [stepsFrom(structuredClone(calls)), stepsFrom([{ text: "Again." }])];
+        const scripted = createAcpRuntime(
+          "scripted-acp",
+          scriptedDriver(),
+          scriptedConnection({ script: () => turns.shift() ?? [], log }),
+        );
+        const runs: LanguageModelV4Message[][] = [];
+        await twoTurnsThroughTheDoor({
+          languageModel: createEchoModel(),
+          execution: { default: "scripted-acp" },
+          agentRuntimes: [
+            {
+              ...scripted,
+              execute(run, runIo) {
+                runs.push(structuredClone(run.messages));
+                return scripted.execute(run, runIo);
+              },
+            },
+          ],
+        });
+
+        const replayed = toolResultsOf(runs[1] ?? []);
+        expect(log.toolResults).toHaveLength(calls.flatMap((r) => r.toolCalls ?? []).length);
+        expect(log.toolErrors).toContain(true);
+        expect(replayed.map((o) => ("value" in o ? o.value : undefined))).toEqual(log.toolResults);
+        expect(replayed.map((o) => o.type === "error-text")).toEqual(log.toolErrors);
+      },
+    );
+  },
+);

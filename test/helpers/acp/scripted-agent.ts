@@ -32,6 +32,8 @@ export interface ScriptedAgentLog {
   prompts: string[];
   /** Each tool result's text, in the order they returned. */
   toolResults: string[];
+  /** Whether each of those results was an error, in the same order. */
+  toolErrors: boolean[];
   /** Each session's `_meta`. */
   sessionMeta: (Record<string, unknown> | undefined)[];
   /** Each session's MCP servers, as declared. */
@@ -89,6 +91,7 @@ export function emptyLog(): ScriptedAgentLog {
   return {
     prompts: [],
     toolResults: [],
+    toolErrors: [],
     sessionMeta: [],
     mcpServers: [],
     systemPrompts: [],
@@ -183,6 +186,7 @@ export function createScriptedAgent(opts: ScriptedAgentOptions): acp.AgentApp {
             );
             const text = result.content.map((c) => (c.type === "text" ? c.text : "")).join("\n");
             opts.log?.toolResults.push(text);
+            opts.log?.toolErrors.push(result.isError === true);
             await send({
               sessionUpdate: "tool_call_update",
               toolCallId,
