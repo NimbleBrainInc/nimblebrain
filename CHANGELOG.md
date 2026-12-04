@@ -2,6 +2,26 @@
 
 ## [Unreleased]
 
+## [0.89.0] - 2026-12-04
+
+### Highlights
+
+- **Agent workers see a short, fixed tool list** and reach every other tool through `nb__call_tool`, so a run's tools stay the same from first call to last ([ADR-0080](https://github.com/NimbleBrainInc/nimblebrain/blob/main/adr/0080-an-agent-that-does-not-promote-tools-gets-a-fixed-list-and-calls-the-rest-through-the-call-tool.md)).
+- **Later turns reuse the prompt cache.** A turn replays earlier ones exactly as the model saw them: each turn's runtime context, refused calls, error results and a worker's tool-call ids.
+- **A smaller starting text.** File tools load when a chat needs them, standing-rule guidance loads on "from now on" and "remember this", and each app gets one line, with its full instructions delivered on first use.
+
+### Added
+
+- `ai.nimblebrain/tool-call-id` in `tools/call` `_meta`: a worker that sends the model's tool-use id has its calls recorded under it. [Reserved keys](https://docs.nimblebrain.ai/extensions/reserved-keys/).
+- A built-in `standing-rules` skill, loaded by "from now on", "remember this", "remember that" and "going forward".
+
+### Changed
+
+- `files__create`, `files__list` and `files__read` are found through `nb__search`; a chat with an attachment keeps `files__read` from then on.
+- An app's MCP `instructions` show on its line only as their opening sentences (up to 500 characters); the full text arrives the first time the model uses one of its tools.
+- A server skill whose name starts with `_` is ignored: that prefix is reserved for the host.
+- Each job's outcome counters are exported at 0 from registration.
+
 ## [0.88.0] - 2026-12-04
 
 ### Highlights

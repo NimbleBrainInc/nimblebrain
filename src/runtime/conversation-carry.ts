@@ -16,6 +16,12 @@ export interface ConversationCarry {
   userTexts: string[];
   /** Every tool name an assistant message called, in first-call order. */
   calledTools: string[];
+  /**
+   * Whether any user message holds an attachment (`metadata.files` or a
+   * `resource_link`). From then on the conversation keeps `files__read` within
+   * reach, because an attachment's text can point to it on any later turn.
+   */
+  hasFiles: boolean;
 }
 
 export function conversationCarry(
@@ -32,7 +38,14 @@ export function conversationCarry(
       }
     }
   }
-  return { userTexts, calledTools: [...called] };
+  return { userTexts, calledTools: [...called], hasFiles: (history ?? []).some(holdsFile) };
+}
+
+/** Whether a user message carries an attachment: recorded files, or a `resource_link`. */
+function holdsFile(message: StoredMessage): boolean {
+  if (message.role !== "user") return false;
+  if ((message.metadata?.files?.length ?? 0) > 0) return true;
+  return Array.isArray(message.content) && message.content.some((p) => p.type === "resource_link");
 }
 
 /**

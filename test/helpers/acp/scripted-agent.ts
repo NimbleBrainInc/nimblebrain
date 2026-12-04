@@ -11,6 +11,7 @@
 
 import { tmpdir } from "node:os";
 import * as acp from "@agentclientprotocol/sdk/unstable";
+import { TOOL_CALL_ID_META_KEY } from "../../../src/engine/types.ts";
 import type { AcpConnection, AcpDriver } from "../../../src/execution/acp/driver.ts";
 import type { EchoModelResponse } from "../echo-model.ts";
 import { acpMcpClientTransport } from "./acp-mcp-client-transport.ts";
@@ -30,8 +31,12 @@ export interface ScriptStep {
 export interface ScriptedAgentLog {
   /** Each turn's prompt, as text. */
   prompts: string[];
+  /** The id of each tool call the agent made, in order. */
+  toolCallIds: string[];
   /** Each tool result's text, in the order they returned. */
   toolResults: string[];
+  /** Whether each of those results was an error, in the same order. */
+  toolErrors: boolean[];
   /** Each session's `_meta`. */
   sessionMeta: (Record<string, unknown> | undefined)[];
   /** Each session's MCP servers, as declared. */
@@ -60,6 +65,11 @@ export interface ScriptedAgentOptions {
   systemPrompt?: { override?: boolean };
   /** Advertise ACP's `providers/*`, listing these. */
   providers?: acp.ProviderInfo[];
+  /**
+   * Send each call's id as `TOOL_CALL_ID_META_KEY` on its `tools/call`, as an
+   * agent that reports its model's tool-use id does.
+   */
+  sendToolCallIds?: boolean;
   /** Fail the turn after its steps with this error, as a model call that failed would. */
   failTurn?: () => unknown;
   /** `_meta` on the `initialize` answer, as an agent that describes itself there would send. */
@@ -95,7 +105,9 @@ export function stepsFrom(responses: EchoModelResponse[]): ScriptStep[] {
 export function emptyLog(): ScriptedAgentLog {
   return {
     prompts: [],
+    toolCallIds: [],
     toolResults: [],
+    toolErrors: [],
     sessionMeta: [],
     mcpServers: [],
     systemPrompts: [],
@@ -209,12 +221,19 @@ export function createScriptedAgent(opts: ScriptedAgentOptions): acp.AgentApp {
               title: call.toolName,
               status: "in_progress",
             });
+            opts.log?.toolCallIds.push(toolCallId);
             const result = await session.router.execute(
-              { id: toolCallId, name: call.toolName, input: call.input },
+              {
+                id: toolCallId,
+                name: call.toolName,
+                input: call.input,
+                ...(opts.sendToolCallIds ? { _meta: { [TOOL_CALL_ID_META_KEY]: toolCallId } } : {}),
+              },
               turn.signal,
             );
             const text = result.content.map((c) => (c.type === "text" ? c.text : "")).join("\n");
             opts.log?.toolResults.push(text);
+            opts.log?.toolErrors.push(result.isError === true);
             await send({
               sessionUpdate: "tool_call_update",
               toolCallId,

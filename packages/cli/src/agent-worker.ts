@@ -1,4 +1,4 @@
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { paths, setEnvLines } from "./compose.ts";
 import type { Deps } from "./deps.ts";
 import { bootout, bootstrap, type LoginItem, loginItem, plist, printed } from "./login-item.ts";
@@ -30,13 +30,15 @@ import { type SubscriptionRuntime, WORKER_COMMAND, WORKER_PORTS } from "./subscr
 
 /**
  * The `.env` names the runtime reads its agent runtime from, and the worker's
- * turn model, which only this CLI reads: `.env` outlives the worker's record
- * and login item (`down` removes both), so `up` starts it on the same model.
+ * turn model and login folder, which only this CLI reads: `.env` outlives the
+ * worker's record and login item (`down` removes both), so `up` starts it on
+ * the same model and the same sign-in, whatever shell runs it.
  */
 export const AGENT_RUNTIME_ENV = {
   runtime: "NB_AGENT_RUNTIME",
   url: "NB_AGENT_RUNTIME_URL",
   model: "NB_AGENT_WORKER_MODEL",
+  configDir: "NB_AGENT_WORKER_CONFIG_DIR",
 } as const;
 
 export type AgentRuntimeName = "native" | SubscriptionRuntime;
@@ -99,6 +101,8 @@ export const SUBSCRIPTION_RUNTIMES: Record<
     readsStderr: boolean;
     account(out: string | undefined): Account;
     variant: "claude" | "codex";
+    /** The variable that moves the vendor CLI's sign-in out of its default folder. */
+    configDirVar: "CLAUDE_CONFIG_DIR" | "CODEX_HOME";
   }
 > = {
   "claude-code": {
@@ -109,6 +113,7 @@ export const SUBSCRIPTION_RUNTIMES: Record<
     readsStderr: false,
     account: claudeAccount,
     variant: "claude",
+    configDirVar: "CLAUDE_CONFIG_DIR",
   },
   codex: {
     label: "Codex",
@@ -118,6 +123,7 @@ export const SUBSCRIPTION_RUNTIMES: Record<
     readsStderr: true,
     account: codexAccount,
     variant: "codex",
+    configDirVar: "CODEX_HOME",
   },
 };
 
@@ -133,22 +139,45 @@ const WORKER_STOP_MS = 5_000;
 const WORKER_RELEASE_MS = 20_000;
 const POLL_MS = 250;
 
-/** The agent runtime `.env` names, the worker port its URL dials, and the worker's turn model. */
+/**
+ * The agent runtime `.env` names, the worker port its URL dials, the worker's
+ * turn model, and its login folder: present once `use` saved one, empty for the
+ * vendor CLI's default folder, absent when the install predates saving it.
+ */
 export function agentRuntimeOf(envText: string): {
   name: AgentRuntimeName;
   port?: number;
   model?: string;
+  configDir?: string;
 } {
   const name = envText.match(/^NB_AGENT_RUNTIME=(\S*)\r?$/m)?.[1];
   if (name !== "claude-code" && name !== "codex") return { name: "native" };
   const url = envText.match(/^NB_AGENT_RUNTIME_URL=(\S*)\r?$/m)?.[1] ?? "";
   const port = Number(url.match(/^https?:\/\/[^/]+:(\d+)\//)?.[1]);
   const model = envText.match(/^NB_AGENT_WORKER_MODEL=(\S+)\r?$/m)?.[1];
+  const configDir = envText.match(/^NB_AGENT_WORKER_CONFIG_DIR=(.*?)\r?$/m)?.[1];
   return {
     name,
     ...(Number.isInteger(port) && port > 0 ? { port } : {}),
     ...(model ? { model } : {}),
+    ...(configDir === undefined ? {} : { configDir }),
   };
+}
+
+/**
+ * The environment the worker and its sign-in check run with: this shell's,
+ * with the vendor CLI's login folder set to the one `use` saved, or removed
+ * when it saved the default. An install with none saved keeps this shell's.
+ */
+function workerEnv(
+  deps: Deps,
+  runtime: SubscriptionRuntime,
+  configDir: string | undefined,
+): NodeJS.ProcessEnv {
+  if (configDir === undefined) return deps.env;
+  const name = SUBSCRIPTION_RUNTIMES[runtime].configDirVar;
+  const { [name]: _shell, ...rest } = deps.env;
+  return configDir ? { ...rest, [name]: configDir } : rest;
 }
 
 /** The worker's ACP URL as the runtime's container dials it. */
@@ -190,9 +219,13 @@ export async function agentRuntimeState(deps: Deps, home: string): Promise<Agent
  * here rather than a line in its log. Its environment holds no API key, as the
  * worker's children never do.
  */
-export async function preflight(deps: Deps, runtime: SubscriptionRuntime): Promise<Account> {
+export async function preflight(
+  deps: Deps,
+  runtime: SubscriptionRuntime,
+  env: NodeJS.ProcessEnv = deps.env,
+): Promise<Account> {
   const spec = SUBSCRIPTION_RUNTIMES[runtime];
-  const res = await deps.exec(spec.bin, spec.status, { env: subscriptionEnv(deps.env) });
+  const res = await deps.exec(spec.bin, spec.status, { env: subscriptionEnv(env) });
   const out = res.missing
     ? undefined
     : spec.readsStderr
@@ -405,7 +438,8 @@ async function workerProgram(
  * it answers, which it does only once its own sign-in check passed: copies
  * this CLI into the home, writes the plist, and loads it into this user's
  * launchd. Records it (mode 600), with the plan `preflight` read. When the
- * same item already runs and answers, it is left alone.
+ * same item already runs and answers, it is left alone. `env` is this shell's
+ * unless the install saved a login folder (`restartWorker`).
  */
 export async function startWorker(
   deps: Deps,
@@ -414,6 +448,7 @@ export async function startWorker(
   port: number,
   plan?: string,
   model?: string,
+  env: NodeJS.ProcessEnv = deps.env,
 ): Promise<WorkerState> {
   if (deps.platform !== "darwin") {
     throw new CliError(
@@ -424,8 +459,7 @@ export async function startWorker(
   const w = workerPaths(home);
   const item = loginItem(deps, (await projectOf(deps, home)) ?? "nimblebrain");
   const { program, copy } = await workerProgram(deps, home, runtime, port, model);
-  const env = { ...deps.env, PATH: await workerPath(deps, runtime) };
-  const text = plist(item, program, w.log, env);
+  const text = plist(item, program, w.log, { ...env, PATH: await workerPath(deps, runtime) });
   const record: WorkerRecord = { port, agent: runtime, plan, label: item.label, model };
   const writeRecord = () => deps.writeText(w.record, `${JSON.stringify(record, null, 2)}\n`, 0o600);
   const state = async (): Promise<WorkerState> => ({
@@ -503,12 +537,17 @@ async function lastLine(deps: Deps, log: string): Promise<string> {
  * Brings the worker `.env` names up to date: installs its login item again
  * when the Node, this CLI's file or the port moved (a new npx version, nvm),
  * or when it is not answering (after `down`). Leaves one that is current alone.
+ * It runs on the login folder `use` saved, never on the calling shell's, so a
+ * shell without `CLAUDE_CONFIG_DIR` cannot move the worker to another account.
  */
 export async function restartWorker(deps: Deps, home: string): Promise<void> {
-  const { name, port, model } = agentRuntimeOf((await deps.readText(paths(home).env)) ?? "");
+  const { name, port, model, configDir } = agentRuntimeOf(
+    (await deps.readText(paths(home).env)) ?? "",
+  );
   if (name === "native") return;
-  const account = await preflight(deps, name);
-  await startWorker(deps, home, name, port ?? WORKER_PORTS[name], account.plan, model);
+  const env = workerEnv(deps, name, configDir);
+  const account = await preflight(deps, name, env);
+  await startWorker(deps, home, name, port ?? WORKER_PORTS[name], account.plan, model, env);
 }
 
 /**
@@ -526,7 +565,25 @@ async function workerPath(deps: Deps, runtime: SubscriptionRuntime): Promise<str
   return [...new Set(dirs)].join(":");
 }
 
-/** Points the install's `.env` at `runtime`'s worker on `port` with its turn `model`, or at the native engine. */
+/**
+ * The login folder this shell names for `runtime`, as a full path, since later
+ * shells run from other folders; empty for the vendor CLI's default.
+ */
+function savedConfigDir(deps: Deps, runtime: SubscriptionRuntime): string {
+  const dir = deps.env[SUBSCRIPTION_RUNTIMES[runtime].configDirVar];
+  return dir ? resolve(deps.cwd, dir) : "";
+}
+
+/** The environment `use` starts the worker with: this shell's, its login folder as `.env` will save it. */
+export function useEnv(deps: Deps, runtime: SubscriptionRuntime): NodeJS.ProcessEnv {
+  return workerEnv(deps, runtime, savedConfigDir(deps, runtime));
+}
+
+/**
+ * Points the install's `.env` at `runtime`'s worker on `port` with its turn
+ * `model` and the login folder this shell names (empty for the default), or at
+ * the native engine.
+ */
 export async function writeAgentRuntime(
   deps: Deps,
   home: string,
@@ -541,11 +598,13 @@ export async function writeAgentRuntime(
           [AGENT_RUNTIME_ENV.runtime]: "",
           [AGENT_RUNTIME_ENV.url]: "",
           [AGENT_RUNTIME_ENV.model]: "",
+          [AGENT_RUNTIME_ENV.configDir]: "",
         }
       : {
           [AGENT_RUNTIME_ENV.runtime]: runtime,
           [AGENT_RUNTIME_ENV.url]: dialedUrl(port),
           [AGENT_RUNTIME_ENV.model]: model ?? "",
+          [AGENT_RUNTIME_ENV.configDir]: savedConfigDir(deps, runtime),
         };
   await deps.writeText(p.env, setEnvLines((await deps.readText(p.env)) ?? "", values), 0o600);
 }

@@ -58,7 +58,9 @@ function isSystemTool(t: ToolSchema): boolean {
  * turns call it often, never because of who owns its data: an identity source's
  * tool (`files`/`conversations`/`tasks`) is held to the same test as an `nb__`
  * one. The task tools reach a turn through the task-authoring skill's
- * `allowed-tools` when its triggers match. Every other kernel tool is proxied.
+ * `allowed-tools` when its triggers match, and `files__read` reaches a
+ * conversation once it holds an attachment ({@link FILES_READ}). Every other
+ * kernel tool is proxied.
  *
  * `nb__request_plugin` is the one held here for when it is called rather than
  * how often: the model asks in the message that reads an `nb__search` result
@@ -71,13 +73,18 @@ const DIRECT_KERNEL_TOOLS: ReadonlySet<string> = new Set([
   "nb__search",
   "nb__manage_tools",
   "nb__request_plugin",
-  "files__read",
-  "files__create",
-  "files__list",
   // Showing something is the host's core verb, and a model that has not been
   // sent this tool answers "I can't open that" instead of searching for it.
   "nb__open_app",
 ]);
+
+/**
+ * The tool an attachment's text names for reading the rest of a file. A
+ * conversation that holds an attachment keeps it within reach from then on:
+ * direct on a runtime that promotes, named in the per-turn head on one that
+ * does not.
+ */
+export const FILES_READ = "files__read";
 
 /** A tool is a KERNEL tool, surfaced DIRECT, when it is in {@link DIRECT_KERNEL_TOOLS}. */
 function isKernelTool(t: ToolSchema): boolean {
@@ -88,21 +95,34 @@ function isKernelTool(t: ToolSchema): boolean {
  * The list of a run that reaches its other tools through the call tool: the
  * direct kernel tools, with the call tool in place of `nb__manage_tools`, sorted
  * by name. It depends on nothing a message changes (the app in focus, a matched
- * skill, the tools already called, how many tools are installed), so the front
- * of the prompt stays the same for the life of a conversation (ADR-0080).
+ * skill, the tools already called), so the front of the prompt stays the same
+ * for the life of a conversation (ADR-0080).
+ *
+ * A run that declares its own `allowedTools` (a task) also gets the tools that
+ * list names, when they fit the direct-tool budget the native surface's Tier 1
+ * uses. The declaration is fixed for the whole run, so the list still is.
  */
 export function callToolSurface(
   allTools: ToolSchema[],
-  config: { requestAllowedTools?: string[] } = {},
+  config: { requestAllowedTools?: string[]; maxDirectTools?: number } = {},
 ): ToolSchema[] {
   const patterns = config.requestAllowedTools;
-  const direct = allTools.filter(
-    (t) =>
-      isKernelTool(t) &&
-      isModelVisible(t) &&
-      t.name !== "nb__manage_tools" &&
-      (!patterns || isSystemTool(t) || patterns.some((p) => matchToolPattern(t.name, p))),
-  );
+  const allowed = (t: ToolSchema) =>
+    !patterns || isSystemTool(t) || patterns.some((p) => matchToolPattern(t.name, p));
+  const listable = (t: ToolSchema) =>
+    isModelVisible(t) && t.name !== "nb__manage_tools" && allowed(t);
+  const kernel = allTools.filter((t) => isKernelTool(t) && listable(t));
+  const named = patterns
+    ? allTools.filter(
+        (t) =>
+          !isKernelTool(t) &&
+          !isSystemTool(t) &&
+          listable(t) &&
+          patterns.some((p) => matchToolPattern(t.name, p)),
+      )
+    : [];
+  const budget = config.maxDirectTools ?? DEFAULT_MAX_DIRECT_TOOLS;
+  const direct = kernel.length + named.length <= budget ? [...kernel, ...named] : kernel;
   return [...direct, CALL_TOOL]
     .map((t) => (t.name === "nb__search" ? { ...t, description: SEARCH_DESCRIPTION } : t))
     .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
@@ -110,14 +130,17 @@ export function callToolSurface(
 
 /**
  * The tools a message makes likely and the run's list does not hold: those of
- * the app in focus, then those a matched skill allows. Their names go at the end
- * of the prompt, where they change nothing before them.
+ * the app in focus, then those a matched skill allows, then `carried`, the ones
+ * the conversation keeps within reach (`files__read` once it holds an
+ * attachment). Their names go at the end of the prompt, where they change
+ * nothing before them.
  */
 export function suggestedTools(
   allTools: ToolSchema[],
   matchedSkill: Skill | null,
   focusedServerName: string | undefined,
   served: readonly ToolSchema[],
+  carried: readonly string[] = [],
 ): string[] {
   const listed = new Set(served.map((t) => t.name));
   const candidates = allTools.filter(
@@ -128,7 +151,8 @@ export function suggestedTools(
     : [];
   const globs = matchedSkill?.manifest.allowedTools ?? [];
   const matched = candidates.filter((t) => globs.some((glob) => matchToolPattern(t.name, glob)));
-  return [...new Set([...focused, ...matched].map((t) => t.name))];
+  const kept = candidates.filter((t) => carried.includes(t.name));
+  return [...new Set([...focused, ...matched, ...kept].map((t) => t.name))];
 }
 
 /**

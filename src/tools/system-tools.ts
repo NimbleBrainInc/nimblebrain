@@ -237,7 +237,8 @@ function readLimitFor(uri: string): number {
  *
  * Walks every `McpSource` in the current workspace registry and returns the
  * first one that resolves the URI. This lets the LLM consume `skill://` and
- * `ui://` URIs referenced in an app's `<app-instructions>` block. After the
+ * `ui://` URIs referenced in an app's `<app-instructions>` block, which reaches
+ * the model with the app's first tool call. After the
  * platform unified on MCP-everywhere (issue #90), every source is an
  * `McpSource` with a uniform `readResource(uri): Promise<ResourceData|null>`
  * — no shape divergence, no type-guard duck-typing.
@@ -247,7 +248,7 @@ function createReadResourceTool(getRegistry: () => ToolRegistry): InProcessTool 
     name: "read_resource",
     annotations: READ_ONLY,
     description:
-      "Read a resource published by an installed app or by the platform. Use this when an app's instructions tell you to load a specific resource, when you need to inspect platform-published context, or to read one of an app's records whole: the URI shapes an app serves are listed under it in an `app-resource-templates` block, and its tool results often carry a record's `uri`. Supported URI schemes include " +
+      "Read a resource published by an installed app or by the platform. Use this when an app's instructions tell you to load a specific resource, when you need to inspect platform-published context, or to read one of an app's records whole: the URI shapes an app serves arrive in an `app-resource-templates` block with that app's instructions, and its tool results often carry a record's `uri`. Supported URI schemes include " +
       `${READ_RESOURCE_SCHEMES_PROSE}, and any connector-published scheme matching the connector's source name. ` +
       "Pass the full URI; the content comes back as text in the tool result.",
     inputSchema: {

@@ -640,6 +640,7 @@ function buildToolResultMessage(
   // counterpart of a connector overlay's `connectorSkills`. It rides the tool
   // message, so compaction folds it with the body it marks.
   const activation = skillActivations?.get(tc.toolCallId);
+  const value = done.modelOutput ?? boundToolResultForModel(done.output);
   return {
     role: "tool",
     content: [
@@ -647,10 +648,9 @@ function buildToolResultMessage(
         type: "tool-result" as const,
         toolCallId: tc.toolCallId,
         toolName: tc.toolName,
-        output: {
-          type: "text",
-          value: done.modelOutput ?? boundToolResultForModel(done.output),
-        },
+        // The engine sends a failed call's result as `error-text` (a held call
+        // included: nothing ran), so replay does too, byte for byte.
+        output: done.ok === false ? { type: "error-text", value } : { type: "text", value },
       },
     ],
     timestamp: done.ts ?? fallbackTs,

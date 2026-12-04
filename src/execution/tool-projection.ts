@@ -35,6 +35,7 @@
  */
 
 import { AsyncLocalStorage } from "node:async_hooks";
+import type { LanguageModelV4Message } from "@ai-sdk/provider";
 import type { CallToolResult, Tool } from "@modelcontextprotocol/server";
 import { InMemoryTransport, Server } from "@modelcontextprotocol/server";
 import {
@@ -71,6 +72,7 @@ import {
   MODEL_MESSAGE_ID_META_KEY,
   SKILL_ACTIVATED_META_KEY,
   SKILL_SUPPRESSION_META_KEY,
+  TOOL_CALL_ID_META_KEY,
   TOOL_SCHEMA_PENDING,
   type ToolCall,
   type ToolCallRecord,
@@ -107,6 +109,12 @@ export interface ToolProjectionOptions {
   isToolEligible?: (tool: ToolSchema) => boolean;
   /** Tools whose instructions the conversation's history already carries. */
   schemaReads?: readonly SchemaRead[];
+  /**
+   * The tool-call ids the conversation's history already holds. A call the
+   * agent offers under one of them is recorded under a minted id instead, so
+   * no prompt carries the id twice.
+   */
+  historyCallIds?: Iterable<string>;
   events: EventSink;
   signal?: AbortSignal;
   maxToolResultSize?: number;
@@ -182,6 +190,7 @@ export async function openToolProjection(opts: ToolProjectionOptions): Promise<T
     records,
     skills,
     reads: createSchemaReads(opts.schemaReads ?? [], opts.maxToolResultSize),
+    takenIds: new Set(opts.historyCallIds ?? []),
   };
   logToolSizes(opts.runId, served, catalog.callable());
 
@@ -287,6 +296,8 @@ interface ProjectedRun {
   records: ToolCallRecord[];
   skills: SkillDelivery;
   reads: SchemaReads;
+  /** Every call id the history holds or this run has recorded under. */
+  takenIds: Set<string>;
 }
 
 /** The run's tools by name: those it serves, and those it reaches through the call tool. */
@@ -385,6 +396,8 @@ interface OfferedCall {
   input: Record<string, unknown>;
   /** The model message it came from, when the agent says. */
   messageId?: string;
+  /** The tool-use id the agent's model gave the call, when the agent says. */
+  toolCallId?: string;
 }
 
 type CallTool = (offered: OfferedCall, request: AbortSignal) => Promise<CallToolResult>;
@@ -397,11 +410,13 @@ function createServer(tools: ToolSchema[], callTool: CallTool): Server {
   server.setRequestHandler("tools/list", () => ({ tools: tools.map(toMcpTool) }));
   server.setRequestHandler("tools/call", (request, ctx) => {
     const messageId = request.params._meta?.[MODEL_MESSAGE_ID_META_KEY];
+    const toolCallId = request.params._meta?.[TOOL_CALL_ID_META_KEY];
     return callTool(
       {
         name: request.params.name,
         input: (request.params.arguments ?? {}) as Record<string, unknown>,
         ...(typeof messageId === "string" ? { messageId } : {}),
+        ...(typeof toolCallId === "string" ? { toolCallId } : {}),
       },
       ctx.mcpReq.signal,
     );
@@ -451,6 +466,54 @@ async function resolveCall(
   return { schema, unwrapped: { arguments: parsed.arguments } };
 }
 
+/** A call id the agent may offer: it lands in provider requests, event ids, logs and UI keys. */
+const OFFERED_CALL_ID = /^[A-Za-z0-9_-]{1,128}$/;
+
+/**
+ * The id a call is recorded under: the one the agent's model gave it, when the
+ * agent offers one that is well formed and not taken, else a minted one. Taken
+ * means recorded earlier in this run, where a second record under it would
+ * overwrite the first's result, or held by the conversation's history, where a
+ * provider refuses a prompt that repeats a tool-use id. The id is a label:
+ * nothing that decides whether or how the call runs reads it.
+ */
+function callId(run: ProjectedRun, offered: OfferedCall): string {
+  const { toolCallId } = offered;
+  let id = toolCallId;
+  if (id !== undefined && (!OFFERED_CALL_ID.test(id) || run.takenIds.has(id))) {
+    log.debug("execution", "[projection] offered tool-call id not taken; minting one", {
+      run_id: run.opts.runId,
+      reason: OFFERED_CALL_ID.test(id) ? "duplicate" : "malformed",
+    });
+    id = undefined;
+  }
+  id ??= mintCallId(run.takenIds);
+  run.takenIds.add(id);
+  return id;
+}
+
+function mintCallId(taken: ReadonlySet<string>): string {
+  for (;;) {
+    const id = `call_${crypto.randomUUID().slice(0, 12)}`;
+    if (!taken.has(id)) return id;
+  }
+}
+
+/**
+ * The tool-call ids a history holds: those its model calls and their results
+ * carry. The projection's `historyCallIds`.
+ */
+export function collectToolCallIds(messages: readonly LanguageModelV4Message[]): Set<string> {
+  const ids = new Set<string>();
+  for (const message of messages) {
+    if (message.role !== "assistant" && message.role !== "tool") continue;
+    for (const part of message.content) {
+      if (part.type === "tool-call" || part.type === "tool-result") ids.add(part.toolCallId);
+    }
+  }
+  return ids;
+}
+
 /**
  * One call, end to end: the call tool unwrapped, the read check, the checks the
  * engine applies to a model's call, the hold for bound guidance, the router,
@@ -463,9 +526,10 @@ async function dispatch(
   signal: AbortSignal,
 ): Promise<CallToolResult> {
   const { opts, skills, reads } = run;
-  const id = `call_${crypto.randomUUID().slice(0, 12)}`;
+  // Taken before the first await, so two calls in flight never share an id.
+  const id = callId(run, offered);
   const resolved = await resolveCall(run, offered);
-  if ("refusal" in resolved) return toCallToolResult(resolved.refusal);
+  if ("refusal" in resolved) return refuse(run, id, offered, resolved.refusal);
   const { schema, unwrapped } = resolved;
   const { name } = schema;
   const rawInput = unwrapped ? (unwrapped.arguments ?? {}) : offered.input;
@@ -515,10 +579,58 @@ async function dispatch(
   );
   if (schemaRead) reads.answered(schemaRead.name);
   const seen = bounded ? textContent(modelOutput) : result.content;
-  return toCallToolResult({
-    ...result,
-    content: [...seen, ...guidance.flatMap((text) => textContent(text))],
+  return toCallToolResult({ ...result, content: withGuidanceText(seen, modelOutput, guidance) });
+}
+
+/**
+ * A result's content with the guidance delivered after it. A text result
+ * becomes one text block joined as the engine joins it (`withGuidance`), which
+ * is how replay writes it, so an agent that joins content blocks its own way
+ * still sends a later turn's replay the bytes it sent live.
+ */
+function withGuidanceText(
+  seen: ToolResult["content"],
+  modelOutput: string,
+  guidance: string[],
+): ToolResult["content"] {
+  if (guidance.length === 0) return seen;
+  if (seen.every((c) => c.type === "text")) {
+    return textContent([modelOutput, ...guidance].join("\n\n"));
+  }
+  return [...seen, ...guidance.flatMap((text) => textContent(text))];
+}
+
+/**
+ * A call refused before it reached a tool (one the run was not sent, or a call
+ * tool that names none it may call), recorded as the engine records one: the
+ * segment it ends, `tool.start` and a failed `tool.done` under the name the
+ * agent sent, so a later turn replays the call and its error as the agent saw
+ * them.
+ */
+function refuse(
+  run: ProjectedRun,
+  id: string,
+  offered: OfferedCall,
+  refusal: ToolResult,
+): CallToolResult {
+  const { opts } = run;
+  opts.observer?.callStarting({ id, name: offered.name, input: offered.input });
+  opts.events.emit({
+    type: "tool.start",
+    data: { runId: opts.runId, name: offered.name, id, input: offered.input },
   });
+  const call: ToolCall = { id, name: offered.name, input: offered.input };
+  const { modelOutput, bounded } = recordDone(run, {
+    id,
+    call,
+    result: refusal,
+    ms: 0,
+    resourceUri: undefined,
+    held: undefined,
+    heldReason: undefined,
+    schemaRead: undefined,
+  });
+  return toCallToolResult(bounded ? { ...refusal, content: textContent(modelOutput) } : refusal);
 }
 
 /** A finished call's `tool.done`, skill markers and record; returns the text the model sees. */

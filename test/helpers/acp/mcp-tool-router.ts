@@ -104,13 +104,17 @@ export async function connectMcpToolRouter(servers: ReachableMcpServer[]): Promi
   const allTools = connections.flatMap((c) => c.tools);
   return {
     availableTools: async () => allTools,
-    async execute(call: ToolCall, signal?: AbortSignal): Promise<ToolResult> {
+    /** `_meta`, when given, rides the `tools/call` request as an agent's would. */
+    async execute(
+      call: ToolCall & { _meta?: Record<string, unknown> },
+      signal?: AbortSignal,
+    ): Promise<ToolResult> {
       const client = owner.get(call.name);
       if (!client) {
         return { content: [{ type: "text", text: `Unknown tool: ${call.name}` }], isError: true };
       }
       const result = await client.callTool(
-        { name: call.name, arguments: call.input },
+        { name: call.name, arguments: call.input, ...(call._meta ? { _meta: call._meta } : {}) },
         signal ? { signal } : undefined,
       );
       return {

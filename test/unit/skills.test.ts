@@ -408,17 +408,31 @@ describe("loadCoreSkills", () => {
   it("capabilities names both persistence surfaces, and neither as an agent write", () => {
     // Nothing else in the always-on prompt says the runtime can persist
     // anything, so a workspace with no connectors installed reads as having no
-    // memory at all unless the briefing names these surfaces. A standing rule
-    // is human-authored: the briefing teaches draft-and-point to the Skills
-    // settings.
+    // memory at all unless the briefing names these surfaces. A request to
+    // remember is never only acknowledged, whatever its wording: the one rule
+    // here applies when no trigger loads the standing-rules skill.
     const skills = loadCoreSkills();
     const bs = skills.find((s) => s.manifest.name === "capabilities")!;
-    expect(bs.body).toContain("Standing rules");
+    expect(bs.body).toContain("standing rules");
+    expect(bs.body).toContain("Never just acknowledge a request to remember something");
+    expect(bs.body).toContain("memory app");
     expect(bs.body).toContain("Skills settings");
-    expect(bs.body).toContain("Skills");
-    // Org-wide guidance is an org-tier skill, and the briefing has to say so
-    // or the agent reaches for a scope that does not exist.
-    expect(bs.body).toContain("org-tier skill");
+  });
+
+  it("the standing-rules skill carries the procedure, and loads on a phrase", () => {
+    // Org-wide guidance is an org-tier skill, and the skill has to say so or
+    // the agent reaches for a scope that does not exist.
+    const rules = loadBuiltinSkills().find((s) => s.manifest.name === "standing-rules")!;
+    expect(rules.manifest.loadingStrategy).toBe("dynamic");
+    expect(rules.manifest.triggers).toEqual([
+      "from now on",
+      "remember this",
+      "remember that",
+      "going forward",
+    ]);
+    expect(rules.body).toContain("Skills");
+    expect(rules.body).toContain("org-tier skill");
+    expect(rules.body).toContain("memory");
   });
 
   it("soul is always-on with priority 0", () => {

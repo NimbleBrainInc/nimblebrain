@@ -87,6 +87,16 @@ The line never holds your prompt, the answer, tool calls' arguments or output, o
 
 `use` installs the worker as a login item: a LaunchAgent for your user only, `~/Library/LaunchAgents/ai.nimblebrain.agent-worker.<project>.plist`, running a copy of the CLI kept in the install's folder. launchd starts the worker when you log in, as Docker Desktop starts NimbleBrain, and starts it again within half a minute if it crashes. `down` removes the item, since Docker does not start a stopped NimbleBrain at login either, and `up` puts it back; `use api`, `use local` and `uninstall` remove it too.
 
+## A sign-in in another folder
+
+Claude Code keeps its sign-in in `~/.claude` and Codex in `~/.codex`, unless `CLAUDE_CONFIG_DIR` or `CODEX_HOME` names another folder. To run NimbleBrain on a second account signed in to its own folder, set the variable when you run `use`:
+
+```bash
+CLAUDE_CONFIG_DIR=~/.claude-work npx nimblebrain use claude
+```
+
+`use` saves the folder in the install's `.env` as `NB_AGENT_WORKER_CONFIG_DIR`, and `up` and `update` start the worker on that folder whatever the shell they run in sets. Run `use` again from a shell without the variable to move back to the default folder. An install whose `.env` has no `NB_AGENT_WORKER_CONFIG_DIR` line, set up before `use` saved it, still takes the folder from the shell that runs `up` or `update`; run `use` once more with the variable set to save it.
+
 ## Limits
 
 - macOS with Docker Desktop only for now. On Linux the container reaches the host over the Docker bridge, not `127.0.0.1`, and `use` answers `HOST_LOOPBACK_UNREACHABLE`. Anywhere else `use` answers `PLATFORM_UNSUPPORTED`: the worker runs as a launchd login item.
