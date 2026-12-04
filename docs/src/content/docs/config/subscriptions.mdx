@@ -95,7 +95,7 @@ Claude Code keeps its sign-in in `~/.claude` and Codex in `~/.codex`, unless `CL
 CLAUDE_CONFIG_DIR=~/.claude-work npx nimblebrain use claude
 ```
 
-`use` saves the folder in the install's `.env` as `NB_AGENT_WORKER_CONFIG_DIR`, and `up` and `update` start the worker on that folder whatever the shell they run in sets. Run `use` again from a shell without the variable to move back to the default folder.
+`use` saves the folder in the install's `.env` as `NB_AGENT_WORKER_CONFIG_DIR`, and `up` and `update` start the worker on that folder whatever the shell they run in sets. Run `use` again from a shell without the variable to move back to the default folder. An install whose `.env` has no `NB_AGENT_WORKER_CONFIG_DIR` line, set up before `use` saved it, still takes the folder from the shell that runs `up` or `update`; run `use` once more with the variable set to save it.
 
 ## Limits
 
