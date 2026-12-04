@@ -10,7 +10,7 @@ import { log } from "../observability/log.ts";
 import { coerceInputForSchema } from "../tools/coerce-input.ts";
 import { validateToolInput } from "../tools/validate-input.ts";
 import { estimateContentSize, type ResourceLinkInfo, textContent } from "./content-helpers.ts";
-import type { ToolDonePayload } from "./schemas/events.ts";
+import type { SchemaRead, ToolDonePayload } from "./schemas/events.ts";
 import type { SupervisorVerdict } from "./supervisor.ts";
 import type { ToolResult, ToolSchema } from "./types.ts";
 import { formatUnknownArgumentsError, unknownArgumentNames } from "./unknown-tool-args.ts";
@@ -130,6 +130,8 @@ export function buildToolDoneData(params: {
   resourceLinks: ResourceLinkInfo[];
   verdict: SupervisorVerdict;
   held?: true;
+  heldReason?: ToolDonePayload["heldReason"];
+  schemaRead?: SchemaRead;
 }): ToolDonePayload {
   const {
     runId,
@@ -144,6 +146,8 @@ export function buildToolDoneData(params: {
     resourceLinks,
     verdict,
     held,
+    heldReason,
+    schemaRead,
   } = params;
   return {
     runId,
@@ -157,6 +161,8 @@ export function buildToolDoneData(params: {
     result: resourceUri ? finalResult : undefined,
     ...(resourceLinks.length > 0 ? { resourceLinks } : {}),
     ...(held ? { held } : {}),
+    ...(heldReason ? { heldReason } : {}),
+    ...(schemaRead ? { schemaRead } : {}),
     ...(verdict.type === "synth"
       ? {
           supervisorTripped: true,

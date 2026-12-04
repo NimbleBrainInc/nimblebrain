@@ -4,7 +4,7 @@ import { DEFAULT_MAX_DIRECT_TOOLS } from "../../../src/limits.ts";
 import type { PromptAppInfo } from "../../../src/prompt/compose.ts";
 import { composeSystemPrompt } from "../../../src/prompt/compose.ts";
 import type { Skill } from "../../../src/skills/types.ts";
-import { surfaceTools } from "../../../src/tools/surfacing.ts";
+import { callToolSurface, suggestedTools, surfaceTools } from "../../../src/tools/surfacing.ts";
 
 // --- Helpers ---
 
@@ -545,5 +545,30 @@ describe("surfaceTools — ui.visibility filtering", () => {
 
     expect(result.direct).toHaveLength(4); // app-only excluded
     expect(result.proxied).toHaveLength(0); // app-only not proxied either
+  });
+});
+
+describe("callToolSurface", () => {
+  const all = [...makeSystemTools(), ...makeAppTools("crm", 50), ...makeAppTools("mail", 5)];
+
+  it("is the kernel tools and the call tool, never nb__manage_tools or an app tool", () => {
+    const names = callToolSurface(all).map((t) => t.name);
+    expect(names).toContain("nb__call_tool");
+    expect(names).not.toContain("nb__manage_tools");
+    expect(names.some((n) => n.startsWith("crm__"))).toBe(false);
+  });
+
+  it("is the same list whatever the focus, the matched skill or the earlier calls", () => {
+    // It takes none of them, so they cannot change it; the per-turn names do.
+    const served = callToolSurface(all);
+    const skill = makeSkill({ allowedTools: ["mail__*"] });
+    expect(suggestedTools(all, skill, "crm", served)).toContain("mail__tool_0");
+    expect(suggestedTools(all, null, "crm", served)).toContain("crm__tool_0");
+    expect(callToolSurface(all)).toEqual(served);
+  });
+
+  it("a promoting run never gets the call tool", () => {
+    const { direct, proxied } = surfaceTools(all, null);
+    expect([...direct, ...proxied].map((t) => t.name)).not.toContain("nb__call_tool");
   });
 });

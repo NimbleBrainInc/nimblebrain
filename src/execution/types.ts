@@ -54,8 +54,9 @@ export interface RuntimeCapabilities {
   /**
    * The runtime starts a run with the door's surfaced tools (`ResolvedRun.tools`)
    * and lets the model add a proxied one with `nb__manage_tools`. Without it,
-   * the run is offered every tool it may call from the start (the tool
-   * projection), so the door composes no guidance about promoting one.
+   * the run gets a fixed list (the kernel tools and `nb__call_tool`) and calls
+   * every other tool it may call through `nb__call_tool`, so its list, and the
+   * agent's cached prompt, never change during a conversation (ADR-0080).
    */
   promotesTools: boolean;
   /**
@@ -87,7 +88,10 @@ export interface ResolvedRun {
    * conversation log, windowed and compacted before any runtime sees it.
    */
   messages: LanguageModelV4Message[];
-  /** The tools surfaced to the model at the start of the run. */
+  /**
+   * The tools the model is sent at the start of the run: the surfaced set when
+   * the runtime promotes, else the fixed list with `nb__call_tool`.
+   */
   tools: ToolSchema[];
   /**
    * The run's model, limits, thinking and cancellation signal, plus the native

@@ -9,7 +9,7 @@ import type { ConfirmationGate } from "../../src/config/privilege.ts";
 import { createPrivilegeHook, NoopConfirmationGate } from "../../src/config/privilege.ts";
 import { managedConnectorRegistryOf } from "../../src/connectors/providers/registry.ts";
 import { extractText, textContent } from "../../src/engine/content-helpers.ts";
-import { NON_ADVANCING_META_KEY } from "../../src/engine/types.ts";
+import { NON_ADVANCING_META_KEY, TOOL_SCHEMA_READ_META_KEY } from "../../src/engine/types.ts";
 import { MAX_TOOL_RESULT_CHARS } from "../../src/limits.ts";
 import { runWithRequestContext } from "../../src/runtime/request-context.ts";
 import type { Runtime } from "../../src/runtime/runtime.ts";
@@ -155,6 +155,30 @@ describe("System Tools", () => {
       name: "test__greet",
     });
     expect(getStructured<{ promoted?: string[] }>(result)?.promoted).toBeUndefined();
+  });
+
+  it("an exact-name search in a call-tool run answers with that tool's instructions", async () => {
+    const registry = await makeRegistry();
+    const systemTools = await createSystemTools(() => registry);
+    const result = await runWithRequestContext(
+      { identity: null, workspaceId: "ws_a", callsUnlistedTools: true },
+      () => systemTools.execute("search", { scope: "tools", query: "test__greet" }),
+    );
+    expect(extractText(result.content)).toContain("Input schema:");
+    expect(result._meta?.[TOOL_SCHEMA_READ_META_KEY]).toMatchObject({ name: "test__greet" });
+    // Any other run gets the plain list, with no read marker.
+    const plain = await runWithRequestContext({ identity: null, workspaceId: "ws_a" }, () =>
+      systemTools.execute("search", { scope: "tools", query: "test__greet" }),
+    );
+    expect(plain._meta?.[TOOL_SCHEMA_READ_META_KEY]).toBeUndefined();
+  });
+
+  it("the nb source never lists the call tool, so /mcp and native runs never see it", async () => {
+    const registry = await makeRegistry();
+    const systemTools = await createSystemTools(() => registry);
+    registry.addSource(systemTools);
+    const names = (await registry.availableTools()).map((t) => t.name);
+    expect(names).not.toContain("nb__call_tool");
   });
 
   it("search tells a caller with no promotion controls to call matches directly", async () => {

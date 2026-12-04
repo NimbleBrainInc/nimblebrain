@@ -283,6 +283,9 @@ async function composeLive(runtime: Runtime, convId: string): Promise<ComposeRes
   const allTools = filterAdmittedTools(await registry.availableTools(), admission).filter((t) =>
     isToolVisibleToRole(t.name, identity?.orgRole),
   );
+  // A runtime that does not promote reaches those tools through the call tool,
+  // and its prompt says that instead.
+  const promotes = runtime.chatPromotesTools();
   const { proxied } = surfaceTools(allTools, null, {});
 
   // Skill catalog — same projection `runtime.chat()` composes. Connector-skill
@@ -308,11 +311,12 @@ async function composeLive(runtime: Runtime, convId: string): Promise<ComposeRes
     undefined, // focused app — request-scoped
     undefined, // app state — request-scoped
     await runtime.promptPrefsFor(identity),
-    proxied.length > 0,
+    promotes && proxied.length > 0,
     workspaceContext,
     [],
     "chat",
     skillCatalog,
+    promotes ? undefined : { suggested: [] },
   );
 
   return {

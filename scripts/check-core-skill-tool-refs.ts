@@ -398,6 +398,10 @@ function loadContracts(): ToolContract[] {
     contracts.push(...extractToolContracts("nb", readFileSync(file, "utf-8")));
   }
 
+  // The call tool is the run door's, not a tool source's: the engine defines it
+  // (`src/engine/call-tool.ts`) and no source registers it.
+  contracts.push({ source: "nb", name: "call_tool", scopes: [] });
+
   for (const rel of new Glob("*/{source,schemas}.ts").scanSync({ cwd: PLATFORM_ROOT })) {
     const [source] = rel.split(/[\\/]/);
     if (!source) continue;

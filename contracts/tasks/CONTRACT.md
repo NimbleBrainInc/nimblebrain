@@ -585,7 +585,7 @@ this contract. For this contract:
   member of the workspace now (`membership_revoked` if not), and reaches a tool only when the
   tool matches a glob in the record and a glob in the work's `allowedTools`, by the glob
   grammar of host-context §6. The host's own discovery tools (`nb__search`,
-  `nb__manage_tools`, `nb__use_skill`) are outside both lists: every run reaches them. For consent the implementation only answers the owner it stored for the task; it
+  `nb__manage_tools`, `nb__call_tool`, `nb__use_skill`) are outside both lists: every run reaches them. For consent the implementation only answers the owner it stored for the task; it
   stores and answers `allowedTools` as it does every other field.
 - **Narrowing is honoured at once; widening needs the owner.** The work's `allowedTools` can
   only narrow what the record allows, so an `update` that narrows a task's tools narrows its

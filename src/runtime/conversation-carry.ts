@@ -9,6 +9,7 @@
  * drops what they carried; it rewrites the prefix anyway.
  */
 import type { StoredMessage } from "../conversation/types.ts";
+import { unwrapCall } from "../engine/call-tool.ts";
 
 export interface ConversationCarry {
   /** The text of each user message, oldest first. */
@@ -26,7 +27,9 @@ export function conversationCarry(
     if (!Array.isArray(message.content)) continue;
     for (const part of message.content) {
       if (message.role === "user" && part.type === "text") userTexts.push(part.text);
-      if (message.role === "assistant" && part.type === "tool-call") called.add(part.toolName);
+      if (message.role === "assistant" && part.type === "tool-call") {
+        called.add(unwrapCall(part.toolName, part.input).name);
+      }
     }
   }
   return { userTexts, calledTools: [...called] };

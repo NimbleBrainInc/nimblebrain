@@ -170,8 +170,9 @@ The host keeps it in its own store; it never crosses the contract.
   implementation can narrow what a run may call and never widen it. A glob's only wildcard is
   `*`, which matches any run of characters (none included); every other character matches
   itself, and a glob matches the whole tool name, never a part of it. The host's own discovery
-  tools (`nb__search`, `nb__manage_tools`, `nb__use_skill`), by which a run finds and loads the
-  tools and skills it may use, are outside both lists: every run reaches them, and neither
+  tools (`nb__search`, `nb__manage_tools`, `nb__call_tool`, `nb__use_skill`), by which a run
+  finds, loads and calls the tools and skills it may use, are outside both lists. A tool
+  called through `nb__call_tool` is matched by its own name: every run reaches them, and neither
   list grants or withholds them.
 - **What consent binds, and what it does not.** A run acts only as a person who stated consent
   while present, in this workspace and under this contract, and only within the tools that

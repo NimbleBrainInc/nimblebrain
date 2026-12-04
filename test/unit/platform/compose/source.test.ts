@@ -130,6 +130,7 @@ function makeRuntime(live: LiveWorkspace = EMPTY_WORKSPACE): Runtime {
     getRegistryForWorkspace: () => stub<ToolRegistry>({ availableTools: async () => live.tools }),
     connectorAdmission: async () => ADMIT_ALL,
     promptPrefsFor: async () => ({ displayName: "", timezone: "UTC", locale: "en-US" }),
+    chatPromotesTools: () => true,
   });
 }
 
