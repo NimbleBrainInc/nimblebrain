@@ -13,7 +13,7 @@
 import type * as acp from "@agentclientprotocol/sdk/unstable";
 import type { StopReason } from "../../engine/types.ts";
 import type { TokenUsage } from "../../usage/types.ts";
-import type { ResolvedRun, RuntimeCapabilities } from "../types.ts";
+import type { ResolvedRun, RuntimeCapabilities, RuntimeDescription } from "../types.ts";
 
 /** An open connection to an agent, and how to end it and everything it started. */
 export interface AcpConnectionTarget {
@@ -130,7 +130,7 @@ export interface AcpDriver {
    */
   readonly unreachableFix?: string;
   /** What the agent said about itself at `initialize`, in its own terms (`_meta`). */
-  describe?(init: acp.InitializeResponse): { plan?: string; model?: string };
+  describe?(init: acp.InitializeResponse): RuntimeDescription;
   /**
    * The failure the agent classified in its `session/prompt` error, in its
    * own terms, or `undefined` when the error carries none.

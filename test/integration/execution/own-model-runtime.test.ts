@@ -17,12 +17,17 @@ import { createAcpRuntime } from "../../../src/execution/acp/acp-runtime.ts";
 import {
   createSubscriptionCliDriver,
   SUBSCRIPTION_FAILURE_META_KEY,
+  SUBSCRIPTION_MODEL_META_KEY,
+  SUBSCRIPTION_MODELS_META_KEY,
   SUBSCRIPTION_PLAN_META_KEY,
+  subscriptionDescription,
 } from "../../../src/execution/acp/drivers/subscription-cli.ts";
 import { createHttpConnection } from "../../../src/execution/acp/http-connection.ts";
 import { AgentRuntimeError } from "../../../src/execution/agent-runtime-error.ts";
+import type { RuntimeCapabilities } from "../../../src/execution/types.ts";
 import type { UserIdentity } from "../../../src/identity/provider.ts";
-import { Runtime } from "../../../src/runtime/runtime.ts";
+import { ModelNotAllowedError } from "../../../src/runtime/errors.ts";
+import { namesOwnModel, Runtime, sizingModel } from "../../../src/runtime/runtime.ts";
 import type { RuntimeConfig } from "../../../src/runtime/types.ts";
 import { emptyLog, scriptedConnection, scriptedDriver } from "../../helpers/acp/scripted-agent.ts";
 import { devProvider } from "../../helpers/dev-provider.ts";
@@ -38,6 +43,8 @@ const USER: UserIdentity = makeIdentity({
 });
 
 const OWN_MODEL = "scripted-subscription";
+/** The models the agent offers its sessions, its own first. */
+const OFFERED = [`${OWN_MODEL}:small`, `${OWN_MODEL}:big`];
 const SUMMARY_NEEDLE = "OWN_RUNTIME_SUMMARY_7f3a";
 const TITLE = "Own Runtime Title";
 
@@ -85,6 +92,7 @@ const config: RuntimeConfig = {
           return [{ text: `reply ${"x".repeat(3000)}` }];
         },
         log: agentLog,
+        modelOption: OFFERED,
       }),
     ),
   ],
@@ -166,12 +174,117 @@ describe("a default runtime that brings its own model", () => {
     expect(nativeCalls).toEqual([]);
   });
 
+  test("a conversation pinned to a model the agent offers runs on it; any other keeps the agent's own", async () => {
+    const before = agentLog.configCalls.length;
+    await runtime.chat({
+      message: "on the big one",
+      workspaceId: TEST_WORKSPACE_ID,
+      identity: USER,
+      model: OFFERED[1],
+    });
+    expect(agentLog.configCalls.slice(before)).toEqual([{ configId: "model", value: OFFERED[1] }]);
+    // The agent's own model is already current, and the slot model is not on offer.
+    for (const model of [OFFERED[0], undefined]) {
+      await runtime.chat({
+        message: "on its own",
+        workspaceId: TEST_WORKSPACE_ID,
+        identity: USER,
+        ...(model ? { model } : {}),
+      });
+    }
+    expect(agentLog.configCalls.length).toBe(before + 1);
+    expect(nativeCalls).toEqual([]);
+  });
+
+  test("a model the runtime's own model names is sized from the slot model", () => {
+    const base: RuntimeCapabilities = { spendGate: false, usage: "reported", promotesTools: false };
+    const own = { capabilities: { ...base, ownModel: OWN_MODEL } };
+    const slot = () => "anthropic:claude-sonnet-4-6";
+    expect(namesOwnModel(`${OWN_MODEL}:big`, own)).toBe(true);
+    expect(namesOwnModel(`${OWN_MODEL}:`, own)).toBe(false);
+    expect(namesOwnModel("anthropic:claude-opus-4-7", own)).toBe(false);
+    expect(namesOwnModel(`${OWN_MODEL}:big`, { capabilities: base })).toBe(false);
+    expect(sizingModel(`${OWN_MODEL}:big`, own, slot)).toBe("anthropic:claude-sonnet-4-6");
+    expect(sizingModel("anthropic:claude-opus-4-7", own, slot)).toBe("anthropic:claude-opus-4-7");
+  });
+
   test("bootstrap names the runtime instead of offering models, and finds it answering", async () => {
     expect(await runtime.describeRuntimeWithOwnModel()).toEqual({
       id: "own",
       title: "own",
       reachable: true,
     });
+  });
+});
+
+describe("the models an own-model runtime offers, under a model policy", () => {
+  const policyDir = join(tmpdir(), `nimblebrain-own-model-policy-${Date.now()}`);
+  let governed: Runtime;
+
+  beforeAll(async () => {
+    mkdirSync(policyDir, { recursive: true });
+    governed = await Runtime.start({
+      identityProvider: devProvider,
+      languageModel: refusingModel(),
+      models: { default: "anthropic:claude-sonnet-4-6", fast: "anthropic:claude-haiku-4-5" },
+      modelPolicy: {
+        allowed: ["anthropic:claude-sonnet-4-6", "anthropic:claude-haiku-4-5", OFFERED[0] ?? ""],
+      },
+      logging: { disabled: true },
+      workDir: policyDir,
+      execution: { default: "own" },
+      agentRuntimes: [
+        createAcpRuntime(
+          "own",
+          {
+            ...scriptedDriver(),
+            describe: subscriptionDescription,
+            capabilities: { spendGate: false, ownModel: OWN_MODEL },
+          },
+          scriptedConnection({
+            script: () => [{ text: "ok" }],
+            modelOption: OFFERED,
+            initMeta: {
+              [SUBSCRIPTION_MODELS_META_KEY]: OFFERED.map((id) => ({ id, name: id })),
+            },
+          }),
+        ),
+      ],
+    });
+    await provisionTestWorkspace(governed);
+    await governed.getWorkspaceStore().addMember(TEST_WORKSPACE_ID, USER.id, "member");
+  });
+
+  afterAll(async () => {
+    await governed?.shutdown();
+    rmSync(policyDir, { recursive: true, force: true });
+  });
+
+  test("offers only the ones the policy allows, and refuses a pin to any other", async () => {
+    expect((await governed.describeRuntimeWithOwnModel())?.models).toEqual([
+      { id: OFFERED[0], name: OFFERED[0] },
+    ]);
+    const refused = await governed
+      .chat({ message: "big", workspaceId: TEST_WORKSPACE_ID, identity: USER, model: OFFERED[1] })
+      .then(
+        () => undefined,
+        (err: unknown) => err,
+      );
+    expect(refused).toBeInstanceOf(ModelNotAllowedError);
+    const allowed = await governed.chat({
+      message: "small",
+      workspaceId: TEST_WORKSPACE_ID,
+      identity: USER,
+      model: OFFERED[0],
+    });
+    expect(allowed.conversationId).toBeTruthy();
+  });
+
+  test("a saved preference may not name one, even in policy and with no provider configured", () => {
+    // A preference becomes the slot default, which sizes runs and serves the
+    // native engine; a conversation pins one through the request instead.
+    expect(governed.isModelPermitted(OFFERED[0] ?? "")).toBe(false);
+    expect(governed.isModelPermitted("anthropic:claude-sonnet-4-6")).toBe(true);
   });
 });
 
@@ -189,6 +302,32 @@ describe("a subscription runtime's agent, described and failing", () => {
     );
     expect(described.title).toBe("Claude Code");
     expect(await described.probe?.()).toEqual({ plan: "Claude Max" });
+  });
+
+  test("the probe reads the models the agent offers, dropping any it cannot name", async () => {
+    const described = createAcpRuntime(
+      "own",
+      createSubscriptionCliDriver("claude-code"),
+      scriptedConnection({
+        script: () => [{ text: "ok" }],
+        initMeta: {
+          [SUBSCRIPTION_MODEL_META_KEY]: "Sonnet",
+          [SUBSCRIPTION_MODELS_META_KEY]: [
+            { id: "claude-code-subscription:sonnet", name: "Sonnet" },
+            { id: "claude-code-subscription:opus", name: "Opus" },
+            { id: "no provider", name: "Bad" },
+            { id: "claude-code-subscription:haiku" },
+          ],
+        },
+      }),
+    );
+    expect(await described.probe?.()).toEqual({
+      model: "Sonnet",
+      models: [
+        { id: "claude-code-subscription:sonnet", name: "Sonnet" },
+        { id: "claude-code-subscription:opus", name: "Opus" },
+      ],
+    });
   });
 
   test("a worker that does not answer is agent_unreachable, naming the fix", async () => {

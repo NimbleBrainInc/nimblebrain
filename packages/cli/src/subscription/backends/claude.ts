@@ -18,7 +18,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import type * as acp from "@agentclientprotocol/sdk/unstable";
-import { modelLabel } from "../command.ts";
+import { CLAUDE_ALIASES, modelLabel } from "../command.ts";
 import { classifyFailure, TurnFailed } from "./failure.ts";
 import { startTimeline, type Timeline } from "./timeline.ts";
 import {
@@ -26,6 +26,7 @@ import {
   type Backend,
   BackendRefused,
   emptyUsage,
+  type ModelChoice,
   type ReportedCall,
   spawnFailure,
   subscriptionEnv,
@@ -44,12 +45,24 @@ export function createClaudeBackend(
   return {
     id: "claude-code",
     label: "Claude Code",
-    ...(opts.model ? { modelLabel: modelLabel(opts.model) } : {}),
+    ...(opts.model ? { modelLabel: modelLabel(opts.model), models: claudeModels(opts.model) } : {}),
     takesSystemPrompt: true,
     toolsAreNimbleBrainOnly: true,
     preflight: () => claudePreflight(bin),
-    run: (input) => runClaude(bin, opts.model, input, opts.log, opts.noteMs),
+    run: (input) => runClaude(bin, input.model ?? opts.model, input, opts.log, opts.noteMs),
   };
+}
+
+/**
+ * What a session may choose: the worker's own model first, then each alias it
+ * is not. Only with a model of its own: on the CLI's default, which no alias
+ * names, there is nothing to put first.
+ */
+export function claudeModels(own: string): ModelChoice[] {
+  return [own, ...CLAUDE_ALIASES.filter((alias) => alias !== own)].map((id) => ({
+    id,
+    name: modelLabel(id),
+  }));
 }
 
 interface AuthStatus {

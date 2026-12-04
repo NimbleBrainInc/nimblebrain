@@ -35,6 +35,9 @@ export const DEFAULT_TURN_MODELS: Record<SubscriptionRuntime, string | undefined
 /** Claude Code's aliases, by the name a person reads. */
 const MODEL_NAMES: Record<string, string> = { sonnet: "Sonnet", opus: "Opus", haiku: "Haiku" };
 
+/** Claude Code's aliases, which each resolve to its newest model of that kind. */
+export const CLAUDE_ALIASES = Object.keys(MODEL_NAMES);
+
 /** A model as a person reads it: `sonnet` is "Sonnet"; a full id is itself. */
 export function modelLabel(model: string): string {
   return MODEL_NAMES[model] ?? model;

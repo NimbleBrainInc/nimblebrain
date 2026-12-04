@@ -13,6 +13,8 @@
  *   whose agent requires a provider the gateway cannot serve is refused.
  *   Only with a gateway and a credential: without them the agent
  *   calls its providers as it is configured (a developer's machine).
+ * - `session/set_config_option` on the session's `model` option, when the
+ *   agent lists the run's model there (`chooseModel`).
  *
  * The credential travels only to the agent, as a header it presents to the
  * gateway; it is never logged.
@@ -84,6 +86,35 @@ export async function deliverModelAccess(
       await agent.request(acp.methods.agent.providers.disable, { providerId });
     }
   }
+  return true;
+}
+
+/**
+ * Run the session on the run's model when the agent offers it: the session's
+ * `model` config option (ACP `category: "model"`, a select) is set to the
+ * run's model when that is one of its values and not already current.
+ * Otherwise the agent keeps its own, so a conversation pinned to a model the
+ * agent does not list (one made before the agent offered a choice, or on
+ * another runtime) runs on the agent's model, as it did before. Resolves
+ * whether it changed the option.
+ */
+export async function chooseModel(
+  agent: Pick<acp.ClientContext, "request">,
+  sessionId: string,
+  configOptions: acp.SessionConfigOption[] | null | undefined,
+  run: ResolvedRun,
+): Promise<boolean> {
+  const option = configOptions?.find((o) => o.category === "model" && o.type === "select");
+  if (option?.type !== "select" || option.currentValue === run.config.model) return false;
+  const values = option.options.flatMap((o) =>
+    "value" in o ? [o.value] : o.options.map((v) => v.value),
+  );
+  if (!values.includes(run.config.model)) return false;
+  await agent.request(acp.methods.agent.session.setConfigOption, {
+    sessionId,
+    configId: option.id,
+    value: run.config.model,
+  });
   return true;
 }
 

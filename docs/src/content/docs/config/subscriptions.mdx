@@ -50,7 +50,7 @@ Usage still counts against your plan's own limits, and NimbleBrain records each 
 | The conversation's title, and the summary that folds a long history | Yes: on the same agent, with no tools attached, and on Claude Code on Haiku, so each takes a couple of seconds | — |
 | A run with a spend budget (a budgeted task or batch) | — | Yes: it runs on NimbleBrain's own engine, which can hold it to the budget |
 
-The chat composer shows what every turn runs on in place of the model picker, such as **Claude Code (Sonnet) · Claude Max** or **Codex · ChatGPT**: the model is the one `use` chose, so a model chosen in the composer would not be used. Change it with `npx nimblebrain use claude --model <model>`. When the worker does not answer, it says **Claude Code isn't running**, with the fix on hover.
+The chat composer shows what every turn runs on, such as **Claude Code · Claude Max** or **Codex · ChatGPT**. On Claude Code it also offers a model picker for a new conversation: the model `use` chose, first and the default, then Sonnet, Opus and Haiku. A conversation keeps the model it started with, as on any runtime. One started before the picker, or on another runtime, runs on the model `use` chose; it shows no picker, and the label names that model, such as **Claude Code (Sonnet) · Claude Max**. Codex offers no picker, and runs every turn on the model `use` chose. A worker model is chosen per conversation, never as a saved default model. Change that model with `npx nimblebrain use claude --model <model>`. When the worker does not answer, the composer says **Claude Code isn't running**, with the fix on hover.
 
 ## When a turn fails
 

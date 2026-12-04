@@ -14,6 +14,7 @@
  *   identity provider, on one person's machine.
  */
 
+import type { RuntimeDescription, RuntimeModel } from "../../types.ts";
 import type { AcpAgentFailure, AcpDriver, AcpOutcome, ReportedModelCall } from "../driver.ts";
 
 /** The worker's response key: every model call of the turn. */
@@ -22,6 +23,12 @@ export const SUBSCRIPTION_USAGE_META_KEY = "nimblebrain-subscription/usage";
 export const SUBSCRIPTION_PLAN_META_KEY = "nimblebrain-subscription/plan";
 /** The worker's `initialize` key: the model its turns run on, as a person names it (`Sonnet`). */
 export const SUBSCRIPTION_MODEL_META_KEY = "nimblebrain-subscription/model";
+/**
+ * The worker's `initialize` key: the models a session may choose,
+ * `[{id, name}]`, its own first. Each `id` is a value of the session's
+ * `model` config option, which the runtime sets per run (`acp/standard-fields.ts`).
+ */
+export const SUBSCRIPTION_MODELS_META_KEY = "nimblebrain-subscription/models";
 /** The `session/new` key that marks the door's own model work: `{ purpose: "internal" }`. */
 export const SUBSCRIPTION_SESSION_META_KEY = "nimblebrain-subscription/session";
 /** The worker's `session/prompt` error key: why the turn failed, `{ code, message }`. */
@@ -47,18 +54,35 @@ export function createSubscriptionCliDriver(cli: "claude-code" | "codex"): AcpDr
   };
 }
 
-/** The plan the worker says its CLI bills, from its `initialize` answer. */
-export function subscriptionDescription(init: { _meta?: Record<string, unknown> | null }): {
-  plan?: string;
-  model?: string;
-} {
+/** The plan the worker says its CLI bills, its model, and the models it offers, from its `initialize` answer. */
+export function subscriptionDescription(init: {
+  _meta?: Record<string, unknown> | null;
+}): RuntimeDescription {
   const text = (key: string) => {
     const value = init._meta?.[key];
     return typeof value === "string" && value.trim() ? value.trim().slice(0, 60) : undefined;
   };
   const plan = text(SUBSCRIPTION_PLAN_META_KEY);
   const model = text(SUBSCRIPTION_MODEL_META_KEY);
-  return { ...(plan ? { plan } : {}), ...(model ? { model } : {}) };
+  const listed = init._meta?.[SUBSCRIPTION_MODELS_META_KEY];
+  const models = Array.isArray(listed) ? listed.filter(isRuntimeModel).slice(0, 20) : [];
+  return {
+    ...(plan ? { plan } : {}),
+    ...(model ? { model } : {}),
+    ...(models.length > 0 ? { models } : {}),
+  };
+}
+
+/** A listed model the composer can show: a `provider:model` id and a short name. */
+function isRuntimeModel(value: unknown): value is RuntimeModel {
+  const m = value as Partial<RuntimeModel> | null;
+  return (
+    typeof m?.id === "string" &&
+    /^[a-z0-9-]+:[A-Za-z0-9][A-Za-z0-9._:-]*(\[[A-Za-z0-9]+\])?$/.test(m.id) &&
+    typeof m.name === "string" &&
+    m.name.trim().length > 0 &&
+    m.name.length <= 60
+  );
 }
 
 /** Why the worker says the turn failed, from its `session/prompt` error's `data`. */

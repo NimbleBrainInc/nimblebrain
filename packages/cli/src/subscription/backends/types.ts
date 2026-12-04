@@ -47,9 +47,17 @@ export interface TurnInput {
   purpose: SessionPurpose;
   /** The loopback MCP endpoint that serves this session's NimbleBrain tools; absent for `internal`. */
   mcpUrl?: string;
+  /** The model the session chose (`session/set_config_option`), as the CLI takes it; absent, the worker's own. */
+  model?: string;
   signal: AbortSignal;
   /** Stream one ACP session update to the runtime. */
   emit(update: acp.SessionUpdate): void;
+}
+
+/** A model a backend offers: the id its CLI takes, and its name for a person. */
+export interface ModelChoice {
+  id: string;
+  name: string;
 }
 
 /** What a session is for, from `session/new`'s `_meta` (`SESSION_META_KEY`); absent is `turn`. */
@@ -67,6 +75,11 @@ export interface Backend {
   label: string;
   /** The model its turns run on, as a person reads it ("Sonnet"); absent when the CLI's own default. */
   modelLabel?: string;
+  /**
+   * The models a session may choose, the worker's own first; absent when it
+   * offers no choice. A chosen one is that session's turns' `--model`.
+   */
+  models?: ModelChoice[];
   /** Whether the CLI takes a system prompt that replaces its own. */
   takesSystemPrompt: boolean;
   /**

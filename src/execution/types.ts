@@ -150,6 +150,18 @@ export interface RuntimeDescription {
   plan?: string;
   /** The model its turns run on, as a person names it (`Sonnet`), when it chooses its own. */
   model?: string;
+  /**
+   * The models a conversation may pin to run on it, its own first, when its
+   * agent offers a choice. Each `id` is a model id the runtime's own model
+   * (`RuntimeCapabilities.ownModel`) names as its provider.
+   */
+  models?: RuntimeModel[];
+}
+
+/** A model a runtime's agent offers: its id, and its name for a person. */
+export interface RuntimeModel {
+  id: string;
+  name: string;
 }
 
 export interface AgentRuntime {

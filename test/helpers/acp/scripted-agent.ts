@@ -40,6 +40,8 @@ export interface ScriptedAgentLog {
   systemPrompts: (acp.SystemPrompt | undefined)[];
   /** Every `providers/set` and `providers/disable`, in order. */
   providerCalls: { method: "set" | "disable"; params: Record<string, unknown> }[];
+  /** Every `session/set_config_option`, as `{configId, value}`, in order. */
+  configCalls: { configId: string; value: unknown }[];
 }
 
 export interface ScriptedAgentOptions {
@@ -62,6 +64,11 @@ export interface ScriptedAgentOptions {
   failTurn?: () => unknown;
   /** `_meta` on the `initialize` answer, as an agent that describes itself there would send. */
   initMeta?: Record<string, unknown>;
+  /**
+   * Offer a `model` session config option (ACP `category: "model"`) with
+   * these values, the first current, and take `session/set_config_option` on it.
+   */
+  modelOption?: string[];
   /**
    * Answer a cancelled turn with this instead of `cancelled`, as an agent whose
    * turn ended as the cancel arrived would; a throw fails the turn instead.
@@ -93,7 +100,22 @@ export function emptyLog(): ScriptedAgentLog {
     mcpServers: [],
     systemPrompts: [],
     providerCalls: [],
+    configCalls: [],
   };
+}
+
+/** A `model` select option over `values`, at `current` (default the first). */
+function modelOption(values: string[], current = values[0] ?? ""): acp.SessionConfigOption[] {
+  return [
+    {
+      id: "model",
+      name: "Model",
+      category: "model",
+      type: "select",
+      currentValue: current,
+      options: values.map((value) => ({ value, name: value })),
+    },
+  ];
 }
 
 export function createScriptedAgent(opts: ScriptedAgentOptions): acp.AgentApp {
@@ -145,7 +167,17 @@ export function createScriptedAgent(opts: ScriptedAgentOptions): acp.AgentApp {
       );
       const sessionId = crypto.randomUUID();
       sessions.set(sessionId, { router });
-      return { sessionId };
+      return opts.modelOption
+        ? { sessionId, configOptions: modelOption(opts.modelOption) }
+        : { sessionId };
+    })
+    .onRequest(acp.methods.agent.session.setConfigOption, (ctx) => {
+      const value = "value" in ctx.params ? ctx.params.value : undefined;
+      if (!opts.modelOption?.includes(String(value))) {
+        throw acp.RequestError.invalidParams(undefined, "no such option value");
+      }
+      opts.log?.configCalls.push({ configId: ctx.params.configId, value });
+      return { configOptions: modelOption(opts.modelOption, String(value)) };
     })
     .onRequest(acp.methods.agent.session.prompt, async (ctx) => {
       const session = sessions.get(ctx.params.sessionId);

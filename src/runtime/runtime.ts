@@ -100,7 +100,7 @@ import { CONNECTOR_SKILL_SYNTHETIC, SKILL_ACTIVATED_SYNTHETIC } from "../engine/
 import { AgentRuntimeError } from "../execution/agent-runtime-error.ts";
 import { NATIVE_RUNTIME_ID } from "../execution/native-runtime.ts";
 import { type AgentRuntimes, createAgentRuntimes } from "../execution/registry.ts";
-import type { AgentRuntime } from "../execution/types.ts";
+import type { AgentRuntime, RuntimeModel } from "../execution/types.ts";
 import { FILES_CONTRACT, filesServerEnv } from "../files/contract.ts";
 import { createFilesHost, type FilesHost, type OwnerScope } from "../files/host.ts";
 import { sweepIntakeSpool } from "../files/multipart.ts";
@@ -2562,23 +2562,26 @@ export class Runtime {
     // Resolved against the run's model so the cap fits that model's own
     // ceiling. `maxOutputTokens` is not an input to `resolveThinking` — it
     // reaches the engine on EngineConfig, which is the only layer that knows
-    // whether the provider meters thinking in tokens at all.
+    // whether the provider meters thinking in tokens at all. A model an
+    // own-model runtime names (`claude-code-subscription:opus`) has no catalog
+    // entry, so its run is sized from the slot model, as that runtime's runs are.
+    const sizedOn = sizingModel(spec.model, agentRuntime, () => this.getDefaultModel());
     const resolvedMaxOutputTokens = resolveMaxOutputTokens({
       configValue: this.config.maxOutputTokens,
-      model: spec.model,
+      model: sizedOn,
     });
     const resolvedThinking = resolveThinking({
       configMode: this.config.thinking,
       configEffort: spec.thinkingEffort ?? this.config.thinkingEffort,
       configBudgetTokens: this.config.thinkingBudgetTokens,
-      model: spec.model,
+      model: sizedOn,
     });
     // Compose the per-call message budget from the model's actual context
     // window minus the static per-call overhead. The configured value is
     // treated as a CAP — never a target. Per-run override beats config beats
     // default. See `src/runtime/resolve-message-budget.ts`.
     const messageBudget = resolveMessageBudget({
-      model: spec.model,
+      model: sizedOn,
       configMaxInputTokens: this.getMaxInputTokens(),
       systemPrompt,
       tools,
@@ -3512,7 +3515,15 @@ export class Runtime {
     // An empty id is malformed rather than bare, and is refused as not
     // permitted below.
     if (requestModel.trim() !== "") requireQualifiedModelId(requestModel);
-    if (!this.isModelPermitted(requestModel)) {
+    // A model the default runtime's own model names (`claude-code-subscription:opus`)
+    // runs on that runtime, which needs no provider, so a conversation may pin
+    // it under the model policy alone. Only here, at the pin: a saved preference
+    // becomes the slot default, which sizes runs and serves the native engine,
+    // so it stays a catalog model (`isModelPermitted`).
+    const ownModel =
+      isModelInPolicy(requestModel, this.config.modelPolicy?.allowed) &&
+      namesOwnModel(requestModel, this.agentRuntimes.select(this.config.execution?.default));
+    if (!ownModel && !this.isModelPermitted(requestModel)) {
       throw new ModelNotAllowedError(requestModel, this.getConfiguredProviders());
     }
     return requestModel;
@@ -6494,6 +6505,12 @@ export class Runtime {
     // allowlist is an explicit operator statement, so when one exists it binds
     // whether or not providers are configured.
     if (!isModelInPolicy(modelString, this.config.modelPolicy?.allowed)) return false;
+    // A model the default runtime's own model names (`claude-code-subscription:opus`)
+    // is never a caller's default: a preference becomes the slot default, which
+    // sizes runs and serves the native engine, and the catalog knows neither.
+    // A conversation may still pin one (`resolveRequestModelString`).
+    if (namesOwnModel(modelString, this.agentRuntimes.select(this.config.execution?.default)))
+      return false;
     // With no provider configured the model is let through, so the turn fails
     // as the resolver fails it: naming how to configure one.
     if (Object.keys(this.config.providers ?? {}).length === 0 && !this._gatewayProviders)
@@ -6538,6 +6555,17 @@ export class Runtime {
         reachable: true,
         ...(described.plan ? { plan: described.plan } : {}),
         ...(described.model ? { model: described.model } : {}),
+        ...(described.models?.length
+          ? {
+              // Only what a conversation could pin: under the runtime's own
+              // model and inside the model policy.
+              models: described.models.filter(
+                (m) =>
+                  namesOwnModel(m.id, runtime) &&
+                  isModelInPolicy(m.id, this.config.modelPolicy?.allowed),
+              ),
+            }
+          : {}),
       };
     } catch (err) {
       return {
@@ -7671,6 +7699,29 @@ function callEstablished(spec: RunSpec, ctx: RequestContext, runId: string): voi
   });
 }
 
+/**
+ * Whether `model` is one `runtime`'s own model names as its provider
+ * (`claude-code-subscription:opus` for `claude-code-subscription`): a model
+ * its agent offers, which only that runtime can run.
+ */
+export function namesOwnModel(model: string, runtime: Pick<AgentRuntime, "capabilities">): boolean {
+  const own = runtime.capabilities.ownModel;
+  return own !== undefined && model.startsWith(`${own}:`) && model.length > own.length + 1;
+}
+
+/**
+ * The model a run is sized from: its own, unless it is one the runtime's own
+ * model names, which the catalog has no limits for; then the slot model,
+ * which sizes every run on that runtime (`RuntimeCapabilities.ownModel`).
+ */
+export function sizingModel(
+  model: string,
+  runtime: Pick<AgentRuntime, "capabilities">,
+  slotModel: () => string,
+): string {
+  return namesOwnModel(model, runtime) ? slotModel() : model;
+}
+
 /** How long bootstrap waits for a runtime's agent to describe itself. */
 const PROBE_TIMEOUT_MS = 1500;
 
@@ -7683,6 +7734,11 @@ export interface RunsOn {
   plan?: string;
   /** The model its turns run on (`Sonnet`), when its agent said. */
   model?: string;
+  /**
+   * The models a new conversation may pin to run on it, its own first, when
+   * its agent offers a choice. Each id is named under the runtime's own model.
+   */
+  models?: RuntimeModel[];
   /** Whether its agent answered just now. */
   reachable: boolean;
   /** When it did not: what is wrong and what to do, as the composer shows it. */
