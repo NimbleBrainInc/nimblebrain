@@ -32,7 +32,7 @@ Before cutting a release, verify:
 - The test jobs of the CI workflow's push run on the commit you're about to tag have passed (`gh run list --workflow=ci.yml --branch=main --commit=<sha>`). `release.yml` refuses the tag otherwise (§7), so tagging early only buys a red release run
 - `gh auth status` reports authenticated
 - No tag with your target version already exists
-- **For a GA tag, the upgrade notes are on `main`.** When the release changes stored data, config, or a URL an operator or client uses, `CHANGELOG.md` has its `## [X.Y.Z]` section with an `### Upgrading from vX.(Y-1).x` part that a person running it locally or self-hosted can follow: what is not read, what boot does, the config changes, how to keep data, and how to go back. They land by PR like any change. GitHub's generated release notes (§7, job 3) list only merged PR titles and carry none of this, so §4a links the section from the release
+- **For a GA tag, its CHANGELOG section is on `main`.** A PR before the tag moves everything under `## [Unreleased]` into `## [X.Y.Z] - YYYY-MM-DD` and leaves `[Unreleased]` empty above it ([Keep a Changelog](https://keepachangelog.com/en/1.1.0/)). When the release changes stored data, config, or a URL an operator or client uses, that section also has an `### Upgrading from vX.(Y-1).x` part that a person running it locally or self-hosted can follow: what is not read, what boot does, the config changes, how to keep data, and how to go back. GitHub's generated release notes (§7, job 3) list only merged PR titles and carry none of this, so §4a links the section from the release
 
 Do not cut a release if any of these fail. Fix the underlying issue first.
 
@@ -329,6 +329,6 @@ npm's trusted publisher for `nimblebrain` names `release-cli.yml` and the `npm` 
 These are things you might be tempted to do during a release but should NOT unless explicitly requested:
 
 - **Do not** bump `package.json` version per release. The git tag is the authoritative version; bumping `package.json` adds PR churn without value.
-- **Do not** edit CHANGELOG during a release. Its upgrade notes land on `main` by PR before the tag (§2); GitHub generates the release's notes from merged PR titles, and §4a links the notes from it.
+- **Do not** edit CHANGELOG during a release. Its versioned section, and any upgrade notes, land on `main` by PR before the tag (§2); GitHub generates the release's notes from merged PR titles, and §4a links the section from it.
 - **Do not** deploy to production as part of cutting a release. Releasing publishes artifacts; deploying consumes them. Separate concerns, separate runbooks.
 - **Do not** push `:latest` manually. The workflow gates this on stable releases; bypassing it defeats the gate.
