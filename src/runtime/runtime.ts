@@ -2,11 +2,7 @@ import { copyFileSync, existsSync, mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import type {
-  LanguageModelV4,
-  LanguageModelV4Message,
-  LanguageModelV4TextPart,
-} from "@ai-sdk/provider";
+import type { LanguageModelV4, LanguageModelV4Message } from "@ai-sdk/provider";
 import { MetricsEventSink } from "../adapters/metrics-events.ts";
 import { NoopEventSink } from "../adapters/noop-events.ts";
 import { WorkspaceLogSink } from "../adapters/workspace-log-sink.ts";
@@ -442,6 +438,7 @@ import { resolveMessageBudget } from "./resolve-message-budget.ts";
 import { resolveThinking } from "./resolve-thinking.ts";
 import { tokenEstimateCorrection } from "./token-estimate-correction.ts";
 import { isToolEligibleForPromotion } from "./tool-eligibility.ts";
+import { foldVolatileHead, sendTurnContext } from "./turn-context.ts";
 import { openWorkQueue } from "./work-queue.ts";
 
 /**
@@ -2632,7 +2629,14 @@ export class Runtime {
     // the volatile head moves to the latest user message for caching, but its
     // tokens still belong to the `system_prompt` source in this digest.
     const latestUser = messages.findLast((message) => message.role === "user");
-    const engineSystem = resolveEngineSystem(messages, stableSystem, volatileHead);
+    const engineSystem = sendTurnContext({
+      stored: effectiveHistory,
+      messages,
+      stableSystem,
+      volatileHead,
+      runId,
+      binding,
+    });
     const injectedUser = messages.findLast((message) => message.role === "user");
     const firstWindow = buildTransformContext(
       messageBudget.budget,
@@ -7796,56 +7800,6 @@ function stampDerivedScope(workDir: string, skill: Skill): Skill {
  * and `estimateMessageTokens`. Direct test access keeps the regression
  * verifiable without spinning a full Runtime.
  */
-/**
- * Prepend the volatile "runtime context" head (task identity, current date,
- * app/focused-app state, matched skill) to the latest user message as a leading text part. This
- * keeps per-turn-volatile content OUT of the 1h-cached system block (where any
- * change rewrites the whole prefix at the premium write rate) and on the message
- * stream, which rides the rolling cache instead. Mutates `messages` in place.
- * Returns false when there's no user message to carry it (the caller then folds
- * the head back into the system string so nothing is dropped).
- */
-function prependRuntimeContextToLastUserMessage(
-  messages: LanguageModelV4Message[],
-  volatileHead: string,
-): boolean {
-  for (let i = messages.length - 1; i >= 0; i--) {
-    const m = messages[i];
-    if (m?.role !== "user") continue;
-    const headPart: LanguageModelV4TextPart = { type: "text", text: volatileHead };
-    messages[i] = { ...m, content: [headPart, ...m.content] };
-    return true;
-  }
-  return false;
-}
-
-/**
- * Fold the volatile head back into the system string with the canonical
- * separator. The single source of truth for that separator: the budget/telemetry
- * sizing and the engine-side fallback both go through here, so the two can never
- * drift (a mismatch would desync the token estimate from the prompt sent).
- */
-function foldVolatileHead(stableSystem: string, volatileHead: string): string {
-  return volatileHead ? `${stableSystem}\n\n${volatileHead}` : stableSystem;
-}
-
-/**
- * Resolve the system string handed to the engine: prepend the volatile head to
- * the latest user message (keeping it out of the 1h-cached prefix) and return
- * the stable system unchanged; if there's no user message to carry it, fold the
- * head back into the system string so nothing is dropped. Mutates `messages`.
- */
-function resolveEngineSystem(
-  messages: LanguageModelV4Message[],
-  stableSystem: string,
-  volatileHead: string,
-): string {
-  if (volatileHead && !prependRuntimeContextToLastUserMessage(messages, volatileHead)) {
-    return foldVolatileHead(stableSystem, volatileHead);
-  }
-  return stableSystem;
-}
-
 /**
  * The request context a run executes under.
  *
