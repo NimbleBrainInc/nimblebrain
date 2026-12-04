@@ -305,6 +305,7 @@ async function adoptForOwner(
   }
   if (candidates.length === 0) return;
   const plain = await adoptCandidates(deps, identity, owner, shared, result, candidates);
+  // Not in a `finally`: a throw above removes nothing this boot, and the next boot judges again.
   await retireOldBindings(deps, owner, plain);
 }
 

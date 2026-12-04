@@ -353,6 +353,7 @@ describe("adopting existing installs at boot", () => {
     const ws = await workspaceRecord(rt);
     expect(ws.connectors).toEqual([ref]);
     expect(ws.plugins ?? []).toEqual([]);
+    expect(existsSync(join(connectorSkillsDir(), NOTION_SERVER))).toBe(false);
 
     const result = await adoptExistingInstalls({
       workDir,
@@ -382,6 +383,7 @@ describe("adopting existing installs at boot", () => {
     const ws = await workspaceRecord(rt);
     expect(ws.connectors).toEqual([ref]);
     expect(ws.plugins ?? []).toEqual([]);
+    expect(existsSync(join(connectorSkillsDir(), NOTION_SERVER))).toBe(false);
   });
 
   test("a catalog install with no lock and no display is adopted, and reads its record after", async () => {
