@@ -28,7 +28,7 @@ export const ERRORS = {
   NETWORK: "Check the network connection, then run the same command again.",
   HEALTH_TIMEOUT:
     "Run `npx nimblebrain logs` and look at the last error line, then run the command again; `npx nimblebrain` finishes an install whose first start did not.",
-  AGENT_UNSUPPORTED: "Pass --agent claude-code, cursor, codex or none.",
+  AGENT_UNSUPPORTED: "Pass --agent claude-code, cursor, codex, antigravity or none.",
   START_FAILED:
     "Run `npx nimblebrain logs` and look at the last error line, then run the command again; `npx nimblebrain` finishes an install whose first start did not.",
   HOME_NOT_SHARED:
