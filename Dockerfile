@@ -71,7 +71,7 @@ COPY --chown=1000:1000 packages/conversations/ packages/conversations/
 COPY --chown=1000:1000 packages/tasks/ packages/tasks/
 COPY --chown=1000:1000 packages/files/ packages/files/
 # The published schemas the runtime validates against: nimblebrain.json
-# against schemas/config/v2/config.schema.json, and the plugin extension schema
+# against schemas/config/v1/config.schema.json, and the plugin extension schema
 # and the contract documents the plugin loader reads.
 COPY --chown=1000:1000 schemas/ schemas/
 # The palette and contrast modules the brand loader imports (`src/brand/`).

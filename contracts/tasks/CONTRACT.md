@@ -689,10 +689,6 @@ The document's `errors` is the closed list. A failed call writes nothing.
 The version is `major.minor`, and the rule for what a minor may add and what needs a new major
 is [`contracts/VERSIONING.md`](../VERSIONING.md), shared by every contract. For this contract:
 
-- **1.0 is fixed.** It is the version v0.88.0, the first release to serve it, publishes, and the
-  version hosts and implementations are built against. It changes only by a minor that adds
-  (`contracts/VERSIONING.md` §2); a removal, a rename, a narrowing or a changed meaning is a new
-  major at `v2/`, and `v1/` stays served.
 - **A minor may also add** a work `kind`, a value of a public output's string set (§4), or a
   value of a closed enum the host or implementation sends under the rule below.
 - **Versioning holds both ways.** Every call carries the version of this contract the host
