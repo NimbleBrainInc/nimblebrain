@@ -142,21 +142,6 @@ docker pull "ghcr.io/nimblebraininc/nimblebrain-web:$TAG"
 
 If any of 4a–4d fail, go to §6.
 
-### 4e. The plugin engine's first GA: publish the docs and schemas
-
-`docs-pages.yml` and `schema-deploy.yml` run by dispatch only until the plugin engine's first GA, so the public docs and `schemas.nimblebrain.ai` keep describing the release installers get. Once that GA's 4a–4d pass, dispatch both from `main` and watch them:
-
-```bash
-gh workflow run docs-pages.yml --ref main
-gh workflow run schema-deploy.yml --ref main
-gh run list --workflow=docs-pages.yml --limit 1      # then: gh run watch <id> --exit-status
-gh run list --workflow=schema-deploy.yml --limit 1   # then: gh run watch <id> --exit-status
-```
-
-**Expected:** both succeed, and docs.nimblebrain.ai shows the engine's pages.
-
-Once both runs are green, open a PR that restores each workflow's `push:` trigger (`branches: [main]` and its `paths:` list, as in the commit that removed them) and drops the dispatch-only note from its header comment, `AGENTS.md`, `schemas/AGENTS.md` and `docs/README.md`, and removes this section (§4e). Until it merges, a docs or `schemas/**` change on `main` publishes only when dispatched.
-
 ## 5. One-time visibility flip for new image names
 
 When a *new* image name is first published to GHCR (not a new version of an existing name), GitHub creates the package as **private** by default. The public `docker pull` in §4d will fail until the package is flipped to public.

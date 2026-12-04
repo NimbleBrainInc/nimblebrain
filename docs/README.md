@@ -26,7 +26,7 @@ bun run preview   # Preview the production build
 
 ## Deployment
 
-The site deploys to GitHub Pages through the [docs workflow](../.github/workflows/docs-pages.yml), which runs by manual dispatch until the plugin engine's first GA ([RELEASING.md §4e](../RELEASING.md#4e-the-plugin-engines-first-ga-publish-the-docs-and-schemas)).
+The site deploys to GitHub Pages through the [docs workflow](../.github/workflows/docs-pages.yml) on push to `main`.
 
 ## License
 

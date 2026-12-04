@@ -1,13 +1,21 @@
 name: Deploy Docs
 
 # Builds docs/ and deploys to GitHub Pages (docs.nimblebrain.ai).
-# Runs by dispatch only until the plugin engine's first GA release: main
-# describes the engine while installers still get the release before it, so
-# the docs go live with that GA (RELEASING.md §4e). The custom domain is
-# configured in repo Settings -> Pages; docs/public/CNAME keeps it on the
-# artifact.
+# Runs on push to main when docs change. The custom domain is configured in
+# repo Settings -> Pages; docs/public/CNAME keeps it on the artifact.
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - 'docs/**'
+      - 'web/src/theme/palette.ts'
+      # The Server SDK pages are built from the package's docstrings and examples.
+      - 'packages/server-sdk-py/src/**'
+      - 'packages/server-sdk-py/examples/**'
+      - 'packages/server-sdk-py/pyproject.toml'
+      - 'packages/server-sdk-py/uv.lock'
+      - '.github/workflows/docs-pages.yml'
   workflow_dispatch:
 
 permissions:
