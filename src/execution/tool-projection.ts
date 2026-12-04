@@ -465,7 +465,7 @@ async function dispatch(
   const { opts, skills, reads } = run;
   const id = `call_${crypto.randomUUID().slice(0, 12)}`;
   const resolved = await resolveCall(run, offered);
-  if ("refusal" in resolved) return toCallToolResult(resolved.refusal);
+  if ("refusal" in resolved) return refuse(run, id, offered, resolved.refusal);
   const { schema, unwrapped } = resolved;
   const { name } = schema;
   const rawInput = unwrapped ? (unwrapped.arguments ?? {}) : offered.input;
@@ -515,10 +515,58 @@ async function dispatch(
   );
   if (schemaRead) reads.answered(schemaRead.name);
   const seen = bounded ? textContent(modelOutput) : result.content;
-  return toCallToolResult({
-    ...result,
-    content: [...seen, ...guidance.flatMap((text) => textContent(text))],
+  return toCallToolResult({ ...result, content: withGuidanceText(seen, modelOutput, guidance) });
+}
+
+/**
+ * A result's content with the guidance delivered after it. A text result
+ * becomes one text block joined as the engine joins it (`withGuidance`), which
+ * is how replay writes it, so an agent that joins content blocks its own way
+ * still sends a later turn's replay the bytes it sent live.
+ */
+function withGuidanceText(
+  seen: ToolResult["content"],
+  modelOutput: string,
+  guidance: string[],
+): ToolResult["content"] {
+  if (guidance.length === 0) return seen;
+  if (seen.every((c) => c.type === "text")) {
+    return textContent([modelOutput, ...guidance].join("\n\n"));
+  }
+  return [...seen, ...guidance.flatMap((text) => textContent(text))];
+}
+
+/**
+ * A call refused before it reached a tool (one the run was not sent, or a call
+ * tool that names none it may call), recorded as the engine records one: the
+ * segment it ends, `tool.start` and a failed `tool.done` under the name the
+ * agent sent, so a later turn replays the call and its error as the agent saw
+ * them.
+ */
+function refuse(
+  run: ProjectedRun,
+  id: string,
+  offered: OfferedCall,
+  refusal: ToolResult,
+): CallToolResult {
+  const { opts } = run;
+  opts.observer?.callStarting({ id, name: offered.name, input: offered.input });
+  opts.events.emit({
+    type: "tool.start",
+    data: { runId: opts.runId, name: offered.name, id, input: offered.input },
   });
+  const call: ToolCall = { id, name: offered.name, input: offered.input };
+  const { modelOutput, bounded } = recordDone(run, {
+    id,
+    call,
+    result: refusal,
+    ms: 0,
+    resourceUri: undefined,
+    held: undefined,
+    heldReason: undefined,
+    schemaRead: undefined,
+  });
+  return toCallToolResult(bounded ? { ...refusal, content: textContent(modelOutput) } : refusal);
 }
 
 /** A finished call's `tool.done`, skill markers and record; returns the text the model sees. */
