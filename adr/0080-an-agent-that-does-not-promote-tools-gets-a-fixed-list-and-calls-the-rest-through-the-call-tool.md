@@ -54,10 +54,15 @@ tool it reaches.
   opens or asks.
 - A call to a new tool costs one extra round trip, in which the model reads the
   schema. The per-turn names and the exact-name search make that read cheap.
-- The conversations contract gains an optional `name` on `event_tool_start`,
-  a minor version (1.1).
-- An agent that sends no message id for parallel calls is grouped by a short
-  time window, which can treat a late sibling as a new set.
+- The conversations contract gains an optional `name` on `event_tool_start`.
+  The document stays at version 1.0, because the kernel needs the version the
+  document states and a 1.1 would refuse every 1.0 implementation. The contract
+  rules count a new vocabulary field as a minor, so this is an open versioning
+  decision, not a settled one.
+- A call counts as a sibling of a read when it came from the same model message
+  or arrives while that read's answer has not yet reached the model. An agent
+  that sends no message id gets only the second test, so a call made after the
+  answer went out runs as a new call.
 
 ## Alternatives considered
 
