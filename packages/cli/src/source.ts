@@ -6,6 +6,7 @@ import {
   SUBSCRIPTION_RUNTIMES,
   startWorker,
   stopWorker,
+  useEnv,
   type WorkerState,
   workerPlan,
   writeAgentRuntime,
@@ -326,7 +327,8 @@ export async function startSubscription(
       "This release's runtime takes no agent runtime from .env; a newer release does.",
     );
   }
-  const account = await preflight(deps, runtime);
+  const env = useEnv(deps, runtime);
+  const account = await preflight(deps, runtime, env);
   // This install's own worker is stopped and its port let go before the port is judged, so
   // its own port never reads as busy; a port still taken puts the old worker back.
   return replaceWorker(deps, home, async () => {
@@ -336,7 +338,7 @@ export async function startSubscription(
     if (moved) deps.say(movedLine(deps, moved, "the agent worker"));
     const at = port ?? moved?.to ?? WORKER_PORTS[runtime];
     const turnModel = model ?? DEFAULT_TURN_MODELS[runtime];
-    const worker = await startWorker(deps, home, runtime, at, account.plan, turnModel);
+    const worker = await startWorker(deps, home, runtime, at, account.plan, turnModel, env);
     await writeAgentRuntime(deps, home, runtime, at, turnModel);
     return { worker, account, runtime, moved };
   });
@@ -354,6 +356,7 @@ export async function leaveSubscription(deps: Deps, home: string, dropLocal: boo
     [AGENT_RUNTIME_ENV.runtime]: "",
     [AGENT_RUNTIME_ENV.url]: "",
     [AGENT_RUNTIME_ENV.model]: "",
+    [AGENT_RUNTIME_ENV.configDir]: "",
   };
   if (dropLocal) for (const v of LOCAL_MODEL_VARS) cleared[v] = "";
   await deps.writeText(p.env, setEnvLines((await deps.readText(p.env)) ?? "", cleared), 0o600);
