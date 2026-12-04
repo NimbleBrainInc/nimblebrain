@@ -263,6 +263,11 @@ export interface RunsOnInfo {
   plan?: string;
   /** The model its turns run on (`Sonnet`), when its agent said. */
   model?: string;
+  /**
+   * The models a new conversation may pin to run on it, its own first, when
+   * its agent offers a choice (`claude-code-subscription:opus`, "Opus").
+   */
+  models?: { id: string; name: string }[];
   /** Whether its agent answered when the bootstrap asked. */
   reachable: boolean;
   /** When it did not: what is wrong and what to do. */

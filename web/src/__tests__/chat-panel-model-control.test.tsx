@@ -58,6 +58,13 @@ const { ChatProvider } = await import("../context/ChatContext");
 const { WorkspaceProvider } = await import("../context/WorkspaceContext");
 const { ChatPanel } = await import("../components/ChatPanel");
 const { chatStore } = await import("../hooks/chat-store");
+const { useComposerModel } = await import("../hooks/useComposerModel");
+
+/** What a send from the composer would carry, as both composers read it. */
+function SendModelProbe() {
+  const { pendingModel } = useComposerModel();
+  return React.createElement("output", { "data-send-model": pendingModel ?? "" });
+}
 
 import type { WorkspaceInfo } from "../context/WorkspaceContext";
 
@@ -82,7 +89,15 @@ let root: ReturnType<typeof ReactDOMClient.createRoot>;
 
 async function mountPanel(
   convId?: string,
-  runsOn?: { id: string; title: string; plan?: string; reachable: boolean; problem?: string },
+  runsOn?: {
+    id: string;
+    title: string;
+    plan?: string;
+    model?: string;
+    reachable: boolean;
+    problem?: string;
+    models?: { id: string; name: string }[];
+  },
 ): Promise<void> {
   container = document.createElement("div");
   document.body.appendChild(container);
@@ -169,6 +184,79 @@ describe("ChatPanel model control on a runtime that brings its own model", () =>
     await mountPanel("conv_existing", CLAUDE);
     expect(modelControl()).toBeNull();
     expect(container.textContent).toContain("Claude Code · Claude Max");
+  });
+
+  test("offers the models its agent lists, its own first, and states a binding to one of them", async () => {
+    const OFFERING = {
+      ...CLAUDE,
+      model: "Sonnet",
+      models: [
+        { id: "claude-code-subscription:sonnet", name: "Sonnet" },
+        { id: "claude-code-subscription:opus", name: "Opus" },
+      ],
+    };
+    await mountPanel(undefined, OFFERING);
+    expect(modelControl()?.textContent).toContain("Sonnet");
+    // The control states the model, so the label names only the runtime and plan.
+    expect(container.textContent).toContain("Claude Code · Claude Max");
+    expect(container.textContent).not.toContain("(Sonnet)");
+    act(() => root.unmount());
+    container.remove();
+
+    mockConversationModel = "claude-code-subscription:opus";
+    await mountPanel("conv_existing", OFFERING);
+    expect(modelControl()?.textContent).toContain("Opus");
+  });
+
+  test("a first send with nothing picked carries the agent's own model, so the pin is what it showed", async () => {
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = ReactDOMClient.createRoot(container);
+    await act(async () => {
+      root.render(
+        React.createElement(
+          MemoryRouter,
+          { initialEntries: [`/w/${WS_A.id.replace(/^ws_/, "")}/overview`] },
+          React.createElement(WorkspaceProvider, {
+            initialWorkspaces: [WS_A],
+            initialActiveId: WS_A.id,
+            children: React.createElement(ChatProvider, {
+              currentUserId: "u1",
+              initialConfig: {
+                configuredProviders: ["anthropic"],
+                newConversationModel: "anthropic:claude-sonnet-5",
+                availableModels: AVAILABLE,
+                runsOn: {
+                  ...CLAUDE,
+                  models: [
+                    { id: "claude-code-subscription:sonnet", name: "Sonnet" },
+                    { id: "claude-code-subscription:opus", name: "Opus" },
+                  ],
+                },
+              },
+              children: React.createElement(SendModelProbe),
+            }),
+          }),
+        ),
+      );
+    });
+    expect(container.querySelector("output")?.getAttribute("data-send-model")).toBe(
+      "claude-code-subscription:sonnet",
+    );
+  });
+
+  test("offers nothing for a conversation bound to a model its agent does not list", async () => {
+    // That conversation runs on the agent's own model, so the control would
+    // state something false.
+    mockConversationModel = "anthropic:claude-sonnet-5";
+    await mountPanel("conv_existing", {
+      ...CLAUDE,
+      model: "Sonnet",
+      models: [{ id: "claude-code-subscription:sonnet", name: "Sonnet" }],
+    });
+    expect(modelControl()).toBeNull();
+    // With no control, the label names the model the turns run on.
+    expect(container.textContent).toContain("Claude Code (Sonnet) · Claude Max");
   });
 
   test("says the runtime is not running, with the fix on hover, when its agent did not answer", async () => {

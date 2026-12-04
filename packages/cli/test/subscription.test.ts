@@ -24,10 +24,12 @@ import { entryScript } from "../src/deps.ts";
 import {
   createWorkerAgent,
   MODEL_META_KEY,
+  MODEL_OPTION,
+  MODELS_META_KEY,
   PLAN_META_KEY,
   SESSION_META_KEY,
 } from "../src/subscription/agent.ts";
-import { createClaudeBackend } from "../src/subscription/backends/claude.ts";
+import { claudeModels, createClaudeBackend } from "../src/subscription/backends/claude.ts";
 import { createCodexBackend } from "../src/subscription/backends/codex.ts";
 import {
   FAILURE_META_KEY,
@@ -144,6 +146,31 @@ describe("the Claude Code backend", () => {
     const args = fake.args();
     expect(args[args.indexOf("--model") + 1]).toBe("sonnet");
     expect(args[args.indexOf("--allowedTools") + 1]).toBe("mcp__nimblebrain");
+  });
+
+  test("a session's chosen model wins over the worker's own", async () => {
+    const fake = fakeBin(CLAUDE_TURN);
+    await createClaudeBackend({ bin: fake.bin, model: "sonnet" }).run({
+      ...turn().input,
+      model: "opus",
+    });
+    const args = fake.args();
+    expect(args[args.indexOf("--model") + 1]).toBe("opus");
+  });
+
+  test("offers the worker's own model first, then each alias it is not", () => {
+    expect(claudeModels("sonnet").map((m) => m.id)).toEqual(["sonnet", "opus", "haiku"]);
+    expect(claudeModels("claude-sonnet-4-5[1m]")).toEqual([
+      { id: "claude-sonnet-4-5[1m]", name: "claude-sonnet-4-5[1m]" },
+      { id: "sonnet", name: "Sonnet" },
+      { id: "opus", name: "Opus" },
+      { id: "haiku", name: "Haiku" },
+    ]);
+    expect(createClaudeBackend({ model: "opus" }).models?.[0]).toEqual({
+      id: "opus",
+      name: "Opus",
+    });
+    expect(createClaudeBackend({}).models).toBeUndefined();
   });
 
   test("an internal run attaches no MCP server and runs on Haiku, whatever the turn model", async () => {
@@ -573,6 +600,99 @@ describe("the worker's ACP agent", () => {
         connection.agent.request(acp.methods.agent.session.new, { cwd: "/", mcpServers: [] }),
       ),
     ).toBeDefined();
+    connection.close();
+  });
+
+  test("offers its models as the session's model option, and runs a session on the one it sets", async () => {
+    const seen: TurnInput[] = [];
+    const backend: Backend = {
+      ...fake(async (input) => {
+        seen.push(input);
+        return { stopReason: "end_turn", usage: { inputTokens: 0, outputTokens: 0 }, calls: [] };
+      }),
+      modelLabel: "Sonnet",
+      models: claudeModels("sonnet"),
+    };
+    const { connection, init, sessionId: untouched } = await connect(backend);
+    const SONNET = "claude-code-subscription:sonnet";
+    const OPUS = "claude-code-subscription:opus";
+    const HAIKU = "claude-code-subscription:haiku";
+    expect(init._meta?.[MODELS_META_KEY]).toEqual([
+      { id: SONNET, name: "Sonnet" },
+      { id: OPUS, name: "Opus" },
+      { id: HAIKU, name: "Haiku" },
+    ]);
+    const created = await connection.agent.request(acp.methods.agent.session.new, {
+      cwd: "/",
+      mcpServers: [{ type: "acp", serverId: "s2", name: "nimblebrain" } as acp.McpServer],
+    });
+    expect(created.configOptions).toEqual([
+      {
+        id: MODEL_OPTION,
+        name: "Model",
+        category: "model",
+        type: "select",
+        currentValue: SONNET,
+        options: [
+          { value: SONNET, name: "Sonnet" },
+          { value: OPUS, name: "Opus" },
+          { value: HAIKU, name: "Haiku" },
+        ],
+      },
+    ]);
+    const set: acp.SetSessionConfigOptionResponse = await connection.agent.request(
+      acp.methods.agent.session.setConfigOption,
+      { sessionId: created.sessionId, configId: MODEL_OPTION, value: OPUS },
+    );
+    expect(set.configOptions[0]).toMatchObject({ currentValue: OPUS });
+    for (const id of [created.sessionId, untouched])
+      await connection.agent.request(acp.methods.agent.session.prompt, {
+        sessionId: id,
+        prompt: [{ type: "text", text: "hi" }],
+      });
+    expect(seen.map((t) => t.model)).toEqual(["opus", undefined]);
+    // An internal session runs on the fast model and takes no choice.
+    const internal = await connection.agent.request(acp.methods.agent.session.new, {
+      cwd: "/",
+      mcpServers: [],
+      _meta: { [SESSION_META_KEY]: { purpose: "internal" } },
+    });
+    expect(internal.configOptions).toBeUndefined();
+    expect(
+      await rejectionOf(
+        connection.agent.request(acp.methods.agent.session.setConfigOption, {
+          sessionId: internal.sessionId,
+          configId: MODEL_OPTION,
+          value: OPUS,
+        }),
+      ),
+    ).toBeDefined();
+    expect(
+      await rejectionOf(
+        connection.agent.request(acp.methods.agent.session.setConfigOption, {
+          sessionId: created.sessionId,
+          configId: MODEL_OPTION,
+          value: "anthropic:claude-opus-4-7",
+        }),
+      ),
+    ).toBeDefined();
+    connection.close();
+  });
+
+  test("a backend that offers no models gives its sessions no option", async () => {
+    const { connection, init } = await connect(
+      fake(async () => ({
+        stopReason: "end_turn",
+        usage: { inputTokens: 0, outputTokens: 0 },
+        calls: [],
+      })),
+    );
+    expect(init._meta?.[MODELS_META_KEY]).toBeUndefined();
+    const created = await connection.agent.request(acp.methods.agent.session.new, {
+      cwd: "/",
+      mcpServers: [{ type: "acp", serverId: "s2", name: "nimblebrain" } as acp.McpServer],
+    });
+    expect(created.configOptions).toBeUndefined();
     connection.close();
   });
 
