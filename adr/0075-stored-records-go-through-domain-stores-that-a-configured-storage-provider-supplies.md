@@ -1,6 +1,6 @@
 # 0075. Stored records go through domain stores, and a configured storage provider supplies them
 
-- Status: Accepted (ADR-0076, proposed, would supersede it)
+- Status: Superseded by [ADR-0076](./0076-the-kernel-runs-apps-through-declared-interfaces-and-knows-none-by-name.md)
 - Date: 2026-11-22
 - Serves: secure RBAC
 

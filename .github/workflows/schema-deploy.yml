@@ -1,9 +1,12 @@
 name: Deploy Schemas
 
 # Publishes the `schemas/` tree to schemas.nimblebrain.ai (S3 + CloudFront
-# invalidation) on push to main when anything under it changes. This repo is
-# the canonical source; the published URLs are the artifacts editors and
-# external validators fetch via `$schema` / `$id`.
+# invalidation). This repo is the canonical source; the published URLs are the
+# artifacts editors and external validators fetch via `$schema` / `$id`.
+#
+# Runs by dispatch only until the plugin engine's first GA release: main holds
+# the engine's schemas while every installed config is validated against the
+# release before it, so the schemas publish with that GA (RELEASING.md §4e).
 #
 # Every file under `schemas/` is served at its path relative to `schemas/`:
 # `schemas/config/v1/config.schema.json` -> /config/v1/config.schema.json. A new
@@ -28,11 +31,6 @@ name: Deploy Schemas
 # SCHEMAS_CF_DISTRIBUTION_ID.
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - 'schemas/**'
-      - '.github/workflows/schema-deploy.yml'
   workflow_dispatch:
 
 permissions:

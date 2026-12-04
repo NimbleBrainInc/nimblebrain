@@ -374,6 +374,7 @@ import {
   WorkspaceMembershipRevokedError,
 } from "./errors.ts";
 import { IdentityToolRouter } from "./identity-tool-router.ts";
+import { warnOfLegacyData } from "./legacy-data.ts";
 import { modelGatewayFetch } from "./model-gateway-fetch.ts";
 import { type GatewayProviders, watchGatewayProviders } from "./model-gateway-providers.ts";
 import { PlacementRegistry } from "./placement-registry.ts";
@@ -1403,6 +1404,7 @@ export class Runtime {
       dev: identityProvider instanceof DevIdentityProvider,
     });
     warnIfNoModelProvider(config, gateway, agentRuntimes.select(config.execution?.default));
+    warnOfLegacyData(workDir);
     const rt = new Runtime(
       resolveModelFn,
       agentRuntimes,
@@ -5208,8 +5210,9 @@ export class Runtime {
   }
 
   /**
-   * The purge reconcile: purge every deleted workspace whose window has passed,
-   * and every directory an earlier release archived as long ago. Runs at boot
+   * The purge reconcile: purge every deleted workspace whose window has passed.
+   * A directory an earlier release left under `archived/` is not this runtime's
+   * to remove: that release promised to keep it until an operator does. Runs at boot
    * as the job `workspace.purge` (`src/workspace/purge-reconcile.ts`). Idempotent, and a purge that
    * stopped halfway (a crash, a plugin's error) is finished by a later pass.
    */
@@ -5218,10 +5221,6 @@ export class Runtime {
     for (const { id, tombstone } of await this._workspaceStore.listDeleted()) {
       if (this.purgeTimeOf(tombstone) > now) continue;
       results.set(id, await this.purgeWorkspace(id, { at: now }));
-    }
-    const cutoff = new Date(now.getTime() - this.deletedRetentionMs());
-    for (const name of await this._workspaceStore.removeArchivedBefore(cutoff)) {
-      log.info("[workspace] removed an archived workspace directory", { archive: name });
     }
     return results;
   }

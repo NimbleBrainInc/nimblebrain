@@ -16,7 +16,7 @@
  */
 
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, utimesSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type ServerHandle, startServer } from "../../src/api/server.ts";
@@ -390,14 +390,14 @@ test("a retention window of 0 purges at once", async () => {
   expect(existsSync(ownerConversationsDir(workDir, WS, OWNER.id))).toBe(false);
 });
 
-test("an archive an earlier release left is removed once the window has passed", async () => {
-  runtime = await Runtime.start(config());
+test("an archive an earlier release left survives boot and every purge pass", async () => {
   const archived = join(workDir, "archived", WS);
-  await Bun.write(join(archived, "workspace.json"), "{}");
-  const archivedAt = Date.now();
+  await Bun.write(join(archived, "conversations", "c.jsonl"), "{}\n");
+  const longAgo = new Date(Date.now() - 365 * DAY_MS);
+  utimesSync(archived, longAgo, longAgo);
 
-  await runtime.purgeDeletedWorkspaces(new Date(archivedAt + DAY_MS));
-  expect(existsSync(archived)).toBe(true);
-  await runtime.purgeDeletedWorkspaces(new Date(archivedAt + 31 * DAY_MS));
-  expect(existsSync(archived)).toBe(false);
+  runtime = await Runtime.start(config());
+  await runtime.purgeDeletedWorkspaces(new Date(Date.now() + 365 * DAY_MS));
+
+  expect(existsSync(join(archived, "conversations", "c.jsonl"))).toBe(true);
 });

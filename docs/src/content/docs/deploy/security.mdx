@@ -356,7 +356,7 @@ A volume cannot be encrypted in place. To move an existing one: stop the workloa
 
 **Seal the credential store.** Sealing encrypts each stored secret under a key held in the environment, so secrets stay protected where the disk is not, and in every copy of the work directory: a `tar` backup, a copied volume, a deleted workspace awaiting its purge. See [Sealing the files](/config/secrets/#sealing-the-files).
 
-A deleted workspace keeps its secrets under `workspaces/<wsId>/` until it is purged, and the boot sweep seals them like any other. A directory a release before this one left under `archived/` is not sealed; the runtime removes it once the [retention window](/config/nimblebrain-json/#workspaces) has passed, and you can remove it sooner by hand.
+A deleted workspace keeps its secrets under `workspaces/<wsId>/` until it is purged, and the boot sweep seals them like any other. A directory a release before this one left under `archived/` is not sealed and is never removed by the runtime; remove it by hand once you no longer need it.
 
 Neither layer protects against someone who can read the running process's environment or open a shell in its container. That is an access-control boundary, not an encryption one.
 

@@ -57,6 +57,32 @@ const ROOTS = [
 const SKIP_DIRS = new Set(["node_modules", "dist", ".astro", "_generated"]);
 const TEXT = /\.(ts|tsx|js|mjs|json|md|mdx|ya?ml|sh)$|Dockerfile$/;
 const SELF = relative(ROOT, import.meta.path);
+/**
+ * Names a file may still use, by file. The boot warning names a retired
+ * variable that is still set, so an upgrade does not drop it silently.
+ */
+const ALLOWED: ReadonlyMap<string, ReadonlySet<string>> = new Map([
+  ["src/runtime/legacy-data.ts", new Set(["NB_CURATED_CATALOG_DIR"])],
+  ["test/unit/runtime/legacy-data.test.ts", new Set(["NB_CURATED_CATALOG_DIR"])],
+]);
+
+const PATTERN = new RegExp(
+  `(?<![A-Za-z0-9_-])(${RETIRED.map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")})(?![A-Za-z0-9_])`,
+  "g",
+);
+
+/** Each retired name `text` uses that `rel` is not allowed, as `<rel>:<line>: <name>`. */
+function retiredHits(rel: string, text: string): string[] {
+  const allowed = ALLOWED.get(rel);
+  const hits: string[] = [];
+  text.split("\n").forEach((line, i) => {
+    for (const match of line.matchAll(PATTERN)) {
+      const name = match[1] ?? "";
+      if (!allowed?.has(name)) hits.push(`${rel}:${i + 1}: ${name}`);
+    }
+  });
+  return hits;
+}
 
 function* files(path: string): Generator<string> {
   let stat: ReturnType<typeof lstatSync>;
@@ -79,21 +105,25 @@ function* files(path: string): Generator<string> {
 
 describe("the retired catalog machinery", () => {
   test("no file names a retired symbol, module or environment variable", () => {
-    const pattern = new RegExp(
-      `(?<![A-Za-z0-9_-])(${RETIRED.map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")})(?![A-Za-z0-9_])`,
-    );
     const hits: string[] = [];
     for (const root of ROOTS) {
       for (const path of files(join(ROOT, root))) {
         const rel = relative(ROOT, path);
         if (rel === SELF) continue;
-        const lines = readFileSync(path, "utf-8").split("\n");
-        lines.forEach((line, i) => {
-          const match = pattern.exec(line);
-          if (match) hits.push(`${rel}:${i + 1}: ${match[1]}`);
-        });
+        hits.push(...retiredHits(rel, readFileSync(path, "utf-8")));
       }
     }
     expect(hits).toEqual([]);
+  });
+
+  test("a file allowed one retired name is still held to every other", () => {
+    const rel = "src/runtime/legacy-data.ts";
+    expect(retiredHits(rel, "NB_CURATED_CATALOG_DIR bindSkills\nsyncBoundSkills")).toEqual([
+      `${rel}:1: bindSkills`,
+      `${rel}:2: syncBoundSkills`,
+    ]);
+    expect(retiredHits("src/other.ts", "NB_CURATED_CATALOG_DIR")).toEqual([
+      "src/other.ts:1: NB_CURATED_CATALOG_DIR",
+    ]);
   });
 });
