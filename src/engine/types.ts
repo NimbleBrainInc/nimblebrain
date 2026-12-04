@@ -634,6 +634,12 @@ export interface ConnectorSkillCandidate {
    * itself, so it may waive only that server's own default binding.
    */
   implicitBinding?: boolean;
+  /**
+   * Where the body comes from when it is not a skill: `instructions` for the
+   * entry that delivers an app's MCP `instructions` and record shapes. Carried
+   * to the delivery record so the loading log labels it without parsing the name.
+   */
+  origin?: "instructions";
 }
 
 /**

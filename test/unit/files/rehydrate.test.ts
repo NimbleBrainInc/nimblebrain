@@ -112,6 +112,8 @@ describe("rehydrateUserResources", () => {
     );
     const part = out[0]?.content[0] as { text: string } | undefined;
     expect(part?.text).toContain("call files__read");
+    // The id is what `files__read` takes, so the marker carries it.
+    expect(part?.text).toContain("fl_s");
     expect(files.calls).toEqual([]);
   });
 });

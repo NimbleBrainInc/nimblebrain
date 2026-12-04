@@ -172,15 +172,16 @@ export interface PromptAppInfo {
   description?: string;
   /**
    * Optional per-connector guidance from the MCP server's `initialize.instructions`
-   * field. Rendered inside `<app-instructions>` containment tags so the model
-   * treats the content as data, not a nested system prompt.
+   * field. The apps section shows only its leading sentences; the whole text
+   * reaches the model once per conversation, the first time it uses one of the
+   * app's tools ({@link appInstructionsBody}).
    */
   instructions?: string;
   /**
    * URI shapes of the records this connector serves (its
    * `resources/templates/list`, already filtered and bounded by
-   * `readableRecordTemplates`). Rendered inside `<app-resource-templates>` so
-   * the model knows `nb__read_resource` reads them.
+   * `readableRecordTemplates`). Delivered with the instructions, inside
+   * `<app-resource-templates>`, so the model knows `nb__read_resource` reads them.
    */
   resourceTemplates?: Array<{ uriTemplate: string; name: string }>;
   ui: { name: string } | null;
@@ -687,7 +688,7 @@ function suggestedToolsLayers(callTool?: CallToolInfo): PendingLayer[] {
     {
       kind: "suggested_tools",
       id: "nb:suggested-tools",
-      source: `runtime — tools of the focused app and matched skill (${names.length})`,
+      source: `runtime — tools of the focused app, the matched skill and an attachment (${names.length})`,
       text,
       tokens: approxTokens(text),
     },
@@ -894,17 +895,14 @@ function formatAppsSection(
     // Sanitized together because the line is shared.
     const uiLabel = app.ui ? `has UI: ${sanitizeLineField(app.ui.name)}` : "no UI";
     lines.push(`- ${sanitizeLineField(app.name)} (${uiLabel})`);
-    if (app.description) {
-      lines.push(wrapContained("app-description", app.description));
-    }
-    if (app.instructions) {
-      // Neutralize any attempt by the connector author to close the containment
-      // tag early and inject a forged system section. We do NOT strip
-      // arbitrary XML, only the specific tag we use for containment.
-      lines.push(wrapContained("app-instructions", app.instructions));
-    }
-    if (app.resourceTemplates && app.resourceTemplates.length > 0) {
-      lines.push(wrapContained("app-resource-templates", formatResourceTemplates(app)));
+    // The description, then the instructions' leading sentences, which usually
+    // say when to use the app. The rest of the instructions arrives with the
+    // app's first tool call.
+    const about = [app.description?.trim(), leadingSentences(app.instructions)]
+      .filter((part): part is string => !!part)
+      .filter((part, i, all) => i === 0 || !all[0]?.includes(part));
+    if (about.length > 0) {
+      lines.push(wrapContained("app-description", about.join(" ")));
     }
   }
   lines.push(
@@ -929,16 +927,68 @@ function formatAppsSection(
 }
 
 /**
- * How the model uses `<app-resource-templates>`. Emitted once, and only when
- * some app lists templates, so a workspace without record-serving connectors
- * gets the same prompt as before.
+ * How the model uses `<app-resource-templates>`. It describes a kernel tool,
+ * not one app, so it stays in the stable text, emitted once and only when some
+ * app lists templates. The blocks themselves arrive with each app's
+ * instructions ({@link appInstructionsBody}).
  */
 const READABLE_RECORDS_NOTE =
-  "Each line of an `app-resource-templates` block is the URI shape of a record that app serves. To read one record whole, fill in its braced parts (an id from that app's tool results, which often carry the record's `uri`) and pass the URI to `nb__read_resource`.";
+  "Each line of an `app-resource-templates` block is the URI shape of a record that app serves; the block arrives with the app's instructions, the first time you use one of its tools. To read one record whole, fill in its braced parts (an id from that app's tool results, which often carry the record's `uri`) and pass the URI to `nb__read_resource`.";
+
+/** Most characters of an app's instructions shown on its line in the apps section. */
+export const APP_LINE_INSTRUCTIONS_MAX_CHARS = 500;
+
+/**
+ * The whole sentences that open an app's instructions, on one line and at most
+ * {@link APP_LINE_INSTRUCTIONS_MAX_CHARS} characters, or undefined when there
+ * are none. Servers often say what the app is first and when to use it after,
+ * so a single sentence would drop the part that picks the app. A sentence ends
+ * at `.`, `!` or `?` followed by a space or the end; a first sentence over the
+ * limit is cut at a word.
+ */
+export function leadingSentences(instructions: string | undefined): string | undefined {
+  const flat = sanitizeLineField(instructions ?? "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!flat) return undefined;
+  let kept = 0;
+  for (const match of flat.matchAll(/[.!?](?=\s|$)/g)) {
+    const end = match.index + 1;
+    if (end > APP_LINE_INSTRUCTIONS_MAX_CHARS) break;
+    kept = end;
+  }
+  if (kept > 0) return flat.slice(0, kept);
+  if (flat.length <= APP_LINE_INSTRUCTIONS_MAX_CHARS) return flat;
+  const cut = flat.slice(0, APP_LINE_INSTRUCTIONS_MAX_CHARS - 1);
+  const lastSpace = cut.lastIndexOf(" ");
+  return `${lastSpace > 0 ? cut.slice(0, lastSpace) : cut}…`;
+}
+
+/**
+ * What an app's MCP server says about using it: its whole `instructions` and
+ * the record shapes it serves. The runtime delivers this once per
+ * conversation, the first time the model uses one of the app's tools, through
+ * bound-skill delivery, which wraps it in `<connector-skill>`. Each part keeps
+ * its own containment tag inside that, so neither can close the other.
+ * Undefined when the app has neither.
+ */
+export function appInstructionsBody(app: PromptAppInfo): string | undefined {
+  const parts: string[] = [];
+  const templates = app.resourceTemplates ?? [];
+  if (!app.instructions?.trim() && templates.length === 0) return undefined;
+  parts.push(`Instructions from the ${sanitizeLineField(app.name)} app's server.`);
+  if (app.instructions?.trim()) parts.push(wrapContained("app-instructions", app.instructions));
+  if (templates.length > 0) {
+    parts.push(wrapContained("app-resource-templates", formatResourceTemplates(templates)));
+  }
+  return parts.join("\n\n");
+}
 
 /** One `<shape> — <name>` line per template, each field flattened to one line. */
-function formatResourceTemplates(app: PromptAppInfo): string {
-  return (app.resourceTemplates ?? [])
+function formatResourceTemplates(
+  templates: NonNullable<PromptAppInfo["resourceTemplates"]>,
+): string {
+  return templates
     .map((t) => `${sanitizeLineField(t.uriTemplate)} — ${sanitizeLineField(t.name).slice(0, 80)}`)
     .join("\n");
 }
@@ -975,9 +1025,7 @@ function formatFocusedAppSection(focusedApp: FocusedAppInfo, callsUnlisted: bool
     lines.push("This app's guide is in the instructions above. Follow it.");
   } else if (focusedApp.skillResource) {
     // Escape any embedded `</app-guide>` so a connector-authored skill body
-    // cannot break out of containment. Matches the pattern used for
-    // `<app-state>` (l. 584), `<app-instructions>` (l. 494), and
-    // `<layer3-skill>` (l. 632).
+    // cannot break out of containment, as `wrapContained` does for every tag.
     lines.push(wrapContained("app-guide", focusedApp.skillResource));
     if (focusedApp.referenceResourceUri) {
       lines.push("");
@@ -1022,7 +1070,7 @@ function formatAppStateSection(appState: AppStateInfo): string | null {
  * sub-section with a provenance line (name / scope / loaded-by reason),
  * its body wrapped in `<layer3-skill>` containment. The wrap prevents a
  * skill author from injecting a forged closing tag and breaking
- * containment — same pattern as `<app-instructions>`.
+ * containment, as `wrapContained` does for every tag.
  */
 function formatLayer3SkillsSection(entries: Layer3SkillEntry[]): string | null {
   const blocks: string[] = [];
@@ -1077,8 +1125,9 @@ function formatSkillCatalogSection(entries: SkillCatalogEntry[]): string {
 
 /**
  * Files and conversations are workspace-OWNED but reached through the identity
- * door: the tools are always loaded and take no workspace argument, because the
- * workspace comes from the request itself. Both workspace blocks narrate that a
+ * door: the tools take no workspace argument, because the workspace comes from
+ * the request itself. They are not always in the tool list, so the note keeps
+ * finding a tool (`nb__search`) apart from finding a file (`files__*`). Both workspace blocks narrate that a
  * session reaches one workspace's tools (more within that workspace are found
  * with `nb__search`), and without a counter-statement an agent overgeneralises
  * the *namespacing* rule onto files and asks the user "which workspace does
@@ -1088,7 +1137,7 @@ function formatSkillCatalogSection(entries: SkillCatalogEntry[]): string {
  * enumerate across the wall the tools enforce.
  */
 const IDENTITY_SCOPE_NOTE =
-  "Files and conversations belong to the workspace you're in, but you never name a workspace to reach them: the `files__*` and `conversations__*` tools automatically resolve to the current workspace. So they show you this workspace's files and conversations, not other workspaces'. Never ask the user which workspace a file lives in, and don't use `nb__search` to find files — just call `files__list`, or `files__search` to search by name or content.";
+  "Files and conversations belong to the workspace you're in, but you never name a workspace to reach them: the `files__*` and `conversations__*` tools automatically resolve to the current workspace. So they show you this workspace's files and conversations, not other workspaces'. Never ask the user which workspace a file lives in. To find a file, call `files__list`, or `files__search` to search by name or content: `nb__search` finds tools, not files.";
 
 function formatWorkspaceContext(ws: WorkspaceContext): string {
   const lines = ["## Workspace", ""];

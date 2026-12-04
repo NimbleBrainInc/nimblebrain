@@ -182,6 +182,8 @@ export const ConnectorSkillInjectedPayload = Type.Object({
    * call that ran, or a promotion.
    */
   heldToolCallId: Type.Optional(Type.String()),
+  /** `instructions` when the body is an app's MCP `instructions`, not a skill. */
+  origin: Type.Optional(Type.Literal("instructions")),
 });
 export type ConnectorSkillInjectedPayload = Static<typeof ConnectorSkillInjectedPayload>;
 

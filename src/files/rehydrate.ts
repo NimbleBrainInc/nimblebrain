@@ -140,13 +140,13 @@ async function rehydratePart(
   options: { isCurrentUserMessage: boolean; maxExtractedTextSize: number },
 ): Promise<LanguageModelV4TextPart | LanguageModelV4FilePart> {
   if (part.type === "text") return { type: "text", text: part.text };
-  if (!rehydratable(part)) return textMarker(part.name, part.mimeType);
+  if (!rehydratable(part)) return textMarker(part, part.mimeType);
   const answer = resolved.get(part.uri);
   if (!files || !answer?.found) return unavailable(part.name);
   const recorded = bareType(answer.file.mimeType);
   try {
     if (REHYDRATABLE_IMAGE_TYPES.has(recorded)) return await bodyPart(part, files, answer);
-    if (recorded !== PDF_TYPE) return textMarker(part.name, answer.file.mimeType);
+    if (recorded !== PDF_TYPE) return textMarker(part, answer.file.mimeType);
     const pdfPolicy =
       options.isCurrentUserMessage && acceptsFileMime(policy, FILE_INPUT_MIMES.pdf)
         ? policy.pdf
@@ -207,9 +207,11 @@ function unavailable(name: string): LanguageModelV4TextPart {
   return { type: "text", text: `[Attachment unavailable: ${name}]` };
 }
 
-function textMarker(name: string, mimeType: string): LanguageModelV4TextPart {
+/** A file sent as a pointer: its name, its id when it has one, and the tool that reads it. */
+function textMarker(part: LinkPart, mimeType: string): LanguageModelV4TextPart {
+  const id = uriToFileId(part.uri);
   return {
     type: "text",
-    text: `[Attached: ${name} (${mimeType}) — call files__read to access]`,
+    text: `[Attached: ${part.name} (${id ? `${id}, ` : ""}${mimeType}) — call files__read to access]`,
   };
 }

@@ -3,6 +3,7 @@ import type { ToolSchema } from "../../../src/engine/types.ts";
 import { DEFAULT_MAX_DIRECT_TOOLS } from "../../../src/limits.ts";
 import type { PromptAppInfo } from "../../../src/prompt/compose.ts";
 import { composeSystemPrompt } from "../../../src/prompt/compose.ts";
+import { runToolSurface } from "../../../src/runtime/runtime.ts";
 import type { Skill } from "../../../src/skills/types.ts";
 import { callToolSurface, suggestedTools, surfaceTools } from "../../../src/tools/surfacing.ts";
 
@@ -369,23 +370,25 @@ describe("surfaceTools — direct kernel tools are the named hot set", () => {
     expect(result.direct.map((t) => t.name)).toContain("nb__open_app");
   });
 
-  it("Tier 2: the hot identity tools are direct; cold ones are proxied with the connectors", () => {
+  it("Tier 2: identity tools are proxied with the connectors, the files tools included", () => {
     const system = makeSystemTools(4); // all four are in the direct set
-    const hot = [makeTool("files__read"), makeTool("files__create"), makeTool("files__list")];
     const cold = [
+      makeTool("files__read"),
+      makeTool("files__create"),
+      makeTool("files__list"),
       makeTool("files__search"),
       makeTool("conversations__search"),
       makeTool("tasks__create"),
       makeTool("nb__set_preferences"),
     ];
     const app = makeAppTools("todos", 40);
-    const all = [...system, ...hot, ...cold, ...app];
+    const all = [...system, ...cold, ...app];
 
     const result = surfaceTools(all, null);
 
     const directNames = new Set(result.direct.map((t) => t.name));
-    expect(result.direct).toHaveLength(system.length + hot.length);
-    for (const t of [...system, ...hot]) expect(directNames.has(t.name)).toBe(true);
+    expect(result.direct).toHaveLength(system.length);
+    for (const t of system) expect(directNames.has(t.name)).toBe(true);
     for (const t of [...cold, ...app]) expect(directNames.has(t.name)).toBe(false);
   });
 
@@ -404,16 +407,15 @@ describe("surfaceTools — direct kernel tools are the named hot set", () => {
 
   it("Tier 3: a skill's allowed-tools brings cold kernel tools in; hot ones stay", () => {
     const system = makeSystemTools(4);
-    const hot = [makeTool("files__read")];
     const tasks = [makeTool("tasks__create"), makeTool("tasks__list"), makeTool("tasks__delete")];
     const app = makeAppTools("weather", 40);
-    const all = [...system, ...hot, ...tasks, ...app];
+    const all = [...system, ...tasks, ...app];
     const skill = makeSkill({ allowedTools: ["tasks__create", "tasks__list"] });
 
     const result = surfaceTools(all, skill);
 
     const directNames = new Set(result.direct.map((t) => t.name));
-    expect(result.direct).toHaveLength(4 + 1 + 2);
+    expect(result.direct).toHaveLength(4 + 2);
     expect(directNames.has("tasks__create")).toBe(true);
     expect(directNames.has("tasks__delete")).toBe(false);
   });
@@ -570,5 +572,101 @@ describe("callToolSurface", () => {
   it("a promoting run never gets the call tool", () => {
     const { direct, proxied } = surfaceTools(all, null);
     expect([...direct, ...proxied].map((t) => t.name)).not.toContain("nb__call_tool");
+  });
+});
+
+describe("files tools are reached on demand", () => {
+  const filesTools = ["files__read", "files__create", "files__list", "files__search"].map(makeTool);
+  const all = [...makeSystemTools(), ...filesTools, ...makeAppTools("crm", 50)];
+  const surface = (promotesTools: boolean, hasFiles: boolean, carriedTools: string[] = []) =>
+    runToolSurface(all, null, {
+      focusedServerName: undefined,
+      requestAllowedTools: undefined,
+      carriedTools,
+      hasFiles,
+      promotesTools,
+    });
+  const names = (tools: ToolSchema[]) => tools.map((t) => t.name);
+
+  it("a conversation without an attachment sends no files tool on either runtime", () => {
+    expect(names(surface(true, false).tools).some((n) => n.startsWith("files__"))).toBe(false);
+    const worker = surface(false, false);
+    expect(names(worker.tools).some((n) => n.startsWith("files__"))).toBe(false);
+    expect(worker.callTool?.suggested).toEqual([]);
+  });
+
+  it("native: an attachment keeps files__read direct, after the turn's own set", () => {
+    const before = names(surface(true, false).tools);
+    const after = names(surface(true, true).tools);
+    expect(after).toEqual([...before, "files__read"]);
+    // Later turns carry other calls too; files__read stays.
+    expect(names(surface(true, true, ["crm__tool_3"]).tools)).toContain("files__read");
+  });
+
+  it("workers: an attachment names files__read in the per-turn head, and the list stays the same", () => {
+    const without = surface(false, false);
+    const withFiles = surface(false, true);
+    expect(JSON.stringify(withFiles.tools)).toBe(JSON.stringify(without.tools));
+    expect(withFiles.callTool?.suggested).toEqual(["files__read"]);
+  });
+
+  it("a native task that names the files tools gets them direct", () => {
+    // Every nb__ tool the kernel ships, so the count is a real one.
+    const nb = [
+      "nb__search",
+      "nb__use_skill",
+      "nb__status",
+      "nb__manage_tools",
+      "nb__request_plugin",
+      "nb__open_app",
+      "nb__set_preferences",
+      "nb__read_resource",
+      "nb__list_artifacts",
+      "nb__read_artifact",
+    ].map(makeTool);
+    const files = [
+      "files__read",
+      "files__create",
+      "files__list",
+      "files__search",
+      "files__info",
+      "files__move",
+      "files__tag",
+      "files__delete",
+      "files__create_folder",
+      "files__update_folder",
+      "files__delete_folder",
+      "files__read_pdf_pages",
+    ].map(makeTool);
+    const tools = [...nb, ...files, ...makeAppTools("crm", 50)];
+    const { direct } = surfaceTools(tools, null, { requestAllowedTools: ["files__*"] });
+    for (const t of files) expect(names(direct)).toContain(t.name);
+  });
+});
+
+describe("callToolSurface — a task's own allowedTools", () => {
+  const all = [
+    ...makeSystemTools(),
+    makeTool("files__read"),
+    makeTool("files__create"),
+    ...makeAppTools("crm", 50),
+  ];
+
+  it("keeps the tools the task names in its fixed list", () => {
+    const listed = callToolSurface(all, { requestAllowedTools: ["files__*"] }).map((t) => t.name);
+    expect(listed).toContain("files__read");
+    expect(listed).toContain("files__create");
+    expect(listed.some((n) => n.startsWith("crm__"))).toBe(false);
+    expect(listed).toContain("nb__call_tool");
+  });
+
+  it("lists none of them when they would pass the direct-tool budget", () => {
+    const listed = callToolSurface(all, { requestAllowedTools: ["crm__*"] }).map((t) => t.name);
+    expect(listed.some((n) => n.startsWith("crm__"))).toBe(false);
+  });
+
+  it("a chat with no allowedTools lists no app or files tool", () => {
+    const listed = callToolSurface(all).map((t) => t.name);
+    expect(listed.some((n) => n.startsWith("files__") || n.startsWith("crm__"))).toBe(false);
   });
 });

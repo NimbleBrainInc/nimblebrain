@@ -93,6 +93,8 @@ export interface SkillLoadRow {
    * past the hold. Such a row delivered nothing (`tokens` is 0).
    */
   status?: SkillNotDeliveredEvent["reason"];
+  /** `instructions` when the delivery was an app's MCP `instructions`, not a skill. */
+  origin?: "instructions";
 }
 
 /**
@@ -126,20 +128,7 @@ export function projectSkillLoads(convId: string, events: ConversationEvent[]): 
         break;
       }
       case "ai.nimblebrain.connector.skill.injected": {
-        const e = ev as ConnectorSkillInjectedEvent;
-        rows.push({
-          ts: e.ts,
-          conv_id: convId,
-          skill: e.skillName,
-          loaded_by: e.heldToolCallId !== undefined ? "before_call" : "tool_use",
-          // The overlay body IS the delivery, so its size is the cost. The
-          // event records no token count, so measure the body it carries —
-          // through the same estimator `skills.loaded` counts with, so the
-          // two channels' token columns are comparable.
-          tokens: approxTokens(e.skillBody),
-          scope: e.scope,
-          tool_name: e.toolName,
-        });
+        rows.push(injectedRow(convId, ev as ConnectorSkillInjectedEvent));
         break;
       }
       case "ai.nimblebrain.skill.not_delivered": {
@@ -173,4 +162,22 @@ export function projectSkillLoads(convId: string, events: ConversationEvent[]): 
   }
 
   return rows;
+}
+
+/** The row for one bound skill (or an app's instructions) delivered on a tool call. */
+function injectedRow(convId: string, e: ConnectorSkillInjectedEvent): SkillLoadRow {
+  return {
+    ts: e.ts,
+    conv_id: convId,
+    skill: e.skillName,
+    loaded_by: e.heldToolCallId !== undefined ? "before_call" : "tool_use",
+    // The overlay body IS the delivery, so its size is the cost. The
+    // event records no token count, so measure the body it carries —
+    // through the same estimator `skills.loaded` counts with, so the
+    // two channels' token columns are comparable.
+    tokens: approxTokens(e.skillBody),
+    scope: e.scope,
+    tool_name: e.toolName,
+    ...(e.origin ? { origin: e.origin } : {}),
+  };
 }

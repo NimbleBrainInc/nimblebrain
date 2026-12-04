@@ -515,6 +515,12 @@ export const SkillLoadRow = Type.Object({
   scope: Type.Optional(Type.String()),
   connector: Type.Optional(Type.String()),
   tool_name: Type.Optional(Type.String()),
+  origin: Type.Optional(
+    StringEnum(["instructions"] as const, {
+      description:
+        "`instructions` when the delivery was an app's own MCP instructions, not a skill.",
+    }),
+  ),
   status: Type.Optional(
     StringEnum(["fetch_failed", "capped", "renamed_unheld"] as const, {
       description:

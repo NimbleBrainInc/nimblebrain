@@ -75,6 +75,17 @@ function activated(ts: string, over: Partial<SkillActivatedEvent> = {}): SkillAc
 }
 
 describe("projectSkillLoads — held calls and gaps", () => {
+  test("an app's instructions are labelled by their origin, a skill is not", () => {
+    const rows = projectSkillLoads(CONV, [
+      connectorInjected("2026-08-01T00:00:00Z", {
+        skillName: "connector:gmail:_instructions",
+        origin: "instructions",
+      }),
+      connectorInjected("2026-08-01T00:00:01Z"),
+    ]);
+    expect(rows.map((r) => r.origin)).toEqual(["instructions", undefined]);
+  });
+
   test("a body delivered for a held call reads as before_call", () => {
     const rows = projectSkillLoads(CONV, [
       connectorInjected("2026-08-01T00:00:00Z", { heldToolCallId: "tc-held" }),

@@ -614,6 +614,8 @@ export interface ConnectorSkillInjectedEvent {
    * provenance line, and the load ledger for `before_call`.
    */
   heldToolCallId?: string;
+  /** `instructions` when the body is an app's MCP `instructions`, not a skill. */
+  origin?: "instructions";
 }
 
 /**

@@ -737,3 +737,98 @@ describe("a later turn sends each earlier head back unchanged", () => {
     expect(log.prompts[1]).toContain(`User: ${oldHead}`);
   });
 });
+
+// A conversation that holds an attachment keeps `files__read` within reach on
+// every later turn: direct on the native runtime, named in the per-turn head on
+// one that reaches its tools through the call tool, whose list does not change.
+describe("an attachment keeps files__read within reach", () => {
+  // An image travels as a link, with no text naming a file, so the files
+  // skill's triggers do not fire and only the attachment keeps the tool.
+  const ATTACHED = {
+    contentParts: [
+      {
+        type: "resource_link" as const,
+        uri: "files://fl_0123",
+        mimeType: "image/png",
+        name: "a.png",
+      },
+    ],
+    fileRefs: [
+      { id: "fl_0123", filename: "a.png", mimeType: "image/png", size: 9, extracted: false },
+    ],
+  };
+
+  /** Two turns on one conversation, the first carrying an attachment. */
+  async function attachedThenPlain(config: Partial<RuntimeConfig>) {
+    const workDir = mkdtempSync(join(tmpdir(), "attach-carry-"));
+    const runtime = await Runtime.start({
+      identityProvider: devProvider,
+      logging: { disabled: true },
+      workDir,
+      telemetry: { enabled: false },
+      ...config,
+    });
+    try {
+      await provisionTestWorkspace(runtime);
+      const first = await runtime.chat({
+        identity: DEV_IDENTITY,
+        workspaceId: TEST_WORKSPACE_ID,
+        message: "What is in this?",
+        ...ATTACHED,
+      });
+      await runtime.chat({
+        identity: DEV_IDENTITY,
+        workspaceId: TEST_WORKSPACE_ID,
+        conversationId: first.conversationId,
+        message: "And the second part?",
+      });
+    } finally {
+      await runtime.shutdown();
+      rmSync(workDir, { recursive: true, force: true });
+    }
+  }
+
+  test("native: files__read is direct on the attachment's turn and the next", async () => {
+    const recorder = recordingModel(
+      createEchoModel({ responses: [{ text: "A zip." }, { text: "Same zip." }] }),
+    );
+    await attachedThenPlain({ languageModel: recorder.model });
+
+    expect(recorder.calls).toHaveLength(2);
+    for (const call of recorder.calls) {
+      const names = (call.tools ?? []).map((t) => t.name);
+      expect(names).toContain("files__read");
+      expect(names).not.toContain("files__create");
+    }
+  });
+
+  test("acp: files__read is named in each turn's head, and the tool list is the same", async () => {
+    const scripted = createAcpRuntime(
+      "scripted-acp",
+      scriptedDriver(),
+      scriptedConnection({ script: () => [{ text: "ok" }] }),
+    );
+    const runs: { messages: LanguageModelV4Message[]; tools: string[] }[] = [];
+    const recorded: AgentRuntime = {
+      ...scripted,
+      execute(run, runIo) {
+        runs.push({ messages: structuredClone(run.messages), tools: run.tools.map((t) => t.name) });
+        return scripted.execute(run, runIo);
+      },
+    };
+    await attachedThenPlain({
+      languageModel: createEchoModel(),
+      execution: { default: "scripted-acp" },
+      agentRuntimes: [recorded],
+    });
+
+    expect(runs).toHaveLength(2);
+    const [one, two] = runs;
+    expect(two?.tools).toEqual(one?.tools ?? []);
+    expect(one?.tools).not.toContain("files__read");
+    for (const run of runs) {
+      const heads = headsOf(run.messages);
+      expect(heads[heads.length - 1]).toContain("- files__read");
+    }
+  });
+});
