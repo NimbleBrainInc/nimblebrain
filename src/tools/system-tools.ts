@@ -344,20 +344,15 @@ function createStatusTool(
     name: "status",
     annotations: READ_ONLY,
     description:
-      "Get platform status. Default scope shows a concise overview. Use 'connectors' for per-connector health, 'skills' for loaded skills, 'config' for model and limit details, or 'jobs' (org admins only) for the runtime's periodic jobs.",
+      "Get platform status, by `scope`: 'overview' (default), 'connectors' for each connector's health, 'skills' for loaded skills, 'config' for models and limits, or 'jobs' (org admins only) for the runtime's periodic jobs. Pass `name` for one connector or skill.",
     inputSchema: {
       type: "object",
       properties: {
         scope: {
           type: "string",
           enum: ["overview", "connectors", "skills", "config", "jobs"],
-          description:
-            "What to report. 'overview' (default): concise self-portrait. 'connectors': per-connector health/version. 'skills': loaded skills by category. 'config': model slots, providers, limits. 'jobs': each periodic job the runtime runs, its last run and its next (org admins only).",
         },
-        name: {
-          type: "string",
-          description: "Optional name to get detail for a specific connector or skill.",
-        },
+        name: { type: "string" },
       },
     },
     handler: async (input): Promise<ToolResult> => {
@@ -857,6 +852,14 @@ function checkSearchScopeGate(scope: string, features?: ResolvedFeatures): ToolR
   return null;
 }
 
+/**
+ * What a catalog result says about adding a match: the user adds it on the
+ * Plugins page, and one already installed for the job is reconfigured, not
+ * doubled.
+ */
+const CATALOG_GUIDANCE =
+  "\nThe user adds a plugin on the Plugins page. If an installed one already does this job, suggest reconfiguring it instead of adding another.";
+
 /** `search` scope=catalog — keyword-match installable entries from the connector catalog. */
 async function searchCatalog(runtime: Runtime | undefined, query: string): Promise<ToolResult> {
   try {
@@ -902,6 +905,7 @@ async function searchCatalog(runtime: Runtime | undefined, query: string): Promi
       const at = r.address ? `, ${r.address}` : "";
       lines.push(`- **${r.id}** (${r.name}${at}): ${r.description ?? ""}`);
     }
+    lines.push(CATALOG_GUIDANCE);
     return { content: textContent(lines.join("\n")), isError: false };
   } catch {
     return {

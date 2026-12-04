@@ -207,7 +207,7 @@ export function createOpenAppTool(runtime: Runtime): InProcessTool {
   return {
     name: OPEN_APP_TOOL,
     description:
-      "Open something on the user's screen. Pass `uri` to open what a resource URI names: a record (find it first with the app's own tools; its records often carry a `uri`), a file (`files://<id>`), or a conversation (`conversation://<id>`). The platform finds the app that shows it. Pass `app` instead to open an app at its home (\"open People\"). An app goes to the record only if it supports that address, so tell the user it is opening, not that the record is on screen. Opens only on the screen of the user who asked, in the conversation they are watching.",
+      "Open something on the user's screen. Pass `uri` for what a resource URI names: a record (its app's tool results often carry a `uri`), a file (`files://<id>`) or a conversation (`conversation://<id>`). Pass `app` to open an app at its home, by the name the sidebar shows (\"People\").",
     inputSchema: {
       type: "object",
       properties: {
@@ -215,14 +215,11 @@ export function createOpenAppTool(runtime: Runtime): InProcessTool {
           type: "string",
           minLength: 1,
           maxLength: 512,
-          description: "What to open, by its resource URI. Give this or `app`, not both.",
         },
         app: {
           type: "string",
           minLength: 1,
           maxLength: 200,
-          description:
-            "An app to open at its home, by its name as the sidebar shows it (e.g. 'People') or its id. Give this or `uri`, not both.",
         },
       },
       additionalProperties: false,

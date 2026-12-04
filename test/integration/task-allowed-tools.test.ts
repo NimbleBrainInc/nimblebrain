@@ -203,10 +203,10 @@ describe("an unattended run's allowedTools and the nb__ tools", () => {
       });
       return JSON.stringify(recorded.calls[0]?.prompt.filter((m) => m.role === "system"));
     };
-    const catalogInstruction = "When a task matches a listed skill, load it with `nb__use_skill`";
+    const catalog = "## Skill Catalog";
 
-    expect(await systemPromptOf(["files__*", "nb__use_skill"])).toContain(catalogInstruction);
-    expect(await systemPromptOf(["files__*"])).toContain(catalogInstruction);
+    expect(await systemPromptOf(["files__*", "nb__use_skill"])).toContain(catalog);
+    expect(await systemPromptOf(["files__*"])).toContain(catalog);
   });
 });
 

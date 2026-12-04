@@ -402,7 +402,7 @@ describe("loadCoreSkills", () => {
     expect(bs.manifest.loadingStrategy).toBe("always");
     expect(bs.manifest.priority).toBe(10);
     expect(bs.body).toContain("nb__search");
-    expect(bs.body).toContain("nb__manage_tools");
+    expect(bs.body).toContain("nb__call_tool");
   });
 
   it("capabilities names both persistence surfaces, and neither as an agent write", () => {
