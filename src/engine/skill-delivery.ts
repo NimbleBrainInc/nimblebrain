@@ -157,7 +157,6 @@ export function createSkillDelivery(opts: SkillDeliveryOptions): SkillDelivery {
         skillName: candidate.name,
         scope: candidate.scope,
         ...(heldToolCallId !== undefined ? { heldToolCallId } : {}),
-        ...(candidate.origin ? { origin: candidate.origin } : {}),
       },
       priority: candidate.priority ?? 50,
       body: candidate.loadBody

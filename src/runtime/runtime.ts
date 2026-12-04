@@ -8281,7 +8281,6 @@ export function appInstructionsCandidates(apps: PromptAppInfo[]): ConnectorSkill
         toolAffinity: [`${app.name}__*`],
         priority: APP_INSTRUCTIONS_PRIORITY,
         implicitBinding: true,
-        origin: "instructions" as const,
       },
     ];
   });

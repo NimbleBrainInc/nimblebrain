@@ -122,7 +122,6 @@ describe("the instructions entry", () => {
       scope: "provided",
       toolAffinity: ["crm__*"],
       implicitBinding: true,
-      origin: "instructions",
     });
     expect(entry?.body).toContain("Search before you create");
     expect(entry?.body).toContain("crm://contacts/{id} — Contact");
@@ -150,7 +149,6 @@ describe("delivering an app's instructions", () => {
     expect(injected().map((e) => e.data)).toEqual([
       expect.objectContaining({
         skillName: NAME,
-        origin: "instructions",
         heldToolCallId: "t1-0",
       }),
     ]);

@@ -311,7 +311,6 @@ export declare const SkillLoadRow: import("@sinclair/typebox").TObject<{
     scope: import("@sinclair/typebox").TOptional<import("@sinclair/typebox").TString>;
     connector: import("@sinclair/typebox").TOptional<import("@sinclair/typebox").TString>;
     tool_name: import("@sinclair/typebox").TOptional<import("@sinclair/typebox").TString>;
-    origin: import("@sinclair/typebox").TOptional<import("@sinclair/typebox").TUnsafe<"instructions">>;
     status: import("@sinclair/typebox").TOptional<import("@sinclair/typebox").TUnsafe<"capped" | "fetch_failed" | "renamed_unheld">>;
 }>;
 export declare const SkillsLoadingLogOutput: import("@sinclair/typebox").TObject<{
@@ -326,7 +325,6 @@ export declare const SkillsLoadingLogOutput: import("@sinclair/typebox").TObject
         scope: import("@sinclair/typebox").TOptional<import("@sinclair/typebox").TString>;
         connector: import("@sinclair/typebox").TOptional<import("@sinclair/typebox").TString>;
         tool_name: import("@sinclair/typebox").TOptional<import("@sinclair/typebox").TString>;
-        origin: import("@sinclair/typebox").TOptional<import("@sinclair/typebox").TUnsafe<"instructions">>;
         status: import("@sinclair/typebox").TOptional<import("@sinclair/typebox").TUnsafe<"capped" | "fetch_failed" | "renamed_unheld">>;
     }>>;
 }>;

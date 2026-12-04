@@ -215,7 +215,6 @@ function mapConnectorSkillInjected(
     skillBody: d.skillBody,
     scope: d.scope,
     ...(d.heldToolCallId !== undefined ? { heldToolCallId: d.heldToolCallId } : {}),
-    ...(d.origin ? { origin: d.origin } : {}),
   };
   return e;
 }
