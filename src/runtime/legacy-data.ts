@@ -12,9 +12,15 @@ import { type Dirent, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { log } from "../observability/log.ts";
 
-/** Where the upgrade notes are: what moved, and how to keep the old data. */
+/**
+ * Where the upgrade notes are: what is not read, how to keep the old data, and
+ * how to go back. The anchor is the slug of the CHANGELOG's `Upgrading from
+ * v0.87.x` heading, which only this release's section carries, so later
+ * releases do not move it; `legacy-data.test.ts` fails when the heading is
+ * gone.
+ */
 export const UPGRADE_NOTES_URL =
-  "https://github.com/NimbleBrainInc/nimblebrain/blob/main/CHANGELOG.md#breaking";
+  "https://github.com/NimbleBrainInc/nimblebrain/blob/main/CHANGELOG.md#upgrading-from-v087x";
 
 /** The per-workspace directories an earlier release kept and this one does not read. */
 const LEGACY_WORKSPACE_DIRS = ["conversations", "files", "tasks"] as const;

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { log } from "../../../src/observability/log.ts";
@@ -65,4 +65,24 @@ test("each legacy directory and a set catalog directory are named with counts, o
   } finally {
     warn.mockRestore();
   }
+});
+
+/** GitHub's anchor for a Markdown heading: lowercased, punctuation dropped, spaces as hyphens. */
+function githubSlug(heading: string): string {
+  return heading
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N} _-]/gu, "")
+    .replace(/ /g, "-");
+}
+
+test("the upgrade notes link names a heading the CHANGELOG on main carries", () => {
+  const url = new URL(UPGRADE_NOTES_URL);
+  expect(url.pathname).toBe("/NimbleBrainInc/nimblebrain/blob/main/CHANGELOG.md");
+  const changelog = readFileSync(join(import.meta.dir, "..", "..", "..", "CHANGELOG.md"), "utf-8");
+  const anchors = changelog
+    .split("\n")
+    .filter((line) => /^#{1,6} /.test(line))
+    .map((line) => githubSlug(line.replace(/^#+ /, "").trim()));
+  expect(anchors).toContain(url.hash.slice(1));
+  expect(anchors.filter((a) => a === url.hash.slice(1))).toHaveLength(1);
 });
