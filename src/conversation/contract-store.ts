@@ -73,6 +73,7 @@ import {
 import { ConversationCorruptedError } from "../runtime/errors.ts";
 import { assertNoBinaryPayloads } from "./binary-guard.ts";
 import { conversationEventOf, messageEvents } from "./events.ts";
+import { type DecisionLog, SeqConflict } from "./tool-decision.ts";
 import {
   type Conversation,
   type ConversationAccessContext,
@@ -327,6 +328,8 @@ export interface ContractConversations {
     onMutate?: () => void,
     signal?: AbortSignal,
   ): ConversationEventStore;
+  /** What deciding a waiting tool call reads and writes of a conversation (ADR-0079). */
+  decisionLog(scope: ContractScope, id: string): DecisionLog;
   /** Whether `id` is one of the scope's conversations. */
   has(scope: ContractScope, id: string): Promise<boolean>;
   /** The host's facts of one of the scope's conversations, but liveness; null when absent. */
@@ -841,7 +844,34 @@ export function createContractConversations(
     await Promise.all([...queues.values()].map((q) => q.tail));
   }
 
+  function decisionLog(scope: ContractScope, id: string): DecisionLog {
+    const key = conversationKey(scope, id);
+    return {
+      async read() {
+        await settled(scope, id);
+        const rows = await eventsIn(scope, id, 0);
+        return {
+          events: rows.map((row) => row.event),
+          lastSeq: rows[rows.length - 1]?.seq ?? 0,
+        };
+      },
+      async append(events, expectedSeq) {
+        try {
+          const out = await call("append_events", { id, events, expectedSeq }, scope);
+          rememberSeq(key, Number(out.lastSeq));
+        } catch (err) {
+          seqs.delete(key);
+          // A contract error other than a conflict wrote nothing and would again.
+          if (wroteNothing(err)) throw err;
+          throw new SeqConflict("the conversation moved, or the answer was lost", { cause: err });
+        }
+      },
+      record: (event) => enqueue(scope, id, [event]),
+    };
+  }
+
   return {
+    decisionLog,
     forScope,
     has: async (scope, id) => (await load(scope, id)) !== null,
     async hostFacts(scope, id) {

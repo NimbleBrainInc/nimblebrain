@@ -101,6 +101,16 @@ export interface IdentityToolRouterOptions {
    * `allowedTools`, built by the runtime. Absent means no narrowing.
    */
   isToolAllowed?: (name: string) => boolean;
+  /**
+   * Answers a call to a tool set to `ask` (ADR-0079) instead of running it, once the
+   * request is stored. Null runs the call.
+   */
+  holdForApproval?: (
+    call: ToolCall,
+    routed: RoutedToolCall,
+    sourcePrefix: string,
+    bareToolName: string,
+  ) => Promise<ToolResult | null>;
 }
 
 /**
@@ -162,6 +172,7 @@ export class IdentityToolRouter implements ToolRouter {
   private readonly onWorkspaceDispatch?: WorkspaceDispatchHook;
   private readonly isToolAllowed?: (name: string) => boolean;
   private readonly caller: IdentityToolRouterOptions["caller"];
+  private readonly holdForApproval?: IdentityToolRouterOptions["holdForApproval"];
 
   constructor(opts: IdentityToolRouterOptions) {
     // The type system already pins the shape; we only need to catch the
@@ -177,6 +188,7 @@ export class IdentityToolRouter implements ToolRouter {
     this.runtime = opts.runtime;
     if (opts.onWorkspaceDispatch) this.onWorkspaceDispatch = opts.onWorkspaceDispatch;
     if (opts.isToolAllowed) this.isToolAllowed = opts.isToolAllowed;
+    if (opts.holdForApproval) this.holdForApproval = opts.holdForApproval;
   }
 
   /**
@@ -256,6 +268,10 @@ export class IdentityToolRouter implements ToolRouter {
       (await this.connectorPermissionDenial(routed, sourcePrefix, bareToolName)) ??
       (await this.connectorAdminDenial(routed, sourcePrefix, bareToolName, call.input));
     if (denied) return denied;
+
+    // After every gate: a person is asked only about a call that would run.
+    const pending = await this.holdForApproval?.(call, routed, sourcePrefix, bareToolName);
+    if (pending) return pending;
 
     // Restamp the per-call workspace from the ROUTED namespace, not ambient
     // state.

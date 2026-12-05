@@ -486,3 +486,42 @@ describe("IdentityToolRouter — a run's allowedTools", () => {
     expect(crm.calls[0]?.context?.isToolAllowed).toBe(isToolAllowed);
   });
 });
+
+describe("IdentityToolRouter — a tool set to ask", () => {
+  const call: ToolCall = { id: "c1", name: "crm__move", input: { to: "hired" } };
+  function setup(denied: ToolResult | null) {
+    const crm = makeSpySource("crm");
+    const asked: ToolCall[] = [];
+    const runtime = {
+      ...makeStubRuntime({ registries: new Map([[SHARED_WS, [crm]]]), workDir }),
+      connectorAdminDenial: async () => denied,
+    };
+    const router = new IdentityToolRouter({
+      caller: "chat",
+      identityId: USER_ID,
+      workspaceId: SHARED_WS,
+      runtime,
+      holdForApproval: async (c) => {
+        asked.push(c);
+        return { content: [{ type: "text", text: "approval_pending" }], isError: false };
+      },
+    });
+    return { crm, asked, router };
+  }
+
+  test("is not run, and the request carries the call as routed", async () => {
+    const { crm, asked, router } = setup(null);
+    const result = await router.execute(call);
+    expect(result.content).toEqual([{ type: "text", text: "approval_pending" }]);
+    expect(crm.calls).toHaveLength(0);
+    expect(asked).toEqual([call]);
+  });
+
+  test("asks nobody about a call another gate refuses", async () => {
+    const denied: ToolResult = { content: [{ type: "text", text: "no" }], isError: true };
+    const { crm, asked, router } = setup(denied);
+    expect(await router.execute(call)).toEqual(denied);
+    expect(asked).toHaveLength(0);
+    expect(crm.calls).toHaveLength(0);
+  });
+});

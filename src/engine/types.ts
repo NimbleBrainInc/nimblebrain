@@ -263,6 +263,13 @@ export const NON_ADVANCING_META_KEY = "ai.nimblebrain/non-advancing";
 export const INFRA_ERROR_META_KEY = "ai.nimblebrain/infra-error";
 
 /**
+ * Marks the result of a call that waits for a person's approval (ADR-0079). The
+ * engine runs no further tool call in the run. Host-owned: stripped from anything
+ * a source returns, so a connector cannot end a run.
+ */
+export const APPROVAL_PENDING_META_KEY = "ai.nimblebrain/approval-pending";
+
+/**
  * Who may reach a tool, per the MCP Apps spec's `_meta.ui.visibility`. Absent,
  * a tool is `["model", "app"]`. `"model"` makes it visible to and callable by
  * the agent; `"app"` makes it callable by a view of the same server.

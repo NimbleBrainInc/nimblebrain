@@ -9,6 +9,7 @@ import { type CredentialScope, resolveCredentialValue } from "./credential-store
 import { createInBandAuthRejectionFetch } from "./in-band-auth-rejection-fetch.ts";
 import { createOAuthRefreshFetch } from "./oauth-refresh-fetch.ts";
 import { createResponseBudgetFetch } from "./response-budget.ts";
+import { createSingleSendFetch } from "./single-send.ts";
 import { createSsrfGuardedFetch } from "./ssrf-guarded-fetch.ts";
 
 /** One outgoing header as config declares it: the secret itself, or a reference to one. */
@@ -208,8 +209,8 @@ function selectTransportFetch(
   // Answers are counted as they come off the network, below every wrapper that
   // reads one, so none of them (the refresh fetch's copy of a token answer
   // included) holds more than the host budget (`createResponseBudgetFetch`).
-  const networkFetch = createResponseBudgetFetch(
-    mintingFetch ?? ((input, init) => fetch(input, init)),
+  const networkFetch = createSingleSendFetch(
+    createResponseBudgetFetch(mintingFetch ?? ((input, init) => fetch(input, init))),
   );
   // For an OAuth connector (no static auth, no minting provider), wrap the
   // transport's `fetch` so transient token-endpoint refresh failures are
