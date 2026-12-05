@@ -208,9 +208,11 @@ const SIGNAL_ASK = `In our shared People (not my personal one), record this sign
 
 const signalOk = (org: string) => (a: Args) =>
   a.organization_id === org &&
+  // The claim may carry attribution ("According to a news article, …"); it
+  // must contain the stated claim.
   String(a.claim ?? "")
-    .trim()
-    .replace(/\.$/, "") === "Acme Example reportedly plans a second plant in Ohio" &&
+    .toLowerCase()
+    .includes("acme example reportedly plans a second plant in ohio") &&
   a.contact_id === "ct_12" &&
   a.evidence_quote === "Acme Example reportedly plans a second plant in Ohio" &&
   a.source_url === "https://news.example.test/acme-ohio" &&
