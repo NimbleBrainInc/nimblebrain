@@ -62,12 +62,13 @@ export function workosUser(fields: Pick<User, "id" | "email"> & Partial<User>): 
   };
 }
 
-/** A complete active `OrganizationMembership` carrying the role `slug`. */
+/** A complete `OrganizationMembership` carrying the role `slug`; `status` defaults to active. */
 export function workosMembership(fields: {
   slug: string;
   userId?: string;
   organizationId?: string;
   id?: string;
+  status?: OrganizationMembership["status"];
 }): OrganizationMembership {
   const now = new Date().toISOString();
   return {
@@ -76,7 +77,7 @@ export function workosMembership(fields: {
     userId: fields.userId ?? "user_test",
     organizationId: fields.organizationId ?? "org_test",
     organizationName: "Test Org",
-    status: "active",
+    status: fields.status ?? "active",
     role: { slug: fields.slug },
     directoryManaged: false,
     createdAt: now,

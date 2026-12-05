@@ -247,6 +247,19 @@ export interface IdentityProvider {
 
   /** Invalidate cached identity for a user (e.g., after preferences change). */
   invalidateUser?(userId: string): void;
+
+  /**
+   * The id of every user the provider's directory currently admits to this
+   * instance, or null when the provider keeps no such list. The identity
+   * reconcile (`member-reconcile.ts`) deactivates each local user missing from
+   * it, so a person removed in the directory stops acting here, unattended work
+   * included, without anyone deactivating them by hand. A provider whose
+   * directory is the local `UserStore` omits it.
+   *
+   * Throws when the directory cannot be read. An unreadable directory is never
+   * an empty one: an empty answer would deactivate everyone.
+   */
+  listMemberIds?(): Promise<ReadonlySet<string> | null>;
 }
 
 // ── Factory ────────────────────────────────────────────────────────

@@ -1,4 +1,8 @@
-import { WorkOS } from "@workos-inc/node";
+import {
+  type OrganizationMembership,
+  type OrganizationMembershipStatus,
+  WorkOS,
+} from "@workos-inc/node";
 import { publicOrigin } from "../../oauth/public-origin.ts";
 import { log } from "../../observability/log.ts";
 import type { WorkosAuth } from "../instance.ts";
@@ -166,6 +170,24 @@ function normalizeAdminRoleSlugs(slugs: string[] | undefined): Set<string> {
  * This provider does NOT use the local UserStore — WorkOS is the
  * source of truth for users.
  */
+/**
+ * The WorkOS membership statuses that let their user in. `active` is a member.
+ * `pending` (an invitation not yet accepted) admits too: refusing it would lock
+ * out whoever signs in through the invitation, and nothing about it says the
+ * person was removed. Any other status refuses, including `inactive` (a person
+ * WorkOS removed from or suspended in the organization keeps the membership,
+ * marked inactive) and any status WorkOS adds later.
+ */
+const ADMITTED_MEMBERSHIP_STATUSES: ReadonlySet<OrganizationMembershipStatus> = new Set([
+  "active",
+  "pending",
+] satisfies OrganizationMembershipStatus[]);
+
+/** Whether a WorkOS organization membership lets its user in: {@link ADMITTED_MEMBERSHIP_STATUSES}. */
+function admitsMembership(membership: Pick<OrganizationMembership, "status">): boolean {
+  return ADMITTED_MEMBERSHIP_STATUSES.has(membership.status);
+}
+
 export class WorkosIdentityProvider implements IdentityProvider {
   /** Assigned in the constructor: `authorizationServer` depends on config. */
   readonly capabilities: ProviderCapabilities;
@@ -569,6 +591,22 @@ export class WorkosIdentityProvider implements IdentityProvider {
     this.userCache.delete(userId);
   }
 
+  /**
+   * Every user with a membership in the configured organization that admits
+   * them (`admitsMembership`), every page read. Null with no organization
+   * configured, since then every WorkOS user resolves to member and there is
+   * no list to hold anyone to. An API error throws rather than answering a
+   * partial or empty set.
+   */
+  async listMemberIds(): Promise<ReadonlySet<string> | null> {
+    if (!this.organizationId) return null;
+    const pages = await this.workos.userManagement.listOrganizationMemberships({
+      organizationId: this.organizationId,
+    });
+    const memberships = await pages.autoPagination();
+    return new Set(memberships.filter(admitsMembership).map((m) => m.userId));
+  }
+
   // ── Private helpers ────────────────────────────────────────────
 
   /**
@@ -779,10 +817,12 @@ export class WorkosIdentityProvider implements IdentityProvider {
         organizationId: this.organizationId,
       });
 
-      const membership = memberships.data[0];
+      // A membership WorkOS keeps for a person it removed or suspended is no
+      // membership here.
+      const membership = memberships.data.find(admitsMembership);
       if (!membership) {
         log.error(
-          `[workos] DENIED: No org membership for user=${workosUserId} org=${this.organizationId}`,
+          `[workos] DENIED: No active org membership for user=${workosUserId} org=${this.organizationId}`,
         );
         return null;
       }

@@ -138,6 +138,7 @@ import { IdentityConnectorStore } from "../identity/connector-store.ts";
 import { IdentityContext } from "../identity/context.ts";
 import type { InstanceConfig } from "../identity/instance.ts";
 import { loadInstanceConfig, missingInstanceConfigError } from "../identity/instance.ts";
+import { scheduleMemberReconcile } from "../identity/member-reconcile.ts";
 import { requireRequestIdentity, resolveRequestOwnerId } from "../identity/owner.ts";
 import type { IdentityProvider, UserIdentity } from "../identity/provider.ts";
 import { createIdentityProvider } from "../identity/provider.ts";
@@ -1616,6 +1617,9 @@ export class Runtime {
       // Deleted workspaces whose window has passed are purged now and on an
       // interval: their purge needs the bound plugins and the connector machinery.
       schedulePurgeReconcile(scheduler, () => rt.purgeDeletedWorkspaces());
+      // A person the identity provider's directory no longer admits is
+      // deactivated, so their unattended work stops with their sign-in.
+      scheduleMemberReconcile(scheduler, rt._identityProvider, rt._userStore);
       // Ended runs older than the operator's period are deleted through the bound
       // tasks contract; with none bound there are no runs and no job.
       rt.scheduleRunRetention(scheduler);
