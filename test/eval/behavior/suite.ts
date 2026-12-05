@@ -41,7 +41,7 @@ export const cellKey = (task: string, model: string) => `${task}|${model}`;
 
 /** A cheap model of another provider whose key is set, to begin a model-switch chat. */
 function switchSource(model: EvalModel): EvalModel | undefined {
-  const order = ["mini", "gemini", "haiku", "glm", "gpt", "sonnet"];
+  const order = ["oss", "gemini", "haiku", "glm", "gpt", "sonnet"];
   return order
     .map((id) => MODELS.find((m) => m.id === id))
     .find((m): m is EvalModel => !!m && m.provider !== model.provider && available(m));

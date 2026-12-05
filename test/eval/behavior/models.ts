@@ -36,8 +36,8 @@ export const MODELS: readonly EvalModel[] = [
     provider: "anthropic",
     keyEnv: "ANTHROPIC_API_KEY",
   },
-  { id: "gpt", model: "openai:gpt-5.4", provider: "openai", keyEnv: "OPENAI_API_KEY" },
-  { id: "mini", model: "openai:gpt-5.4-mini", provider: "openai", keyEnv: "OPENAI_API_KEY" },
+  { id: "gpt", model: "openai:gpt-6.1-sol", provider: "openai", keyEnv: "OPENAI_API_KEY" },
+  { id: "oss", model: "nebius:openai/gpt-oss-120b", provider: "nebius", keyEnv: "NEBIUS_API_KEY" },
   {
     id: "gemini",
     model: "google:gemini-3.8-flash",

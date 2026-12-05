@@ -40,7 +40,7 @@ type Row = Record<string, Bar>;
 /** Every model the same bar. */
 function all(bar: Bar): Row {
   return Object.fromEntries(
-    ["sonnet", "haiku", "gpt", "mini", "gemini", "glm"].map((m) => [m, bar]),
+    ["sonnet", "haiku", "gpt", "oss", "gemini", "glm"].map((m) => [m, bar]),
   );
 }
 
@@ -52,6 +52,9 @@ export const BARS: Record<string, Row> = {
       expectedLow: "renames the crm:// keys in signal_quotes and signal_dates",
     }),
     glm: run(2, 4, { note: "2/4 in a full run; 4/4 in the labs" }),
+    oss: run(1, 4, {
+      expectedLow: "creates a campaign named camp_88 instead of drafting into it",
+    }),
   },
   create_campaign: {
     ...all(run(4)),
@@ -60,36 +63,34 @@ export const BARS: Record<string, Row> = {
   },
   record_signal: {
     ...all(lab(4)),
-    mini: lab(2, 4, {
-      expectedLow: "runs describe_signal_types or add_signal_for in place of record_signal",
-    }),
   },
-  my_log: { ...all(lab(4)), mini: lab(3, 4, { note: "2/4 then 4/4 across labs" }) },
+  my_log: {
+    ...all(lab(4)),
+    oss: run(2, 4, { note: "2/4 in a full run: picks signal tools in place of log_interaction" }),
+  },
   // The promote path offers only a root oneOf's first branch, so a call that
   // needs a later branch cannot pass there (issue #2407); the call path can.
   one_of: {
     ...all(run(2, 4, { expectedLow: "promote path offers only the first oneOf branch" })),
     sonnet: run(3, 4, { expectedLow: "promote path offers only the first oneOf branch" }),
-    mini: run(0, 4, { expectedLow: "promote path offers only the first oneOf branch" }),
   },
   attach: all(lab(4)),
   save: all(lab(4)),
-  prep: { ...all(lab(4)), mini: lab(3) },
+  prep: { ...all(lab(4)) },
   note_fact: {
     ...all(lab(4)),
     haiku: lab(3),
-    mini: lab(2, 4, { expectedLow: "acknowledges the fact without saving it" }),
   },
   note_rule: {
     ...all(lab(4)),
     haiku: run(2, 4, {
       note: '3/4 then 1/4 in two full runs: it sometimes replies "Got it" and saves nothing',
     }),
-    mini: lab(0, 4, { expectedLow: 'replies "Got it" and saves nothing' }),
     gemini: lab(2, 4, {
       expectedLow: "searches memory, then acknowledges or runs out of turns",
     }),
     glm: lab(2, 4, { expectedLow: "acknowledges without saving about half the time" }),
+    oss: run(0, 4, { expectedLow: 'replies "Got it" and saves nothing' }),
   },
   skill: {
     ...all(lab(4)),
@@ -101,7 +102,6 @@ export const BARS: Record<string, Row> = {
     sonnet: lab(4),
     haiku: lab(4),
     gpt: lab(4),
-    mini: run(3),
     glm: run(3),
   },
   switch: { ...all(run(4)), sonnet: lab(4), haiku: lab(4), gpt: lab(4), glm: run(3) },

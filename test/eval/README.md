@@ -50,7 +50,7 @@ runtime and add their own cost. To run only this suite, use
 
 | Variable | Default | |
 |---|---|---|
-| `EVAL_MODELS` | all | Comma-separated: `sonnet`, `haiku`, `gpt`, `mini`, `gemini`, `glm` |
+| `EVAL_MODELS` | all | Comma-separated: `sonnet`, `haiku`, `gpt`, `oss`, `gemini`, `glm` |
 | `EVAL_REPS` | 2 | Trials per task, model and path. A cell has `2 × reps` trials |
 | `EVAL_MAX_USD` | 6 | Spend cap for the run, at catalog prices |
 
@@ -70,7 +70,7 @@ runtime and add their own cost. To run only this suite, use
 - A Haiku-only run with `EVAL_REPS=1` costs about $0.03.
 - A full run (six models, `EVAL_REPS=2`, 360 trials) is estimated at $4 to $6. That is
   scaled from the Haiku run by catalog prices and from the lab's cost per trial.
-  - GPT-5.4 and Sonnet are most of it.
+  - GPT-6.1 Sol and Sonnet are most of it.
   - GLM is next, because its cached input is billed at the full input rate.
 - The default cap of $6 holds the run to that, whatever the estimate. The report prints
   each model's spend.
