@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [0.90.0] - 2026-12-04
+
+### Changed
+
+- The starting text and the fixed tools say each procedure once, where it is used: calling an unlisted tool in `nb__call_tool` (agent workers) or `nb__manage_tools` (native), loading a skill in `nb__use_skill`, and file walling in the `files__*` tools. A first turn sends about 1,300 fewer tokens on an agent worker and about 1,500 fewer on the native engine.
+
 ## [0.89.0] - 2026-12-04
 
 ### Highlights
