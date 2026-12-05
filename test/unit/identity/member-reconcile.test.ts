@@ -8,6 +8,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  ReconcileSkip,
   reconcileMembers,
   scheduleMemberReconcile,
 } from "../../../src/identity/member-reconcile.ts";
@@ -66,13 +67,17 @@ describe("reconcileMembers", () => {
 
   it("changes nothing when the provider keeps no directory", async () => {
     const { provider } = directory(async () => null);
-    expect(await reconcileMembers(provider, userStore)).toEqual({ skipped: "no_directory" });
+    expect(await reconcileMembers(provider, userStore)).toEqual({
+      skipped: ReconcileSkip.NoDirectory,
+    });
     expect((await userStore.get("user_removed"))?.deletedAt).toBeUndefined();
   });
 
   it("refuses a directory that lists no one, rather than locking everyone out", async () => {
     const { provider } = directory(async () => new Set());
-    expect(await reconcileMembers(provider, userStore)).toEqual({ skipped: "empty_directory" });
+    expect(await reconcileMembers(provider, userStore)).toEqual({
+      skipped: ReconcileSkip.EmptyDirectory,
+    });
     expect((await userStore.get("user_stays"))?.deletedAt).toBeUndefined();
   });
 

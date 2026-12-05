@@ -1,4 +1,8 @@
-import { type OrganizationMembership, WorkOS } from "@workos-inc/node";
+import {
+  type OrganizationMembership,
+  type OrganizationMembershipStatus,
+  WorkOS,
+} from "@workos-inc/node";
 import { publicOrigin } from "../../oauth/public-origin.ts";
 import { log } from "../../observability/log.ts";
 import type { WorkosAuth } from "../instance.ts";
@@ -167,14 +171,19 @@ function normalizeAdminRoleSlugs(slugs: string[] | undefined): Set<string> {
  * source of truth for users.
  */
 /**
- * Whether a WorkOS organization membership lets its user in. `inactive` is a
- * membership WorkOS keeps after removing or suspending the person, so it
- * refuses. `pending` (an invitation not yet accepted) admits: refusing it would
- * lock out whoever signs in through the invitation, and nothing about it says
- * the person was removed.
+ * The WorkOS membership status of a person removed from or suspended in the
+ * organization: WorkOS keeps the membership and marks it with this.
+ */
+const REMOVED_MEMBERSHIP_STATUS = "inactive" satisfies OrganizationMembershipStatus;
+
+/**
+ * Whether a WorkOS organization membership lets its user in: every status but
+ * {@link REMOVED_MEMBERSHIP_STATUS}. A pending one (an invitation not yet
+ * accepted) admits: refusing it would lock out whoever signs in through the
+ * invitation, and nothing about it says the person was removed.
  */
 function admitsMembership(membership: Pick<OrganizationMembership, "status">): boolean {
-  return membership.status !== "inactive";
+  return membership.status !== REMOVED_MEMBERSHIP_STATUS;
 }
 
 export class WorkosIdentityProvider implements IdentityProvider {
@@ -806,8 +815,8 @@ export class WorkosIdentityProvider implements IdentityProvider {
         organizationId: this.organizationId,
       });
 
-      // An `inactive` membership is one WorkOS keeps for a person it removed or
-      // suspended, so it is no membership here.
+      // A membership WorkOS keeps for a person it removed or suspended is no
+      // membership here.
       const membership = memberships.data.find(admitsMembership);
       if (!membership) {
         log.error(

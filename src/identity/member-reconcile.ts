@@ -24,10 +24,17 @@ export const IDENTITY_RECONCILE_INTERVAL_MS = 5 * 60_000;
 /** How long one pass may take before its run counts as an overrun. */
 export const IDENTITY_RECONCILE_DEADLINE_MS = 2 * 60_000;
 
-/** What one pass did. `skipped` names why it changed nothing without looking. */
-export type MemberReconcileResult =
-  | { skipped: "no_directory" | "empty_directory" }
-  | { deactivated: string[] };
+/** Why a pass changed nothing without looking at the local users. */
+export const ReconcileSkip = {
+  /** The provider keeps no member list (`listMemberIds` answered null). */
+  NoDirectory: "no_directory",
+  /** The directory listed no one, which is refused rather than applied. */
+  EmptyDirectory: "empty_directory",
+} as const;
+export type ReconcileSkip = (typeof ReconcileSkip)[keyof typeof ReconcileSkip];
+
+/** What one pass did. */
+export type MemberReconcileResult = { skipped: ReconcileSkip } | { deactivated: string[] };
 
 /**
  * One pass: deactivate every active local user the provider's directory does
@@ -43,10 +50,10 @@ export async function reconcileMembers(
   userStore: UserStore,
 ): Promise<MemberReconcileResult> {
   const memberIds = await provider.listMemberIds?.();
-  if (!memberIds) return { skipped: "no_directory" };
+  if (!memberIds) return { skipped: ReconcileSkip.NoDirectory };
   if (memberIds.size === 0) {
     log.warn("[identity] reconcile skipped: the directory lists no members");
-    return { skipped: "empty_directory" };
+    return { skipped: ReconcileSkip.EmptyDirectory };
   }
 
   const deactivated: string[] = [];
