@@ -95,9 +95,11 @@ export interface ToolProjectionObserver {
   /**
    * Before `tool.start`: the call has passed its checks and is about to run.
    * `call` is the one the agent's model made, with the arguments it sent, so a
-   * later turn replays it as it was.
+   * later turn replays it as it was. `messageId` is the model message the
+   * agent says the call came from (`MODEL_MESSAGE_ID_META_KEY`), so the calls
+   * one message made, run side by side, replay as that one message.
    */
-  callStarting(call: ToolCall): void;
+  callStarting(call: ToolCall, messageId?: string): void;
 }
 
 export interface ToolProjectionOptions {
@@ -538,7 +540,7 @@ async function dispatch(
   const uiMeta = schema.meta?.ui as Record<string, unknown> | undefined;
   const resourceUri = typeof uiMeta?.resourceUri === "string" ? uiMeta.resourceUri : undefined;
 
-  opts.observer?.callStarting({ id, name: offered.name, input: offered.input });
+  opts.observer?.callStarting({ id, name: offered.name, input: offered.input }, offered.messageId);
   opts.events.emit({
     type: "tool.start",
     data: {
@@ -614,7 +616,7 @@ function refuse(
   refusal: ToolResult,
 ): CallToolResult {
   const { opts } = run;
-  opts.observer?.callStarting({ id, name: offered.name, input: offered.input });
+  opts.observer?.callStarting({ id, name: offered.name, input: offered.input }, offered.messageId);
   opts.events.emit({
     type: "tool.start",
     data: { runId: opts.runId, name: offered.name, id, input: offered.input },

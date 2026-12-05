@@ -188,13 +188,14 @@ const wire = (value: unknown) =>
 
 /**
  * One scripted model reply: optional thinking (signed `sig_<request number>`),
- * optional text, then an optional call to the call tool. A call with no
- * `arguments` reads the tool's schema.
+ * optional text, then an optional call to the call tool, and `more` calls side
+ * by side after it. A call with no `arguments` reads the tool's schema.
  */
 interface ScriptedStep {
   thinking?: string;
   text?: string;
   call?: { name: string; arguments?: Record<string, unknown> };
+  more?: { name: string; arguments?: Record<string, unknown> }[];
 }
 
 interface ScriptedRequest {
@@ -278,6 +279,26 @@ function startScriptedAnthropic(steps: ScriptedStep[]) {
           delta: { type: "input_json_delta", partial_json: JSON.stringify(step.call) },
         });
         body += sse("content_block_stop", { type: "content_block_stop", index });
+        index++;
+      }
+      for (const [k, extra] of (step.more ?? []).entries()) {
+        body += sse("content_block_start", {
+          type: "content_block_start",
+          index,
+          content_block: {
+            type: "tool_use",
+            id: `toolu_${n}_${k}`,
+            name: "nb__call_tool",
+            input: {},
+          },
+        });
+        body += sse("content_block_delta", {
+          type: "content_block_delta",
+          index,
+          delta: { type: "input_json_delta", partial_json: JSON.stringify(extra) },
+        });
+        body += sse("content_block_stop", { type: "content_block_stop", index });
+        index++;
       }
       body += sse("message_delta", {
         type: "message_delta",
@@ -466,6 +487,61 @@ describe("nimblebrain-agent through the door", () => {
         }),
       ]);
       expect(thinkingOf(turnTwoFirst)).toEqual(thinkingOf(turnOneLast));
+      expect(wire(turnTwoFirst.messages.slice(0, turnOneLast.messages.length))).toBe(
+        wire(turnOneLast.messages),
+      );
+    } finally {
+      await runtime.shutdown();
+      await model.close();
+      rmSync(workDir, { recursive: true, force: true });
+    }
+  }, 60_000);
+  test("thinking before parallel calls replays as one assistant message", async () => {
+    // One model message thinks, then calls the status tool twice side by side.
+    // The record holds the message whole, so turn 2 sends it back as one
+    // assistant message with both calls, its thinking with them, then one
+    // message of both results, as turn 1 sent it.
+    const status = { name: "nb__status", arguments: {} };
+    const model = startScriptedAnthropic([
+      { call: { name: "nb__status" } },
+      { thinking: "Check status twice, side by side.", call: status, more: [status] },
+      { text: "All good." },
+      { text: "You're welcome." },
+    ]);
+    const agent = createAcpRuntime(
+      "nimblebrain-agent",
+      createNimbleBrainAgentDriver(),
+      agentConnection({ modelEndpoint: model.baseUrl }, { NB_AGENT_API_KEY: "sk-test" }),
+    );
+    const workDir = mkdtempSync(join(tmpdir(), "agent-parallel-"));
+    const runtime = await Runtime.start({
+      identityProvider: devProvider,
+      logging: { disabled: true },
+      workDir,
+      telemetry: { enabled: false },
+      languageModel: createEchoModel(),
+      execution: { default: "nimblebrain-agent" },
+      agentRuntimes: [agent],
+    });
+    try {
+      await provisionTestWorkspace(runtime);
+      const first = await runtime.chat({
+        identity: DEV_IDENTITY,
+        workspaceId: TEST_WORKSPACE_ID,
+        message: "Status?",
+      });
+      const turnOneCalls = model.requests.length;
+      await runtime.chat({
+        identity: DEV_IDENTITY,
+        workspaceId: TEST_WORKSPACE_ID,
+        conversationId: first.conversationId,
+        message: "Thanks.",
+      });
+
+      expect(turnOneCalls).toBe(3);
+      const turnOneLast = model.requests[turnOneCalls - 1];
+      const turnTwoFirst = model.requests[turnOneCalls];
+      if (!turnOneLast || !turnTwoFirst) throw new Error("a turn made no model request");
       expect(wire(turnTwoFirst.messages.slice(0, turnOneLast.messages.length))).toBe(
         wire(turnOneLast.messages),
       );

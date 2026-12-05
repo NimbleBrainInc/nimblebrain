@@ -836,6 +836,84 @@ describe("reasoning the agent closes with its metadata", () => {
   });
 });
 
+// Calls one model message made side by side are one assistant message on
+// every runtime: an agent that names each call's model message has them
+// recorded as that message, however their dispatch interleaves, so a later
+// turn replays the message as the model wrote it.
+describe("calls one model message made side by side", () => {
+  const SIGNATURE = { anthropic: { signature: "sig_1" } };
+  const lookup = { toolName: "lookup", input: '{"q":"answer"}' };
+  const PARALLEL: EchoModelResponse[] = [
+    {
+      reasoning: "Look it up twice.",
+      reasoningProviderMetadata: SIGNATURE,
+      text: "Checking both. ",
+      toolCalls: [
+        { toolCallId: "m1", ...lookup },
+        { toolCallId: "m2", ...lookup },
+      ],
+    },
+    { text: "Both say 42." },
+  ];
+  const answer = { content: [{ type: "text" as const, text: "42" }], isError: false };
+  /** Answers once both calls have started, so neither finishes before the other starts. */
+  const together = () => {
+    let started = 0;
+    let release: () => void = () => {};
+    const both = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    return new StaticToolRouter([LOOKUP], async () => {
+      if (++started === 2) release();
+      await both;
+      return answer;
+    });
+  };
+  /** Each recorded model message's content, with tool call ids left out: each runtime mints its own. */
+  const recordOf = (sink: Collected) =>
+    sink
+      .of("llm.done")
+      .map((e) =>
+        e.data.content.map((p) => (p.type === "tool-call" ? { ...p, toolCallId: "" } : p)),
+      )
+      .filter((content) => content.length > 0);
+
+  test("the ACP record is one model message with both calls, as the native record is", async () => {
+    const acpSink = collect();
+    await createAcpRuntime(
+      "scripted-acp",
+      scriptedDriver(),
+      scriptedConnection({
+        script: () => stepsFrom(structuredClone(PARALLEL)),
+        parallelCalls: true,
+      }),
+    ).execute(resolvedRun(), io(together(), acpSink));
+    const nativeSink = collect();
+    await createNativeRuntime(() =>
+      createEchoModel({ responses: structuredClone(PARALLEL) }),
+    ).execute(resolvedRun(), io(new StaticToolRouter([LOOKUP], () => answer), nativeSink));
+
+    // Both calls started before either finished.
+    const toolEvents = acpSink.events.filter(
+      (e) => e.type === "tool.start" || e.type === "tool.done",
+    );
+    expect(toolEvents.map((e) => e.type)).toEqual([
+      "tool.start",
+      "tool.start",
+      "tool.done",
+      "tool.done",
+    ]);
+    expect(recordOf(acpSink)[0]?.map((p) => p.type)).toEqual([
+      "reasoning",
+      "text",
+      "tool-call",
+      "tool-call",
+    ]);
+    expect(recordOf(acpSink)).toEqual(recordOf(nativeSink));
+    expect(shape(await replayed(acpSink.events))).toEqual(shape(await replayed(nativeSink.events)));
+  });
+});
+
 // A conversation that holds an attachment keeps `files__read` within reach on
 // every later turn: direct on the native runtime, named in the per-turn head on
 // one that reaches its tools through the call tool, whose list does not change.

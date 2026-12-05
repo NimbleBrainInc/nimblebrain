@@ -79,6 +79,159 @@ describe("run recorder", () => {
     expect(events.filter((e) => e.type === "run.done")).toHaveLength(1);
   });
 
+  describe("calls one model message made", () => {
+    const SIGNATURE = { anthropic: { signature: "sig_1" } };
+    const call = (id: string) => ({ id, name: "lookup", input: { q: id } });
+    const callPart = (id: string) => ({
+      type: "tool-call" as const,
+      toolCallId: id,
+      toolName: "lookup",
+      input: JSON.stringify({ q: id }),
+    });
+    const segmentsOf = (events: EngineEvent[]) =>
+      events.flatMap((e) => (e.type === "llm.done" ? [e.data] : []));
+    const think = (recorder: ReturnType<typeof recorded>["recorder"]) => {
+      recorder.update({
+        sessionUpdate: "agent_thought_chunk",
+        content: { type: "text", text: "Both." },
+      });
+      recorder.update({
+        sessionUpdate: "agent_thought_chunk",
+        content: { type: "text", text: "" },
+        _meta: { [PROVIDER_METADATA_META_KEY]: SIGNATURE },
+      });
+    };
+    const reply = (recorder: ReturnType<typeof recorded>["recorder"], text: string) =>
+      recorder.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text } });
+    const endTurn = { stopReason: "end_turn" as const };
+
+    test("one message id: one segment, its reasoning then every call", () => {
+      const { events, recorder } = recorded();
+      think(recorder);
+      recorder.callStarting(call("a"), "msg_1");
+      recorder.callStarting(call("b"), "msg_1");
+      reply(recorder, "Done.");
+      const result = recorder.finish(endTurn, {}, []);
+
+      expect(segmentsOf(events).map((s) => s.content)).toEqual([
+        [
+          { type: "reasoning", text: "Both.", providerMetadata: SIGNATURE },
+          callPart("a"),
+          callPart("b"),
+        ],
+        [{ type: "text", text: "Done." }],
+      ]);
+      expect(segmentsOf(events).map((s) => s.finishReason)).toEqual(["tool-calls", "stop"]);
+      expect(result.iterations).toBe(2);
+    });
+
+    test("two message ids: two segments", () => {
+      const { events, recorder } = recorded();
+      recorder.callStarting(call("a"), "msg_1");
+      recorder.callStarting(call("b"), "msg_2");
+      recorder.finish(endTurn, {}, []);
+
+      expect(segmentsOf(events).map((s) => s.content)).toEqual([[callPart("a")], [callPart("b")]]);
+    });
+
+    test("no message id: each call is its segment, recorded before the call runs", () => {
+      const { events, recorder } = recorded();
+      reply(recorder, "Checking. ");
+      recorder.callStarting(call("a"));
+      expect(segmentsOf(events).map((s) => s.content)).toEqual([
+        [{ type: "text", text: "Checking. " }, callPart("a")],
+      ]);
+      recorder.callStarting(call("b"));
+      recorder.finish(endTurn, {}, []);
+
+      expect(segmentsOf(events).map((s) => s.content)).toEqual([
+        [{ type: "text", text: "Checking. " }, callPart("a")],
+        [callPart("b")],
+      ]);
+    });
+
+    test("calls started side by side join one segment, emitted when the next message begins", () => {
+      const { events, recorder } = recorded();
+      const start = (id: string) =>
+        recorder.events.emit({
+          type: "tool.start",
+          data: { runId: "run_x", name: "lookup", id, input: { q: id } },
+        });
+      const done = (id: string) =>
+        recorder.events.emit({
+          type: "tool.done",
+          data: { runId: "run_x", name: "lookup", id, ok: true, ms: 1, output: "42" },
+        });
+      recorder.callStarting(call("a"), "msg_1");
+      start("a");
+      recorder.callStarting(call("b"), "msg_1");
+      start("b");
+      done("b");
+      done("a");
+      // The message is open until something after it arrives.
+      expect(segmentsOf(events)).toEqual([]);
+      reply(recorder, "Done.");
+      recorder.finish(endTurn, {}, []);
+
+      expect(events.map((e) => e.type).filter((t) => t !== "text.delta")).toEqual([
+        "tool.start",
+        "tool.start",
+        "tool.done",
+        "tool.done",
+        "llm.done",
+        "llm.done",
+        "run.done",
+      ]);
+      expect(segmentsOf(events)[0]?.content).toEqual([callPart("a"), callPart("b")]);
+    });
+
+    test("a delivered skill body is recorded after the message it was delivered in", () => {
+      const { events, recorder } = recorded();
+      recorder.callStarting(call("a"), "msg_1");
+      recorder.events.emit({
+        type: "connector.skill.injected",
+        data: {
+          runId: "run_x",
+          toolName: "lookup",
+          skillName: "guide",
+          scope: "org",
+          skillBody: "Read me.",
+          heldToolCallId: "a",
+        },
+      });
+      recorder.callStarting(call("b"), "msg_1");
+      recorder.finish(endTurn, {}, []);
+
+      expect(events.map((e) => e.type)).toEqual([
+        "llm.done",
+        "connector.skill.injected",
+        "llm.done",
+        "run.done",
+      ]);
+      expect(segmentsOf(events).map((s) => s.content)).toEqual([[callPart("a")], [callPart("b")]]);
+    });
+
+    test.each([
+      ["finishes", (r: ReturnType<typeof recorded>["recorder"]) => r.finish(endTurn, {}, [])],
+      [
+        "stops",
+        (r: ReturnType<typeof recorded>["recorder"]) =>
+          r.stopped({ stopReason: "spend_limit" }, {}, []),
+      ],
+      ["is cancelled", (r: ReturnType<typeof recorded>["recorder"]) => r.cancelled()],
+      ["fails", (r: ReturnType<typeof recorded>["recorder"]) => r.failed(new Error("boom"))],
+    ])("the open message is recorded when the turn %s", (_how, end) => {
+      const { events, recorder } = recorded();
+      recorder.callStarting(call("a"), "msg_1");
+      recorder.callStarting(call("b"), "msg_1");
+      end(recorder);
+
+      expect(segmentsOf(events)[0]?.content).toEqual([callPart("a"), callPart("b")]);
+      const last = events.at(-1)?.type;
+      expect(last === "run.done" || last === "run.error").toBe(true);
+    });
+  });
+
   test("streams reasoning nothing closes, and never puts it in a persisted segment", () => {
     const { events, recorder } = recorded();
     recorder.update({
