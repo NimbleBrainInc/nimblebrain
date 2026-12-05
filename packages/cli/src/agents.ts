@@ -102,8 +102,12 @@ export async function connectAgent(
       const res = await deps.exec("agy", ["mcp", "add", "--type", "http", name, mcpUrl]);
       return res.code === 0 ? { connected: agent, name } : { connected: null, name, manual };
     }
-    await connectCursor(deps, name, mcpUrl);
-    return { connected: agent, name };
+    if (agent === "cursor") {
+      await connectCursor(deps, name, mcpUrl);
+      return { connected: agent, name };
+    }
+    const _exhaustive: never = agent;
+    return _exhaustive;
   } catch {
     return { connected: null, name, manual: manualSettings(agent, name, mcpUrl) };
   }
@@ -163,11 +167,14 @@ async function connectCursor(deps: Deps, name: string, mcpUrl: string): Promise<
   await deps.writeText(cursorPath(deps), `${JSON.stringify(config, null, 2)}\n`, 0o600);
 }
 
-function manualSettings(agent: Agent, name: string, mcpUrl: string): string {
+function manualSettings(agent: Exclude<Agent, "none">, name: string, mcpUrl: string): string {
   if (agent === "claude-code") return `claude mcp add --transport http -s user ${name} ${mcpUrl}`;
   if (agent === "codex") return `codex mcp add ${name} --url ${mcpUrl}`;
   if (agent === "antigravity") return `agy mcp add --type http ${name} ${mcpUrl}`;
-  return `Add to ~/.cursor/mcp.json: {"mcpServers":{"${name}":{"url":"${mcpUrl}"}}}`;
+  if (agent === "cursor")
+    return `Add to ~/.cursor/mcp.json: {"mcpServers":{"${name}":{"url":"${mcpUrl}"}}}`;
+  const _exhaustive: never = agent;
+  return _exhaustive;
 }
 
 /**
