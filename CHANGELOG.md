@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Under WorkOS, a person removed from the organization or suspended there is deactivated within 5 minutes, so their scheduled and triggered work stops with their sign-in ([users](https://docs.nimblebrain.ai/using/users/#removed-in-workos)).
+
 ## [0.90.0] - 2026-12-04
 
 ### Changed
