@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [0.91.0] - 2026-12-05
+
+### Changed
+
+- An agent worker's later turns reuse the prompt cache after a model call that thought or made parallel tool calls. The run recorder stores reasoning the agent signs (`ai.nimblebrain/provider-metadata` on a closing thought chunk) and replays it as the native engine does, and it records one model message's parallel calls as one assistant message, grouped by `ai.nimblebrain/model-message-id`. [Reserved keys](https://docs.nimblebrain.ai/extensions/reserved-keys/).
+
 ## [0.90.0] - 2026-12-04
 
 ### Changed
