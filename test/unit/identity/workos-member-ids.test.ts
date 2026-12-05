@@ -9,8 +9,9 @@ import { rmSync } from "node:fs";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { OrganizationMembership } from "@workos-inc/node";
+import { AutoPaginatable, type OrganizationMembership } from "@workos-inc/node";
 import type { WorkosAuth } from "../../../src/identity/instance.ts";
+import { reconcileMembers } from "../../../src/identity/member-reconcile.ts";
 import { WorkosIdentityProvider } from "../../../src/identity/providers/workos.ts";
 import type { OrgRole } from "../../../src/identity/types.ts";
 import { UserStore } from "../../../src/identity/user.ts";
@@ -57,6 +58,28 @@ function makeProvider(config: WorkosAuth = CONFIG): WorkosIdentityProvider {
   return provider;
 }
 
+/**
+ * A provider whose organization's memberships span two pages: the first lists
+ * `user_page_one`, the second `user_page_two`, or throws when `secondPage` does.
+ */
+function makeTwoPageProvider(secondPage: () => Promise<OrganizationMembership[]>) {
+  const provider = new WorkosIdentityProvider(CONFIG, userStore);
+  const first = {
+    object: "list" as const,
+    data: [workosMembership({ id: "om_p1", userId: "user_page_one", slug: "member" })],
+    listMetadata: { after: "cursor_page_two" },
+  };
+  stubWorkosUserManagement(provider, {
+    listOrganizationMemberships: async () =>
+      new AutoPaginatable(first, async ({ after }) =>
+        after === "cursor_page_two"
+          ? { object: "list" as const, data: await secondPage(), listMetadata: {} }
+          : first,
+      ),
+  });
+  return provider;
+}
+
 /** Invoke the private `resolveOrgRole`. */
 function resolveOrgRole(provider: WorkosIdentityProvider, userId: string): Promise<OrgRole | null> {
   // biome-ignore lint/complexity/useLiteralKeys: resolveOrgRole is private; bracket access is TypeScript's typed path to it
@@ -77,5 +100,33 @@ describe("WorkOS membership status", () => {
   it("refuses sign-in to a person whose membership is inactive", async () => {
     expect(await resolveOrgRole(makeProvider(), "user_suspended")).toBeNull();
     expect(await resolveOrgRole(makeProvider(), "user_active")).toBe("member");
+  });
+
+  describe("across pages", () => {
+    beforeEach(async () => {
+      for (const id of ["user_page_one", "user_page_two", "user_gone"]) {
+        await userStore.create({ id, email: `${id}@test.com`, displayName: id });
+      }
+    });
+
+    it("keeps a member listed only on a later page", async () => {
+      const provider = makeTwoPageProvider(async () => [
+        workosMembership({ id: "om_p2", userId: "user_page_two", slug: "member" }),
+      ]);
+
+      expect(await reconcileMembers(provider, userStore)).toEqual({ deactivated: ["user_gone"] });
+      expect((await userStore.get("user_page_two"))?.deletedAt).toBeUndefined();
+    });
+
+    it("changes no one when a later page fails", async () => {
+      const provider = makeTwoPageProvider(async () => {
+        throw new Error("WorkOS unavailable");
+      });
+
+      await expect(reconcileMembers(provider, userStore)).rejects.toThrow("WorkOS unavailable");
+      for (const id of ["user_page_one", "user_page_two", "user_gone"]) {
+        expect((await userStore.get(id))?.deletedAt).toBeUndefined();
+      }
+    });
   });
 });

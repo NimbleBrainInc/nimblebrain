@@ -171,19 +171,21 @@ function normalizeAdminRoleSlugs(slugs: string[] | undefined): Set<string> {
  * source of truth for users.
  */
 /**
- * The WorkOS membership status of a person removed from or suspended in the
- * organization: WorkOS keeps the membership and marks it with this.
+ * The WorkOS membership statuses that let their user in. `active` is a member.
+ * `pending` (an invitation not yet accepted) admits too: refusing it would lock
+ * out whoever signs in through the invitation, and nothing about it says the
+ * person was removed. Any other status refuses, including `inactive` (a person
+ * WorkOS removed from or suspended in the organization keeps the membership,
+ * marked inactive) and any status WorkOS adds later.
  */
-const REMOVED_MEMBERSHIP_STATUS = "inactive" satisfies OrganizationMembershipStatus;
+const ADMITTED_MEMBERSHIP_STATUSES: ReadonlySet<OrganizationMembershipStatus> = new Set([
+  "active",
+  "pending",
+] satisfies OrganizationMembershipStatus[]);
 
-/**
- * Whether a WorkOS organization membership lets its user in: every status but
- * {@link REMOVED_MEMBERSHIP_STATUS}. A pending one (an invitation not yet
- * accepted) admits: refusing it would lock out whoever signs in through the
- * invitation, and nothing about it says the person was removed.
- */
+/** Whether a WorkOS organization membership lets its user in: {@link ADMITTED_MEMBERSHIP_STATUSES}. */
 function admitsMembership(membership: Pick<OrganizationMembership, "status">): boolean {
-  return membership.status !== REMOVED_MEMBERSHIP_STATUS;
+  return ADMITTED_MEMBERSHIP_STATUSES.has(membership.status);
 }
 
 export class WorkosIdentityProvider implements IdentityProvider {
