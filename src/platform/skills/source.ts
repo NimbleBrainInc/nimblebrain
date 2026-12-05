@@ -244,13 +244,8 @@ const SKILLS_ACTIVATE_DESCRIPTION =
   "that use `nb__use_skill`, which delivers the body immediately.";
 
 const USE_SKILL_DESCRIPTION =
-  "Load a skill from the Skill Catalog into this conversation. Pass `name` exactly as listed " +
-  "in the Skill Catalog section of your instructions — the catalog is the authoritative name " +
-  "list (`skills__list` covers only authored skills, not connector-published ones or connector " +
-  "overlays); on a miss the error lists every valid name. The skill's full guidance comes " +
-  "back in the tool result — apply it to the task at hand. A skill already delivered in this " +
-  "conversation returns a short 'already loaded' note instead of a second copy. Read-only: " +
-  "does NOT change the skill's stored status (that is `activate`/`deactivate`).";
+  "When a task matches a skill in the Skill Catalog, load it before starting the task it " +
+  "covers: pass its `name` exactly as listed, and its guidance comes back in the result.";
 
 const SKILLS_DEACTIVATE_DESCRIPTION =
   "Mute a skill for THIS CONVERSATION — it stops composing into your context from the next turn. " +

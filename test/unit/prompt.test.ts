@@ -1,4 +1,5 @@
 import { describe, expect, it } from "bun:test";
+import { DESCRIPTIONS as FILES_DESCRIPTIONS } from "../../packages/files/src/contract.ts";
 import {
   APP_LINE_INSTRUCTIONS_MAX_CHARS,
   appInstructionsBody,
@@ -1002,9 +1003,9 @@ describe("composeSystemPromptTraced", () => {
   });
 });
 
-describe("composeSystemPrompt — files/conversations resolve to the current workspace", () => {
-  // Two regressions, pulling in opposite directions, and the note must satisfy
-  // both:
+describe("files/conversations resolve to the current workspace", () => {
+  // Two regressions, pulling in opposite directions, and the guidance must
+  // satisfy both:
   //  1. An agent told a user "which workspace does <file> live in? I can check
   //     all three." The workspace TOOL-namespacing model must not be
   //     generalised onto `files__*` / `conversations__*`, which take no
@@ -1018,18 +1019,17 @@ describe("composeSystemPrompt — files/conversations resolve to the current wor
   const focused = () =>
     composeSystemPrompt([], null, undefined, undefined, undefined, undefined, undefined, wsCtx);
 
-  it("focused-workspace block says the tools resolve to the current workspace", () => {
-    const result = focused();
-    expect(result).toContain("belong to the workspace you're in");
-    expect(result).toContain("automatically resolve to the current workspace");
-    expect(result).toContain("Never ask the user which workspace a file lives in");
+  it("the files tools say it where they are used, not the workspace block", () => {
+    expect(FILES_DESCRIPTIONS.list).toContain("in this workspace (you never name a workspace)");
+    expect(FILES_DESCRIPTIONS.search).toContain("you never name a workspace");
+    expect(FILES_DESCRIPTIONS.search).toContain("nb__search finds tools, not files");
+    for (const result of [focused(), composeSystemPrompt([])]) {
+      expect(result).not.toContain("files__");
+    }
   });
 
-  it("identity-home block (no focused workspace) says the same", () => {
-    const result = composeSystemPrompt([]);
-    expect(result).toContain("belong to the workspace you're in");
-    expect(result).toContain("automatically resolve to the current workspace");
-    expect(result).toContain("Never ask the user which workspace a file lives in");
+  it("the focused-workspace block says the session reaches only this workspace", () => {
+    expect(focused()).toContain("This session reaches **only this workspace**");
   });
 
   it("never tells the agent these are cross-workspace", () => {

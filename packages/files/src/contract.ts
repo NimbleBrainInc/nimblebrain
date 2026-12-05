@@ -96,13 +96,14 @@ export const invalidInput = (tool: string, message: string) =>
 /** Each tool's description in `tools/list`. */
 export const DESCRIPTIONS: Record<string, string> = {
   list:
-    "List your files: in one folder (with the folders inside it) or across all of them, " +
+    "List your files in this workspace (you never name a workspace): in one folder (with the folders inside it) or across all of them, " +
     "filtered by text, kind, source, conversation, run, creation time, tags, or MIME type, " +
     "sorted, and paged by `nextCursor`. Each file carries its folder path, and the result " +
     "counts matches by kind and source.",
   search:
-    "Search your files by keyword: a case-insensitive substring of the filename, description " +
-    "or tags. Newest first.",
+    "Search your files in this workspace by keyword (you never name a workspace; nb__search " +
+    "finds tools, not files): a case-insensitive substring of the filename, description or " +
+    "tags. Newest first.",
   info:
     "One file's record by id: name, type, size, tags, folder and where it came from. No content. " +
     "The person is shown the file with a Download button: call this to give them a file.",
