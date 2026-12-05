@@ -58,8 +58,12 @@ runtime and add their own cost. To run only this suite, use
   all, nothing runs and nothing fails.
 - **Model switch.** `switch` begins its chat on a model of another provider (cheapest
   first) and needs that model's key.
-- **Spend cap.** Every model call is checked against the cap before it is sent. Trials the
-  cap stops are counted apart (`+Nc` in the report) and do not count against a bar.
+- **Spend cap.** Every model call reserves its worst case against the cap before it is sent,
+  on the runtime's spend accounts: its output is held to what the cap has left, at the
+  model's dearest rates. A model with no catalog price is refused. Trials the cap stops are
+  counted apart (`+Nc` in the report) and do not count against a bar.
+  `behavior-harness.eval.test.ts` checks the cap and the exact-argument graders with fakes,
+  at no cost.
 
 ### Cost
 

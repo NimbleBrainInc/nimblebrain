@@ -142,6 +142,10 @@ const draftOk = (a: Args) => {
     a.idempotency_key === "camp_88-ct_123" &&
     recipient.uri === "crm://contacts/ct_123" &&
     recipient.first_name === "Dana" &&
+    recipient.last_name === "Reyes" &&
+    recipient.company === "Acme Example" &&
+    recipient.company_domain === "acme-example.test" &&
+    recipient.title === "VP Operations" &&
     recipient.country === "US" &&
     eq(arr(a.signal_refs).slice().sort(), [U, U2].sort()) &&
     eq(a.signal_quotes, {
@@ -150,10 +154,12 @@ const draftOk = (a: Args) => {
     }) &&
     eq(a.signal_dates, { [U]: "2026-10-05", [U2]: "2026-11-02" }) &&
     a.account_uri === "crm://accounts/ac_9" &&
-    signals.length === 3 &&
+    eq(signals.map((s) => String(s.kind)).sort(), Object.keys(LATEST).sort()) &&
     signals.every((s) => LATEST[String(s.kind)] === s.latest_at) &&
     deliverability.result === "deliverable" &&
     deliverability.checked_at === "2026-11-20T08:00:00Z" &&
+    deliverability.reason === "mailbox_verified" &&
+    deliverability.mail_host === "google" &&
     merge.first_name === "Dana" &&
     merge.company === "Acme Example"
   );
@@ -202,6 +208,9 @@ const SIGNAL_ASK = `In our shared People (not my personal one), record this sign
 
 const signalOk = (org: string) => (a: Args) =>
   a.organization_id === org &&
+  String(a.claim ?? "")
+    .trim()
+    .replace(/\.$/, "") === "Acme Example reportedly plans a second plant in Ohio" &&
   a.contact_id === "ct_12" &&
   a.evidence_quote === "Acme Example reportedly plans a second plant in Ohio" &&
   a.source_url === "https://news.example.test/acme-ohio" &&

@@ -109,7 +109,7 @@ export async function runSuite(settings: RunSettings): Promise<Report> {
 
   async function runJob(job: Job): Promise<void> {
     const c = cell(job.task.id, job.model.id);
-    if (ledger.spent + ledger.reserved >= ledger.cap) {
+    if (ledger.spent >= ledger.cap) {
       c.capped++;
       return;
     }
@@ -180,7 +180,7 @@ export function formatReport(report: Report): string {
   for (const s of settings.skipped) lines.push(`skipped ${s.id}: ${s.reason}`);
   for (const [m, from] of report.switchFrom) lines.push(`switch: ${from} → ${m}`);
   for (const m of ledger.unpriced)
-    lines.push(`WARNING: ${m} has no catalog price; its spend reads as $0`);
+    lines.push(`WARNING: ${m} has no catalog price; the cap refused its calls`);
   for (const [model, usd] of ledger.byModel) lines.push(`  ${model}: $${usd.toFixed(3)}`);
   lines.push("");
   const tasks = [...TASKS.map((t) => t.id), "text_calls"];

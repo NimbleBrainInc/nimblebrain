@@ -27,10 +27,10 @@ import {
 import { matchConversation } from "../../../src/runtime/conversation-carry.ts";
 import { getRequestContext, runWithRequestContext } from "../../../src/runtime/request-context.ts";
 import { appInstructionsCandidates, runToolSurface } from "../../../src/runtime/runtime.ts";
+import { createSpendBalances, type SpendBalances } from "../../../src/runtime/spend.ts";
 import { resolveEngineSystem } from "../../../src/runtime/turn-context.ts";
 import { SkillMatcher } from "../../../src/skills/matcher.ts";
-import { callCostUsd } from "../../../src/usage/cost.ts";
-import type { TokenUsage } from "../../../src/usage/types.ts";
+import { callCostUsd, resolveRates } from "../../../src/usage/cost.ts";
 import type { EvalModel } from "./models.ts";
 import { type SkillPools, type World, WS_ID } from "./world.ts";
 
@@ -60,49 +60,57 @@ export interface TurnOutcome {
   modelCalls: number;
 }
 
-/** The run's spend, shared by every trial, with the cap every model call is checked against. */
+/**
+ * The run's spend, shared by every trial. The cap is one `usd` spend account on
+ * the runtime's own balances (`createSpendBalances`), so a call is granted only
+ * the output its worst-case cost leaves room for, alongside every call in flight.
+ */
 export interface Ledger {
   cap: number;
   spent: number;
-  reserved: number;
+  balances: SpendBalances;
   byModel: Map<string, number>;
   unpriced: Set<string>;
 }
 
 export function createLedger(cap: number): Ledger {
-  return { cap, spent: 0, reserved: 0, byModel: new Map(), unpriced: new Set() };
+  return {
+    cap,
+    spent: 0,
+    balances: createSpendBalances(),
+    byModel: new Map(),
+    unpriced: new Set(),
+  };
 }
 
-function priced(ledger: Ledger, model: string, usage: TokenUsage): number {
-  const usd = callCostUsd(model, usage);
-  if (usd === undefined) ledger.unpriced.add(model);
-  return usd ?? 0;
-}
+const CAP_ACCOUNT = "eval-spend-cap";
 
 /**
- * The engine's spend seam, holding the run to its cap: a call is refused when
- * what is spent, plus every call in flight, plus this call's input would pass it.
+ * The engine's spend seam for one turn on `model`, holding the run to its cap.
+ * The turn calls `release` when it ends. A model the catalog cannot price is
+ * refused every call, since its cost could not be held to the cap.
  */
-function spendGate(ledger: Ledger, model: string, onDebit: (usd: number) => void): SpendGate {
-  let held = 0;
+export function spendGate(
+  ledger: Ledger,
+  model: string,
+  onDebit: (usd: number) => void,
+): SpendGate & { release(): void } {
+  const rates = resolveRates(model);
+  if (!rates) ledger.unpriced.add(model);
+  const hold = ledger.balances.open(
+    [{ id: CAP_ACCOUNT, unit: "usd", remaining: ledger.cap - ledger.spent }],
+    { rates, model },
+  );
   return {
-    check({ inputTokens, maxOutputTokens }) {
-      const projected = priced(ledger, model, { inputTokens, outputTokens: 0 });
-      if (ledger.spent + ledger.reserved + projected > ledger.cap) {
-        return { accountId: "eval-spend-cap" };
-      }
-      held = projected;
-      ledger.reserved += projected;
-      return { maxOutputTokens };
-    },
+    check: (call) => hold.check(call),
     debit(actual) {
-      ledger.reserved -= held;
-      held = 0;
-      const usd = priced(ledger, model, actual);
+      hold.debit(actual);
+      const usd = callCostUsd(model, actual) ?? 0;
       ledger.spent += usd;
       ledger.byModel.set(model, (ledger.byModel.get(model) ?? 0) + usd);
       onDebit(usd);
     },
+    release: () => hold.release(),
   };
 }
 
@@ -259,15 +267,16 @@ export function createChat(deps: ChatDeps): Chat {
           }
         },
       };
+      const spend = spendGate(deps.ledger, model.model, (u) => {
+        usd += u;
+      });
       const config: EngineConfig = {
         model: model.model,
         maxIterations,
         maxInputTokens: 500_000,
         maxOutputTokens: MAX_OUTPUT_TOKENS,
         signal: controller.signal,
-        spend: spendGate(deps.ledger, model.model, (u) => {
-          usd += u;
-        }),
+        spend,
         connectorSkillCandidates: appInstructionsCandidates(world.apps),
         alreadyInjectedConnectorSkills: [...injected],
         ...(schemaReads.size > 0 ? { schemaReads: [...schemaReads.values()] } : {}),
@@ -297,6 +306,8 @@ export function createChat(deps: ChatDeps): Chat {
       } catch (err) {
         if (!stopped) throw err;
         stopReason = "stopped";
+      } finally {
+        spend.release();
       }
       return { ran, texts, stopReason, usd, modelCalls };
     },
