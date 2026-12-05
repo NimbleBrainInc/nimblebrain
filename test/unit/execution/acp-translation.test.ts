@@ -5,8 +5,11 @@ import { join } from "node:path";
 import type { LanguageModelV4Message } from "@ai-sdk/provider";
 import { MetricsEventSink } from "../../../src/adapters/metrics-events.ts";
 import { llmCallsTotal } from "../../../src/api/metrics.ts";
-import type { EngineEvent } from "../../../src/engine/types.ts";
-import { createAcpRunRecorder } from "../../../src/execution/acp/run-recorder.ts";
+import { type EngineEvent, PROVIDER_METADATA_META_KEY } from "../../../src/engine/types.ts";
+import {
+  createAcpRunRecorder,
+  MAX_PROVIDER_METADATA_BYTES,
+} from "../../../src/execution/acp/run-recorder.ts";
 import { transcriptPrompt, userMessageToPrompt } from "../../../src/execution/acp/transcript.ts";
 import type { ResolvedRun } from "../../../src/execution/types.ts";
 import { TelemetryManager } from "../../../src/telemetry/manager.ts";
@@ -76,7 +79,7 @@ describe("run recorder", () => {
     expect(events.filter((e) => e.type === "run.done")).toHaveLength(1);
   });
 
-  test("streams reasoning but never puts it in a persisted segment", () => {
+  test("streams reasoning nothing closes, and never puts it in a persisted segment", () => {
     const { events, recorder } = recorded();
     recorder.update({
       sessionUpdate: "agent_thought_chunk",
@@ -91,6 +94,112 @@ describe("run recorder", () => {
     expect(events.some((e) => e.type === "reasoning.delta" && e.data.text === "secret")).toBe(true);
     const persisted = JSON.stringify(events.filter((e) => e.type === "llm.done"));
     expect(persisted).not.toContain("secret");
+  });
+
+  const thought = (text: string, meta?: unknown) =>
+    ({
+      sessionUpdate: "agent_thought_chunk",
+      content: { type: "text", text },
+      ...(meta !== undefined ? { _meta: { [PROVIDER_METADATA_META_KEY]: meta } } : {}),
+    }) as const;
+  const message = (text: string) =>
+    ({ sessionUpdate: "agent_message_chunk", content: { type: "text", text } }) as const;
+  const contentOf = (events: EngineEvent[]) =>
+    events.flatMap((e) => (e.type === "llm.done" ? [e.data.content] : []));
+  const signature = { anthropic: { signature: "sig_1" } };
+
+  test("persists reasoning the agent closes with its metadata, in arrival order", () => {
+    const { events, recorder } = recorded();
+    recorder.update(message("First. "));
+    recorder.update(thought("Look it "));
+    recorder.update(thought("up."));
+    recorder.update(thought("", signature));
+    recorder.update(message("Checking."));
+    recorder.callStarting({ id: "call_1", name: "lookup", input: {} });
+    recorder.update(message("Done."));
+    const result = recorder.finish({ stopReason: "end_turn" }, {}, []);
+
+    expect(contentOf(events)).toEqual([
+      [
+        { type: "text", text: "First. " },
+        { type: "reasoning", text: "Look it up.", providerMetadata: signature },
+        { type: "text", text: "Checking." },
+        { type: "tool-call", toolCallId: "call_1", toolName: "lookup", input: "{}" },
+      ],
+      [{ type: "text", text: "Done." }],
+    ]);
+    // The closing chunk streams nothing of its own.
+    expect(events.flatMap((e) => (e.type === "reasoning.delta" ? [e.data.text] : []))).toEqual([
+      "Look it ",
+      "up.",
+    ]);
+    expect(result.output).toBe("First. \n\nChecking.\n\nDone.");
+  });
+
+  test("records redacted thinking, closed with no text, as reasoning with empty text", () => {
+    const { events, recorder } = recorded();
+    const redacted = { anthropic: { redactedData: "opaque" } };
+    recorder.update(thought("", redacted));
+    recorder.callStarting({ id: "call_1", name: "lookup", input: {} });
+    recorder.finish({ stopReason: "end_turn" }, {}, []);
+
+    expect(contentOf(events)[0]).toEqual([
+      { type: "reasoning", text: "", providerMetadata: redacted },
+      { type: "tool-call", toolCallId: "call_1", toolName: "lookup", input: "{}" },
+    ]);
+    expect(events.some((e) => e.type === "reasoning.delta")).toBe(false);
+  });
+
+  test("records no reasoning part for a thought with no closing chunk", () => {
+    const { events, recorder } = recorded();
+    recorder.update(thought("Unsigned."));
+    recorder.update(message("Checking."));
+    recorder.callStarting({ id: "call_1", name: "lookup", input: {} });
+    recorder.finish({ stopReason: "end_turn" }, {}, []);
+
+    expect(contentOf(events)[0]).toEqual([
+      { type: "text", text: "Checking." },
+      { type: "tool-call", toolCallId: "call_1", toolName: "lookup", input: "{}" },
+    ]);
+  });
+
+  test.each([
+    ["over the size cap", { anthropic: { data: "x".repeat(MAX_PROVIDER_METADATA_BYTES) } }],
+    ["not an object", "sig_1"],
+    ["an array", [signature]],
+    ["empty", {}],
+    ["a provider entry that is not an object", { anthropic: "sig_1" }],
+    [
+      "nested too deep",
+      { anthropic: { a: { b: { c: { d: { e: { f: { g: { h: { i: 1 } } } } } } } } } },
+    ],
+  ])("drops metadata %s, and records the turn as it would with none", (_case, meta) => {
+    const { events, recorder } = recorded();
+    recorder.update(message("Before. "));
+    recorder.update(thought("Thinking."));
+    recorder.update(thought("", meta));
+    recorder.update(message("Checking."));
+    recorder.callStarting({ id: "call_1", name: "lookup", input: {} });
+    const result = recorder.finish({ stopReason: "end_turn" }, {}, []);
+
+    expect(contentOf(events)[0]).toEqual([
+      { type: "text", text: "Before. Checking." },
+      { type: "tool-call", toolCallId: "call_1", toolName: "lookup", input: "{}" },
+    ]);
+    expect(result.stopReason).toBe("complete");
+    expect(events.filter((e) => e.type === "run.done")).toHaveLength(1);
+  });
+
+  test("keeps metadata nested to the depth limit, as the agent sent it", () => {
+    const { events, recorder } = recorded();
+    const deep = { openai: { a: { b: { c: { d: { e: { f: { g: [1, "x", null] } } } } } } } };
+    recorder.update(thought("t"));
+    recorder.update(thought("", deep));
+    recorder.finish({ stopReason: "end_turn" }, {}, []);
+
+    expect(contentOf(events)[0]).toEqual([
+      { type: "reasoning", text: "t", providerMetadata: deep },
+    ]);
   });
 
   test("takes the stop reason the driver read, else maps ACP's", () => {

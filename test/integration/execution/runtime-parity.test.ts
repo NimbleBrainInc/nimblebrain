@@ -737,6 +737,105 @@ describe("a later turn sends each earlier head back unchanged", () => {
   });
 });
 
+// Reasoning an agent closes with its provider metadata is recorded where the
+// native engine records it, so a later turn replays the signed block and the
+// provider's cache holds past it.
+describe("reasoning the agent closes with its metadata", () => {
+  const SIGNATURE = { anthropic: { signature: "sig_1" } };
+  const SIGNED: EchoModelResponse[] = [
+    {
+      reasoning: "Look it up.",
+      reasoningProviderMetadata: SIGNATURE,
+      text: "Let me check. ",
+      toolCalls: [{ toolCallId: "m1", toolName: "lookup", input: '{"q":"answer"}' }],
+    },
+    { text: "The answer is 42." },
+  ];
+  const router = () =>
+    new StaticToolRouter([LOOKUP], () => ({
+      content: [{ type: "text", text: "42" }],
+      isError: false,
+    }));
+  /** Each recorded model message's content, with tool call ids left out: each runtime mints its own. */
+  const recordOf = (sink: Collected) =>
+    sink
+      .of("llm.done")
+      .map((e) =>
+        e.data.content.map((p) => (p.type === "tool-call" ? { ...p, toolCallId: "" } : p)),
+      )
+      .filter((content) => content.length > 0);
+
+  test("the ACP record holds the reasoning as the native record does", async () => {
+    const acpSink = collect();
+    await scriptedRuntime(structuredClone(SIGNED)).execute(resolvedRun(), io(router(), acpSink));
+    const nativeSink = collect();
+    await createNativeRuntime(() =>
+      createEchoModel({ responses: structuredClone(SIGNED) }),
+    ).execute(resolvedRun(), io(router(), nativeSink));
+
+    expect(recordOf(acpSink)[0]?.[0]).toEqual({
+      type: "reasoning",
+      text: "Look it up.",
+      providerMetadata: SIGNATURE,
+    });
+    expect(recordOf(acpSink)).toEqual(recordOf(nativeSink));
+    expect(shape(await replayed(acpSink.events))).toEqual(shape(await replayed(nativeSink.events)));
+  });
+
+  test("a later turn replays the reasoning with its provider options, as native does", async () => {
+    const reply: EchoModelResponse = {
+      reasoning: "Answer directly.",
+      reasoningProviderMetadata: SIGNATURE,
+      text: "All good.",
+    };
+    const recorder = recordingModel(
+      createEchoModel({ responses: [structuredClone(reply), { text: "Still good." }] }),
+    );
+    await twoTurnsThroughTheDoor({ languageModel: recorder.model });
+
+    const turns = [stepsFrom([structuredClone(reply)]), stepsFrom([{ text: "Still good." }])];
+    const scripted = createAcpRuntime(
+      "scripted-acp",
+      scriptedDriver(),
+      scriptedConnection({ script: () => turns.shift() ?? [] }),
+    );
+    const runs: LanguageModelV4Message[][] = [];
+    await twoTurnsThroughTheDoor({
+      languageModel: createEchoModel(),
+      execution: { default: "scripted-acp" },
+      agentRuntimes: [
+        {
+          ...scripted,
+          execute(run, runIo) {
+            runs.push(structuredClone(run.messages));
+            return scripted.execute(run, runIo);
+          },
+        },
+      ],
+    });
+
+    const assistantOf = (messages: LanguageModelV4Message[]) =>
+      messages.filter((m) => m.role === "assistant").map((m) => m.content);
+    const native = assistantOf(recorder.calls.at(-1)?.prompt ?? []);
+    const acp = assistantOf(runs[1] ?? []);
+    // As replay sends it: the stored metadata, and the same bag as the provider's options.
+    expect(JSON.parse(JSON.stringify(acp))).toEqual([
+      [
+        {
+          type: "reasoning",
+          text: "Answer directly.",
+          providerMetadata: SIGNATURE,
+          providerOptions: SIGNATURE,
+        },
+        { type: "text", text: "All good." },
+      ],
+    ]);
+    expect(JSON.stringify(acp)).toBe(
+      JSON.stringify(native, (key, value) => (key === "cacheControl" ? undefined : value)),
+    );
+  });
+});
+
 // A conversation that holds an attachment keeps `files__read` within reach on
 // every later turn: direct on the native runtime, named in the per-turn head on
 // one that reaches its tools through the call tool, whose list does not change.
