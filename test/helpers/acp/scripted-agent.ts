@@ -13,7 +13,11 @@
 import { tmpdir } from "node:os";
 import * as acp from "@agentclientprotocol/sdk/unstable";
 import type { SharedV4ProviderMetadata } from "@ai-sdk/provider";
-import { PROVIDER_METADATA_META_KEY, TOOL_CALL_ID_META_KEY } from "../../../src/engine/types.ts";
+import {
+  MODEL_MESSAGE_ID_META_KEY,
+  PROVIDER_METADATA_META_KEY,
+  TOOL_CALL_ID_META_KEY,
+} from "../../../src/engine/types.ts";
 import type { AcpConnection, AcpDriver } from "../../../src/execution/acp/driver.ts";
 import type { EchoModelResponse } from "../echo-model.ts";
 import { acpMcpClientTransport } from "./acp-mcp-client-transport.ts";
@@ -73,6 +77,12 @@ export interface ScriptedAgentOptions {
    * agent that reports its model's tool-use id does.
    */
   sendToolCallIds?: boolean;
+  /**
+   * Send one id per step as `MODEL_MESSAGE_ID_META_KEY` on each of its
+   * `tools/call`s, and run the step's calls side by side, as an agent whose
+   * model makes parallel calls does.
+   */
+  parallelCalls?: boolean;
   /** Fail the turn after its steps with this error, as a model call that failed would. */
   failTurn?: () => unknown;
   /** `_meta` on the `initialize` answer, as an agent that describes itself there would send. */
@@ -203,7 +213,11 @@ export function createScriptedAgent(opts: ScriptedAgentOptions): acp.AgentApp {
               content: { type: "text", text: step.text },
             });
           }
-          for (const [i, call] of (step.toolCalls ?? []).entries()) {
+          const messageId = `msg_${crypto.randomUUID().slice(0, 6)}`;
+          const runCall = async (
+            call: NonNullable<ScriptStep["toolCalls"]>[number],
+            i: number,
+          ): Promise<void> => {
             const toolCallId = `t${i}_${crypto.randomUUID().slice(0, 6)}`;
             await send({
               sessionUpdate: "tool_call",
@@ -212,12 +226,16 @@ export function createScriptedAgent(opts: ScriptedAgentOptions): acp.AgentApp {
               status: "in_progress",
             });
             opts.log?.toolCallIds.push(toolCallId);
+            const meta = {
+              ...(opts.sendToolCallIds ? { [TOOL_CALL_ID_META_KEY]: toolCallId } : {}),
+              ...(opts.parallelCalls ? { [MODEL_MESSAGE_ID_META_KEY]: messageId } : {}),
+            };
             const result = await session.router.execute(
               {
                 id: toolCallId,
                 name: call.toolName,
                 input: call.input,
-                ...(opts.sendToolCallIds ? { _meta: { [TOOL_CALL_ID_META_KEY]: toolCallId } } : {}),
+                ...(Object.keys(meta).length > 0 ? { _meta: meta } : {}),
               },
               turn.signal,
             );
@@ -229,7 +247,10 @@ export function createScriptedAgent(opts: ScriptedAgentOptions): acp.AgentApp {
               toolCallId,
               status: result.isError ? "failed" : "completed",
             });
-          }
+          };
+          const calls = step.toolCalls ?? [];
+          if (opts.parallelCalls) await Promise.all(calls.map(runCall));
+          else for (const [i, call] of calls.entries()) await runCall(call, i);
           if (turn.signal.aborted) return cancelled();
         }
         if (opts.failTurn) throw opts.failTurn();

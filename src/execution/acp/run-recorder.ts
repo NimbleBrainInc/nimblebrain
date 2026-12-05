@@ -15,12 +15,23 @@
  *    the wrong shape or over `MAX_PROVIDER_METADATA_BYTES` is dropped and
  *    logged, and the block only streams: a bad blob would fail every later
  *    turn of the conversation that replays it.
- *  - A turn is cut into segments at each tool call, and each segment is one
- *    `llm.done` holding its text and the `tool-call` that ends it. That is the
- *    shape history replays from (`reconstructMessages`), so a later turn on any
- *    runtime, the native engine included, reads this one back. A segment cut
- *    at a tool call is `transcriptOnly`: usage is known only when the turn
- *    ends, so it is not a model call and nothing counts or prices it.
+ *  - A turn is cut into segments, one per model message, and each segment is
+ *    one `llm.done` holding the message's text and reasoning, then the
+ *    `tool-call`s that end it. That is the shape history replays from
+ *    (`reconstructMessages`): one assistant message with every call, then the
+ *    calls' results, so a later turn on any runtime, the native engine
+ *    included, reads this one back as the model wrote it. A segment cut at a
+ *    tool call is `transcriptOnly`: usage is known only when the turn ends, so
+ *    it is not a model call and nothing counts or prices it.
+ *  - Calls that name the same model message (`callStarting`'s `messageId`,
+ *    from `MODEL_MESSAGE_ID_META_KEY`) join one segment, however their
+ *    dispatch interleaves. The segment stays open while its calls arrive and
+ *    is emitted when anything else does: text or reasoning, a call from
+ *    another message or with no id, the turn's end, or a delivered skill body
+ *    (`events`). So a message's `llm.done` follows its calls' `tool.start`,
+ *    which no reader orders by, and precedes everything replay places by its
+ *    position among the run's model messages. A call with no id is a segment
+ *    of its own, emitted before its `tool.start`.
  *  - Tool calls are recorded from the tool projection, which dispatched them,
  *    not from the agent's `tool_call` updates, which describe them.
  *  - Usage is priced per model call when the driver reads the agent's calls
@@ -39,6 +50,7 @@ import type * as acp from "@agentclientprotocol/sdk/unstable";
 import type { LanguageModelV4Content, SharedV4ProviderMetadata } from "@ai-sdk/provider";
 import {
   type EngineResult,
+  type EventSink,
   type FinishReason,
   PROVIDER_METADATA_META_KEY,
   type StopReason,
@@ -63,8 +75,18 @@ export interface AcpRunRecorder {
   start(): void;
   /** One `session/update` from the agent. */
   update(update: acp.SessionUpdate): void;
-  /** The tool projection is about to run a call: close the segment it ends. */
-  callStarting(call: ToolCall): void;
+  /**
+   * The tool projection is about to run a call: record it in the segment of
+   * the model message it came from (`messageId`, when the agent names one),
+   * or, with none, close the segment it ends.
+   */
+  callStarting(call: ToolCall, messageId?: string): void;
+  /**
+   * The sink the tool projection records through. A delivered skill body
+   * (`connector.skill.injected`) emits the open segment first: replay places
+   * a body in the tool results of the model message recorded before it.
+   */
+  readonly events: EventSink;
   /** The turn ended with a response, and what the driver read from it. */
   finish(
     response: acp.PromptResponse,
@@ -109,6 +131,8 @@ export function createAcpRunRecorder(
   let segmentParts: LanguageModelV4Content[] = [];
   let segmentText = "";
   let thought: string | undefined;
+  // The segment of the model message whose calls are still arriving.
+  let open: { messageId: string; content: LanguageModelV4Content[] } | undefined;
   // The run's whole reply, joined the way the engine joins its turns.
   let output = "";
   let segments = 0;
@@ -171,6 +195,14 @@ export function createAcpRunRecorder(
         finishReason: "stop",
       },
     });
+  };
+
+  // The model message whose calls were arriving is complete: record it.
+  const closeMessage = () => {
+    if (!open) return;
+    const { content } = open;
+    open = undefined;
+    emitTranscript(content, "tool-calls");
   };
 
   const closeText = () => {
@@ -304,13 +336,17 @@ export function createAcpRunRecorder(
       switch (update.sessionUpdate) {
         case "agent_message_chunk":
           if (update.content.type === "text") {
+            closeMessage();
             thought = undefined;
             segmentText += update.content.text;
             events.emit({ type: "text.delta", data: { runId, text: update.content.text } });
           }
           return;
         case "agent_thought_chunk":
-          if (update.content.type === "text") onThought(update.content.text, update._meta);
+          if (update.content.type === "text") {
+            closeMessage();
+            onThought(update.content.text, update._meta);
+          }
           return;
         case "tool_call":
         case "tool_call_update":
@@ -326,22 +362,33 @@ export function createAcpRunRecorder(
       }
     },
 
-    callStarting(call) {
-      emitTranscript(
-        [
-          ...takeContent(),
-          {
-            type: "tool-call",
-            toolCallId: call.id,
-            toolName: call.name,
-            input: JSON.stringify(call.input),
-          },
-        ],
-        "tool-calls",
-      );
+    callStarting(call, messageId) {
+      const part: LanguageModelV4Content = {
+        type: "tool-call",
+        toolCallId: call.id,
+        toolName: call.name,
+        input: JSON.stringify(call.input),
+      };
+      // Anything that arrived since the open segment's last call closed it.
+      if (open && messageId !== undefined && open.messageId === messageId) {
+        open.content.push(part);
+        return;
+      }
+      closeMessage();
+      const content = [...takeContent(), part];
+      if (messageId === undefined) emitTranscript(content, "tool-calls");
+      else open = { messageId, content };
+    },
+
+    events: {
+      emit(event) {
+        if (event.type === "connector.skill.injected") closeMessage();
+        events.emit(event);
+      },
     },
 
     finish(response, outcome, toolCalls) {
+      closeMessage();
       const stopReason = outcome.stopReason ?? stopReasonOf(response.stopReason);
       const finishReason = finishReasonOf(response.stopReason);
       const { usage, iterations } = recordUsage(
@@ -364,6 +411,7 @@ export function createAcpRunRecorder(
     },
 
     stopped(stop, outcome, toolCalls) {
+      closeMessage();
       // A stop mid-turn replays as cut short, as a cancelled turn does.
       const { usage, iterations } = recordUsage(emptyUsage(), outcome, takeContent(), "other");
       done(stop.stopReason, iterations);
@@ -379,6 +427,7 @@ export function createAcpRunRecorder(
     },
 
     cancelled(response, outcome = {}) {
+      closeMessage();
       const loopCalls = recordCancelledUsage(response ? usageOf(response) : emptyUsage(), outcome);
       const content = takeContent();
       if (content.length > 0) emitTranscript(content, "other");
@@ -388,6 +437,7 @@ export function createAcpRunRecorder(
     ended: () => ended,
 
     failed(err) {
+      closeMessage();
       ended = true;
       events.emit({
         type: "run.error",
