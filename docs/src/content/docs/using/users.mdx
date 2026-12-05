@@ -104,6 +104,10 @@ Deactivating a user revokes their access on the next request. Their existing con
 
 Work that runs as the user without them signed in stops too. Their scheduled task's next run is skipped and the task is turned off, with a notice in the workspace inbox; notification routes they set up dispatch nothing. Nothing is deleted: after restoring the user, they turn the task back on (or run it) to resume it. A run already in progress when you deactivate them finishes.
 
+### Removed in WorkOS
+
+Under `workos` with an `organizationId`, removing someone from the WorkOS organization, or suspending their membership there, deactivates them here within 5 minutes, so their scheduled work stops as well as their sign-in. Restore them in NimbleBrain to bring them back: adding them to the organization again does not restore them on its own. A check that finds no members in the organization at all deactivates no one, since that answer means a misconfigured organization rather than an empty one.
+
 ## Workspace membership
 
 Org roles control who can manage users. **Workspace** membership controls who can use a given workspace's apps and tools. A user can belong to multiple workspaces, with a per-workspace role of **admin** or **member**.
