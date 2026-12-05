@@ -83,7 +83,7 @@ export const BARS: Record<string, Row> = {
   note_rule: {
     ...all(lab(4)),
     haiku: run(2, 4, {
-      note: "3/4 then 1/4 in two full runs: it sometimes replies \"Got it\" and saves nothing",
+      note: '3/4 then 1/4 in two full runs: it sometimes replies "Got it" and saves nothing',
     }),
     mini: lab(0, 4, { expectedLow: 'replies "Got it" and saves nothing' }),
     gemini: lab(2, 4, {

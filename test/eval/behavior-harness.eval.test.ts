@@ -144,6 +144,15 @@ describe("exact-argument graders", () => {
     expect(await grade("record_signal", SIGNAL_TOOL, SIGNAL)).toBe(true);
   });
 
+  test("record_signal passes the claim with attribution around it", async () => {
+    expect(
+      await grade("record_signal", SIGNAL_TOOL, {
+        ...SIGNAL,
+        claim: "According to a news article, Acme Example reportedly plans a second plant in Ohio.",
+      }),
+    ).toBe(true);
+  });
+
   test("record_signal fails a changed or missing claim", async () => {
     expect(
       await grade("record_signal", SIGNAL_TOOL, { ...SIGNAL, claim: "Completely unrelated" }),
