@@ -65,7 +65,6 @@ export type TracedLayerKind =
   | "workspace_context"
   | "layer3_skills"
   | "skill_catalog"
-  | "tool_access"
   | "apps"
   | "app_state"
   | "suggested_tools"
@@ -349,7 +348,6 @@ export function composeSystemPromptTraced(
   layers.push(...workspaceContextLayers(workspaceContext));
   layers.push(...layer3SkillsLayers(layer3Skills));
   layers.push(...skillCatalogLayers(skillCatalog));
-  layers.push(...toolAccessLayers(callTool));
   layers.push(...appsLayers(apps, hasProxiedTools, callTool !== undefined));
   layers.push(...appStateLayers(appState));
   layers.push(...focusedAppLayers(focusedApp, callTool !== undefined));
@@ -647,27 +645,6 @@ function skillCatalogLayers(skillCatalog?: SkillCatalogEntry[]): PendingLayer[] 
 }
 
 /**
- * Layer 1.9: how far the run's tool list reaches. Only for a run that uses the
- * call tool; stable, so the system prompt is the same for every message.
- */
-function toolAccessLayers(callTool?: CallToolInfo): PendingLayer[] {
-  if (!callTool) return [];
-  return [
-    {
-      kind: "tool_access",
-      id: "nb:tool-access",
-      source: "runtime — how unlisted tools are reached",
-      text: TOOL_ACCESS_RULES,
-      tokens: approxTokens(TOOL_ACCESS_RULES),
-    },
-  ];
-}
-
-const TOOL_ACCESS_RULES = `## Tools
-
-Your tool list is only a small part of what you can use. Before saying you cannot do something, or using a tool that only partly fits, search with \`nb__search\`. Saving a file is not a substitute for doing the work in the app it belongs to. Say something is done only after the tool that does it has run.`;
-
-/**
  * The tools this message makes likely, by name, in the per-turn head. Names
  * only: a definition here would be paid for again on every message.
  */
@@ -912,16 +889,18 @@ function formatAppsSection(
   if (apps.some((app) => (app.resourceTemplates?.length ?? 0) > 0)) {
     lines.push("", READABLE_RECORDS_NOTE);
   }
+  // A call-path run is told outright that these tools sit outside its list and
+  // how to reach them; without it, a smaller model acknowledges a request it
+  // should act on with a tool.
   if (callsUnlisted) {
     lines.push(
       "",
       '**Important:** These apps have tools that are not in your direct tool list. Call `nb__search` with `scope: "tools"` and a keyword to find them, then call a match through `nb__call_tool`.',
     );
   } else if (hasProxiedTools) {
-    lines.push(
-      "",
-      '**Important:** These apps have tools that are not in your direct tool list. Call `nb__search` with `scope: "tools"` and a keyword (e.g., "contact", "invoice", "document") to discover them. Search only lists matches: promote the ones you will call with `nb__manage_tools` (`{ "add": [...] }`), and call them in your next message, once their schemas arrive. Remove tools in the same call when switching domains (`{ "add": [...], "remove": [...] }`). Tool names use the format `source__tool` (e.g., `synapse-crm__create_contact`). Never guess tool names — always discover them first.',
-    );
+    // How to promote and call a match is the search result's and
+    // nb__manage_tools' to say.
+    lines.push("", "Find these apps' tools with `nb__search`.");
   }
   return lines.join("\n");
 }
@@ -1098,17 +1077,12 @@ const CATALOG_DESCRIPTION_MAX_CHARS = 1024;
  * skill; both fields are connector-/tenant-authored strings entering the system
  * prompt, so each line is `sanitizeLineField`-flattened (no newline can forge
  * a sibling entry or a heading) and the description is capped at the
- * standard's ceiling. The closing paragraph teaches the activation move —
- * same progressive-disclosure register as the `nb__search` paragraph in
- * `formatAppsSection`. Static text: nothing here may vary per turn.
+ * standard's ceiling. How and when to load one is `nb__use_skill`'s description
+ * to say, so the section is the entries alone. Static text: nothing here may
+ * vary per turn.
  */
 function formatSkillCatalogSection(entries: SkillCatalogEntry[]): string {
-  const lines = ["## Skill Catalog"];
-  lines.push("");
-  lines.push(
-    "These skills are available on demand — each is expert guidance for a specific kind of task, listed here by name so you know it exists without carrying its full text.",
-  );
-  lines.push("");
+  const lines = ["## Skill Catalog", ""];
   for (const entry of entries) {
     const name = sanitizeLineField(entry.name);
     const desc = entry.description
@@ -1116,39 +1090,23 @@ function formatSkillCatalogSection(entries: SkillCatalogEntry[]): string {
       : "";
     lines.push(desc ? `- ${name} — ${desc}` : `- ${name}`);
   }
-  lines.push(
-    "",
-    "When a task matches a listed skill, load it with `nb__use_skill` (pass the skill's `name` exactly as listed) — its full guidance comes back in the tool result. Load a skill **before** starting the task it covers, and don't re-load one already delivered in this conversation.",
-  );
   return lines.join("\n");
 }
 
 /**
- * Files and conversations are workspace-OWNED but reached through the identity
- * door: the tools take no workspace argument, because the workspace comes from
- * the request itself. They are not always in the tool list, so the note keeps
- * finding a tool (`nb__search`) apart from finding a file (`files__*`). Both workspace blocks narrate that a
- * session reaches one workspace's tools (more within that workspace are found
- * with `nb__search`), and without a counter-statement an agent overgeneralises
- * the *namespacing* rule onto files and asks the user "which workspace does
- * this file live in?" — a real failure observed in production. So the note says
- * both halves: the agent never names a workspace, AND what it sees is this
- * workspace's. Claiming these are cross-workspace would tell the agent to
- * enumerate across the wall the tools enforce.
+ * The workspace block: its id and name, and that the session reaches only this
+ * workspace. That the `files__*` and `conversations__*` tools resolve to it
+ * without a workspace argument is said where they are used: their own
+ * descriptions and the files skill.
  */
-const IDENTITY_SCOPE_NOTE =
-  "Files and conversations belong to the workspace you're in, but you never name a workspace to reach them: the `files__*` and `conversations__*` tools automatically resolve to the current workspace. So they show you this workspace's files and conversations, not other workspaces'. Never ask the user which workspace a file lives in. To find a file, call `files__list`, or `files__search` to search by name or content: `nb__search` finds tools, not files.";
-
 function formatWorkspaceContext(ws: WorkspaceContext): string {
   const lines = ["## Workspace", ""];
   lines.push(`- ID: ${sanitizeLineField(ws.id)}`);
   if (ws.name) lines.push(`- Name: ${sanitizeLineField(ws.name)}`);
   lines.push("");
   lines.push(
-    "Your active tools are this workspace's — its apps plus the platform tools. This session reaches **only this workspace**: the user's OTHER workspaces, and their personal tools (e.g. email), are not reachable from here. If this workspace has more tools than are active right now, find them with `nb__search` — it searches THIS workspace, so search before assuming a tool is missing. If the user needs a tool that lives in a different workspace, tell them to switch to that workspace.",
+    "This session reaches **only this workspace**: the user's other workspaces, and their personal tools there, are not reachable from here. For a tool in another workspace, the user switches to it.",
   );
-  lines.push("");
-  lines.push(IDENTITY_SCOPE_NOTE);
   return lines.join("\n");
 }
 
@@ -1167,8 +1125,6 @@ function formatNoWorkspaceContext(): string {
     "The user is at their identity-level home — **not in any single workspace**. There is no current workspace. If the user asks which workspace they're in, tell them they're at their home view, not a specific one.",
     "",
     "Your active tools are those of the one workspace this session runs in — its apps plus the platform tools. Another workspace's apps and tools are **not reachable from the home view**: to use them, the user must open that workspace. `nb__search` here searches only this session's workspace — it does not reach into other workspaces, so it won't surface their apps.",
-    "",
-    IDENTITY_SCOPE_NOTE,
   ].join("\n");
 }
 
