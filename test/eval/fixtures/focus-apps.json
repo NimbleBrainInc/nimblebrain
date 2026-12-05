@@ -1,0 +1,4 @@
+[
+ {"name": "crm", "description": "CRM: deals, stages and owners.", "ui": {"name": "CRM"}},
+ {"name": "invoices", "description": "Invoices: what customers owe and when.", "ui": {"name": "Invoices"}}
+]
