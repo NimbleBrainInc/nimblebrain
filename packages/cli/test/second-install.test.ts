@@ -285,7 +285,7 @@ describe("the coding agent's server name", () => {
   test("agy mcp list without a NAME header is treated as no servers", async () => {
     const m = machine({
       env,
-      exec: { "agy mcp list": ok("nimblebrain-beta has no MCP servers configured.\n") },
+      exec: { "agy mcp list": ok("No MCP servers configured.\n") },
       servers: {},
     });
     const { body } = await json(["--yes", "--home", BETA, "--agent", "antigravity"], m);
