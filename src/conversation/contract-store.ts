@@ -370,14 +370,16 @@ function lastRunIn(
   return undefined;
 }
 
-/** The binding a conversation's first event records, or null when it records none. */
-function bindingOf(page: Record<string, unknown>): string | null {
+/** Distinguishes a legacy conversation with no binding event from one bound to follow the current source (`null`). */
+const NO_BINDING_EVENT = Symbol("no_binding_event");
+type CachedBinding = string | null | typeof NO_BINDING_EVENT;
+
+/** The binding a conversation's first event records, or `NO_BINDING_EVENT` when missing. */
+function bindingOf(page: Record<string, unknown>): CachedBinding {
   const first = (page.events as Array<{ seq: number; event: ConversationEvent }> | undefined)?.[0];
-  return first?.seq === 1 &&
-    first.event.type === MODEL_BOUND &&
-    typeof first.event.model === "string"
-    ? first.event.model
-    : null;
+  if (first?.seq !== 1 || first.event.type !== MODEL_BOUND) return NO_BINDING_EVENT;
+  if (first.event.model === null) return null;
+  return typeof first.event.model === "string" ? first.event.model : NO_BINDING_EVENT;
 }
 
 export function createContractConversations(
@@ -412,8 +414,8 @@ export function createContractConversations(
    * conversation or workspace is deleted; the oldest entry goes past
    * {@link BINDINGS_MAX}.
    */
-  const bindings = new Map<string, string | null>();
-  function remember(key: string, model: string | null): void {
+  const bindings = new Map<string, CachedBinding>();
+  function remember(key: string, model: CachedBinding): void {
     bindings.delete(key);
     bindings.set(key, model);
     if (bindings.size > BINDINGS_MAX) bindings.delete(bindings.keys().next().value as string);
@@ -596,9 +598,9 @@ export function createContractConversations(
   }
 
   /**
-   * The model a conversation is bound to: its binding event, else the last
-   * model it ran on, else the instance's fallback. The binding is read from
-   * `seq` 1 once, then from the cache.
+   * The model a conversation is bound to: an explicit pin, else the live
+   * instance default (`fallbackModel`) when created unpicked (`null`), or
+   * `lastModel ?? fallbackModel` when no binding event exists. Cached after the first read.
    */
   async function boundModel(
     scope: ContractScope,
@@ -612,7 +614,9 @@ export function createContractConversations(
       binding = bindingOf(await call("events", { id, limit: 1 }, scope, signal));
       remember(key, binding);
     }
-    return binding ?? lastModel ?? opts.fallbackModel?.() ?? "";
+    if (binding === null) return opts.fallbackModel?.() ?? "";
+    if (binding === NO_BINDING_EVENT) return lastModel ?? opts.fallbackModel?.() ?? "";
+    return binding;
   }
 
   async function load(
@@ -761,8 +765,9 @@ export function createContractConversations(
         const entry = { workspaceId: scope.workspaceId, done: sent.catch(() => {}) };
         creating.add(entry);
         const created = await sent.finally(() => creating.delete(entry));
+        const resolved = options.model ?? opts.fallbackModel?.() ?? "";
         onMutate?.();
-        return conversationOf(created, scope, options.model);
+        return conversationOf(created, scope, resolved);
       },
 
       async load(id: string, access?: ConversationAccessContext) {

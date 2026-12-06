@@ -71,7 +71,12 @@ function ComposerActions({
 }) {
   return (
     <div className="flex items-center gap-1">
-      {runsOn && <RunsOnLabel runsOn={runsOn} picking={Boolean(models?.length)} />}
+      {runsOn && (
+        <RunsOnLabel
+          runsOn={runsOn}
+          picking={Boolean(models?.length && (pendingModel ?? defaultModel ?? boundModel))}
+        />
+      )}
       {models && models.length > 0 && (
         <ModelPicker
           models={models}

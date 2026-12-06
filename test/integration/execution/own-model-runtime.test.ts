@@ -509,7 +509,7 @@ describe("a subscription runtime's agent, described and failing", () => {
       expect(err1).toBeInstanceOf(AgentRuntimeError);
       expect((err1 as AgentRuntimeError).code).toBe("agent_model_unavailable");
       expect((err1 as AgentRuntimeError).message).toContain(
-        "npx nimblebrain use claude --model claude-sonnet-4-5[1m]",
+        "npx nimblebrain use claude --model 'claude-sonnet-4-5[1m]'",
       );
       expect(unlistedPrompts).toEqual([]);
 
@@ -653,4 +653,180 @@ describe("a subscription runtime's agent, described and failing", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  test("fails with agent_model_unavailable when session/set_config_option resolves with the old currentValue", async () => {
+    const prompts: string[] = [];
+    const stale = createAcpRuntime(
+      "claude",
+      createSubscriptionCliDriver("claude-code"),
+      scriptedConnection({
+        script: (p) => {
+          if (!p.includes("Generate a 3-6 word title")) prompts.push(p);
+          return [{ text: "ok" }];
+        },
+        modelOption: ["claude-code-subscription:sonnet", "claude-code-subscription:opus"],
+        setConfigOptionCurrentValue: "claude-code-subscription:sonnet",
+      }),
+    );
+    const dir = join(tmpdir(), `nimblebrain-own-stale-option-${Date.now()}`);
+    mkdirSync(dir, { recursive: true });
+    const rt = await Runtime.start({
+      ...config,
+      workDir: dir,
+      execution: { default: "claude" },
+      agentRuntimes: [stale],
+    });
+    try {
+      await provisionTestWorkspace(rt);
+      await rt.getWorkspaceStore().addMember(TEST_WORKSPACE_ID, USER.id, "member");
+      const err = await rt
+        .chat({
+          message: "hi",
+          workspaceId: TEST_WORKSPACE_ID,
+          identity: USER,
+          model: "claude-code-subscription:opus",
+        })
+        .catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(AgentRuntimeError);
+      expect((err as AgentRuntimeError).code).toBe("agent_model_unavailable");
+      expect((err as AgentRuntimeError).message).toContain('kept model "sonnet"');
+      expect(prompts).toEqual([]);
+    } finally {
+      await rt.shutdown();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  async function awaitDetachedDone(
+    rt: Runtime,
+    conversationId: string,
+  ): Promise<{ response: string; usage: { model: string } }> {
+    const scope = { workspaceId: TEST_WORKSPACE_ID, ownerId: USER.id };
+    const deadline = Date.now() + 10_000;
+    while (rt.isTurnActive(scope, conversationId)) {
+      if (Date.now() > deadline) throw new Error(`Turn ${conversationId} did not finish`);
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    const events = rt.getTurnReplay(scope, conversationId, 0);
+    const last = events[events.length - 1];
+    expect(last?.type).toBe("done");
+    return last!.data as { response: string; usage: { model: string } };
+  }
+
+  async function seedUnpickedSubscriptionConversations(dir: string): Promise<{
+    chatConvId: string;
+    turnConvId: string;
+  }> {
+    const claudeRt = await Runtime.start({
+      identityProvider: devProvider,
+      languageModel: refusingModel(),
+      logging: { disabled: true },
+      workDir: dir,
+      execution: { default: "claude-code" },
+      agentRuntimes: [
+        createAcpRuntime(
+          "claude-code",
+          createSubscriptionCliDriver("claude-code"),
+          scriptedConnection({
+            script: (p) =>
+              p.includes("Generate a 3-6 word title")
+                ? [{ text: TITLE }]
+                : [{ text: "from claude" }],
+            modelOption: ["claude-code-subscription:sonnet", "claude-code-subscription:opus"],
+          }),
+        ),
+      ],
+    });
+    try {
+      await provisionTestWorkspace(claudeRt);
+      await claudeRt.getWorkspaceStore().addMember(TEST_WORKSPACE_ID, USER.id, "member");
+      const first = await claudeRt.chat({
+        message: "unpicked chat",
+        workspaceId: TEST_WORKSPACE_ID,
+        identity: USER,
+      });
+      expect(first.response).toBe("from claude");
+      const started = await claudeRt.startTurn({
+        message: "unpicked detached",
+        workspaceId: TEST_WORKSPACE_ID,
+        identity: USER,
+      });
+      const detachedDone = await awaitDetachedDone(claudeRt, started.conversationId);
+      expect(detachedDone.response).toBe("from claude");
+      const store = await claudeRt.resolveConversationStore(
+        TEST_WORKSPACE_ID,
+        started.conversationId,
+        USER.id,
+      );
+      for (const convId of [first.conversationId, started.conversationId]) {
+        const events = await store!.readEvents(convId);
+        const ev0 = events[0] as { model?: unknown };
+        expect(ev0.model).toBeNull();
+        const runStart = events.find((e) => e.type === "run.start") as
+          | { model?: string }
+          | undefined;
+        expect(runStart?.model).toBe("claude-code-subscription");
+      }
+      return { chatConvId: first.conversationId, turnConvId: started.conversationId };
+    } finally {
+      await claudeRt.shutdown();
+    }
+  }
+
+  for (const scenario of [
+    {
+      name: "local",
+      runtimeConfig: {
+        models: { default: "local:fixture", fast: "local:fixture" },
+      } satisfies Partial<RuntimeConfig>,
+      assertModel: (model: string) => expect(model).toBe("local:fixture"),
+    },
+    {
+      name: "OpenAI-only api",
+      runtimeConfig: {
+        providers: { openai: { apiKey: "sk-test-openai" } },
+      } satisfies Partial<RuntimeConfig>,
+      assertModel: (model: string) => expect(model).toStartWith("openai:"),
+    },
+  ]) {
+    test(`unpicked conversations created on a subscription resume on ${scenario.name} via both chat and startTurn`, async () => {
+      const dir = join(
+        tmpdir(),
+        `nimblebrain-own-unpicked-${scenario.name.replace(/\W+/g, "-")}-${Date.now()}`,
+      );
+      mkdirSync(dir, { recursive: true });
+      try {
+        const convs = await seedUnpickedSubscriptionConversations(dir);
+        const nextRt = await Runtime.start({
+          identityProvider: devProvider,
+          languageModel: createEchoModel(),
+          logging: { disabled: true },
+          workDir: dir,
+          ...scenario.runtimeConfig,
+        });
+        try {
+          const resumedChat = await nextRt.chat({
+            conversationId: convs.chatConvId,
+            message: `continue chat on ${scenario.name}`,
+            workspaceId: TEST_WORKSPACE_ID,
+            identity: USER,
+          });
+          scenario.assertModel(resumedChat.usage.model);
+
+          await nextRt.startTurn({
+            conversationId: convs.turnConvId,
+            message: `continue detached on ${scenario.name}`,
+            workspaceId: TEST_WORKSPACE_ID,
+            identity: USER,
+          });
+          const resumedTurn = await awaitDetachedDone(nextRt, convs.turnConvId);
+          scenario.assertModel(resumedTurn.usage.model);
+        } finally {
+          await nextRt.shutdown();
+        }
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    }, 20_000);
+  }
 });

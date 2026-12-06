@@ -58,8 +58,11 @@ bound to `ai.nimblebrain.conversations` (ADR-0076): by default the built-in plug
   since the contract's vocabulary only ever adds unprefixed `<noun>.<verb>` names, so every
   projection ignores it), and `load` reads it back from `seq` 1 once: the adapter caches the
   binding by `conversationKey`, sets it when it writes one, and drops it on a delete or a
-  workspace purge, so a `load` or REST `get` adds no `events` call. A conversation without one
-  runs on its `lastModel`, else the instance default (`fallbackModel`). The binding is
+  workspace purge, so a `load` or REST `get` adds no `events` call. A conversation created
+  unpicked on an own-model runtime writes `model: null`, ignoring `lastModel` and resolving live
+  via `fallbackModel` at turn/load time so later source switches keep working; a legacy
+  conversation without one runs on its `lastModel`, else the instance default (`fallbackModel`).
+  The binding is
   activity: `updatedAt` is its `ts` (the kernel's clock as it sends `create`) until a turn
   writes more.
 - **Every event type the kernel stores outside the contract's vocabulary is

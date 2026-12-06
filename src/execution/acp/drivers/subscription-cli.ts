@@ -87,7 +87,7 @@ export function createSubscriptionCliDriver(cli: SubscriptionCli): AcpDriver {
       "Start it on this machine with `npx nimblebrain up`, then send your message again.",
     modelUnavailableFix: (model) => {
       const id = parseSubscriptionModel(model)?.modelId ?? model;
-      return `Run \`${info.useCommand} --model ${id}\`, or start a new conversation.`;
+      return `Run \`${info.useCommand} --model ${shellArg(id)}\`, or start a new conversation.`;
     },
     capabilities: { spendGate: false, ownModel: subscriptionOwnModel(cli) },
     toolSurface: cli === "claude-code" ? "projection" : "mixed",
@@ -160,4 +160,8 @@ function isReportedCall(value: unknown): value is ReportedModelCall {
     typeof c.usage?.inputTokens === "number" &&
     typeof c.usage.outputTokens === "number"
   );
+}
+
+function shellArg(arg: string): string {
+  return /^[A-Za-z0-9._:/@-]+$/.test(arg) ? arg : `'${arg.replaceAll("'", "'\\''")}'`;
 }

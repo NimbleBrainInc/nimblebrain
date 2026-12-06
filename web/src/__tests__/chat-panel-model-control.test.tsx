@@ -287,4 +287,24 @@ describe("ChatPanel model control on a runtime that brings its own model", () =>
     expect(status?.textContent).toBe("Claude Code isn't running");
     expect(status?.getAttribute("title")).toContain("npx nimblebrain up");
   });
+
+  test("keeps the worker default visible when policy excludes it from the offered picker list", async () => {
+    await mountPanel(undefined, {
+      ...CLAUDE,
+      model: "Sonnet",
+      models: [{ id: "claude-code-subscription:opus", name: "Opus" }],
+    });
+    expect(container.textContent).toContain("Claude Code (Sonnet) · Claude Max");
+    expect(modelControl()?.textContent).toContain("Model");
+    await act(async () => {
+      modelControl()?.click();
+    });
+    const option = container.querySelector('[role="option"]');
+    expect(option?.textContent).toContain("Opus");
+    await act(async () => {
+      (option as HTMLButtonElement | null)?.click();
+    });
+    expect(modelControl()?.textContent).toContain("Opus");
+    expect(container.textContent).not.toContain("(Sonnet)");
+  });
 });

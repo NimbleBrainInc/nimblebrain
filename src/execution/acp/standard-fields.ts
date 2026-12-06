@@ -140,8 +140,9 @@ export async function chooseModel(
       `${ctx.agentName} does not offer model "${displayModelId(run.config.model)}".`,
     );
   }
+  let response: acp.SetSessionConfigOptionResponse;
   try {
-    await agent.request(acp.methods.agent.session.setConfigOption, {
+    response = await agent.request(acp.methods.agent.session.setConfigOption, {
       sessionId,
       configId: option.id,
       value: run.config.model,
@@ -153,6 +154,17 @@ export async function chooseModel(
       run.config.model,
       `${ctx.agentName} refused model "${displayModelId(run.config.model)}".`,
       err,
+    );
+  }
+  const updated = response.configOptions?.find(
+    (o): o is Extract<acp.SessionConfigOption, { type: "select" }> =>
+      o.id === option.id && o.type === "select",
+  );
+  if (updated?.currentValue !== run.config.model) {
+    throw modelUnavailableError(
+      ctx,
+      run.config.model,
+      `${ctx.agentName} kept model "${displayModelId(updated?.currentValue ?? option.currentValue)}" instead of "${displayModelId(run.config.model)}".`,
     );
   }
   return true;

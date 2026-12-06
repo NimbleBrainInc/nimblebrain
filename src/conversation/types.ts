@@ -102,9 +102,9 @@ export interface ConversationListResult {
 export interface CreateConversationOptions {
   workspaceId?: string;
   ownerId: string;
-  /** The model to bind the conversation to. Must already be resolved and
-   *  provider-qualified — see `Conversation.model`. */
-  model: string;
+  /** The model to bind the conversation to, or null when created unpicked on
+   *  an own-model runtime (follows the installed source on each turn). */
+  model: string | null;
   /** Create with a specific id instead of a generated one. Used by the
    *  detached-turn path so the conversation id is known to the caller before
    *  the engine run starts. */
@@ -507,7 +507,7 @@ export const MODEL_BOUND = `${KERNEL_EVENT_PREFIX}model.bound` as const;
 export interface ModelBoundEvent {
   ts: string;
   type: typeof MODEL_BOUND;
-  model: string;
+  model: string | null;
 }
 
 /**
