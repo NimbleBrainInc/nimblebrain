@@ -135,6 +135,11 @@ export interface AcpDriver {
    * or start a new conversation.`).
    */
   readonly modelUnavailableFix?: (model: string) => string;
+  /**
+   * How a model id should be shown to a person in errors (`opus` for
+   * `claude-code-subscription:opus`). Absent, the raw model id is shown.
+   */
+  readonly displayModelId?: (model: string) => string;
   /** What the agent said about itself at `initialize`, in its own terms (`_meta`). */
   describe?(init: acp.InitializeResponse): RuntimeDescription;
   /**

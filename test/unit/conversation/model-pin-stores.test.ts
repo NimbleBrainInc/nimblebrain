@@ -81,36 +81,6 @@ describe("the contract store keeps the model binding", () => {
     expect((await store.load(id))?.model).toBe("anthropic:fallback");
   });
 
-  test("an implicit binding (model: null) ignores lastModel and resolves live fallbackModel", async () => {
-    const dir = tempDir();
-    let currentFallback = "anthropic:claude-sonnet-5-5";
-    const store = inProcessConversations(dir, {
-      fallbackModel: () => currentFallback,
-    }).forScope({ workspaceId: WORKSPACE, ownerId: OWNER });
-    const created = await store.create({ ownerId: OWNER, model: null });
-    expect(created.model).toBe("anthropic:claude-sonnet-5-5");
-    expect((await store.readEvents(created.id))[0]).toMatchObject({
-      type: "ai.nimblebrain.model.bound",
-      model: null,
-    });
-    store.appendEvent(created.id, {
-      ts: new Date().toISOString(),
-      type: "llm.response",
-      runId: "r1",
-      model: "claude-code-subscription:sonnet",
-      content: [],
-      usage: { inputTokens: 1, outputTokens: 1 },
-      llmMs: 1,
-    } as ConversationEvent);
-    await store.flush();
-
-    currentFallback = "local:fixture";
-    const reloaded = inProcessConversations(dir, {
-      fallbackModel: () => currentFallback,
-    }).forScope({ workspaceId: WORKSPACE, ownerId: OWNER });
-    expect((await reloaded.load(created.id))?.model).toBe("local:fixture");
-  });
-
   test("a load reads the binding from the plugin once, and a delete forgets it", async () => {
     const dir = tempDir();
     const { id } = await conversationStore(dir, WORKSPACE, OWNER).create({

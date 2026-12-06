@@ -2039,8 +2039,10 @@ export class Runtime {
     const makeCreateOpts = (): CreateConversationOptions => ({
       ownerId,
       workspaceId: wsId,
-      // Preserve implicit source choice (`null`) when created without a pick on an own-model runtime.
-      model: this.resolveConversationCreateModel(request.model),
+      // Bind here too: the detached-turn path creates the conversation before
+      // delegating to `chat()`, so without this a detached conversation would
+      // reach `_chatInner` already existing and unpinned.
+      model: this.resolveRequestModelString(request.model),
       ...(request.newConversationId ? { id: request.newConversationId } : {}),
     });
 
@@ -2230,8 +2232,8 @@ export class Runtime {
       // under `workspaces/<workspaceId>/conversations/<ownerId>/`, and this is
       // fixed for its whole life (no mid-chat workspace switching).
       workspaceId: convWsId,
-      // The conversation's model binding, fixed for its whole life (`null` when unpicked on an own-model runtime).
-      model: this.resolveConversationCreateModel(request.model),
+      // The conversation's model binding, fixed for its whole life.
+      model: this.resolveRequestModelString(request.model),
       ...(request.newConversationId ? { id: request.newConversationId } : {}),
     });
 
@@ -2943,7 +2945,7 @@ export class Runtime {
    * another runtime's own model fails loudly here rather than silently running
    * on another agent or telling the user to configure a provider for a
    * subscription id. Returns `true` when an own-model runtime should run a
-   * regular/slot pin on its own model (`ResolvedRun.useOwnModel`).
+   * pin not owned by any runtime on its own model (`ResolvedRun.useOwnModel`).
    */
   private resolveRunOwnModel(
     model: string,
@@ -3542,16 +3544,6 @@ export class Runtime {
    * Both request doors (chat and task) resolve through here; a second copy
    * is how the two drift.
    */
-  private resolveConversationCreateModel(requestModel: string | undefined): string | null {
-    if (
-      requestModel === undefined &&
-      this.agentRuntimes.select(this.config.execution?.default).capabilities.ownModel !== undefined
-    ) {
-      return null;
-    }
-    return this.resolveRequestModelString(requestModel);
-  }
-
   private resolveRequestModelString(requestModel: string | undefined): string {
     // Both of these resolve to operator config, already qualified by the slot
     // reader, and are not the caller's to choose — so neither is gated.

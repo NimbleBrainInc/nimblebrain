@@ -89,6 +89,7 @@ export function createSubscriptionCliDriver(cli: SubscriptionCli): AcpDriver {
       const id = parseSubscriptionModel(model)?.modelId ?? model;
       return `Run \`${info.useCommand} --model ${shellArg(id)}\`, or start a new conversation.`;
     },
+    displayModelId: (model) => parseSubscriptionModel(model)?.modelId ?? model,
     capabilities: { spendGate: false, ownModel: subscriptionOwnModel(cli) },
     toolSurface: cli === "claude-code" ? "projection" : "mixed",
     outcome: subscriptionOutcome,

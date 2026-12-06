@@ -349,6 +349,7 @@ async function openSession(
     agentName: driver.title ?? runtimeId,
     required: driver.capabilities?.ownModel !== undefined,
     ...(driver.modelUnavailableFix ? { fix: driver.modelUnavailableFix } : {}),
+    ...(driver.displayModelId ? { displayModelId: driver.displayModelId } : {}),
   });
   io.events.emit({
     type: "execution.bound",

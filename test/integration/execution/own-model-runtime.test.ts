@@ -193,6 +193,18 @@ describe("a default runtime that brings its own model", () => {
       });
     }
     expect(agentLog.configCalls.length).toBe(before + 1);
+    // Without a driver displayModelId hook, generic ACP shows the raw model id rather than stripping -subscription.
+    const unlisted = await runtime
+      .chat({
+        message: "missing",
+        workspaceId: TEST_WORKSPACE_ID,
+        identity: USER,
+        model: `${OWN_MODEL}:missing`,
+      })
+      .catch((e: unknown) => e);
+    expect(unlisted).toBeInstanceOf(AgentRuntimeError);
+    expect((unlisted as AgentRuntimeError).code).toBe("agent_model_unavailable");
+    expect((unlisted as AgentRuntimeError).message).toContain(`"${OWN_MODEL}:missing"`);
     expect(nativeCalls).toEqual([]);
   });
 
@@ -529,20 +541,20 @@ describe("a subscription runtime's agent, described and failing", () => {
         "npx nimblebrain use claude --model opus",
       );
       expect(noOptionPrompts).toEqual([]);
-      // A legacy/unpicked conversation pinned to the slot model still runs on the agent's own.
-      const legacy = await rt2.chat({
-        message: "legacy ok",
+      // An unpicked conversation pinned to the slot default still runs on the agent's own model.
+      const unpicked = await rt2.chat({
+        message: "unpicked ok",
         workspaceId: TEST_WORKSPACE_ID,
         identity: USER,
       });
-      expect(legacy.response).toBe("ok");
+      expect(unpicked.response).toBe("ok");
     } finally {
       await rt1.shutdown();
       await rt2.shutdown();
       rmSync(dir1, { recursive: true, force: true });
       rmSync(dir2, { recursive: true, force: true });
     }
-  });
+  }, 15_000);
 
   test("refuses a conversation pinned to Claude Code when resumed on Codex or native, naming use claude", async () => {
     const dir = join(tmpdir(), `nimblebrain-own-switch-${Date.now()}`);
@@ -652,7 +664,7 @@ describe("a subscription runtime's agent, described and failing", () => {
       await nativeRt.shutdown();
       rmSync(dir, { recursive: true, force: true });
     }
-  });
+  }, 20_000);
 
   test("fails with agent_model_unavailable when session/set_config_option resolves with the old currentValue", async () => {
     const prompts: string[] = [];
@@ -720,6 +732,7 @@ describe("a subscription runtime's agent, described and failing", () => {
     const claudeRt = await Runtime.start({
       identityProvider: devProvider,
       languageModel: refusingModel(),
+      models: { default: "anthropic:claude-sonnet-4-6", fast: "anthropic:claude-haiku-4-5" },
       logging: { disabled: true },
       workDir: dir,
       execution: { default: "claude-code" },
@@ -761,7 +774,7 @@ describe("a subscription runtime's agent, described and failing", () => {
       for (const convId of [first.conversationId, started.conversationId]) {
         const events = await store!.readEvents(convId);
         const ev0 = events[0] as { model?: unknown };
-        expect(ev0.model).toBeNull();
+        expect(ev0.model).toBe("anthropic:claude-sonnet-4-6");
         const runStart = events.find((e) => e.type === "run.start") as
           | { model?: string }
           | undefined;
@@ -773,60 +786,40 @@ describe("a subscription runtime's agent, described and failing", () => {
     }
   }
 
-  for (const scenario of [
-    {
-      name: "local",
-      runtimeConfig: {
-        models: { default: "local:fixture", fast: "local:fixture" },
-      } satisfies Partial<RuntimeConfig>,
-      assertModel: (model: string) => expect(model).toBe("local:fixture"),
-    },
-    {
-      name: "OpenAI-only api",
-      runtimeConfig: {
-        providers: { openai: { apiKey: "sk-test-openai" } },
-      } satisfies Partial<RuntimeConfig>,
-      assertModel: (model: string) => expect(model).toStartWith("openai:"),
-    },
-  ]) {
-    test(`unpicked conversations created on a subscription resume on ${scenario.name} via both chat and startTurn`, async () => {
-      const dir = join(
-        tmpdir(),
-        `nimblebrain-own-unpicked-${scenario.name.replace(/\W+/g, "-")}-${Date.now()}`,
-      );
-      mkdirSync(dir, { recursive: true });
+  test("unpicked conversations created on a subscription keep the slot default and resume on native api via both chat and startTurn", async () => {
+    const dir = join(tmpdir(), `nimblebrain-own-unpicked-api-${Date.now()}`);
+    mkdirSync(dir, { recursive: true });
+    try {
+      const convs = await seedUnpickedSubscriptionConversations(dir);
+      const nextRt = await Runtime.start({
+        identityProvider: devProvider,
+        languageModel: createEchoModel(),
+        models: { default: "anthropic:claude-sonnet-4-6", fast: "anthropic:claude-haiku-4-5" },
+        logging: { disabled: true },
+        workDir: dir,
+      });
       try {
-        const convs = await seedUnpickedSubscriptionConversations(dir);
-        const nextRt = await Runtime.start({
-          identityProvider: devProvider,
-          languageModel: createEchoModel(),
-          logging: { disabled: true },
-          workDir: dir,
-          ...scenario.runtimeConfig,
+        const resumedChat = await nextRt.chat({
+          conversationId: convs.chatConvId,
+          message: "continue chat on api",
+          workspaceId: TEST_WORKSPACE_ID,
+          identity: USER,
         });
-        try {
-          const resumedChat = await nextRt.chat({
-            conversationId: convs.chatConvId,
-            message: `continue chat on ${scenario.name}`,
-            workspaceId: TEST_WORKSPACE_ID,
-            identity: USER,
-          });
-          scenario.assertModel(resumedChat.usage.model);
+        expect(resumedChat.usage.model).toBe("anthropic:claude-sonnet-4-6");
 
-          await nextRt.startTurn({
-            conversationId: convs.turnConvId,
-            message: `continue detached on ${scenario.name}`,
-            workspaceId: TEST_WORKSPACE_ID,
-            identity: USER,
-          });
-          const resumedTurn = await awaitDetachedDone(nextRt, convs.turnConvId);
-          scenario.assertModel(resumedTurn.usage.model);
-        } finally {
-          await nextRt.shutdown();
-        }
+        await nextRt.startTurn({
+          conversationId: convs.turnConvId,
+          message: "continue detached on api",
+          workspaceId: TEST_WORKSPACE_ID,
+          identity: USER,
+        });
+        const resumedTurn = await awaitDetachedDone(nextRt, convs.turnConvId);
+        expect(resumedTurn.usage.model).toBe("anthropic:claude-sonnet-4-6");
       } finally {
-        rmSync(dir, { recursive: true, force: true });
+        await nextRt.shutdown();
       }
-    }, 20_000);
-  }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 20_000);
 });

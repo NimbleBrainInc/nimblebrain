@@ -124,7 +124,7 @@ export interface ResolvedRun {
   /**
    * Run on the agent's own model without setting a model config option: set by
    * the door when a runtime that brings its own model (`ownModel`) runs a
-   * conversation carrying a legacy/slot pin rather than one of its own models.
+   * conversation whose pin is not one of its own models (such as the default slot).
    */
   useOwnModel?: boolean;
 }

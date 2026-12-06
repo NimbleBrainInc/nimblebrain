@@ -101,6 +101,8 @@ export interface ChooseModelContext {
   required: boolean;
   /** Actionable fix sentence for a person when the pinned model is unavailable. */
   fix?: (model: string) => string;
+  /** How to format a model id in user-facing error messages. Defaults to the raw id. */
+  displayModelId?: (model: string) => string;
 }
 
 /**
@@ -120,13 +122,14 @@ export async function chooseModel(
   ctx: ChooseModelContext,
 ): Promise<boolean> {
   if (run.internal || run.useOwnModel) return false;
+  const label = (model: string) => ctx.displayModelId?.(model) ?? model;
   const option = configOptions?.find((o) => o.category === "model" && o.type === "select");
   if (option?.type !== "select") {
     if (!ctx.required) return false;
     throw modelUnavailableError(
       ctx,
       run.config.model,
-      `${ctx.agentName} does not offer model "${displayModelId(run.config.model)}".`,
+      `${ctx.agentName} does not offer model "${label(run.config.model)}".`,
     );
   }
   if (option.currentValue === run.config.model) return false;
@@ -137,7 +140,7 @@ export async function chooseModel(
     throw modelUnavailableError(
       ctx,
       run.config.model,
-      `${ctx.agentName} does not offer model "${displayModelId(run.config.model)}".`,
+      `${ctx.agentName} does not offer model "${label(run.config.model)}".`,
     );
   }
   let response: acp.SetSessionConfigOptionResponse;
@@ -152,7 +155,7 @@ export async function chooseModel(
     throw modelUnavailableError(
       ctx,
       run.config.model,
-      `${ctx.agentName} refused model "${displayModelId(run.config.model)}".`,
+      `${ctx.agentName} refused model "${label(run.config.model)}".`,
       err,
     );
   }
@@ -164,7 +167,7 @@ export async function chooseModel(
     throw modelUnavailableError(
       ctx,
       run.config.model,
-      `${ctx.agentName} kept model "${displayModelId(updated?.currentValue ?? option.currentValue)}" instead of "${displayModelId(run.config.model)}".`,
+      `${ctx.agentName} kept model "${label(updated?.currentValue ?? option.currentValue)}" instead of "${label(run.config.model)}".`,
     );
   }
   return true;
@@ -182,12 +185,6 @@ function modelUnavailableError(
     fix ? `${reason} ${fix}` : reason,
     cause !== undefined ? { cause } : undefined,
   );
-}
-
-/** Short model suffix for subscription pins (`claude-code-subscription:opus` -> `opus`), else full id. */
-function displayModelId(model: string): string {
-  const idx = model.indexOf(":");
-  return idx > 0 && model.slice(0, idx).endsWith("-subscription") ? model.slice(idx + 1) : model;
 }
 
 /** What went by ACP's own fields, for the driver to leave out of its `_meta`. */
