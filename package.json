@@ -107,7 +107,7 @@
     "@types/bun": "latest",
     "happy-dom": "^20.0.0",
     "mcp-sdk-v1": "npm:@modelcontextprotocol/sdk@1.32.2",
-    "nimblebrain-agent": "github:NimbleBrainInc/nimblebrain-agent#6d4130441a8317a6a468139725b031799d960d90",
+    "nimblebrain-agent": "github:NimbleBrainInc/nimblebrain-agent#fbd8ebbb5f763a728f951e82305fc7154663a6c6",
     "typescript": "^5.9.3"
   },
   "peerDependencies": {

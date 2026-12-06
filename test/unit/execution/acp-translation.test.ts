@@ -5,8 +5,11 @@ import { join } from "node:path";
 import type { LanguageModelV4Message } from "@ai-sdk/provider";
 import { MetricsEventSink } from "../../../src/adapters/metrics-events.ts";
 import { llmCallsTotal } from "../../../src/api/metrics.ts";
-import type { EngineEvent } from "../../../src/engine/types.ts";
-import { createAcpRunRecorder } from "../../../src/execution/acp/run-recorder.ts";
+import { type EngineEvent, PROVIDER_METADATA_META_KEY } from "../../../src/engine/types.ts";
+import {
+  createAcpRunRecorder,
+  MAX_PROVIDER_METADATA_BYTES,
+} from "../../../src/execution/acp/run-recorder.ts";
 import { transcriptPrompt, userMessageToPrompt } from "../../../src/execution/acp/transcript.ts";
 import type { ResolvedRun } from "../../../src/execution/types.ts";
 import { TelemetryManager } from "../../../src/telemetry/manager.ts";
@@ -76,7 +79,160 @@ describe("run recorder", () => {
     expect(events.filter((e) => e.type === "run.done")).toHaveLength(1);
   });
 
-  test("streams reasoning but never puts it in a persisted segment", () => {
+  describe("calls one model message made", () => {
+    const SIGNATURE = { anthropic: { signature: "sig_1" } };
+    const call = (id: string) => ({ id, name: "lookup", input: { q: id } });
+    const callPart = (id: string) => ({
+      type: "tool-call" as const,
+      toolCallId: id,
+      toolName: "lookup",
+      input: JSON.stringify({ q: id }),
+    });
+    const segmentsOf = (events: EngineEvent[]) =>
+      events.flatMap((e) => (e.type === "llm.done" ? [e.data] : []));
+    const think = (recorder: ReturnType<typeof recorded>["recorder"]) => {
+      recorder.update({
+        sessionUpdate: "agent_thought_chunk",
+        content: { type: "text", text: "Both." },
+      });
+      recorder.update({
+        sessionUpdate: "agent_thought_chunk",
+        content: { type: "text", text: "" },
+        _meta: { [PROVIDER_METADATA_META_KEY]: SIGNATURE },
+      });
+    };
+    const reply = (recorder: ReturnType<typeof recorded>["recorder"], text: string) =>
+      recorder.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text } });
+    const endTurn = { stopReason: "end_turn" as const };
+
+    test("one message id: one segment, its reasoning then every call", () => {
+      const { events, recorder } = recorded();
+      think(recorder);
+      recorder.callStarting(call("a"), "msg_1");
+      recorder.callStarting(call("b"), "msg_1");
+      reply(recorder, "Done.");
+      const result = recorder.finish(endTurn, {}, []);
+
+      expect(segmentsOf(events).map((s) => s.content)).toEqual([
+        [
+          { type: "reasoning", text: "Both.", providerMetadata: SIGNATURE },
+          callPart("a"),
+          callPart("b"),
+        ],
+        [{ type: "text", text: "Done." }],
+      ]);
+      expect(segmentsOf(events).map((s) => s.finishReason)).toEqual(["tool-calls", "stop"]);
+      expect(result.iterations).toBe(2);
+    });
+
+    test("two message ids: two segments", () => {
+      const { events, recorder } = recorded();
+      recorder.callStarting(call("a"), "msg_1");
+      recorder.callStarting(call("b"), "msg_2");
+      recorder.finish(endTurn, {}, []);
+
+      expect(segmentsOf(events).map((s) => s.content)).toEqual([[callPart("a")], [callPart("b")]]);
+    });
+
+    test("no message id: each call is its segment, recorded before the call runs", () => {
+      const { events, recorder } = recorded();
+      reply(recorder, "Checking. ");
+      recorder.callStarting(call("a"));
+      expect(segmentsOf(events).map((s) => s.content)).toEqual([
+        [{ type: "text", text: "Checking. " }, callPart("a")],
+      ]);
+      recorder.callStarting(call("b"));
+      recorder.finish(endTurn, {}, []);
+
+      expect(segmentsOf(events).map((s) => s.content)).toEqual([
+        [{ type: "text", text: "Checking. " }, callPart("a")],
+        [callPart("b")],
+      ]);
+    });
+
+    test("calls started side by side join one segment, emitted when the next message begins", () => {
+      const { events, recorder } = recorded();
+      const start = (id: string) =>
+        recorder.events.emit({
+          type: "tool.start",
+          data: { runId: "run_x", name: "lookup", id, input: { q: id } },
+        });
+      const done = (id: string) =>
+        recorder.events.emit({
+          type: "tool.done",
+          data: { runId: "run_x", name: "lookup", id, ok: true, ms: 1, output: "42" },
+        });
+      recorder.callStarting(call("a"), "msg_1");
+      start("a");
+      recorder.callStarting(call("b"), "msg_1");
+      start("b");
+      done("b");
+      done("a");
+      // The message is open until something after it arrives.
+      expect(segmentsOf(events)).toEqual([]);
+      reply(recorder, "Done.");
+      recorder.finish(endTurn, {}, []);
+
+      expect(events.map((e) => e.type).filter((t) => t !== "text.delta")).toEqual([
+        "tool.start",
+        "tool.start",
+        "tool.done",
+        "tool.done",
+        "llm.done",
+        "llm.done",
+        "run.done",
+      ]);
+      expect(segmentsOf(events)[0]?.content).toEqual([callPart("a"), callPart("b")]);
+    });
+
+    test("a delivered skill body is recorded after the message it was delivered in", () => {
+      const { events, recorder } = recorded();
+      recorder.callStarting(call("a"), "msg_1");
+      recorder.events.emit({
+        type: "connector.skill.injected",
+        data: {
+          runId: "run_x",
+          toolName: "lookup",
+          skillName: "guide",
+          scope: "org",
+          skillBody: "Read me.",
+          heldToolCallId: "a",
+        },
+      });
+      recorder.callStarting(call("b"), "msg_1");
+      recorder.finish(endTurn, {}, []);
+
+      expect(events.map((e) => e.type)).toEqual([
+        "llm.done",
+        "connector.skill.injected",
+        "llm.done",
+        "run.done",
+      ]);
+      expect(segmentsOf(events).map((s) => s.content)).toEqual([[callPart("a")], [callPart("b")]]);
+    });
+
+    test.each([
+      ["finishes", (r: ReturnType<typeof recorded>["recorder"]) => r.finish(endTurn, {}, [])],
+      [
+        "stops",
+        (r: ReturnType<typeof recorded>["recorder"]) =>
+          r.stopped({ stopReason: "spend_limit" }, {}, []),
+      ],
+      ["is cancelled", (r: ReturnType<typeof recorded>["recorder"]) => r.cancelled()],
+      ["fails", (r: ReturnType<typeof recorded>["recorder"]) => r.failed(new Error("boom"))],
+    ])("the open message is recorded when the turn %s", (_how, end) => {
+      const { events, recorder } = recorded();
+      recorder.callStarting(call("a"), "msg_1");
+      recorder.callStarting(call("b"), "msg_1");
+      end(recorder);
+
+      expect(segmentsOf(events)[0]?.content).toEqual([callPart("a"), callPart("b")]);
+      const last = events.at(-1)?.type;
+      expect(last === "run.done" || last === "run.error").toBe(true);
+    });
+  });
+
+  test("streams reasoning nothing closes, and never puts it in a persisted segment", () => {
     const { events, recorder } = recorded();
     recorder.update({
       sessionUpdate: "agent_thought_chunk",
@@ -91,6 +247,112 @@ describe("run recorder", () => {
     expect(events.some((e) => e.type === "reasoning.delta" && e.data.text === "secret")).toBe(true);
     const persisted = JSON.stringify(events.filter((e) => e.type === "llm.done"));
     expect(persisted).not.toContain("secret");
+  });
+
+  const thought = (text: string, meta?: unknown) =>
+    ({
+      sessionUpdate: "agent_thought_chunk",
+      content: { type: "text", text },
+      ...(meta !== undefined ? { _meta: { [PROVIDER_METADATA_META_KEY]: meta } } : {}),
+    }) as const;
+  const message = (text: string) =>
+    ({ sessionUpdate: "agent_message_chunk", content: { type: "text", text } }) as const;
+  const contentOf = (events: EngineEvent[]) =>
+    events.flatMap((e) => (e.type === "llm.done" ? [e.data.content] : []));
+  const signature = { anthropic: { signature: "sig_1" } };
+
+  test("persists reasoning the agent closes with its metadata, in arrival order", () => {
+    const { events, recorder } = recorded();
+    recorder.update(message("First. "));
+    recorder.update(thought("Look it "));
+    recorder.update(thought("up."));
+    recorder.update(thought("", signature));
+    recorder.update(message("Checking."));
+    recorder.callStarting({ id: "call_1", name: "lookup", input: {} });
+    recorder.update(message("Done."));
+    const result = recorder.finish({ stopReason: "end_turn" }, {}, []);
+
+    expect(contentOf(events)).toEqual([
+      [
+        { type: "text", text: "First. " },
+        { type: "reasoning", text: "Look it up.", providerMetadata: signature },
+        { type: "text", text: "Checking." },
+        { type: "tool-call", toolCallId: "call_1", toolName: "lookup", input: "{}" },
+      ],
+      [{ type: "text", text: "Done." }],
+    ]);
+    // The closing chunk streams nothing of its own.
+    expect(events.flatMap((e) => (e.type === "reasoning.delta" ? [e.data.text] : []))).toEqual([
+      "Look it ",
+      "up.",
+    ]);
+    expect(result.output).toBe("First. \n\nChecking.\n\nDone.");
+  });
+
+  test("records redacted thinking, closed with no text, as reasoning with empty text", () => {
+    const { events, recorder } = recorded();
+    const redacted = { anthropic: { redactedData: "opaque" } };
+    recorder.update(thought("", redacted));
+    recorder.callStarting({ id: "call_1", name: "lookup", input: {} });
+    recorder.finish({ stopReason: "end_turn" }, {}, []);
+
+    expect(contentOf(events)[0]).toEqual([
+      { type: "reasoning", text: "", providerMetadata: redacted },
+      { type: "tool-call", toolCallId: "call_1", toolName: "lookup", input: "{}" },
+    ]);
+    expect(events.some((e) => e.type === "reasoning.delta")).toBe(false);
+  });
+
+  test("records no reasoning part for a thought with no closing chunk", () => {
+    const { events, recorder } = recorded();
+    recorder.update(thought("Unsigned."));
+    recorder.update(message("Checking."));
+    recorder.callStarting({ id: "call_1", name: "lookup", input: {} });
+    recorder.finish({ stopReason: "end_turn" }, {}, []);
+
+    expect(contentOf(events)[0]).toEqual([
+      { type: "text", text: "Checking." },
+      { type: "tool-call", toolCallId: "call_1", toolName: "lookup", input: "{}" },
+    ]);
+  });
+
+  test.each([
+    ["over the size cap", { anthropic: { data: "x".repeat(MAX_PROVIDER_METADATA_BYTES) } }],
+    ["not an object", "sig_1"],
+    ["an array", [signature]],
+    ["empty", {}],
+    ["a provider entry that is not an object", { anthropic: "sig_1" }],
+    [
+      "nested too deep",
+      { anthropic: { a: { b: { c: { d: { e: { f: { g: { h: { i: 1 } } } } } } } } } },
+    ],
+  ])("drops metadata %s, and records the turn as it would with none", (_case, meta) => {
+    const { events, recorder } = recorded();
+    recorder.update(message("Before. "));
+    recorder.update(thought("Thinking."));
+    recorder.update(thought("", meta));
+    recorder.update(message("Checking."));
+    recorder.callStarting({ id: "call_1", name: "lookup", input: {} });
+    const result = recorder.finish({ stopReason: "end_turn" }, {}, []);
+
+    expect(contentOf(events)[0]).toEqual([
+      { type: "text", text: "Before. Checking." },
+      { type: "tool-call", toolCallId: "call_1", toolName: "lookup", input: "{}" },
+    ]);
+    expect(result.stopReason).toBe("complete");
+    expect(events.filter((e) => e.type === "run.done")).toHaveLength(1);
+  });
+
+  test("keeps metadata nested to the depth limit, as the agent sent it", () => {
+    const { events, recorder } = recorded();
+    const deep = { openai: { a: { b: { c: { d: { e: { f: { g: [1, "x", null] } } } } } } } };
+    recorder.update(thought("t"));
+    recorder.update(thought("", deep));
+    recorder.finish({ stopReason: "end_turn" }, {}, []);
+
+    expect(contentOf(events)[0]).toEqual([
+      { type: "reasoning", text: "t", providerMetadata: deep },
+    ]);
   });
 
   test("takes the stop reason the driver read, else maps ACP's", () => {

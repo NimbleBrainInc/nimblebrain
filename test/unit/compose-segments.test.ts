@@ -211,15 +211,16 @@ describe("composeSystemSegments — skill catalog layer", () => {
     expect(layer?.id).toBe("nb:skill-catalog");
   });
 
-  it("renders one line per skill, in the given (sorted) order, with the activation move", () => {
+  it("renders one line per skill, in the given (sorted) order, and nothing else", () => {
     const { stableSystem } = withCatalog(skillCatalog);
     expect(stableSystem).toContain("- deep-research — Multi-step research workflow");
     expect(stableSystem).toContain("- invoice-runbook");
     expect(stableSystem.indexOf("- deep-research")).toBeLessThan(
       stableSystem.indexOf("- invoice-runbook"),
     );
-    // The closing paragraph teaches the activation tool by name.
-    expect(stableSystem).toContain("`nb__use_skill`");
+    // How to load one is nb__use_skill's description to say.
+    const layer = withCatalog(skillCatalog).layers.find((l) => l.kind === "skill_catalog");
+    expect(layer?.text).not.toContain("nb__use_skill");
   });
 
   it("sits after the Skills section and before Installed Apps", () => {

@@ -361,11 +361,7 @@ export type SkillsDeactivateInput = Static<typeof SkillsDeactivateInput>;
 // valid-name list on a miss.
 export const UseSkillInput = Type.Object(
   {
-    name: Type.String({
-      minLength: 1,
-      description:
-        "Skill name exactly as listed in the Skill Catalog section of your instructions.",
-    }),
+    name: Type.String({ minLength: 1 }),
   },
   { required: ["name"] },
 );

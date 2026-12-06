@@ -7,14 +7,31 @@
  * neither can tell which runtime ran the turn:
  *
  *  - Message chunks stream as `text.delta`. Thought chunks stream as
- *    `reasoning.delta` and are never persisted: an external agent's private
- *    reasoning is not conversation content.
- *  - A turn is cut into segments at each tool call, and each segment is one
- *    `llm.done` holding its text and the `tool-call` that ends it. That is the
- *    shape history replays from (`reconstructMessages`), so a later turn on any
- *    runtime, the native engine included, reads this one back. A segment cut
- *    at a tool call is `transcriptOnly`: usage is known only when the turn
- *    ends, so it is not a model call and nothing counts or prices it.
+ *    `reasoning.delta`. Reasoning persists when the agent closes it with its
+ *    provider metadata (`PROVIDER_METADATA_META_KEY` on an empty
+ *    `agent_thought_chunk`); otherwise it only streams. A closed block is a
+ *    `reasoning` part of its segment, in arrival order among the text, with
+ *    empty text when the agent streamed none (redacted thinking). Metadata of
+ *    the wrong shape or over `MAX_PROVIDER_METADATA_BYTES` is dropped and
+ *    logged, and the block only streams: a bad blob would fail every later
+ *    turn of the conversation that replays it.
+ *  - A turn is cut into segments, one per model message, and each segment is
+ *    one `llm.done` holding the message's text and reasoning, then the
+ *    `tool-call`s that end it. That is the shape history replays from
+ *    (`reconstructMessages`): one assistant message with every call, then the
+ *    calls' results, so a later turn on any runtime, the native engine
+ *    included, reads this one back as the model wrote it. A segment cut at a
+ *    tool call is `transcriptOnly`: usage is known only when the turn ends, so
+ *    it is not a model call and nothing counts or prices it.
+ *  - Calls that name the same model message (`callStarting`'s `messageId`,
+ *    from `MODEL_MESSAGE_ID_META_KEY`) join one segment, however their
+ *    dispatch interleaves. The segment stays open while its calls arrive and
+ *    is emitted when anything else does: text or reasoning, a call from
+ *    another message or with no id, the turn's end, or a delivered skill body
+ *    (`events`). So a message's `llm.done` follows its calls' `tool.start`,
+ *    which no reader orders by, and precedes everything replay places by its
+ *    position among the run's model messages. A call with no id is a segment
+ *    of its own, emitted before its `tool.start`.
  *  - Tool calls are recorded from the tool projection, which dispatched them,
  *    not from the agent's `tool_call` updates, which describe them.
  *  - Usage is priced per model call when the driver reads the agent's calls
@@ -30,25 +47,46 @@
  */
 
 import type * as acp from "@agentclientprotocol/sdk/unstable";
-import type { LanguageModelV4Content } from "@ai-sdk/provider";
-import type {
-  EngineResult,
-  FinishReason,
-  StopReason,
-  ToolCall,
-  ToolCallRecord,
+import type { LanguageModelV4Content, SharedV4ProviderMetadata } from "@ai-sdk/provider";
+import {
+  type EngineResult,
+  type EventSink,
+  type FinishReason,
+  PROVIDER_METADATA_META_KEY,
+  type StopReason,
+  type ToolCall,
+  type ToolCallRecord,
 } from "../../engine/types.ts";
 import { log } from "../../observability/log.ts";
 import { addUsage, emptyUsage, type TokenUsage } from "../../usage/types.ts";
 import type { ResolvedRun, RunIO } from "../types.ts";
 import type { AcpOutcome } from "./driver.ts";
 
+/**
+ * The most a reasoning block's provider metadata may hold, serialized. It fits
+ * Anthropic's redacted thinking and OpenAI's encrypted reasoning content.
+ */
+export const MAX_PROVIDER_METADATA_BYTES = 128 * 1024;
+
+/** How deep provider metadata may nest below the provider key. */
+const MAX_PROVIDER_METADATA_DEPTH = 8;
+
 export interface AcpRunRecorder {
   start(): void;
   /** One `session/update` from the agent. */
   update(update: acp.SessionUpdate): void;
-  /** The tool projection is about to run a call: close the segment it ends. */
-  callStarting(call: ToolCall): void;
+  /**
+   * The tool projection is about to run a call: record it in the segment of
+   * the model message it came from (`messageId`, when the agent names one),
+   * or, with none, close the segment it ends.
+   */
+  callStarting(call: ToolCall, messageId?: string): void;
+  /**
+   * The sink the tool projection records through. A delivered skill body
+   * (`connector.skill.injected`) emits the open segment first: replay places
+   * a body in the tool results of the model message recorded before it.
+   */
+  readonly events: EventSink;
   /** The turn ended with a response, and what the driver read from it. */
   finish(
     response: acp.PromptResponse,
@@ -86,7 +124,15 @@ export function createAcpRunRecorder(
   const { events } = io;
   const { runId } = run;
   const started = performance.now();
+  // The segment's parts in arrival order: closed parts, then the text and the
+  // reasoning still streaming. Reasoning joins the parts only when the agent
+  // closes it with its metadata; until then it is held apart, and dropped when
+  // anything else arrives first.
+  let segmentParts: LanguageModelV4Content[] = [];
   let segmentText = "";
+  let thought: string | undefined;
+  // The segment of the model message whose calls are still arriving.
+  let open: { messageId: string; content: LanguageModelV4Content[] } | undefined;
   // The run's whole reply, joined the way the engine joins its turns.
   let output = "";
   let segments = 0;
@@ -151,13 +197,58 @@ export function createAcpRunRecorder(
     });
   };
 
-  const takeText = (): LanguageModelV4Content[] => {
-    if (!segmentText) return [];
+  // The model message whose calls were arriving is complete: record it.
+  const closeMessage = () => {
+    if (!open) return;
+    const { content } = open;
+    open = undefined;
+    emitTranscript(content, "tool-calls");
+  };
+
+  const closeText = () => {
+    if (!segmentText) return;
     if (output.length > 0 && !output.endsWith("\n")) output += "\n\n";
     output += segmentText;
-    const text: LanguageModelV4Content = { type: "text", text: segmentText };
+    segmentParts.push({ type: "text", text: segmentText });
     segmentText = "";
-    return [text];
+  };
+
+  // The agent closed the reasoning it was streaming (or, with none, a block it
+  // could not show: redacted thinking) and sent the block's metadata.
+  const closeReasoning = (sent: unknown) => {
+    const text = thought ?? "";
+    thought = undefined;
+    const checked = providerMetadataOf(sent);
+    if ("rejected" in checked) {
+      log.warn("[execution] ACP reasoning metadata dropped; the block only streams", {
+        runId,
+        reason: checked.rejected,
+      });
+      return;
+    }
+    closeText();
+    segmentParts.push({ type: "reasoning", text, providerMetadata: checked.metadata });
+  };
+
+  // A thought chunk streams its text; one carrying the metadata closes the
+  // block, and an empty closer streams nothing of its own.
+  const onThought = (text: string, meta: acp.ContentChunk["_meta"]) => {
+    const closing = meta?.[PROVIDER_METADATA_META_KEY];
+    if (text || closing === undefined) {
+      thought = (thought ?? "") + text;
+      events.emit({ type: "reasoning.delta", data: { runId, text } });
+    }
+    if (closing !== undefined) closeReasoning(closing);
+  };
+
+  // The segment's content, in arrival order. Reasoning still open was never
+  // closed with its metadata, so it only streamed.
+  const takeContent = (): LanguageModelV4Content[] => {
+    closeText();
+    thought = undefined;
+    const content = segmentParts;
+    segmentParts = [];
+    return content;
   };
 
   // The turn's closing segment and its usage: each reported model call priced
@@ -245,13 +336,16 @@ export function createAcpRunRecorder(
       switch (update.sessionUpdate) {
         case "agent_message_chunk":
           if (update.content.type === "text") {
+            closeMessage();
+            thought = undefined;
             segmentText += update.content.text;
             events.emit({ type: "text.delta", data: { runId, text: update.content.text } });
           }
           return;
         case "agent_thought_chunk":
           if (update.content.type === "text") {
-            events.emit({ type: "reasoning.delta", data: { runId, text: update.content.text } });
+            closeMessage();
+            onThought(update.content.text, update._meta);
           }
           return;
         case "tool_call":
@@ -268,28 +362,39 @@ export function createAcpRunRecorder(
       }
     },
 
-    callStarting(call) {
-      emitTranscript(
-        [
-          ...takeText(),
-          {
-            type: "tool-call",
-            toolCallId: call.id,
-            toolName: call.name,
-            input: JSON.stringify(call.input),
-          },
-        ],
-        "tool-calls",
-      );
+    callStarting(call, messageId) {
+      const part: LanguageModelV4Content = {
+        type: "tool-call",
+        toolCallId: call.id,
+        toolName: call.name,
+        input: JSON.stringify(call.input),
+      };
+      // Anything that arrived since the open segment's last call closed it.
+      if (open && messageId !== undefined && open.messageId === messageId) {
+        open.content.push(part);
+        return;
+      }
+      closeMessage();
+      const content = [...takeContent(), part];
+      if (messageId === undefined) emitTranscript(content, "tool-calls");
+      else open = { messageId, content };
+    },
+
+    events: {
+      emit(event) {
+        if (event.type === "connector.skill.injected") closeMessage();
+        events.emit(event);
+      },
     },
 
     finish(response, outcome, toolCalls) {
+      closeMessage();
       const stopReason = outcome.stopReason ?? stopReasonOf(response.stopReason);
       const finishReason = finishReasonOf(response.stopReason);
       const { usage, iterations } = recordUsage(
         usageOf(response),
         outcome,
-        takeText(),
+        takeContent(),
         finishReason,
       );
       done(stopReason, iterations);
@@ -306,8 +411,9 @@ export function createAcpRunRecorder(
     },
 
     stopped(stop, outcome, toolCalls) {
+      closeMessage();
       // A stop mid-turn replays as cut short, as a cancelled turn does.
-      const { usage, iterations } = recordUsage(emptyUsage(), outcome, takeText(), "other");
+      const { usage, iterations } = recordUsage(emptyUsage(), outcome, takeContent(), "other");
       done(stop.stopReason, iterations);
       return {
         output,
@@ -321,8 +427,9 @@ export function createAcpRunRecorder(
     },
 
     cancelled(response, outcome = {}) {
+      closeMessage();
       const loopCalls = recordCancelledUsage(response ? usageOf(response) : emptyUsage(), outcome);
-      const content = takeText();
+      const content = takeContent();
       if (content.length > 0) emitTranscript(content, "other");
       done("cancelled", loopCalls > 0 ? loopCalls : segments);
     },
@@ -330,6 +437,7 @@ export function createAcpRunRecorder(
     ended: () => ended,
 
     failed(err) {
+      closeMessage();
       ended = true;
       events.emit({
         type: "run.error",
@@ -391,4 +499,43 @@ function usageOf(response: acp.PromptResponse): TokenUsage {
     cacheWriteTokens: u.cachedWriteTokens ?? 0,
     reasoningTokens: u.thoughtTokens ?? 0,
   };
+}
+
+/**
+ * A reasoning block's provider metadata, if it is one: a plain JSON object of
+ * provider key to JSON object, nested at most `MAX_PROVIDER_METADATA_DEPTH`
+ * below the key and at most `MAX_PROVIDER_METADATA_BYTES` serialized. The
+ * value is kept as the agent sent it; nothing in it is read.
+ */
+function providerMetadataOf(
+  value: unknown,
+): { metadata: SharedV4ProviderMetadata } | { rejected: string } {
+  if (!isPlainObject(value) || Object.keys(value).length === 0) {
+    return { rejected: "not an object of provider keys" };
+  }
+  for (const entry of Object.values(value)) {
+    if (!isPlainObject(entry)) return { rejected: "a provider's entry is not an object" };
+    if (!isJson(entry, MAX_PROVIDER_METADATA_DEPTH)) {
+      return { rejected: "not plain JSON, or nested too deep" };
+    }
+  }
+  const bytes = Buffer.byteLength(JSON.stringify(value));
+  if (bytes > MAX_PROVIDER_METADATA_BYTES) return { rejected: `${bytes} bytes, over the cap` };
+  return { metadata: value as SharedV4ProviderMetadata };
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+/** Whether `value` is JSON with containers nested no more than `depth` deep. */
+function isJson(value: unknown, depth: number): boolean {
+  if (value === null || typeof value === "string" || typeof value === "boolean") return true;
+  if (typeof value === "number") return Number.isFinite(value);
+  if (depth <= 0) return false;
+  if (Array.isArray(value)) return value.every((v) => isJson(v, depth - 1));
+  if (!isPlainObject(value)) return false;
+  return Object.values(value).every((v) => isJson(v, depth - 1));
 }

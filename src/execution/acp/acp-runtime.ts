@@ -294,7 +294,7 @@ async function openSession(
       : {}),
     schemaReads: run.config.schemaReads ?? [],
     historyCallIds: collectToolCallIds(run.messages),
-    events: io.events,
+    events: recorder.events,
     signal: run.config.signal,
     maxToolResultSize: run.config.maxToolResultSize,
     ...(run.config.hooks ? { hooks: run.config.hooks } : {}),

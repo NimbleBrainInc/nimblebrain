@@ -2,6 +2,22 @@
 
 ## [Unreleased]
 
+### Breaking
+
+- The always-on core skill that sets how the assistant talks to the user is named `plain-replies`, and its text is shorter. An override or `status: disabled` file named `customer-communication` no longer shadows it: rename it to `plain-replies` ([docs](https://docs.nimblebrain.ai/using/skills/#platform-defaults-and-overriding-one)).
+
+## [0.91.0] - 2026-12-05
+
+### Changed
+
+- An agent worker's later turns reuse the prompt cache after a model call that thought or made parallel tool calls. The run recorder stores reasoning the agent signs (`ai.nimblebrain/provider-metadata` on a closing thought chunk) and replays it as the native engine does, and it records one model message's parallel calls as one assistant message, grouped by `ai.nimblebrain/model-message-id`. [Reserved keys](https://docs.nimblebrain.ai/extensions/reserved-keys/).
+
+## [0.90.0] - 2026-12-04
+
+### Changed
+
+- The starting text and the fixed tools say each procedure once, where it is used: calling an unlisted tool in `nb__call_tool` (agent workers) or `nb__manage_tools` (native), loading a skill in `nb__use_skill`, and file walling in the `files__*` tools. A first turn sends about 1,300 fewer tokens on an agent worker and about 1,500 fewer on the native engine.
+
 ## [0.89.0] - 2026-12-04
 
 ### Highlights
