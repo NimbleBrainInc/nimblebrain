@@ -467,13 +467,15 @@ export function machine(opts: MachineOptions = {}): Machine {
   /**
    * `agy mcp`, as Antigravity's CLI keeps its servers: `add` replaces one by
    * name, `remove` fails for a name it does not have, and `list` prints a
-   * header row, then one row per server starting with its name.
+   * `NAME` header row followed by one row per server, or `No MCP servers
+   * configured.` when empty.
    */
   function agyServers(verb: string, args: string[]): ExecResult {
     const set = m.servers.agy;
     if (verb === "list") {
+      if (set.size === 0) return ok("No MCP servers configured.\n");
       const rows = [...set].map((name) => `${name}  http  enabled  -`);
-      return ok(`${["NAME  TYPE  STATUS  SOURCE", ...rows].join("\n")}\n`);
+      return ok(`${["NAME  TYPE  STATUS  COMMAND/URL", ...rows].join("\n")}\n`);
     }
     const name = verb === "add" ? (args.at(-2) ?? "") : (args.at(-1) ?? "");
     if (verb === "add") {

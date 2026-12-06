@@ -123,8 +123,9 @@ async function registered(deps: Deps, agent: Agent, name: string): Promise<boole
 }
 
 /**
- * The servers Antigravity's CLI has, from `agy mcp list`: a header row, then
- * one row per server starting with its name. It has no `get`.
+ * The servers Antigravity's CLI has, from `agy mcp list`: a `NAME ...` header
+ * row followed by one row per server starting with its name, or a message such
+ * as `No MCP servers configured.` when empty. It has no `get`.
  */
 async function agyServerNames(deps: Deps): Promise<string[]> {
   const res = await deps.exec("agy", ["mcp", "list"]);
@@ -133,8 +134,11 @@ async function agyServerNames(deps: Deps): Promise<string[]> {
     .split("\n")
     .map((line) => line.trim())
     .filter(Boolean);
-  const rows = /^NAME\b/.test(lines[0] ?? "") ? lines.slice(1) : lines;
-  return rows.map((line) => line.split(/\s+/)[0] ?? "").filter(Boolean);
+  if (!/^NAME\b/.test(lines[0] ?? "")) return [];
+  return lines
+    .slice(1)
+    .map((line) => line.split(/\s+/)[0] ?? "")
+    .filter(Boolean);
 }
 
 /** Removes this install's registration, by the name it recorded; every other server stays. Best effort. */

@@ -282,15 +282,15 @@ describe("the coding agent's server name", () => {
     );
   });
 
-  test("agy mcp list without a header still detects a taken server name", async () => {
+  test("agy mcp list without a NAME header is treated as no servers", async () => {
     const m = machine({
       env,
-      exec: { "agy mcp list": ok("nimblebrain-beta  http  enabled  -\n") },
+      exec: { "agy mcp list": ok("nimblebrain-beta has no MCP servers configured.\n") },
       servers: {},
     });
     const { body } = await json(["--yes", "--home", BETA, "--agent", "antigravity"], m);
-    const { project } = recordOf(m, BETA);
-    expect(body.agent.server).toBe(project);
+    expect(body.agent.server).toBe("nimblebrain-beta");
+    expect([...m.servers.agy]).toEqual(["nimblebrain-beta"]);
   });
 
   test("an older record with no name uninstalls the nimblebrain it registered", async () => {
