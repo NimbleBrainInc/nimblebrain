@@ -66,6 +66,27 @@ export interface Connection {
  *
  * The URL needs no credential: the local instance uses the `dev` adapter.
  */
+async function resolveRegistration(
+  deps: Deps,
+  agent: Exclude<Agent, "none">,
+  mcpUrl: string,
+  names: { name: string; fallback: string },
+): Promise<{ name: string; inconclusive?: Connection }> {
+  if (names.name === SERVER_NAME) return { name: names.name };
+  const exists = await registered(deps, agent, names.name);
+  if (exists === "unknown") {
+    return {
+      name: names.fallback,
+      inconclusive: {
+        connected: null,
+        name: names.fallback,
+        manual: manualSettings(agent, names.fallback, mcpUrl),
+      },
+    };
+  }
+  return { name: exists === "yes" ? names.fallback : names.name };
+}
+
 export async function connectAgent(
   deps: Deps,
   agent: Agent,
@@ -75,7 +96,9 @@ export async function connectAgent(
   let name = names.name;
   if (agent === "none") return { connected: null, name };
   try {
-    if (name !== SERVER_NAME && (await registered(deps, agent, name))) name = names.fallback;
+    const target = await resolveRegistration(deps, agent, mcpUrl, names);
+    if (target.inconclusive) return target.inconclusive;
+    name = target.name;
     const manual = manualSettings(agent, name, mcpUrl);
     if (agent === "claude-code") {
       // Replace rather than duplicate: a second `add` under the same name fails.
@@ -113,28 +136,54 @@ export async function connectAgent(
   }
 }
 
-/** Whether the agent already has a server registered under `name`. */
-async function registered(deps: Deps, agent: Agent, name: string): Promise<boolean> {
-  if (agent === "claude-code") return (await deps.exec("claude", ["mcp", "get", name])).code === 0;
-  if (agent === "codex") return (await deps.exec("codex", ["mcp", "get", name])).code === 0;
-  if (agent === "cursor") return name in ((await readCursor(deps)).mcpServers ?? {});
-  if (agent === "antigravity") return (await agyServerNames(deps)).includes(name);
-  return false;
+async function agyRegistered(deps: Deps, name: string): Promise<"yes" | "no" | "unknown"> {
+  const names = await agyServerNames(deps);
+  if (names === "missing") return "no";
+  if (names === null) return "unknown";
+  return names.includes(name) ? "yes" : "no";
 }
 
 /**
- * The servers Antigravity's CLI has, from `agy mcp list`: a `NAME ...` header
- * row followed by one row per server starting with its name, or a message such
- * as `No MCP servers configured.` when empty. It has no `get`.
+ * Whether the agent already has a server registered under `name`, or `"unknown"`
+ * when a lookup failed or could not be parsed so a caller never overwrites an
+ * unverified entry.
  */
-async function agyServerNames(deps: Deps): Promise<string[]> {
+async function registered(
+  deps: Deps,
+  agent: Agent,
+  name: string,
+): Promise<"yes" | "no" | "unknown"> {
+  if (agent === "claude-code") {
+    return (await deps.exec("claude", ["mcp", "get", name])).code === 0 ? "yes" : "no";
+  }
+  if (agent === "codex") {
+    return (await deps.exec("codex", ["mcp", "get", name])).code === 0 ? "yes" : "no";
+  }
+  if (agent === "cursor") {
+    return name in ((await readCursor(deps)).mcpServers ?? {}) ? "yes" : "no";
+  }
+  return agent === "antigravity" ? agyRegistered(deps, name) : "no";
+}
+
+const AGY_LIST_HEADER = /^NAME\s+TYPE\s+STATUS\s+COMMAND\/URL$/;
+
+/**
+ * The servers Antigravity's CLI has, from `agy mcp list`: a
+ * `NAME TYPE STATUS COMMAND/URL` header row followed by one row per server
+ * starting with its name, or the literal `No MCP servers configured.` message
+ * when empty. Returns `"missing"` when `agy` is not installed, or `null` when
+ * an installed CLI fails or prints an unrecognized format.
+ */
+async function agyServerNames(deps: Deps): Promise<string[] | "missing" | null> {
   const res = await deps.exec("agy", ["mcp", "list"]);
-  if (res.code !== 0) return [];
+  if (res.missing) return "missing";
+  if (res.code !== 0) return null;
   const lines = res.stdout
     .split("\n")
     .map((line) => line.trim())
     .filter(Boolean);
-  if (!/^NAME\b/.test(lines[0] ?? "")) return [];
+  if (lines.length === 1 && lines[0] === "No MCP servers configured.") return [];
+  if (!AGY_LIST_HEADER.test(lines[0] ?? "")) return null;
   return lines
     .slice(1)
     .map((line) => line.split(/\s+/)[0] ?? "")

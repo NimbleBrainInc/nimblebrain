@@ -282,7 +282,7 @@ describe("the coding agent's server name", () => {
     );
   });
 
-  test("agy mcp list without a NAME header is treated as no servers", async () => {
+  test("agy mcp list reporting No MCP servers configured. is treated as no servers", async () => {
     const m = machine({
       env,
       exec: { "agy mcp list": ok("No MCP servers configured.\n") },
@@ -291,6 +291,33 @@ describe("the coding agent's server name", () => {
     const { body } = await json(["--yes", "--home", BETA, "--agent", "antigravity"], m);
     expect(body.agent.server).toBe("nimblebrain-beta");
     expect([...m.servers.agy]).toEqual(["nimblebrain-beta"]);
+  });
+
+  test("an inconclusive agy mcp list keeps init successful without overwriting an occupied name", async () => {
+    for (const listRes of [
+      { code: 1, stdout: "", stderr: "agy failed", missing: false },
+      ok(
+        "Warning: debug output\nNAME\tTYPE\tSTATUS\tCOMMAND/URL\nnimblebrain-beta\thttp\tconnected\thttp://127.0.0.1:9999/mcp\n",
+      ),
+      ok("NAME: unavailable\n"),
+    ]) {
+      const m = machine({
+        env,
+        exec: { "agy mcp list": listRes },
+        servers: { agy: ["nimblebrain-beta"] },
+      });
+      const { body, code } = await json(["--yes", "--home", BETA, "--agent", "antigravity"], m);
+      const { project } = recordOf(m, BETA);
+      expect(code).toBe(0);
+      expect(body.agent.connected).toBeNull();
+      expect(body.manual).toMatch(
+        new RegExp(`^agy mcp add --type http ${project} http://\\S+/mcp/\\S+$`),
+      );
+      expect(m.calls.some((c) => c.startsWith("$ agy mcp add "))).toBe(false);
+      expect([...m.servers.agy]).toEqual(["nimblebrain-beta"]);
+      await json(["uninstall", "--yes", "--home", BETA], m);
+      expect([...m.servers.agy]).toEqual(["nimblebrain-beta"]);
+    }
   });
 
   test("an older record with no name uninstalls the nimblebrain it registered", async () => {
