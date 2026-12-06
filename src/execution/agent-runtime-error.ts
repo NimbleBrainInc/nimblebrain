@@ -8,7 +8,7 @@ export class AgentRuntimeError extends Error {
   override readonly name = "AgentRuntimeError";
 
   constructor(
-    /** `agent_unreachable`, or `agent_<code>` for a failure the agent classified. */
+    /** `agent_unreachable`, `agent_model_unavailable`, or `agent_<code>` for a failure the agent classified. */
     readonly code: string,
     message: string,
     options?: ErrorOptions,

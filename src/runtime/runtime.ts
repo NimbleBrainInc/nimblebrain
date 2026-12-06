@@ -2541,6 +2541,23 @@ export class Runtime {
     const runId = spec.runId ?? `run_${crypto.randomUUID().slice(0, 12)}`;
     const agentRuntime = this.agentRuntimeFor(spec, runId);
 
+    // One layer decides whether a worker-model pin can run: a pin named under
+    // another runtime's own model fails loudly here rather than silently
+    // running on another agent or telling the user to configure a provider for
+    // a subscription id. A regular/slot pin on an own-model runtime runs on
+    // the agent's own model (`useOwnModel`).
+    const owner = this.agentRuntimes.ownModelOwner(spec.model);
+    if (owner && !namesOwnModel(spec.model, agentRuntime)) {
+      const subject = binding ? "This conversation" : "This run";
+      const target = agentRuntime.title ?? "the current runtime";
+      const fallbackFix = binding ? "Start a new conversation." : "Update the run's model.";
+      throw new AgentRuntimeError(
+        "agent_model_unavailable",
+        `${subject} is pinned to ${owner.title} model "${owner.modelId}", which ${target} cannot run. ${owner.switchFix ?? fallbackFix}`,
+      );
+    }
+    const useOwnModel = agentRuntime.capabilities.ownModel !== undefined && !owner;
+
     const { workWorkspace, activeWorkspace } = await this.resolveRunWorkspaces(spec);
     const briefingWsId = spec.briefingWorkspaceId;
     const reqCtx = buildRunContext(spec, runId, workWorkspace, attended);
@@ -2788,6 +2805,7 @@ export class Runtime {
                 messages,
                 tools,
                 config: engineConfig,
+                ...(useOwnModel ? { useOwnModel: true } : {}),
                 ...(engineConfig.hooks?.rewriteHistory
                   ? { compaction: { model: this.getModelSlot("fast") } }
                   : {}),
@@ -6521,12 +6539,11 @@ export class Runtime {
     // allowlist is an explicit operator statement, so when one exists it binds
     // whether or not providers are configured.
     if (!isModelInPolicy(modelString, this.config.modelPolicy?.allowed)) return false;
-    // A model the default runtime's own model names (`claude-code-subscription:opus`)
+    // A model named under any own-model runtime (`claude-code-subscription:opus`)
     // is never a caller's default: a preference becomes the slot default, which
     // sizes runs and serves the native engine, and the catalog knows neither.
-    // A conversation may still pin one (`resolveRequestModelString`).
-    if (namesOwnModel(modelString, this.agentRuntimes.select(this.config.execution?.default)))
-      return false;
+    // A conversation may still pin one on its runtime (`resolveRequestModelString`).
+    if (this.agentRuntimes.ownModelOwner(modelString)) return false;
     // With no provider configured the model is let through, so the turn fails
     // as the resolver fails it: naming how to configure one.
     if (Object.keys(this.config.providers ?? {}).length === 0 && !this._gatewayProviders)

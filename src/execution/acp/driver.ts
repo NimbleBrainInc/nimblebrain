@@ -129,6 +129,12 @@ export interface AcpDriver {
    * names only the address that did not answer.
    */
   readonly unreachableFix?: string;
+  /**
+   * What a person does when the agent cannot run a conversation's pinned
+   * model, as one sentence (`Run \`npx nimblebrain use claude --model opus\`,
+   * or start a new conversation.`).
+   */
+  readonly modelUnavailableFix?: (model: string) => string;
   /** What the agent said about itself at `initialize`, in its own terms (`_meta`). */
   describe?(init: acp.InitializeResponse): RuntimeDescription;
   /**

@@ -89,4 +89,37 @@ describe("MessageList — keys carry the conversation", () => {
     await act(async () => root.unmount());
     container.remove();
   });
+
+  test("agent_model_unavailable shows the fix message as headline with no retry button", async () => {
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = ReactDOMClient.createRoot(container);
+    const fix =
+      'This conversation is pinned to Claude Code model "opus", which the current runtime cannot run. Run `npx nimblebrain use claude` to use it again, or start a new conversation.';
+    await act(async () => {
+      root.render(
+        React.createElement(MessageList, {
+          messages: [
+            { role: "user", content: "hi", timestamp: "2026-01-01T00:00:00.000Z" },
+            {
+              role: "assistant",
+              content: "",
+              error: fix,
+              errorCode: "agent_model_unavailable",
+              timestamp: "2026-01-01T00:00:01.000Z",
+            },
+          ],
+          isStreaming: false,
+          streamingState: null,
+          preparingTool: null,
+          displayDetail: "balanced",
+          onRetry: () => {},
+        }),
+      );
+    });
+    expect(container.textContent).toContain("npx nimblebrain use claude");
+    expect(container.textContent).not.toContain("Retry");
+    await act(async () => root.unmount());
+    container.remove();
+  });
 });

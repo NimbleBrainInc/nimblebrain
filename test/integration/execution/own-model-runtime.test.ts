@@ -408,4 +408,247 @@ describe("a subscription runtime's agent, described and failing", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  test("fails with agent_model_unavailable when the agent refuses session/set_config_option", async () => {
+    const prompts: string[] = [];
+    const refusing = createAcpRuntime(
+      "own",
+      createSubscriptionCliDriver("claude-code"),
+      scriptedConnection({
+        script: (p) => {
+          if (!p.includes("Generate a 3-6 word title")) prompts.push(p);
+          return [{ text: "ok" }];
+        },
+        modelOption: ["claude-code-subscription:sonnet", "claude-code-subscription:opus"],
+        refuseConfigOption: () => acp.RequestError.invalidParams(undefined, "model disabled"),
+      }),
+    );
+    const dir = join(tmpdir(), `nimblebrain-own-refuse-model-${Date.now()}`);
+    mkdirSync(dir, { recursive: true });
+    const rt = await Runtime.start({ ...config, workDir: dir, agentRuntimes: [refusing] });
+    try {
+      await provisionTestWorkspace(rt);
+      await rt.getWorkspaceStore().addMember(TEST_WORKSPACE_ID, USER.id, "member");
+      const err = await rt
+        .chat({
+          message: "hi",
+          workspaceId: TEST_WORKSPACE_ID,
+          identity: USER,
+          model: "claude-code-subscription:opus",
+        })
+        .catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(AgentRuntimeError);
+      expect((err as AgentRuntimeError).code).toBe("agent_model_unavailable");
+      expect((err as AgentRuntimeError).message).toContain('Claude Code refused model "opus"');
+      expect((err as AgentRuntimeError).message).toContain("npx nimblebrain use claude --model opus");
+      expect((err as AgentRuntimeError).cause).toBeInstanceOf(acp.RequestError);
+      expect(prompts).toEqual([]);
+    } finally {
+      await rt.shutdown();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("fails with agent_model_unavailable when a pinned worker model is unlisted or the agent offers no option", async () => {
+    const unlistedPrompts: string[] = [];
+    const noOptionPrompts: string[] = [];
+    const claudeUnlisted = createAcpRuntime(
+      "claude",
+      createSubscriptionCliDriver("claude-code"),
+      scriptedConnection({
+        script: (p) => {
+          if (!p.includes("Generate a 3-6 word title")) unlistedPrompts.push(p);
+          return [{ text: "ok" }];
+        },
+        modelOption: [
+          "claude-code-subscription:sonnet",
+          "claude-code-subscription:opus",
+          "claude-code-subscription:haiku",
+        ],
+      }),
+    );
+    const claudeNoOption = createAcpRuntime(
+      "claude-no-opt",
+      createSubscriptionCliDriver("claude-code"),
+      scriptedConnection({
+        script: (p) => {
+          if (!p.includes("Generate a 3-6 word title")) noOptionPrompts.push(p);
+          return [{ text: "ok" }];
+        },
+      }),
+    );
+    const dir1 = join(tmpdir(), `nimblebrain-own-unlisted-${Date.now()}`);
+    const dir2 = join(tmpdir(), `nimblebrain-own-noopt-${Date.now()}`);
+    mkdirSync(dir1, { recursive: true });
+    mkdirSync(dir2, { recursive: true });
+    const rt1 = await Runtime.start({
+      ...config,
+      workDir: dir1,
+      execution: { default: "claude" },
+      agentRuntimes: [claudeUnlisted],
+    });
+    const rt2 = await Runtime.start({
+      ...config,
+      workDir: dir2,
+      execution: { default: "claude-no-opt" },
+      agentRuntimes: [claudeNoOption],
+    });
+    try {
+      await provisionTestWorkspace(rt1);
+      await rt1.getWorkspaceStore().addMember(TEST_WORKSPACE_ID, USER.id, "member");
+      const err1 = await rt1
+        .chat({
+          message: "hi",
+          workspaceId: TEST_WORKSPACE_ID,
+          identity: USER,
+          model: "claude-code-subscription:claude-sonnet-4-5[1m]",
+        })
+        .catch((e: unknown) => e);
+      expect(err1).toBeInstanceOf(AgentRuntimeError);
+      expect((err1 as AgentRuntimeError).code).toBe("agent_model_unavailable");
+      expect((err1 as AgentRuntimeError).message).toContain(
+        "npx nimblebrain use claude --model claude-sonnet-4-5[1m]",
+      );
+      expect(unlistedPrompts).toEqual([]);
+
+      await provisionTestWorkspace(rt2);
+      await rt2.getWorkspaceStore().addMember(TEST_WORKSPACE_ID, USER.id, "member");
+      const err2 = await rt2
+        .chat({
+          message: "hi",
+          workspaceId: TEST_WORKSPACE_ID,
+          identity: USER,
+          model: "claude-code-subscription:opus",
+        })
+        .catch((e: unknown) => e);
+      expect(err2).toBeInstanceOf(AgentRuntimeError);
+      expect((err2 as AgentRuntimeError).code).toBe("agent_model_unavailable");
+      expect((err2 as AgentRuntimeError).message).toContain(
+        "npx nimblebrain use claude --model opus",
+      );
+      expect(noOptionPrompts).toEqual([]);
+      // A legacy/unpicked conversation pinned to the slot model still runs on the agent's own.
+      const legacy = await rt2.chat({
+        message: "legacy ok",
+        workspaceId: TEST_WORKSPACE_ID,
+        identity: USER,
+      });
+      expect(legacy.response).toBe("ok");
+    } finally {
+      await rt1.shutdown();
+      await rt2.shutdown();
+      rmSync(dir1, { recursive: true, force: true });
+      rmSync(dir2, { recursive: true, force: true });
+    }
+  });
+
+  test("refuses a conversation pinned to Claude Code when resumed on Codex or native, naming use claude", async () => {
+    const dir = join(tmpdir(), `nimblebrain-own-switch-${Date.now()}`);
+    mkdirSync(dir, { recursive: true });
+    // 1. Create a conversation pinned to claude-code-subscription:opus on Claude Code.
+    const claudeRt = await Runtime.start({
+      ...config,
+      workDir: dir,
+      execution: { default: "claude-code" },
+      agentRuntimes: [
+        createAcpRuntime(
+          "claude-code",
+          createSubscriptionCliDriver("claude-code"),
+          scriptedConnection({
+            script: () => [{ text: "on opus" }],
+            modelOption: ["claude-code-subscription:sonnet", "claude-code-subscription:opus"],
+          }),
+        ),
+      ],
+    });
+    let convId: string;
+    try {
+      await provisionTestWorkspace(claudeRt);
+      await claudeRt.getWorkspaceStore().addMember(TEST_WORKSPACE_ID, USER.id, "member");
+      const created = await claudeRt.chat({
+        message: "start on opus",
+        workspaceId: TEST_WORKSPACE_ID,
+        identity: USER,
+        model: "claude-code-subscription:opus",
+      });
+      convId = created.conversationId;
+    } finally {
+      await claudeRt.shutdown();
+    }
+
+    // 2. Resume after `use codex`: Codex is never called; door fails naming `use claude`.
+    const codexPrompts: string[] = [];
+    const codexRt = await Runtime.start({
+      ...config,
+      workDir: dir,
+      execution: { default: "codex" },
+      agentRuntimes: [
+        createAcpRuntime(
+          "codex",
+          createSubscriptionCliDriver("codex"),
+          scriptedConnection({
+            script: (p) => {
+              codexPrompts.push(p);
+              return [{ text: "on codex" }];
+            },
+          }),
+        ),
+      ],
+    });
+    try {
+      const err = await codexRt
+        .chat({
+          conversationId: convId,
+          message: "continue",
+          workspaceId: TEST_WORKSPACE_ID,
+          identity: USER,
+        })
+        .catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(AgentRuntimeError);
+      expect((err as AgentRuntimeError).code).toBe("agent_model_unavailable");
+      expect((err as AgentRuntimeError).message).toContain("Claude Code");
+      expect((err as AgentRuntimeError).message).toContain("Codex");
+      expect((err as AgentRuntimeError).message).toContain("npx nimblebrain use claude");
+      expect(codexPrompts).toEqual([]);
+      // Pin-time refusal on Codex even with no API providers configured.
+      expect(codexRt.isModelPermitted("claude-code-subscription:opus")).toBe(false);
+      const pinErr = await codexRt
+        .chat({
+          message: "new on claude",
+          workspaceId: TEST_WORKSPACE_ID,
+          identity: USER,
+          model: "claude-code-subscription:opus",
+        })
+        .catch((e: unknown) => e);
+      expect(pinErr).toBeInstanceOf(ModelNotAllowedError);
+    } finally {
+      await codexRt.shutdown();
+    }
+
+    // 3. Resume after `use api` (native runtime): door fails naming `use claude`, not a missing provider.
+    const nativeRt = await Runtime.start({
+      identityProvider: devProvider,
+      languageModel: refusingModel(),
+      models: { default: "anthropic:claude-sonnet-4-6", fast: "anthropic:claude-haiku-4-5" },
+      logging: { disabled: true },
+      workDir: dir,
+    });
+    try {
+      const err = await nativeRt
+        .chat({
+          conversationId: convId,
+          message: "continue on api",
+          workspaceId: TEST_WORKSPACE_ID,
+          identity: USER,
+        })
+        .catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(AgentRuntimeError);
+      expect((err as AgentRuntimeError).code).toBe("agent_model_unavailable");
+      expect((err as AgentRuntimeError).message).toContain("npx nimblebrain use claude");
+      expect(nativeRt.isModelPermitted("claude-code-subscription:opus")).toBe(false);
+    } finally {
+      await nativeRt.shutdown();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

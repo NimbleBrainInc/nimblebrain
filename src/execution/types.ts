@@ -121,6 +121,12 @@ export interface ResolvedRun {
    * runtime may run it on a cheaper path (a faster model, no tool connection).
    */
   internal?: boolean;
+  /**
+   * Run on the agent's own model without setting a model config option: set by
+   * the door when a runtime that brings its own model (`ownModel`) runs a
+   * conversation carrying a legacy/slot pin rather than one of its own models.
+   */
+  useOwnModel?: boolean;
 }
 
 /** How a runtime reaches the platform for the length of one run. */

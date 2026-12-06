@@ -94,6 +94,8 @@ export interface ScriptedAgentOptions {
    * these values, the first current, and take `session/set_config_option` on it.
    */
   modelOption?: string[];
+  /** Refuse `session/set_config_option` with this error (e.g. an ACP `RequestError`). */
+  refuseConfigOption?: () => unknown;
   /**
    * Answer a cancelled turn with this instead of `cancelled`, as an agent whose
    * turn ended as the cancel arrived would; a throw fails the turn instead.
@@ -203,6 +205,7 @@ export function createScriptedAgent(opts: ScriptedAgentOptions): acp.AgentApp {
         : { sessionId };
     })
     .onRequest(acp.methods.agent.session.setConfigOption, (ctx) => {
+      if (opts.refuseConfigOption) throw opts.refuseConfigOption();
       const value = "value" in ctx.params ? ctx.params.value : undefined;
       if (!opts.modelOption?.includes(String(value))) {
         throw acp.RequestError.invalidParams(undefined, "no such option value");

@@ -34,15 +34,62 @@ export const SUBSCRIPTION_SESSION_META_KEY = "nimblebrain-subscription/session";
 /** The worker's `session/prompt` error key: why the turn failed, `{ code, message }`. */
 export const SUBSCRIPTION_FAILURE_META_KEY = "nimblebrain-subscription/failure";
 
-const TITLES = { "claude-code": "Claude Code", codex: "Codex" } as const;
+const SUBSCRIPTION_CLIS = {
+  "claude-code": { title: "Claude Code", useCommand: "npx nimblebrain use claude" },
+  codex: { title: "Codex", useCommand: "npx nimblebrain use codex" },
+} as const;
 
-export function createSubscriptionCliDriver(cli: "claude-code" | "codex"): AcpDriver {
+export type SubscriptionCli = keyof typeof SUBSCRIPTION_CLIS;
+
+/** The `ownModel` prefix for a subscription CLI (`claude-code-subscription`). */
+export function subscriptionOwnModel(cli: SubscriptionCli): string {
+  return `${cli}-subscription`;
+}
+
+/**
+ * If `model` is named under a subscription CLI's own model
+ * (`claude-code-subscription:opus`), return that CLI's name, `use` command and
+ * model id; otherwise `undefined`.
+ */
+export function parseSubscriptionModel(model: string):
+  | {
+      cli: SubscriptionCli;
+      ownModel: string;
+      modelId: string;
+      title: string;
+      useCommand: string;
+    }
+  | undefined {
+  for (const [cli, info] of Object.entries(SUBSCRIPTION_CLIS) as [
+    SubscriptionCli,
+    (typeof SUBSCRIPTION_CLIS)[SubscriptionCli],
+  ][]) {
+    const ownModel = subscriptionOwnModel(cli);
+    if (model.startsWith(`${ownModel}:`) && model.length > ownModel.length + 1) {
+      return {
+        cli,
+        ownModel,
+        modelId: model.slice(ownModel.length + 1),
+        title: info.title,
+        useCommand: info.useCommand,
+      };
+    }
+  }
+  return undefined;
+}
+
+export function createSubscriptionCliDriver(cli: SubscriptionCli): AcpDriver {
+  const info = SUBSCRIPTION_CLIS[cli];
   return {
-    title: TITLES[cli],
+    title: info.title,
     // The worker is the `nimblebrain` CLI's; `up` starts it again.
     unreachableFix:
       "Start it on this machine with `npx nimblebrain up`, then send your message again.",
-    capabilities: { spendGate: false, ownModel: `${cli}-subscription` },
+    modelUnavailableFix: (model) => {
+      const id = parseSubscriptionModel(model)?.modelId ?? model;
+      return `Run \`${info.useCommand} --model ${id}\`, or start a new conversation.`;
+    },
+    capabilities: { spendGate: false, ownModel: subscriptionOwnModel(cli) },
     toolSurface: cli === "claude-code" ? "projection" : "mixed",
     outcome: subscriptionOutcome,
     describe: subscriptionDescription,

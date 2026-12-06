@@ -14,7 +14,7 @@
  *   Only with a gateway and a credential: without them the agent
  *   calls its providers as it is configured (a developer's machine).
  * - `session/set_config_option` on the session's `model` option, when the
- *   agent lists the run's model there (`chooseModel`).
+ *   door asks the agent to run a pinned model (`chooseModel`).
  *
  * The credential travels only to the agent, as a header it presents to the
  * gateway; it is never logged.
@@ -22,6 +22,7 @@
 
 import * as acp from "@agentclientprotocol/sdk/unstable";
 import { type MODEL_PROVIDERS, modelGatewayBaseURL } from "../../model/registry.ts";
+import { AgentRuntimeError } from "../agent-runtime-error.ts";
 import type { ResolvedRun } from "../types.ts";
 import type { AcpStandardDelivery } from "./driver.ts";
 
@@ -89,33 +90,92 @@ export async function deliverModelAccess(
   return true;
 }
 
+export interface ChooseModelContext {
+  /** Human-readable agent name (`Claude Code`, or the runtime id). */
+  agentName: string;
+  /**
+   * True when the runtime brings its own model and the door did not set
+   * `useOwnModel`: the run explicitly pinned one of this runtime's models, so
+   * an agent offering no `model` option must fail rather than run its own.
+   */
+  required: boolean;
+  /** Actionable fix sentence for a person when the pinned model is unavailable. */
+  fix?: (model: string) => string;
+}
+
 /**
- * Run the session on the run's model when the agent offers it: the session's
- * `model` config option (ACP `category: "model"`, a select) is set to the
- * run's model when that is one of its values and not already current.
- * Otherwise the agent keeps its own, so a conversation pinned to a model the
- * agent does not list (one made before the agent offered a choice, or on
- * another runtime) runs on the agent's model, as it did before. Resolves
- * whether it changed the option.
+ * Run the session on the run's pinned model via ACP's `model` session config
+ * option (`category: "model"`, a select). When `run.internal` or
+ * `run.useOwnModel` is set, the door has chosen the agent's own model and this
+ * is a no-op. Otherwise the pinned model must be current or listed and accepted
+ * by `session/set_config_option`, or the run fails with `AgentRuntimeError`
+ * (`agent_model_unavailable`) rather than silently running on another model.
+ * Resolves whether it changed the option.
  */
 export async function chooseModel(
   agent: Pick<acp.ClientContext, "request">,
   sessionId: string,
   configOptions: acp.SessionConfigOption[] | null | undefined,
   run: ResolvedRun,
+  ctx: ChooseModelContext,
 ): Promise<boolean> {
+  if (run.internal || run.useOwnModel) return false;
   const option = configOptions?.find((o) => o.category === "model" && o.type === "select");
-  if (option?.type !== "select" || option.currentValue === run.config.model) return false;
+  if (option?.type !== "select") {
+    if (!ctx.required) return false;
+    throw modelUnavailableError(
+      ctx,
+      run.config.model,
+      `${ctx.agentName} does not offer model "${displayModelId(run.config.model)}".`,
+    );
+  }
+  if (option.currentValue === run.config.model) return false;
   const values = option.options.flatMap((o) =>
     "value" in o ? [o.value] : o.options.map((v) => v.value),
   );
-  if (!values.includes(run.config.model)) return false;
-  await agent.request(acp.methods.agent.session.setConfigOption, {
-    sessionId,
-    configId: option.id,
-    value: run.config.model,
-  });
+  if (!values.includes(run.config.model)) {
+    throw modelUnavailableError(
+      ctx,
+      run.config.model,
+      `${ctx.agentName} does not offer model "${displayModelId(run.config.model)}".`,
+    );
+  }
+  try {
+    await agent.request(acp.methods.agent.session.setConfigOption, {
+      sessionId,
+      configId: option.id,
+      value: run.config.model,
+    });
+  } catch (err) {
+    if (run.config.signal?.aborted) throw err;
+    throw modelUnavailableError(
+      ctx,
+      run.config.model,
+      `${ctx.agentName} refused model "${displayModelId(run.config.model)}".`,
+      err,
+    );
+  }
   return true;
+}
+
+function modelUnavailableError(
+  ctx: ChooseModelContext,
+  model: string,
+  reason: string,
+  cause?: unknown,
+): AgentRuntimeError {
+  const fix = ctx.fix?.(model);
+  return new AgentRuntimeError(
+    "agent_model_unavailable",
+    fix ? `${reason} ${fix}` : reason,
+    cause !== undefined ? { cause } : undefined,
+  );
+}
+
+/** Short model suffix for subscription pins (`claude-code-subscription:opus` -> `opus`), else full id. */
+function displayModelId(model: string): string {
+  const idx = model.indexOf(":");
+  return idx > 0 && model.slice(0, idx).endsWith("-subscription") ? model.slice(idx + 1) : model;
 }
 
 /** What went by ACP's own fields, for the driver to leave out of its `_meta`. */

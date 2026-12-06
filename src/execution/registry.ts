@@ -10,10 +10,22 @@ import type { AgentRuntimeConfig, ExecutionConfig } from "../config/execution.ts
 import { createAcpRuntime } from "./acp/acp-runtime.ts";
 import type { AcpDriver } from "./acp/driver.ts";
 import { createNimbleBrainAgentDriver } from "./acp/drivers/nimblebrain-agent.ts";
-import { createSubscriptionCliDriver } from "./acp/drivers/subscription-cli.ts";
+import {
+  createSubscriptionCliDriver,
+  parseSubscriptionModel,
+} from "./acp/drivers/subscription-cli.ts";
 import { createHttpConnection } from "./acp/http-connection.ts";
 import { createNativeRuntime, NATIVE_RUNTIME_ID } from "./native-runtime.ts";
 import type { AgentRuntime } from "./types.ts";
+
+/** The runtime that owns a worker-model pin (`claude-code-subscription:opus`). */
+export interface OwnModelOwner {
+  ownModel: string;
+  modelId: string;
+  title: string;
+  /** How to switch back to the owning runtime, when known. */
+  switchFix?: string;
+}
 
 export interface AgentRuntimes {
   /**
@@ -21,6 +33,12 @@ export interface AgentRuntimes {
    * run, so changing the default retargets the next run.
    */
   select(defaultId: string | undefined): AgentRuntime;
+  /**
+   * If `model` is named under any own-model runtime (a registered runtime or a
+   * known subscription CLI whose worker is no longer configured), return its
+   * owner; otherwise `undefined`.
+   */
+  ownModelOwner(model: string): OwnModelOwner | undefined;
 }
 
 export interface AgentRuntimeDeps {
@@ -90,8 +108,36 @@ export function createAgentRuntimes(
       throw new Error(`execution.default names "${id}", which is not a configured runtime`);
     return runtime;
   };
+  const ownModelOwner = (model: string): OwnModelOwner | undefined => {
+    const sub = parseSubscriptionModel(model);
+    for (const runtime of runtimes.values()) {
+      const own = runtime.capabilities.ownModel;
+      if (own && model.startsWith(`${own}:`) && model.length > own.length + 1) {
+        return {
+          ownModel: own,
+          modelId: model.slice(own.length + 1),
+          title: runtime.title ?? runtime.id,
+          ...(sub
+            ? {
+                switchFix: `Run \`${sub.useCommand}\` to use it again, or start a new conversation.`,
+              }
+            : {}),
+        };
+      }
+    }
+    if (sub) {
+      return {
+        ownModel: sub.ownModel,
+        modelId: sub.modelId,
+        title: sub.title,
+        switchFix: `Run \`${sub.useCommand}\` to use it again, or start a new conversation.`,
+      };
+    }
+    return undefined;
+  };
+
   select(config?.default);
-  return { select };
+  return { select, ownModelOwner };
 }
 
 /** The driver for the agent a runtime entry names. */
