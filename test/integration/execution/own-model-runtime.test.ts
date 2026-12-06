@@ -440,7 +440,9 @@ describe("a subscription runtime's agent, described and failing", () => {
       expect(err).toBeInstanceOf(AgentRuntimeError);
       expect((err as AgentRuntimeError).code).toBe("agent_model_unavailable");
       expect((err as AgentRuntimeError).message).toContain('Claude Code refused model "opus"');
-      expect((err as AgentRuntimeError).message).toContain("npx nimblebrain use claude --model opus");
+      expect((err as AgentRuntimeError).message).toContain(
+        "npx nimblebrain use claude --model opus",
+      );
       expect((err as AgentRuntimeError).cause).toBeInstanceOf(acp.RequestError);
       expect(prompts).toEqual([]);
     } finally {

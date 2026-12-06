@@ -2540,23 +2540,7 @@ export class Runtime {
     // a handle for the run before it started names the id it minted.
     const runId = spec.runId ?? `run_${crypto.randomUUID().slice(0, 12)}`;
     const agentRuntime = this.agentRuntimeFor(spec, runId);
-
-    // One layer decides whether a worker-model pin can run: a pin named under
-    // another runtime's own model fails loudly here rather than silently
-    // running on another agent or telling the user to configure a provider for
-    // a subscription id. A regular/slot pin on an own-model runtime runs on
-    // the agent's own model (`useOwnModel`).
-    const owner = this.agentRuntimes.ownModelOwner(spec.model);
-    if (owner && !namesOwnModel(spec.model, agentRuntime)) {
-      const subject = binding ? "This conversation" : "This run";
-      const target = agentRuntime.title ?? "the current runtime";
-      const fallbackFix = binding ? "Start a new conversation." : "Update the run's model.";
-      throw new AgentRuntimeError(
-        "agent_model_unavailable",
-        `${subject} is pinned to ${owner.title} model "${owner.modelId}", which ${target} cannot run. ${owner.switchFix ?? fallbackFix}`,
-      );
-    }
-    const useOwnModel = agentRuntime.capabilities.ownModel !== undefined && !owner;
+    const useOwnModel = this.resolveRunOwnModel(spec.model, agentRuntime, Boolean(binding));
 
     const { workWorkspace, activeWorkspace } = await this.resolveRunWorkspaces(spec);
     const briefingWsId = spec.briefingWorkspaceId;
@@ -2954,6 +2938,31 @@ export class Runtime {
    */
   chatPromotesTools(): boolean {
     return this.agentRuntimes.select(this.config.execution?.default).capabilities.promotesTools;
+  }
+
+  /**
+   * One layer decides whether a worker-model pin can run: a pin named under
+   * another runtime's own model fails loudly here rather than silently running
+   * on another agent or telling the user to configure a provider for a
+   * subscription id. Returns `true` when an own-model runtime should run a
+   * regular/slot pin on its own model (`ResolvedRun.useOwnModel`).
+   */
+  private resolveRunOwnModel(
+    model: string,
+    agentRuntime: AgentRuntime,
+    isConversation: boolean,
+  ): boolean {
+    const owner = this.agentRuntimes.ownModelOwner(model);
+    if (owner && !namesOwnModel(model, agentRuntime)) {
+      const subject = isConversation ? "This conversation" : "This run";
+      const target = agentRuntime.title ?? "the current runtime";
+      const fallbackFix = isConversation ? "Start a new conversation." : "Update the run's model.";
+      throw new AgentRuntimeError(
+        "agent_model_unavailable",
+        `${subject} is pinned to ${owner.title} model "${owner.modelId}", which ${target} cannot run. ${owner.switchFix ?? fallbackFix}`,
+      );
+    }
+    return agentRuntime.capabilities.ownModel !== undefined && !owner;
   }
 
   private agentRuntimeFor(spec: RunSpec, runId: string): AgentRuntime {
