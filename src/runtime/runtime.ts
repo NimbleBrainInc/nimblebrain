@@ -7463,12 +7463,14 @@ export class Runtime {
     // cooperatively) and clears the run map. Order matters: stop the
     // producers first, then dismantle their dependencies.
     this.runBus.reset();
-    // The conversations plugin receives a turn's writes after the engine emits
-    // them; settle them before its server stops.
-    await this._conversations?.flush();
     // Stop unattended runs and let them report their end (error `internal`,
     // transient: a shutdown is not a cancel) while the tasks server still runs.
+    // Their end reports are conversation writes too, so the flush comes after.
     await this._runWorker?.stop();
+    // The conversations plugin receives a turn's writes after the engine emits
+    // them; settle them, including those queued by the writers stopped above,
+    // before its server stops.
+    await this._conversations?.flush();
     // Stop all sources across all workspace registries. A shared source (the
     // system source, the platform apps) is not stopped by a registry; the
     // runtime created them, so it stops them here, each once.
