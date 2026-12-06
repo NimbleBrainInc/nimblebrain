@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Breaking
+
+- The always-on core skill that sets how the assistant talks to the user is named `plain-replies`, and its text is shorter. An override or `status: disabled` file named `customer-communication` no longer shadows it: rename it to `plain-replies` ([docs](https://docs.nimblebrain.ai/using/skills/#platform-defaults-and-overriding-one)).
+
 ## [0.91.0] - 2026-12-05
 
 ### Changed
