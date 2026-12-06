@@ -30,6 +30,7 @@ import {
   type ReportedCall,
   spawnFailure,
   subscriptionEnv,
+  subscriptionModelId,
   type TokenUsage,
   type TurnInput,
   type TurnResult,
@@ -485,7 +486,7 @@ function claudeTotals(final: ClaudeMessage | undefined): {
   calls: ReportedCall[];
 } {
   const calls: ReportedCall[] = Object.entries(final?.modelUsage ?? {}).map(([model, u]) => ({
-    model: `claude-code-subscription:${model}`,
+    model: subscriptionModelId("claude-code", model),
     purpose: "turn",
     usage: {
       inputTokens: u.inputTokens ?? 0,

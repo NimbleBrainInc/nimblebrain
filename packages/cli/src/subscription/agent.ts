@@ -12,6 +12,7 @@ import {
   BackendRefused,
   type Refusal,
   type SessionPurpose,
+  subscriptionModelId,
   type TurnInput,
 } from "./backends/types.ts";
 import type { Bridge } from "./bridge.ts";
@@ -58,7 +59,7 @@ export function createWorkerAgent(backend: Backend, bridge: Bridge, plan?: strin
   const sessions = new Map<string, Session>();
   // Each choice by its option value (`claude-code-subscription:opus`) and the id its CLI takes.
   const models = (backend.models ?? []).map((m) => ({
-    value: modelOptionValue(backend, m.id),
+    value: subscriptionModelId(backend.id, m.id),
     cliId: m.id,
     name: m.name,
   }));
@@ -238,15 +239,6 @@ function sessionInput(
     ...(session.mcpUrl ? { mcpUrl: session.mcpUrl } : {}),
     ...(session.model ? { model: session.model } : {}),
   };
-}
-
-/**
- * A model's value in the session's `model` option: the id the runtime records
- * the backend's calls under (`claude-code-subscription`), then the id its CLI
- * takes. A conversation pinned to it runs on this backend's model by that name.
- */
-export function modelOptionValue(backend: Pick<Backend, "id">, cliId: string): string {
-  return `${backend.id}-subscription:${cliId}`;
 }
 
 /** What `session/new`'s `_meta` says the session is for; anything but `internal` is a turn. */

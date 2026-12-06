@@ -127,6 +127,15 @@ export function emptyUsage(): TokenUsage {
 }
 
 /**
+ * A backend's model id as the runtime knows it (`<backend>-subscription:<model>`).
+ * Shared by the session's `model` config option and each backend's reported
+ * usage calls, so both speak the same id.
+ */
+export function subscriptionModelId(backendId: Backend["id"], model: string): string {
+  return `${backendId}-subscription:${model}`;
+}
+
+/**
  * Rejects when `child` could not be started: `cli_missing` when its binary is
  * not found, else `cli_failed`, so a turn that races it fails instead of
  * waiting on output that never comes. Never resolves; handled here, so a
