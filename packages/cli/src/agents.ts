@@ -97,6 +97,11 @@ export async function connectAgent(
       const res = await deps.exec("codex", ["mcp", "add", name, "--url", mcpUrl]);
       return res.code === 0 ? { connected: agent, name } : { connected: null, name, manual };
     }
+    if (agent === "antigravity") {
+      // `agy mcp add` takes its flags before the name, and replaces a server of that name.
+      const res = await deps.exec("agy", ["mcp", "add", "--type", "http", name, mcpUrl]);
+      return res.code === 0 ? { connected: agent, name } : { connected: null, name, manual };
+    }
     await connectCursor(deps, name, mcpUrl);
     return { connected: agent, name };
   } catch {
@@ -109,13 +114,30 @@ async function registered(deps: Deps, agent: Agent, name: string): Promise<boole
   if (agent === "claude-code") return (await deps.exec("claude", ["mcp", "get", name])).code === 0;
   if (agent === "codex") return (await deps.exec("codex", ["mcp", "get", name])).code === 0;
   if (agent === "cursor") return name in ((await readCursor(deps)).mcpServers ?? {});
+  if (agent === "antigravity") return (await agyServerNames(deps)).includes(name);
   return false;
+}
+
+/**
+ * The servers Antigravity's CLI has, from `agy mcp list`: a header row, then
+ * one row per server starting with its name. It has no `get`.
+ */
+async function agyServerNames(deps: Deps): Promise<string[]> {
+  const res = await deps.exec("agy", ["mcp", "list"]);
+  if (res.code !== 0) return [];
+  const lines = res.stdout
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean);
+  const rows = /^NAME\b/.test(lines[0] ?? "") ? lines.slice(1) : lines;
+  return rows.map((line) => line.split(/\s+/)[0] ?? "").filter(Boolean);
 }
 
 /** Removes this install's registration, by the name it recorded; every other server stays. Best effort. */
 export async function disconnectAgent(deps: Deps, agent: Agent, name: string): Promise<void> {
   if (agent === "claude-code") await deps.exec("claude", ["mcp", "remove", "-s", "user", name]);
   if (agent === "codex") await deps.exec("codex", ["mcp", "remove", name]);
+  if (agent === "antigravity") await deps.exec("agy", ["mcp", "remove", name]);
   if (agent !== "cursor") return;
   try {
     const config = await readCursor(deps);
@@ -144,6 +166,7 @@ async function connectCursor(deps: Deps, name: string, mcpUrl: string): Promise<
 function manualSettings(agent: Agent, name: string, mcpUrl: string): string {
   if (agent === "claude-code") return `claude mcp add --transport http -s user ${name} ${mcpUrl}`;
   if (agent === "codex") return `codex mcp add ${name} --url ${mcpUrl}`;
+  if (agent === "antigravity") return `agy mcp add --type http ${name} ${mcpUrl}`;
   return `Add to ~/.cursor/mcp.json: {"mcpServers":{"${name}":{"url":"${mcpUrl}"}}}`;
 }
 
@@ -206,6 +229,7 @@ function globalSkillsDir(deps: Deps, agent: Agent): string | undefined {
     return join(deps.env.CLAUDE_CONFIG_DIR?.trim() || join(deps.home, ".claude"), "skills");
   if (agent === "codex") return join(deps.home, ".agents", "skills");
   if (agent === "cursor") return join(deps.home, ".cursor", "skills");
+  if (agent === "antigravity") return join(deps.home, ".gemini", "config", "skills");
   return undefined;
 }
 
