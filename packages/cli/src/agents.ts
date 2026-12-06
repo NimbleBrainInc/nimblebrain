@@ -147,7 +147,6 @@ async function resolveRegistration(
 
 async function agyRegistered(deps: Deps, name: string): Promise<"yes" | "no" | "unknown"> {
   const names = await agyServerNames(deps);
-  if (names === "missing") return "no";
   if (names === null) return "unknown";
   return names.includes(name) ? "yes" : "no";
 }
@@ -180,13 +179,12 @@ const AGY_LIST_HEADER = /^NAME\s+TYPE\s+STATUS\s+COMMAND\/URL$/;
  * The servers Antigravity's CLI has, from `agy mcp list`: a
  * `NAME TYPE STATUS COMMAND/URL` header row followed by one row per server
  * starting with its name, or the literal `No MCP servers configured.` message
- * when empty. Returns `"missing"` when `agy` is not installed, or `null` when
- * an installed CLI fails or prints an unrecognized format.
+ * when empty. Returns `null` when `agy` is unavailable, exits non-zero, or
+ * prints an unrecognized format.
  */
-async function agyServerNames(deps: Deps): Promise<string[] | "missing" | null> {
+async function agyServerNames(deps: Deps): Promise<string[] | null> {
   const res = await deps.exec("agy", ["mcp", "list"]);
-  if (res.missing) return "missing";
-  if (res.code !== 0) return null;
+  if (res.missing || res.code !== 0) return null;
   const lines = res.stdout
     .split("\n")
     .map((line) => line.trim())

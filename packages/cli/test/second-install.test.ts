@@ -269,17 +269,20 @@ describe("the coding agent's server name", () => {
     );
   });
 
-  test("when agy is missing, the answer gives the agy line to run by hand", async () => {
-    const m = machine({ env, servers: {} });
+  test("when agy is missing, the answer gives the agy line to run by hand without reusing an unverified name", async () => {
+    const m = machine({ env, servers: { agy: ["nimblebrain-beta"] } });
     m.deps.exec = (
       (exec) => async (cmd, args, o) =>
         cmd === "agy" ? missing() : exec(cmd, args, o)
     )(m.deps.exec);
     const { body } = await json(["--yes", "--home", BETA, "--agent", "antigravity"], m);
+    const { project } = recordOf(m, BETA);
     expect(body.agent.connected).toBeNull();
     expect(body.manual).toMatch(
-      /^agy mcp add --type http nimblebrain-beta http:\/\/\S+\/mcp\/\S+$/,
+      new RegExp(`^agy mcp add --type http ${project} http://\\S+/mcp/\\S+$`),
     );
+    expect(m.calls.some((c) => c.startsWith("$ agy mcp add "))).toBe(false);
+    expect([...m.servers.agy]).toEqual(["nimblebrain-beta"]);
   });
 
   test("agy mcp list reporting No MCP servers configured. is treated as no servers", async () => {
