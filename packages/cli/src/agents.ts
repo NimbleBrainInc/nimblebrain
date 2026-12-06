@@ -56,37 +56,19 @@ export interface Connection {
 /**
  * Registers the workspace's MCP URL with a coding agent, through each agent's
  * own supported way: its CLI where it has one, its config file where it does
- * not. Never fails `init`: an agent that is not installed, or refuses, gets
- * the settings to add by hand, because the instance is up and usable either way.
+ * not. Never fails `init`: an agent that is not installed, refuses, or whose
+ * existing servers cannot be verified gets the settings to add by hand,
+ * because the instance is up and usable either way.
  *
  * Under `nimblebrain`, the default home's name, an earlier registration is
  * replaced: it is the default install's. Any other name never replaces one
  * this install did not make: when the agent already has a server by that
- * name, the install registers under `fallback` (its project) instead.
+ * name, the install registers under `fallback` (its project) instead, and
+ * when that check is inconclusive, it skips automatic registration and returns
+ * `manual` under `fallback`.
  *
  * The URL needs no credential: the local instance uses the `dev` adapter.
  */
-async function resolveRegistration(
-  deps: Deps,
-  agent: Exclude<Agent, "none">,
-  mcpUrl: string,
-  names: { name: string; fallback: string },
-): Promise<{ name: string; inconclusive?: Connection }> {
-  if (names.name === SERVER_NAME) return { name: names.name };
-  const exists = await registered(deps, agent, names.name);
-  if (exists === "unknown") {
-    return {
-      name: names.fallback,
-      inconclusive: {
-        connected: null,
-        name: names.fallback,
-        manual: manualSettings(agent, names.fallback, mcpUrl),
-      },
-    };
-  }
-  return { name: exists === "yes" ? names.fallback : names.name };
-}
-
 export async function connectAgent(
   deps: Deps,
   agent: Agent,
@@ -134,6 +116,33 @@ export async function connectAgent(
   } catch {
     return { connected: null, name, manual: manualSettings(agent, name, mcpUrl) };
   }
+}
+
+/**
+ * Picks the server name to register under: `names.name` for the default home
+ * or when unused, `names.fallback` when `names.name` is already registered,
+ * or an inconclusive manual `Connection` under `names.fallback` when the
+ * agent's existing servers cannot be verified.
+ */
+async function resolveRegistration(
+  deps: Deps,
+  agent: Exclude<Agent, "none">,
+  mcpUrl: string,
+  names: { name: string; fallback: string },
+): Promise<{ name: string; inconclusive?: Connection }> {
+  if (names.name === SERVER_NAME) return { name: names.name };
+  const exists = await registered(deps, agent, names.name);
+  if (exists === "unknown") {
+    return {
+      name: names.fallback,
+      inconclusive: {
+        connected: null,
+        name: names.fallback,
+        manual: manualSettings(agent, names.fallback, mcpUrl),
+      },
+    };
+  }
+  return { name: exists === "yes" ? names.fallback : names.name };
 }
 
 async function agyRegistered(deps: Deps, name: string): Promise<"yes" | "no" | "unknown"> {
