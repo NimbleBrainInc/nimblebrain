@@ -37,23 +37,19 @@ export function useComposerModel() {
   // model named here would actually take effect on it, mid-conversation. There
   // is nothing true for the control to state and nothing safe for it to offer,
   // so it shows nothing. On a runtime with its own model, a conversation bound
-  // to a model its agent does not offer runs on the agent's own, so the
-  // control would state something false; it shows nothing there either.
+  // to a model its agent does not offer is not one of the picker's choices (a
+  // catalog pin runs on the agent's own; an unavailable worker pin fails at
+  // send), so the control shows nothing there either.
   const bindingUnknown =
     Boolean(conversationId) &&
     (!boundModel || (runsOn !== undefined && !offered.some((m) => m.id === boundModel)));
-
-  // A new conversation on a runtime with its own model is sent with that
-  // model unless another is picked, so it is pinned to what the control shows,
-  // never to the slot default the agent does not offer.
-  const agentDefault = runsOn && !conversationId ? offered[0]?.id : undefined;
 
   return {
     models: bindingUnknown ? [] : offered,
     runsOn,
     boundModel,
     defaultModel: runsOn ? offered[0]?.id : newConversationModel,
-    pendingModel: pendingModel ?? agentDefault,
+    pendingModel,
     setPendingModel,
   };
 }

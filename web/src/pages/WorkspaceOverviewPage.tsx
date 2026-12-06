@@ -72,10 +72,6 @@ export function WorkspaceOverviewPage() {
   // connector needing attention never appears after the rest have settled.
   const connectorsReady = workspace != null && connectors?.workspaceId === workspace.id;
 
-  // A starter sends what the composer would: on a runtime with its own model,
-  // that model, so the conversation is pinned to what the composer shows.
-  const { pendingModel: starterModel } = useComposerModel();
-
   /** Send a question and open the chat over the main area. */
   const ask = useCallback(
     (text: string, files?: File[], model?: string) => {
@@ -90,9 +86,9 @@ export function WorkspaceOverviewPage() {
       const { target } = action;
       if (target.type === "navigate") navigate(target.to);
       else if (target.type === "conversation") openFullscreen(target.id);
-      else if (target.type === "ask") ask(target.prompt, undefined, starterModel);
+      else if (target.type === "ask") ask(target.prompt);
     },
-    [navigate, openFullscreen, ask, starterModel],
+    [navigate, openFullscreen, ask],
   );
 
   if (!workspace) {

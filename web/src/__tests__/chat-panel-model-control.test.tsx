@@ -60,10 +60,22 @@ const { ChatPanel } = await import("../components/ChatPanel");
 const { chatStore } = await import("../hooks/chat-store");
 const { useComposerModel } = await import("../hooks/useComposerModel");
 
-/** What a send from the composer would carry, as both composers read it. */
+/** What a send from the composer would carry and display, as both composers read it. */
 function SendModelProbe() {
-  const { pendingModel } = useComposerModel();
-  return React.createElement("output", { "data-send-model": pendingModel ?? "" });
+  const { defaultModel, pendingModel, setPendingModel } = useComposerModel();
+  return React.createElement(
+    "div",
+    null,
+    React.createElement("output", {
+      "data-default-model": defaultModel ?? "",
+      "data-send-model": pendingModel ?? "",
+    }),
+    React.createElement("button", {
+      type: "button",
+      "data-pick-opus": "true",
+      onClick: () => setPendingModel("claude-code-subscription:opus"),
+    }),
+  );
 }
 
 import type { WorkspaceInfo } from "../context/WorkspaceContext";
@@ -208,7 +220,7 @@ describe("ChatPanel model control on a runtime that brings its own model", () =>
     expect(modelControl()?.textContent).toContain("Opus");
   });
 
-  test("a first send with nothing picked carries the agent's own model, so the pin is what it showed", async () => {
+  test("a first send with nothing picked sends no model while showing the agent's own, and an explicit pick pins it", async () => {
     container = document.createElement("div");
     document.body.appendChild(container);
     root = ReactDOMClient.createRoot(container);
@@ -240,9 +252,13 @@ describe("ChatPanel model control on a runtime that brings its own model", () =>
         ),
       );
     });
-    expect(container.querySelector("output")?.getAttribute("data-send-model")).toBe(
-      "claude-code-subscription:sonnet",
-    );
+    const output = container.querySelector("output");
+    expect(output?.getAttribute("data-default-model")).toBe("claude-code-subscription:sonnet");
+    expect(output?.getAttribute("data-send-model")).toBe("");
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>("[data-pick-opus]")?.click();
+    });
+    expect(output?.getAttribute("data-send-model")).toBe("claude-code-subscription:opus");
   });
 
   test("offers nothing for a conversation bound to a model its agent does not list", async () => {
