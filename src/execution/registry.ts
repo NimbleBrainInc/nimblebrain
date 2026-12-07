@@ -120,7 +120,7 @@ function findOwnModelOwner(
   model: string,
 ): OwnModelOwner | undefined {
   const sub = parseSubscriptionModel(model);
-  const switchFix = sub
+  const switchFix = sub?.useCommand
     ? `Run \`${sub.useCommand}\` to use it again, or start a new conversation.`
     : undefined;
   for (const runtime of runtimes.values()) {

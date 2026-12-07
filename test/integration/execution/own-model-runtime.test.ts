@@ -983,4 +983,175 @@ describe("a subscription runtime's agent, described and failing", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   }, 15_000);
+
+  test("a budgeted run pinned to Claude Code while Codex is default omits the budget-removal fix", async () => {
+    const dir = join(tmpdir(), `nimblebrain-own-budget-mismatch-${Date.now()}`);
+    mkdirSync(dir, { recursive: true });
+    const codexPrompts: string[] = [];
+    const rt = await Runtime.start({
+      identityProvider: devProvider,
+      languageModel: createEchoModel(),
+      models: { default: "claude-code-subscription:opus", fast: "anthropic:claude-haiku-4-5" },
+      logging: { disabled: true },
+      workDir: dir,
+      execution: { default: "codex" },
+      agentRuntimes: [
+        createAcpRuntime(
+          "codex",
+          createSubscriptionCliDriver("codex"),
+          scriptedConnection({
+            script: (p) => {
+              codexPrompts.push(p);
+              return [{ text: "from codex" }];
+            },
+          }),
+        ),
+      ],
+    });
+    try {
+      await provisionTestWorkspace(rt);
+      await rt.getWorkspaceStore().addMember(TEST_WORKSPACE_ID, USER.id, "member");
+
+      const bothErr = await rt
+        .executeTask({
+          prompt: "mismatched budgeted run",
+          workspaceId: TEST_WORKSPACE_ID,
+          identity: USER,
+          spendAccounts: [{ id: "task:1", unit: "input_tokens", remaining: 100_000 }],
+          maxRunInputTokens: 100_000,
+        })
+        .catch((e: unknown) => e);
+      expect(bothErr).toBeInstanceOf(AgentRuntimeError);
+      expect((bothErr as AgentRuntimeError).code).toBe("agent_model_unavailable");
+      expect((bothErr as AgentRuntimeError).message).toBe(
+        'This run is pinned to Claude Code model "opus", but Codex cannot enforce its spend accounts and input-token cap, so it was routed to the native runtime, which cannot run Claude Code models. Use a configured provider model.',
+      );
+      expect((bothErr as AgentRuntimeError).message).not.toContain("remove the run's");
+      expect((bothErr as AgentRuntimeError).message).not.toContain("npx nimblebrain use");
+
+      // Removing the budget terms selects Codex again, which still cannot run a Claude Code pin.
+      const unbudgetedErr = await rt
+        .executeTask({
+          prompt: "mismatched unbudgeted run",
+          workspaceId: TEST_WORKSPACE_ID,
+          identity: USER,
+        })
+        .catch((e: unknown) => e);
+      expect(unbudgetedErr).toBeInstanceOf(AgentRuntimeError);
+      expect((unbudgetedErr as AgentRuntimeError).code).toBe("agent_model_unavailable");
+      expect(codexPrompts).toEqual([]);
+    } finally {
+      await rt.shutdown();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 15_000);
+
+  test("an optionless Codex backend refuses an explicit Codex pin without naming use codex --model", async () => {
+    const dir = join(tmpdir(), `nimblebrain-own-codex-pin-${Date.now()}`);
+    const nativeDir = join(tmpdir(), `nimblebrain-own-codex-native-${Date.now()}`);
+    mkdirSync(dir, { recursive: true });
+    mkdirSync(nativeDir, { recursive: true });
+    const codexPrompts: string[] = [];
+    const codexRt = await Runtime.start({
+      ...config,
+      workDir: dir,
+      execution: { default: "codex" },
+      agentRuntimes: [
+        createAcpRuntime(
+          "codex",
+          createSubscriptionCliDriver("codex"),
+          scriptedConnection({
+            script: (p) => {
+              if (!p.includes("Generate a 3-6 word title")) codexPrompts.push(p);
+              return [{ text: "on codex" }];
+            },
+          }),
+        ),
+      ],
+    });
+    const nativeRt = await Runtime.start({
+      identityProvider: devProvider,
+      languageModel: refusingModel(),
+      models: { default: "codex-subscription:o3", fast: "anthropic:claude-haiku-4-5" },
+      logging: { disabled: true },
+      workDir: nativeDir,
+    });
+    try {
+      await provisionTestWorkspace(codexRt);
+      await codexRt.getWorkspaceStore().addMember(TEST_WORKSPACE_ID, USER.id, "member");
+      await provisionTestWorkspace(nativeRt);
+      await nativeRt.getWorkspaceStore().addMember(TEST_WORKSPACE_ID, USER.id, "member");
+
+      const chatErr = await codexRt
+        .chat({
+          message: "pin o3",
+          workspaceId: TEST_WORKSPACE_ID,
+          identity: USER,
+          model: "codex-subscription:o3",
+        })
+        .catch((e: unknown) => e);
+      expect(chatErr).toBeInstanceOf(AgentRuntimeError);
+      expect((chatErr as AgentRuntimeError).code).toBe("agent_model_unavailable");
+      expect((chatErr as AgentRuntimeError).message).toBe(
+        'Codex does not offer model "o3". Start a new conversation.',
+      );
+      expect((chatErr as AgentRuntimeError).message).not.toContain("use codex");
+
+      const taskErr = await codexRt
+        .executeTask({
+          prompt: "pin o3 task",
+          workspaceId: TEST_WORKSPACE_ID,
+          identity: USER,
+          model: "codex-subscription:o3",
+        })
+        .catch((e: unknown) => e);
+      expect(taskErr).toBeInstanceOf(AgentRuntimeError);
+      expect((taskErr as AgentRuntimeError).code).toBe("agent_model_unavailable");
+      expect((taskErr as AgentRuntimeError).message).toBe(
+        'Codex does not offer model "o3". Update the run\'s model.',
+      );
+      expect((taskErr as AgentRuntimeError).message).not.toContain("use codex");
+      expect(codexPrompts).toEqual([]);
+
+      // Unpicked chat still runs on Codex's own model.
+      const unpicked = await codexRt.chat({
+        message: "unpicked on codex",
+        workspaceId: TEST_WORKSPACE_ID,
+        identity: USER,
+      });
+      expect(unpicked.response).toBe("on codex");
+
+      // On another runtime, a Codex pin also uses the fallback fixes rather than `use codex --model`.
+      const nativeChatErr = await nativeRt
+        .chat({
+          message: "codex pin on native",
+          workspaceId: TEST_WORKSPACE_ID,
+          identity: USER,
+        })
+        .catch((e: unknown) => e);
+      expect(nativeChatErr).toBeInstanceOf(AgentRuntimeError);
+      expect((nativeChatErr as AgentRuntimeError).code).toBe("agent_model_unavailable");
+      expect((nativeChatErr as AgentRuntimeError).message).toBe(
+        'This conversation is pinned to Codex model "o3", which the current runtime cannot run. Start a new conversation.',
+      );
+
+      const nativeTaskErr = await nativeRt
+        .executeTask({
+          prompt: "codex pin task on native",
+          workspaceId: TEST_WORKSPACE_ID,
+          identity: USER,
+        })
+        .catch((e: unknown) => e);
+      expect(nativeTaskErr).toBeInstanceOf(AgentRuntimeError);
+      expect((nativeTaskErr as AgentRuntimeError).code).toBe("agent_model_unavailable");
+      expect((nativeTaskErr as AgentRuntimeError).message).toBe(
+        'This run is pinned to Codex model "o3", which the current runtime cannot run. Update the run\'s model.',
+      );
+    } finally {
+      await codexRt.shutdown();
+      await nativeRt.shutdown();
+      rmSync(dir, { recursive: true, force: true });
+      rmSync(nativeDir, { recursive: true, force: true });
+    }
+  }, 15_000);
 });

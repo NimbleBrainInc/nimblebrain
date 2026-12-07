@@ -96,11 +96,12 @@ export interface ChooseModelContext {
   /**
    * True when the runtime brings its own model and the door did not set
    * `useOwnModel`: the run explicitly pinned one of this runtime's models, so
-   * an agent offering no `model` option must fail rather than run its own.
+   * an agent offering no `model` option or not listing that model must fail
+   * rather than run its own.
    */
   required: boolean;
   /** Actionable fix sentence for a person when the pinned model is unavailable. */
-  fix?: (model: string) => string;
+  fix?: (model: string, isConversation: boolean) => string;
   /** How to format a model id in user-facing error messages. Defaults to the raw id. */
   displayModelId?: (model: string) => string;
 }
@@ -109,10 +110,12 @@ export interface ChooseModelContext {
  * Run the session on the run's pinned model via ACP's `model` session config
  * option (`category: "model"`, a select). When `run.internal` or
  * `run.useOwnModel` is set, the door has chosen the agent's own model and this
- * is a no-op. Otherwise the pinned model must be current or listed and accepted
- * by `session/set_config_option`, or the run fails with `AgentRuntimeError`
- * (`agent_model_unavailable`) rather than silently running on another model.
- * Resolves whether it changed the option.
+ * is a no-op. When `ctx.required` is false and the agent offers no `model`
+ * option or does not list the run's model, the agent keeps its own model and
+ * this returns `false`. Otherwise the pinned model must be current or listed
+ * and accepted by `session/set_config_option`, or the run fails with
+ * `AgentRuntimeError` (`agent_model_unavailable`) rather than silently running
+ * on another model. Resolves whether it changed the option.
  */
 export async function chooseModel(
   agent: Pick<acp.ClientContext, "request">,
@@ -128,7 +131,7 @@ export async function chooseModel(
     if (!ctx.required) return false;
     throw modelUnavailableError(
       ctx,
-      run.config.model,
+      run,
       `${ctx.agentName} does not offer model "${label(run.config.model)}".`,
     );
   }
@@ -137,9 +140,10 @@ export async function chooseModel(
     "value" in o ? [o.value] : o.options.map((v) => v.value),
   );
   if (!values.includes(run.config.model)) {
+    if (!ctx.required) return false;
     throw modelUnavailableError(
       ctx,
-      run.config.model,
+      run,
       `${ctx.agentName} does not offer model "${label(run.config.model)}".`,
     );
   }
@@ -154,7 +158,7 @@ export async function chooseModel(
     if (run.config.signal?.aborted) throw err;
     throw modelUnavailableError(
       ctx,
-      run.config.model,
+      run,
       `${ctx.agentName} refused model "${label(run.config.model)}".`,
       err,
     );
@@ -166,7 +170,7 @@ export async function chooseModel(
   if (updated?.currentValue !== run.config.model) {
     throw modelUnavailableError(
       ctx,
-      run.config.model,
+      run,
       `${ctx.agentName} kept model "${label(updated?.currentValue ?? option.currentValue)}" instead of "${label(run.config.model)}".`,
     );
   }
@@ -175,11 +179,11 @@ export async function chooseModel(
 
 function modelUnavailableError(
   ctx: ChooseModelContext,
-  model: string,
+  run: ResolvedRun,
   reason: string,
   cause?: unknown,
 ): AgentRuntimeError {
-  const fix = ctx.fix?.(model);
+  const fix = ctx.fix?.(run.config.model, run.conversationId !== null);
   return new AgentRuntimeError(
     "agent_model_unavailable",
     fix ? `${reason} ${fix}` : reason,

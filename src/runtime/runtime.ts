@@ -8699,9 +8699,9 @@ const UNHELD_TERM_COPY: Record<UnheldRuntimeTerm, { cause: string; removeLabel: 
  * Error copy when a run or conversation is pinned to an own-model runtime's
  * model that the selected runtime cannot run. When budget terms routed the run
  * to native, the message names the preferred runtime, every unheld budget term,
- * and switching to a configured provider model or removing those terms;
- * otherwise it names the current runtime and the fix to switch runtimes or
- * models.
+ * and switching to a configured provider model (plus removing those terms when
+ * the preferred runtime owns the pin); otherwise it names the current runtime
+ * and the fix to switch runtimes or models.
  */
 function ownModelUnavailableMessage(
   owner: OwnModelOwner,
@@ -8719,7 +8719,11 @@ function ownModelUnavailableMessage(
     const modelFix = isConversation
       ? "Start a new conversation on a configured provider model"
       : "Use a configured provider model";
-    return `${subject} is pinned to ${owner.title} model "${owner.modelId}", but ${blocker} cannot enforce its ${cause}, so it was routed to the native runtime, which cannot run ${owner.title} models. ${modelFix}, or remove the run's ${removeTarget}.`;
+    const removeFix =
+      budgetFallback.preferred.capabilities.ownModel === owner.ownModel
+        ? `, or remove the run's ${removeTarget}`
+        : "";
+    return `${subject} is pinned to ${owner.title} model "${owner.modelId}", but ${blocker} cannot enforce its ${cause}, so it was routed to the native runtime, which cannot run ${owner.title} models. ${modelFix}${removeFix}.`;
   }
   const target = agentRuntime.title ?? "the current runtime";
   const fallbackFix = isConversation ? "Start a new conversation." : "Update the run's model.";
