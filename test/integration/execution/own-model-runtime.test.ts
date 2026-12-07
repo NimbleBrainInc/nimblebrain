@@ -1046,6 +1046,73 @@ describe("a subscription runtime's agent, described and failing", () => {
     }
   }, 15_000);
 
+  test("a budgeted run pinned to Codex while Codex is default omits the budget-removal fix", async () => {
+    const dir = join(tmpdir(), `nimblebrain-own-budget-codex-${Date.now()}`);
+    mkdirSync(dir, { recursive: true });
+    const codexPrompts: string[] = [];
+    const rt = await Runtime.start({
+      identityProvider: devProvider,
+      languageModel: createEchoModel(),
+      models: { default: "anthropic:claude-sonnet-4-6", fast: "anthropic:claude-haiku-4-5" },
+      logging: { disabled: true },
+      workDir: dir,
+      execution: { default: "codex" },
+      agentRuntimes: [
+        createAcpRuntime(
+          "codex",
+          createSubscriptionCliDriver("codex"),
+          scriptedConnection({
+            script: (p) => {
+              codexPrompts.push(p);
+              return [{ text: "from codex" }];
+            },
+          }),
+        ),
+      ],
+    });
+    try {
+      await provisionTestWorkspace(rt);
+      await rt.getWorkspaceStore().addMember(TEST_WORKSPACE_ID, USER.id, "member");
+
+      const spendErr = await rt
+        .executeTask({
+          prompt: "budgeted codex spend accounts",
+          workspaceId: TEST_WORKSPACE_ID,
+          identity: USER,
+          model: "codex-subscription:o3",
+          spendAccounts: [{ id: "task:1", unit: "input_tokens", remaining: 100_000 }],
+        })
+        .catch((e: unknown) => e);
+      expect(spendErr).toBeInstanceOf(AgentRuntimeError);
+      expect((spendErr as AgentRuntimeError).code).toBe("agent_model_unavailable");
+      expect((spendErr as AgentRuntimeError).message).toBe(
+        'This run is pinned to Codex model "o3", but Codex cannot enforce its spend accounts, so it was routed to the native runtime, which cannot run Codex models. Use a configured provider model.',
+      );
+      expect((spendErr as AgentRuntimeError).message).not.toContain("remove the run's");
+
+      const bothErr = await rt
+        .executeTask({
+          prompt: "budgeted codex spend accounts and input cap",
+          workspaceId: TEST_WORKSPACE_ID,
+          identity: USER,
+          model: "codex-subscription:o3",
+          spendAccounts: [{ id: "task:1", unit: "input_tokens", remaining: 100_000 }],
+          maxRunInputTokens: 100_000,
+        })
+        .catch((e: unknown) => e);
+      expect(bothErr).toBeInstanceOf(AgentRuntimeError);
+      expect((bothErr as AgentRuntimeError).code).toBe("agent_model_unavailable");
+      expect((bothErr as AgentRuntimeError).message).toBe(
+        'This run is pinned to Codex model "o3", but Codex cannot enforce its spend accounts and input-token cap, so it was routed to the native runtime, which cannot run Codex models. Use a configured provider model.',
+      );
+      expect((bothErr as AgentRuntimeError).message).not.toContain("remove the run's");
+      expect(codexPrompts).toEqual([]);
+    } finally {
+      await rt.shutdown();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 15_000);
+
   test("an optionless Codex backend refuses an explicit Codex pin without naming use codex --model", async () => {
     const dir = join(tmpdir(), `nimblebrain-own-codex-pin-${Date.now()}`);
     const nativeDir = join(tmpdir(), `nimblebrain-own-codex-native-${Date.now()}`);
