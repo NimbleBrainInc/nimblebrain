@@ -19,7 +19,7 @@ type HostedProvider = (typeof MODEL_PROVIDERS)[number];
 export const PROVIDER_DEFAULT_MODEL: Record<HostedProvider, string> = {
   anthropic: "claude-sonnet-5-5",
   openai: "gpt-6.1-sol",
-  google: "gemini-4-argon",
+  google: "gemini-4-neon",
   xai: "grok-4.7",
   nebius: "zai-org/GLM-5.3",
   greenpt: "glm-5.3",

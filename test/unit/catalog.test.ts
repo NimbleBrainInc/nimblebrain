@@ -77,6 +77,22 @@ describe("Model Catalog", () => {
     );
   });
 
+  it("resolves Gemini 4 Carbon, Neon and Hydrogen at Google's standard rates", () => {
+    const expected: Record<string, { input: number; output: number; cacheRead: number }> = {
+      "gemini-4-carbon": { input: 4, output: 20, cacheRead: 0.2 },
+      "gemini-4-neon": { input: 3, output: 15, cacheRead: 0.15 },
+      "gemini-4-hydrogen": { input: 1.5, output: 7.5, cacheRead: 0.075 },
+    };
+    const available = getAvailableModels({ google: {} }).google.map((m) => m.id);
+    for (const [id, cost] of Object.entries(expected)) {
+      const model = getModelByString(`google:${id}`);
+      expect(model?.cost, id).toEqual(cost);
+      expect(model?.limits.context, id).toBe(1_048_576);
+      expect(model?.capabilities.toolCall, id).toBe(true);
+      expect(available, id).toContain(id);
+    }
+  });
+
   it("getModel returns undefined for unknown model", () => {
     expect(getModel("anthropic", "nonexistent")).toBeUndefined();
     expect(getModel("unknown-provider", "anything")).toBeUndefined();
@@ -465,6 +481,9 @@ describe("Google thinking support", () => {
     // other. These rows are transcribed from Google's tables; changing one
     // should require changing this list and citing the source.
     const expected: Record<string, string[]> = {
+      "gemini-4-carbon": ["low", "medium", "high"],
+      "gemini-4-neon": ["low", "medium", "high"],
+      "gemini-4-hydrogen": ["low", "medium", "high"],
       "gemini-4-argon": ["low", "medium", "high"],
       "gemini-3.8-flash": ["low", "medium", "high"],
       "gemini-3.7-flash": ["low", "medium", "high"],
