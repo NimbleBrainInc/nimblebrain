@@ -8700,7 +8700,8 @@ const UNHELD_TERM_COPY: Record<UnheldRuntimeTerm, { cause: string; removeLabel: 
  * model that the selected runtime cannot run. When budget terms routed the run
  * to native, the message names the preferred runtime, every unheld budget term,
  * and switching to a configured provider model (plus removing those terms when
- * the preferred runtime owns the pin and accepts a pinned model); otherwise it
+ * the preferred runtime owns the pin and accepts a pinned model, conditioned on
+ * the default Claude Code worker offering that model); otherwise it
  * names the current runtime and the fix to switch runtimes or models.
  */
 function ownModelUnavailableMessage(
@@ -8721,7 +8722,7 @@ function ownModelUnavailableMessage(
       : "Use a configured provider model";
     const removeFix =
       budgetFallback.preferred.capabilities.ownModel === owner.ownModel && owner.switchFix
-        ? `, or remove the run's ${removeTarget}`
+        ? `, or remove the run's ${removeTarget} if the default Claude Code worker offers the pinned model`
         : "";
     return `${subject} is pinned to ${owner.title} model "${owner.modelId}", but ${blocker} cannot enforce its ${cause}, so it was routed to the native runtime, which cannot run ${owner.title} models. ${modelFix}${removeFix}.`;
   }

@@ -917,7 +917,7 @@ describe("a subscription runtime's agent, described and failing", () => {
       expect(spendErr).toBeInstanceOf(AgentRuntimeError);
       expect((spendErr as AgentRuntimeError).code).toBe("agent_model_unavailable");
       expect((spendErr as AgentRuntimeError).message).toBe(
-        'This run is pinned to Claude Code model "opus", but Claude Code cannot enforce its spend accounts, so it was routed to the native runtime, which cannot run Claude Code models. Use a configured provider model, or remove the run\'s spend budget.',
+        'This run is pinned to Claude Code model "opus", but Claude Code cannot enforce its spend accounts, so it was routed to the native runtime, which cannot run Claude Code models. Use a configured provider model, or remove the run\'s spend budget if the default Claude Code worker offers the pinned model.',
       );
       expect((spendErr as AgentRuntimeError).message).not.toContain("npx nimblebrain use claude");
 
@@ -933,7 +933,7 @@ describe("a subscription runtime's agent, described and failing", () => {
       expect(capErr).toBeInstanceOf(AgentRuntimeError);
       expect((capErr as AgentRuntimeError).code).toBe("agent_model_unavailable");
       expect((capErr as AgentRuntimeError).message).toBe(
-        'This run is pinned to Claude Code model "opus", but Claude Code cannot enforce its input-token cap, so it was routed to the native runtime, which cannot run Claude Code models. Use a configured provider model, or remove the run\'s input-token cap.',
+        'This run is pinned to Claude Code model "opus", but Claude Code cannot enforce its input-token cap, so it was routed to the native runtime, which cannot run Claude Code models. Use a configured provider model, or remove the run\'s input-token cap if the default Claude Code worker offers the pinned model.',
       );
       expect((capErr as AgentRuntimeError).message).not.toContain("npx nimblebrain use claude");
 
@@ -950,7 +950,7 @@ describe("a subscription runtime's agent, described and failing", () => {
       expect(bothErr).toBeInstanceOf(AgentRuntimeError);
       expect((bothErr as AgentRuntimeError).code).toBe("agent_model_unavailable");
       expect((bothErr as AgentRuntimeError).message).toBe(
-        'This run is pinned to Claude Code model "opus", but Claude Code cannot enforce its spend accounts and input-token cap, so it was routed to the native runtime, which cannot run Claude Code models. Use a configured provider model, or remove the run\'s spend budget and input-token cap.',
+        'This run is pinned to Claude Code model "opus", but Claude Code cannot enforce its spend accounts and input-token cap, so it was routed to the native runtime, which cannot run Claude Code models. Use a configured provider model, or remove the run\'s spend budget and input-token cap if the default Claude Code worker offers the pinned model.',
       );
       expect((bothErr as AgentRuntimeError).message).not.toContain("npx nimblebrain use claude");
       expect(claudePrompts).toEqual([]);
