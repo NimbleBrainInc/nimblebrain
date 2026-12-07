@@ -99,7 +99,11 @@ import type {
 import { CONNECTOR_SKILL_SYNTHETIC, SKILL_ACTIVATED_SYNTHETIC } from "../engine/types.ts";
 import { AgentRuntimeError } from "../execution/agent-runtime-error.ts";
 import { NATIVE_RUNTIME_ID } from "../execution/native-runtime.ts";
-import { type AgentRuntimes, createAgentRuntimes } from "../execution/registry.ts";
+import {
+  type AgentRuntimes,
+  createAgentRuntimes,
+  type OwnModelOwner,
+} from "../execution/registry.ts";
 import type { AgentRuntime, RuntimeModel } from "../execution/types.ts";
 import { FILES_CONTRACT, filesServerEnv } from "../files/contract.ts";
 import { createFilesHost, type FilesHost, type OwnerScope } from "../files/host.ts";
@@ -2539,8 +2543,13 @@ export class Runtime {
     // and file correlation and returned to the caller. A caller that handed out
     // a handle for the run before it started names the id it minted.
     const runId = spec.runId ?? `run_${crypto.randomUUID().slice(0, 12)}`;
-    const agentRuntime = this.agentRuntimeFor(spec, runId);
-    const useOwnModel = this.resolveRunOwnModel(spec.model, agentRuntime, Boolean(binding));
+    const { runtime: agentRuntime, budgetFallback } = this.agentRuntimeFor(spec, runId);
+    const useOwnModel = this.resolveRunOwnModel(
+      spec.model,
+      agentRuntime,
+      Boolean(binding),
+      budgetFallback,
+    );
 
     const { workWorkspace, activeWorkspace } = await this.resolveRunWorkspaces(spec);
     const briefingWsId = spec.briefingWorkspaceId;
@@ -2951,31 +2960,32 @@ export class Runtime {
     model: string,
     agentRuntime: AgentRuntime,
     isConversation: boolean,
+    budgetFallback?: BudgetFallback,
   ): boolean {
     const owner = this.agentRuntimes.ownModelOwner(model);
     if (owner && !namesOwnModel(model, agentRuntime)) {
-      const subject = isConversation ? "This conversation" : "This run";
-      const target = agentRuntime.title ?? "the current runtime";
-      const fallbackFix = isConversation ? "Start a new conversation." : "Update the run's model.";
       throw new AgentRuntimeError(
         "agent_model_unavailable",
-        `${subject} is pinned to ${owner.title} model "${owner.modelId}", which ${target} cannot run. ${owner.switchFix ?? fallbackFix}`,
+        ownModelUnavailableMessage(owner, agentRuntime, isConversation, budgetFallback),
       );
     }
     return agentRuntime.capabilities.ownModel !== undefined && !owner;
   }
 
-  private agentRuntimeFor(spec: RunSpec, runId: string): AgentRuntime {
+  private agentRuntimeFor(
+    spec: RunSpec,
+    runId: string,
+  ): { runtime: AgentRuntime; budgetFallback?: BudgetFallback } {
     const preferred = this.agentRuntimes.select(this.config.execution?.default);
     const unheld = termTheRuntimeCannotHold(preferred, spec, this.holdsByGrant(preferred));
-    if (!unheld) return preferred;
+    if (!unheld) return { runtime: preferred };
     const native = this.agentRuntimes.select(NATIVE_RUNTIME_ID);
     log.info("[runtime] run executes on the native runtime: the default cannot hold its terms", {
       runId,
       default: preferred.id,
       term: unheld,
     });
-    return native;
+    return { runtime: native, budgetFallback: { preferred, term: unheld } };
   }
 
   /**
@@ -8671,11 +8681,49 @@ function syncCoreSkills(workDir: string): void {
  * input-token cap; one held by the gateway's grant is held to both by the grant
  * its credential carries (ADR-0063).
  */
+type UnheldRuntimeTerm = "spend_accounts" | "max_run_input_tokens";
+
+interface BudgetFallback {
+  preferred: AgentRuntime;
+  term: UnheldRuntimeTerm;
+}
+
+const UNHELD_TERM_COPY: Record<UnheldRuntimeTerm, { cause: string; removeFix: string }> = {
+  spend_accounts: {
+    cause: "spend accounts",
+    removeFix: "remove the run's spend budget",
+  },
+  max_run_input_tokens: {
+    cause: "input-token cap",
+    removeFix: "remove the run's input-token cap",
+  },
+};
+
+function ownModelUnavailableMessage(
+  owner: OwnModelOwner,
+  agentRuntime: AgentRuntime,
+  isConversation: boolean,
+  budgetFallback?: BudgetFallback,
+): string {
+  const subject = isConversation ? "This conversation" : "This run";
+  if (budgetFallback) {
+    const blocker = budgetFallback.preferred.title ?? budgetFallback.preferred.id;
+    const { cause, removeFix } = UNHELD_TERM_COPY[budgetFallback.term];
+    const modelFix = isConversation
+      ? "Start a new conversation on a configured provider model"
+      : "Use a configured provider model";
+    return `${subject} is pinned to ${owner.title} model "${owner.modelId}", but ${blocker} cannot enforce its ${cause}, so it was routed to the native runtime, which cannot run ${owner.title} models. ${modelFix}, or ${removeFix}.`;
+  }
+  const target = agentRuntime.title ?? "the current runtime";
+  const fallbackFix = isConversation ? "Start a new conversation." : "Update the run's model.";
+  return `${subject} is pinned to ${owner.title} model "${owner.modelId}", which ${target} cannot run. ${owner.switchFix ?? fallbackFix}`;
+}
+
 function termTheRuntimeCannotHold(
   runtime: AgentRuntime,
   spec: RunSpec,
   heldByGrant: boolean,
-): "spend_accounts" | "max_run_input_tokens" | undefined {
+): UnheldRuntimeTerm | undefined {
   if (runtime.capabilities.spendGate || heldByGrant) return undefined;
   if (spec.budget.spendAccounts?.length) return "spend_accounts";
   if (spec.budget.maxRunInputTokens !== undefined) return "max_run_input_tokens";

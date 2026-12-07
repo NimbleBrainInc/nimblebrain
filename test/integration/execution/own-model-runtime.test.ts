@@ -174,7 +174,7 @@ describe("a default runtime that brings its own model", () => {
     expect(nativeCalls).toEqual([]);
   });
 
-  test("a conversation pinned to a model the agent offers runs on it; any other keeps the agent's own", async () => {
+  test("a conversation pinned to a model the agent offers runs on it; an unpicked one keeps the agent's own, and an unlisted one fails with agent_model_unavailable", async () => {
     const before = agentLog.configCalls.length;
     await runtime.chat({
       message: "on the big one",
@@ -822,4 +822,108 @@ describe("a subscription runtime's agent, described and failing", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   }, 20_000);
+
+  test("a budgeted run pinned to the default subscription model names the budget cause and working fixes instead of use claude", async () => {
+    const dir = join(tmpdir(), `nimblebrain-own-budget-${Date.now()}`);
+    mkdirSync(dir, { recursive: true });
+    const claudePrompts: string[] = [];
+    const nativeCount: string[] = [];
+    const echo = createEchoModel();
+    const countedNative: LanguageModelV4 = {
+      ...echo,
+      doGenerate(options) {
+        nativeCount.push("doGenerate");
+        return echo.doGenerate(options);
+      },
+      doStream(options) {
+        nativeCount.push("doStream");
+        return echo.doStream(options);
+      },
+    };
+    const rt = await Runtime.start({
+      identityProvider: devProvider,
+      languageModel: countedNative,
+      models: { default: "anthropic:claude-sonnet-4-6", fast: "anthropic:claude-haiku-4-5" },
+      logging: { disabled: true },
+      workDir: dir,
+      execution: { default: "claude-code" },
+      agentRuntimes: [
+        createAcpRuntime(
+          "claude-code",
+          createSubscriptionCliDriver("claude-code"),
+          scriptedConnection({
+            script: (p) => {
+              claudePrompts.push(p);
+              return [{ text: "from claude" }];
+            },
+            modelOption: ["claude-code-subscription:sonnet", "claude-code-subscription:opus"],
+          }),
+        ),
+      ],
+    });
+    try {
+      await provisionTestWorkspace(rt);
+      await rt.getWorkspaceStore().addMember(TEST_WORKSPACE_ID, USER.id, "member");
+
+      const spendErr = await rt
+        .executeTask({
+          prompt: "budgeted spend accounts",
+          workspaceId: TEST_WORKSPACE_ID,
+          identity: USER,
+          model: "claude-code-subscription:opus",
+          spendAccounts: [{ id: "task:1", unit: "input_tokens", remaining: 100_000 }],
+        })
+        .catch((e: unknown) => e);
+      expect(spendErr).toBeInstanceOf(AgentRuntimeError);
+      expect((spendErr as AgentRuntimeError).code).toBe("agent_model_unavailable");
+      expect((spendErr as AgentRuntimeError).message).toBe(
+        'This run is pinned to Claude Code model "opus", but Claude Code cannot enforce its spend accounts, so it was routed to the native runtime, which cannot run Claude Code models. Use a configured provider model, or remove the run\'s spend budget.',
+      );
+      expect((spendErr as AgentRuntimeError).message).not.toContain("npx nimblebrain use claude");
+
+      const capErr = await rt
+        .executeTask({
+          prompt: "budgeted input cap",
+          workspaceId: TEST_WORKSPACE_ID,
+          identity: USER,
+          model: "claude-code-subscription:opus",
+          maxRunInputTokens: 100_000,
+        })
+        .catch((e: unknown) => e);
+      expect(capErr).toBeInstanceOf(AgentRuntimeError);
+      expect((capErr as AgentRuntimeError).code).toBe("agent_model_unavailable");
+      expect((capErr as AgentRuntimeError).message).toBe(
+        'This run is pinned to Claude Code model "opus", but Claude Code cannot enforce its input-token cap, so it was routed to the native runtime, which cannot run Claude Code models. Use a configured provider model, or remove the run\'s input-token cap.',
+      );
+      expect((capErr as AgentRuntimeError).message).not.toContain("npx nimblebrain use claude");
+      expect(claudePrompts).toEqual([]);
+      expect(nativeCount).toEqual([]);
+
+      // Both named fixes work on the same runtime:
+      // 1. Remove the spend budget -> stays on Claude Code with the pinned model.
+      const unbudgeted = await rt.executeTask({
+        prompt: "unbudgeted opus",
+        workspaceId: TEST_WORKSPACE_ID,
+        identity: USER,
+        model: "claude-code-subscription:opus",
+      });
+      expect(unbudgeted.output).toBe("from claude");
+      expect(claudePrompts).toHaveLength(1);
+      expect(nativeCount).toEqual([]);
+
+      // 2. Use a configured provider model with the spend budget -> runs on native.
+      const onProvider = await rt.executeTask({
+        prompt: "budgeted provider",
+        workspaceId: TEST_WORKSPACE_ID,
+        identity: USER,
+        model: "anthropic:claude-sonnet-4-6",
+        spendAccounts: [{ id: "task:2", unit: "input_tokens", remaining: 100_000 }],
+      });
+      expect(onProvider.output).toContain("budgeted provider");
+      expect(nativeCount.length).toBeGreaterThan(0);
+    } finally {
+      await rt.shutdown();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 15_000);
 });
