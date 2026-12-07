@@ -167,4 +167,27 @@ describe("a subscription CLI worker", () => {
     );
     expect(runtimes.select("codex").capabilities.ownModel).toBe("codex-subscription");
   });
+
+  test("ownModelOwner switchFix restores the exact pinned --model id, shell-quoted when needed", () => {
+    const configured = createAgentRuntimes(
+      cli("claude-code"),
+      [],
+      deps({ dev: true, connectionCredential: null }),
+    );
+    const nativeOnly = createAgentRuntimes(
+      undefined,
+      [],
+      deps({ dev: true, connectionCredential: null }),
+    );
+    for (const runtimes of [configured, nativeOnly]) {
+      expect(runtimes.ownModelOwner("claude-code-subscription:opus")?.switchFix).toBe(
+        "Run `npx nimblebrain use claude --model opus` to use it again, or start a new conversation.",
+      );
+      expect(
+        runtimes.ownModelOwner("claude-code-subscription:claude-sonnet-4-5[1m]")?.switchFix,
+      ).toBe(
+        "Run `npx nimblebrain use claude --model 'claude-sonnet-4-5[1m]'` to use it again, or start a new conversation.",
+      );
+    }
+  });
 });

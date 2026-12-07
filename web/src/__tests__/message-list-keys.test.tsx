@@ -95,7 +95,7 @@ describe("MessageList — keys carry the conversation", () => {
     document.body.appendChild(container);
     const root = ReactDOMClient.createRoot(container);
     const fix =
-      'This conversation is pinned to Claude Code model "opus", which the current runtime cannot run. Run `npx nimblebrain use claude` to use it again, or start a new conversation.';
+      'This conversation is pinned to Claude Code model "opus", which the current runtime cannot run. Run `npx nimblebrain use claude --model opus` to use it again, or start a new conversation.';
     await act(async () => {
       root.render(
         React.createElement(MessageList, {
@@ -117,7 +117,7 @@ describe("MessageList — keys carry the conversation", () => {
         }),
       );
     });
-    expect(container.textContent).toContain("npx nimblebrain use claude");
+    expect(container.textContent).toContain("npx nimblebrain use claude --model opus");
     expect(container.textContent).not.toContain("Retry");
     await act(async () => root.unmount());
     container.remove();

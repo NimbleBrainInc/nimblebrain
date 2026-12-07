@@ -48,8 +48,8 @@ export function subscriptionOwnModel(cli: SubscriptionCli): string {
 
 /**
  * If `model` is named under a subscription CLI's own model
- * (`claude-code-subscription:opus`), return that CLI's name, `use` command and
- * model id; otherwise `undefined`.
+ * (`claude-code-subscription:opus`), return that CLI's name, `use` command
+ * pinned to that model, and model id; otherwise `undefined`.
  */
 export function parseSubscriptionModel(model: string):
   | {
@@ -66,12 +66,13 @@ export function parseSubscriptionModel(model: string):
   ][]) {
     const ownModel = subscriptionOwnModel(cli);
     if (model.startsWith(`${ownModel}:`) && model.length > ownModel.length + 1) {
+      const modelId = model.slice(ownModel.length + 1);
       return {
         cli,
         ownModel,
-        modelId: model.slice(ownModel.length + 1),
+        modelId,
         title: info.title,
-        useCommand: info.useCommand,
+        useCommand: useModelCommand(info.useCommand, modelId),
       };
     }
   }
@@ -87,7 +88,7 @@ export function createSubscriptionCliDriver(cli: SubscriptionCli): AcpDriver {
       "Start it on this machine with `npx nimblebrain up`, then send your message again.",
     modelUnavailableFix: (model) => {
       const id = parseSubscriptionModel(model)?.modelId ?? model;
-      return `Run \`${info.useCommand} --model ${shellArg(id)}\`, or start a new conversation.`;
+      return `Run \`${useModelCommand(info.useCommand, id)}\`, or start a new conversation.`;
     },
     displayModelId: (model) => parseSubscriptionModel(model)?.modelId ?? model,
     capabilities: { spendGate: false, ownModel: subscriptionOwnModel(cli) },
@@ -161,6 +162,10 @@ function isReportedCall(value: unknown): value is ReportedModelCall {
     typeof c.usage?.inputTokens === "number" &&
     typeof c.usage.outputTokens === "number"
   );
+}
+
+function useModelCommand(baseCommand: string, modelId: string): string {
+  return `${baseCommand} --model ${shellArg(modelId)}`;
 }
 
 function shellArg(arg: string): string {

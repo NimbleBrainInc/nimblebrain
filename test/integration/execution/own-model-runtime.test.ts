@@ -556,10 +556,10 @@ describe("a subscription runtime's agent, described and failing", () => {
     }
   }, 15_000);
 
-  test("refuses a conversation pinned to Claude Code when resumed on Codex or native, naming use claude", async () => {
+  test("refuses a conversation pinned to Claude Code when resumed on Codex or native, naming use claude --model with shell quoting", async () => {
     const dir = join(tmpdir(), `nimblebrain-own-switch-${Date.now()}`);
     mkdirSync(dir, { recursive: true });
-    // 1. Create a conversation pinned to claude-code-subscription:opus on Claude Code.
+    // 1. Create conversations pinned to an alias (opus) and a bracketed full model id on Claude Code.
     const claudeRt = await Runtime.start({
       ...config,
       workDir: dir,
@@ -569,13 +569,18 @@ describe("a subscription runtime's agent, described and failing", () => {
           "claude-code",
           createSubscriptionCliDriver("claude-code"),
           scriptedConnection({
-            script: () => [{ text: "on opus" }],
-            modelOption: ["claude-code-subscription:sonnet", "claude-code-subscription:opus"],
+            script: () => [{ text: "on claude" }],
+            modelOption: [
+              "claude-code-subscription:sonnet",
+              "claude-code-subscription:opus",
+              "claude-code-subscription:claude-sonnet-4-5[1m]",
+            ],
           }),
         ),
       ],
     });
     let convId: string;
+    let quotedConvId: string;
     try {
       await provisionTestWorkspace(claudeRt);
       await claudeRt.getWorkspaceStore().addMember(TEST_WORKSPACE_ID, USER.id, "member");
@@ -586,11 +591,18 @@ describe("a subscription runtime's agent, described and failing", () => {
         model: "claude-code-subscription:opus",
       });
       convId = created.conversationId;
+      const createdQuoted = await claudeRt.chat({
+        message: "start on full id",
+        workspaceId: TEST_WORKSPACE_ID,
+        identity: USER,
+        model: "claude-code-subscription:claude-sonnet-4-5[1m]",
+      });
+      quotedConvId = createdQuoted.conversationId;
     } finally {
       await claudeRt.shutdown();
     }
 
-    // 2. Resume after `use codex`: Codex is never called; door fails naming `use claude`.
+    // 2. Resume after `use codex`: Codex is never called; door fails naming `use claude --model <id>`.
     const codexPrompts: string[] = [];
     const codexRt = await Runtime.start({
       ...config,
@@ -620,9 +632,22 @@ describe("a subscription runtime's agent, described and failing", () => {
         .catch((e: unknown) => e);
       expect(err).toBeInstanceOf(AgentRuntimeError);
       expect((err as AgentRuntimeError).code).toBe("agent_model_unavailable");
-      expect((err as AgentRuntimeError).message).toContain("Claude Code");
-      expect((err as AgentRuntimeError).message).toContain("Codex");
-      expect((err as AgentRuntimeError).message).toContain("npx nimblebrain use claude");
+      expect((err as AgentRuntimeError).message).toBe(
+        'This conversation is pinned to Claude Code model "opus", which Codex cannot run. Run `npx nimblebrain use claude --model opus` to use it again, or start a new conversation.',
+      );
+      const quotedErr = await codexRt
+        .chat({
+          conversationId: quotedConvId,
+          message: "continue full id",
+          workspaceId: TEST_WORKSPACE_ID,
+          identity: USER,
+        })
+        .catch((e: unknown) => e);
+      expect(quotedErr).toBeInstanceOf(AgentRuntimeError);
+      expect((quotedErr as AgentRuntimeError).code).toBe("agent_model_unavailable");
+      expect((quotedErr as AgentRuntimeError).message).toBe(
+        "This conversation is pinned to Claude Code model \"claude-sonnet-4-5[1m]\", which Codex cannot run. Run `npx nimblebrain use claude --model 'claude-sonnet-4-5[1m]'` to use it again, or start a new conversation.",
+      );
       expect(codexPrompts).toEqual([]);
       // Pin-time refusal on Codex even with no API providers configured.
       expect(codexRt.isModelPermitted("claude-code-subscription:opus")).toBe(false);
@@ -639,7 +664,7 @@ describe("a subscription runtime's agent, described and failing", () => {
       await codexRt.shutdown();
     }
 
-    // 3. Resume after `use api` (native runtime): door fails naming `use claude`, not a missing provider.
+    // 3. Resume after `use api` (native runtime): door fails naming `use claude --model <id>`, not a missing provider.
     const nativeRt = await Runtime.start({
       identityProvider: devProvider,
       languageModel: refusingModel(),
@@ -658,7 +683,22 @@ describe("a subscription runtime's agent, described and failing", () => {
         .catch((e: unknown) => e);
       expect(err).toBeInstanceOf(AgentRuntimeError);
       expect((err as AgentRuntimeError).code).toBe("agent_model_unavailable");
-      expect((err as AgentRuntimeError).message).toContain("npx nimblebrain use claude");
+      expect((err as AgentRuntimeError).message).toBe(
+        'This conversation is pinned to Claude Code model "opus", which the current runtime cannot run. Run `npx nimblebrain use claude --model opus` to use it again, or start a new conversation.',
+      );
+      const quotedErr = await nativeRt
+        .chat({
+          conversationId: quotedConvId,
+          message: "continue full id on api",
+          workspaceId: TEST_WORKSPACE_ID,
+          identity: USER,
+        })
+        .catch((e: unknown) => e);
+      expect(quotedErr).toBeInstanceOf(AgentRuntimeError);
+      expect((quotedErr as AgentRuntimeError).code).toBe("agent_model_unavailable");
+      expect((quotedErr as AgentRuntimeError).message).toBe(
+        "This conversation is pinned to Claude Code model \"claude-sonnet-4-5[1m]\", which the current runtime cannot run. Run `npx nimblebrain use claude --model 'claude-sonnet-4-5[1m]'` to use it again, or start a new conversation.",
+      );
       expect(nativeRt.isModelPermitted("claude-code-subscription:opus")).toBe(false);
     } finally {
       await nativeRt.shutdown();
@@ -896,6 +936,23 @@ describe("a subscription runtime's agent, described and failing", () => {
         'This run is pinned to Claude Code model "opus", but Claude Code cannot enforce its input-token cap, so it was routed to the native runtime, which cannot run Claude Code models. Use a configured provider model, or remove the run\'s input-token cap.',
       );
       expect((capErr as AgentRuntimeError).message).not.toContain("npx nimblebrain use claude");
+
+      const bothErr = await rt
+        .executeTask({
+          prompt: "budgeted spend accounts and input cap",
+          workspaceId: TEST_WORKSPACE_ID,
+          identity: USER,
+          model: "claude-code-subscription:opus",
+          spendAccounts: [{ id: "task:1", unit: "input_tokens", remaining: 100_000 }],
+          maxRunInputTokens: 100_000,
+        })
+        .catch((e: unknown) => e);
+      expect(bothErr).toBeInstanceOf(AgentRuntimeError);
+      expect((bothErr as AgentRuntimeError).code).toBe("agent_model_unavailable");
+      expect((bothErr as AgentRuntimeError).message).toBe(
+        'This run is pinned to Claude Code model "opus", but Claude Code cannot enforce its spend accounts and input-token cap, so it was routed to the native runtime, which cannot run Claude Code models. Use a configured provider model, or remove the run\'s spend budget and input-token cap.',
+      );
+      expect((bothErr as AgentRuntimeError).message).not.toContain("npx nimblebrain use claude");
       expect(claudePrompts).toEqual([]);
       expect(nativeCount).toEqual([]);
 

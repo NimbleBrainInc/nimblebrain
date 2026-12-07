@@ -108,36 +108,38 @@ export function createAgentRuntimes(
       throw new Error(`execution.default names "${id}", which is not a configured runtime`);
     return runtime;
   };
-  const ownModelOwner = (model: string): OwnModelOwner | undefined => {
-    const sub = parseSubscriptionModel(model);
-    for (const runtime of runtimes.values()) {
-      const own = runtime.capabilities.ownModel;
-      if (own && model.startsWith(`${own}:`) && model.length > own.length + 1) {
-        return {
-          ownModel: own,
-          modelId: model.slice(own.length + 1),
-          title: runtime.title ?? runtime.id,
-          ...(sub
-            ? {
-                switchFix: `Run \`${sub.useCommand}\` to use it again, or start a new conversation.`,
-              }
-            : {}),
-        };
-      }
-    }
-    if (sub) {
-      return {
-        ownModel: sub.ownModel,
-        modelId: sub.modelId,
-        title: sub.title,
-        switchFix: `Run \`${sub.useCommand}\` to use it again, or start a new conversation.`,
-      };
-    }
-    return undefined;
-  };
+  const ownModelOwner = (model: string): OwnModelOwner | undefined =>
+    findOwnModelOwner(runtimes, model);
 
   select(config?.default);
   return { select, ownModelOwner };
+}
+
+function findOwnModelOwner(
+  runtimes: ReadonlyMap<string, AgentRuntime>,
+  model: string,
+): OwnModelOwner | undefined {
+  const sub = parseSubscriptionModel(model);
+  const switchFix = sub
+    ? `Run \`${sub.useCommand}\` to use it again, or start a new conversation.`
+    : undefined;
+  for (const runtime of runtimes.values()) {
+    const own = runtime.capabilities.ownModel;
+    if (!own || !model.startsWith(`${own}:`) || model.length <= own.length + 1) continue;
+    return {
+      ownModel: own,
+      modelId: model.slice(own.length + 1),
+      title: runtime.title ?? runtime.id,
+      ...(switchFix ? { switchFix } : {}),
+    };
+  }
+  if (!sub) return undefined;
+  return {
+    ownModel: sub.ownModel,
+    modelId: sub.modelId,
+    title: sub.title,
+    ...(switchFix ? { switchFix } : {}),
+  };
 }
 
 /** The driver for the agent a runtime entry names. */

@@ -2977,15 +2977,17 @@ export class Runtime {
     runId: string,
   ): { runtime: AgentRuntime; budgetFallback?: BudgetFallback } {
     const preferred = this.agentRuntimes.select(this.config.execution?.default);
-    const unheld = termTheRuntimeCannotHold(preferred, spec, this.holdsByGrant(preferred));
-    if (!unheld) return { runtime: preferred };
+    const unheld = termsTheRuntimeCannotHold(preferred, spec, this.holdsByGrant(preferred));
+    const [first] = unheld;
+    if (!first) return { runtime: preferred };
     const native = this.agentRuntimes.select(NATIVE_RUNTIME_ID);
     log.info("[runtime] run executes on the native runtime: the default cannot hold its terms", {
       runId,
       default: preferred.id,
-      term: unheld,
+      term: first,
+      ...(unheld.length > 1 ? { terms: unheld } : {}),
     });
-    return { runtime: native, budgetFallback: { preferred, term: unheld } };
+    return { runtime: native, budgetFallback: { preferred, terms: unheld } };
   }
 
   /**
@@ -8679,25 +8681,25 @@ type UnheldRuntimeTerm = "spend_accounts" | "max_run_input_tokens";
 
 interface BudgetFallback {
   preferred: AgentRuntime;
-  term: UnheldRuntimeTerm;
+  terms: UnheldRuntimeTerm[];
 }
 
-const UNHELD_TERM_COPY: Record<UnheldRuntimeTerm, { cause: string; removeFix: string }> = {
+const UNHELD_TERM_COPY: Record<UnheldRuntimeTerm, { cause: string; removeLabel: string }> = {
   spend_accounts: {
     cause: "spend accounts",
-    removeFix: "remove the run's spend budget",
+    removeLabel: "spend budget",
   },
   max_run_input_tokens: {
     cause: "input-token cap",
-    removeFix: "remove the run's input-token cap",
+    removeLabel: "input-token cap",
   },
 };
 
 /**
  * Error copy when a run or conversation is pinned to an own-model runtime's
- * model that the selected runtime cannot run. When a spend budget routed the
- * run to native, the message names the preferred runtime, the unheld budget
- * term, and switching to a configured provider model or removing that term;
+ * model that the selected runtime cannot run. When budget terms routed the run
+ * to native, the message names the preferred runtime, every unheld budget term,
+ * and switching to a configured provider model or removing those terms;
  * otherwise it names the current runtime and the fix to switch runtimes or
  * models.
  */
@@ -8710,11 +8712,14 @@ function ownModelUnavailableMessage(
   const subject = isConversation ? "This conversation" : "This run";
   if (budgetFallback) {
     const blocker = budgetFallback.preferred.title ?? budgetFallback.preferred.id;
-    const { cause, removeFix } = UNHELD_TERM_COPY[budgetFallback.term];
+    const cause = budgetFallback.terms.map((t) => UNHELD_TERM_COPY[t].cause).join(" and ");
+    const removeTarget = budgetFallback.terms
+      .map((t) => UNHELD_TERM_COPY[t].removeLabel)
+      .join(" and ");
     const modelFix = isConversation
       ? "Start a new conversation on a configured provider model"
       : "Use a configured provider model";
-    return `${subject} is pinned to ${owner.title} model "${owner.modelId}", but ${blocker} cannot enforce its ${cause}, so it was routed to the native runtime, which cannot run ${owner.title} models. ${modelFix}, or ${removeFix}.`;
+    return `${subject} is pinned to ${owner.title} model "${owner.modelId}", but ${blocker} cannot enforce its ${cause}, so it was routed to the native runtime, which cannot run ${owner.title} models. ${modelFix}, or remove the run's ${removeTarget}.`;
   }
   const target = agentRuntime.title ?? "the current runtime";
   const fallbackFix = isConversation ? "Start a new conversation." : "Update the run's model.";
@@ -8722,18 +8727,19 @@ function ownModelUnavailableMessage(
 }
 
 /**
- * The run term an agent runtime cannot hold, if any. A runtime with a spend
- * gate checks each model call against the run's spend accounts and its run-wide
+ * The run terms an agent runtime cannot hold. A runtime with a spend gate
+ * checks each model call against the run's spend accounts and its run-wide
  * input-token cap; one held by the gateway's grant is held to both by the grant
  * its credential carries (ADR-0063).
  */
-function termTheRuntimeCannotHold(
+function termsTheRuntimeCannotHold(
   runtime: AgentRuntime,
   spec: RunSpec,
   heldByGrant: boolean,
-): UnheldRuntimeTerm | undefined {
-  if (runtime.capabilities.spendGate || heldByGrant) return undefined;
-  if (spec.budget.spendAccounts?.length) return "spend_accounts";
-  if (spec.budget.maxRunInputTokens !== undefined) return "max_run_input_tokens";
-  return undefined;
+): UnheldRuntimeTerm[] {
+  if (runtime.capabilities.spendGate || heldByGrant) return [];
+  const terms: UnheldRuntimeTerm[] = [];
+  if (spec.budget.spendAccounts?.length) terms.push("spend_accounts");
+  if (spec.budget.maxRunInputTokens !== undefined) terms.push("max_run_input_tokens");
+  return terms;
 }
