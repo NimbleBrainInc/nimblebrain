@@ -8675,12 +8675,6 @@ function syncCoreSkills(workDir: string): void {
   }
 }
 
-/**
- * The run term an agent runtime cannot hold, if any. A runtime with a spend
- * gate checks each model call against the run's spend accounts and its run-wide
- * input-token cap; one held by the gateway's grant is held to both by the grant
- * its credential carries (ADR-0063).
- */
 type UnheldRuntimeTerm = "spend_accounts" | "max_run_input_tokens";
 
 interface BudgetFallback {
@@ -8699,6 +8693,14 @@ const UNHELD_TERM_COPY: Record<UnheldRuntimeTerm, { cause: string; removeFix: st
   },
 };
 
+/**
+ * Error copy when a run or conversation is pinned to an own-model runtime's
+ * model that the selected runtime cannot run. When a spend budget routed the
+ * run to native, the message names the preferred runtime, the unheld budget
+ * term, and switching to a configured provider model or removing that term;
+ * otherwise it names the current runtime and the fix to switch runtimes or
+ * models.
+ */
 function ownModelUnavailableMessage(
   owner: OwnModelOwner,
   agentRuntime: AgentRuntime,
@@ -8719,6 +8721,12 @@ function ownModelUnavailableMessage(
   return `${subject} is pinned to ${owner.title} model "${owner.modelId}", which ${target} cannot run. ${owner.switchFix ?? fallbackFix}`;
 }
 
+/**
+ * The run term an agent runtime cannot hold, if any. A runtime with a spend
+ * gate checks each model call against the run's spend accounts and its run-wide
+ * input-token cap; one held by the gateway's grant is held to both by the grant
+ * its credential carries (ADR-0063).
+ */
 function termTheRuntimeCannotHold(
   runtime: AgentRuntime,
   spec: RunSpec,
