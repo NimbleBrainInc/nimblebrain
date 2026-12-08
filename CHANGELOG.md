@@ -10,7 +10,7 @@
 
 ### Changed
 
-- With a Google key and no `models.default`, the default model is `google:gemini-4-neon`. Google is retiring Gemini 4 Argon, the previous default, on 2026-12-15, and keys in newly created Google projects already cannot call it.
+- Google's default model changes from Gemini 4 Argon to `google:gemini-4-neon` ([model selection](https://docs.nimblebrain.ai/config/nimblebrain-json/#models)). Google is retiring Argon on 2026-12-15, and keys in newly created Google projects already cannot call it.
 
 ## [0.92.0] - 2026-12-05
 
