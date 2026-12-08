@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+## [0.93.0] - 2026-12-08
+
+### Added
+
+- Gemini 4 Carbon, Neon and Hydrogen in the model catalog, with their rates and thinking levels ([docs](https://docs.nimblebrain.ai/config/nimblebrain-json/#models)).
+
+### Changed
+
+- With a Google key and no `models.default`, the default model is `google:gemini-4-neon`. Google is retiring Gemini 4 Argon, the previous default, on 2026-12-15, and keys in newly created Google projects already cannot call it.
+
 ## [0.92.0] - 2026-12-05
 
 ### Breaking
