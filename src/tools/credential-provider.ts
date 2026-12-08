@@ -10,6 +10,20 @@ export interface TransportCredential {
 }
 
 /**
+ * A credential's `fetch` refused to send a request: it could not produce a
+ * valid credential for it (for one that names the person a call acts for, a
+ * person it cannot validly name). Nothing reached the server and the connection
+ * is intact, so the request fails with this error and the connection is not
+ * restarted; a restart could not change the answer.
+ */
+export class RefusedBeforeSendError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "RefusedBeforeSendError";
+  }
+}
+
+/**
  * Produces the credential for a remote MCP connection. This is the kernel's ONE
  * generic seam for non-interactive, preconfigured machine-plane auth — the thing
  * `bearer`/`header`/minted-token all are, viewed as "attach a credential."

@@ -40,7 +40,8 @@ class SecurityContext(pgbulkhead.SecurityContext):
     - ``scopes`` — capability scopes (e.g. ``crm:write``).
     - ``user`` — the person the request acts for, when the verified token names one
       (:class:`VerifiedUser`); ``None`` otherwise. A server that must act for a person reads
-      it with :func:`~nimblebrain_server_sdk.db.require_verified_user`.
+      it with :func:`~nimblebrain_server_sdk.db.require_verified_user`. It is the one user
+      identity: ``security_context_from_edge_headers`` sets ``user_id`` to ``user.id``.
     """
 
     # Required here, unlike pgbulkhead's (where a single-key model has no workspace): every

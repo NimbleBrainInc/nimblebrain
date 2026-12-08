@@ -58,10 +58,9 @@ import {
   resourceArgumentsClientExtension,
 } from "../host-resources/index.ts";
 import { resolveRequestOwnerId } from "../identity/owner.ts";
-import { MintError } from "../oauth/tenant-key-mint.ts";
 import { addSpanEvent, requestIdentityAttrs, withSpan } from "../observability/index.ts";
 import { log } from "../observability/log.ts";
-import { getRequestContext } from "../runtime/request-context.ts";
+import { getRequestContext, runForNoOne } from "../runtime/request-context.ts";
 import { facetsClientExtension } from "../services/facets-extension.ts";
 import { lifecycleClientExtension } from "../services/lifecycle-extension.ts";
 import {
@@ -72,6 +71,7 @@ import {
 } from "../skills/skills-extension.ts";
 import { appsClientExtension } from "./apps-extension.ts";
 import { coerceInputForSchema } from "./coerce-input.ts";
+import { RefusedBeforeSendError } from "./credential-provider.ts";
 import {
   inlineTaskClient,
   TASKS_EXTENSION_ID,
@@ -891,8 +891,9 @@ export class McpSource implements ToolSource {
     // Connect outside any host-resources call scope. A start can run inside a
     // tool call (an on-demand reconnect, a restart after a lost session), and
     // the standalone stream it opens, with its reconnects, would otherwise carry
-    // that call's user into every later request the server sends on it.
-    const starting = hostCallScope.exit(() => this.doStart());
+    // that call's user into every later request the server sends on it. For
+    // the same reason the connection's setup acts for no person.
+    const starting = runForNoOne(() => hostCallScope.exit(() => this.doStart()));
     this.startInFlight = starting;
     try {
       await starting;
@@ -1271,10 +1272,11 @@ export class McpSource implements ToolSource {
    * ending it, or the connection dropping it) re-listens, and a failed listen,
    * or a stream that ends as soon as it opens, retries with backoff, both for
    * as long as this client is the source's current one. A failure costs change notifications and nothing else, so it
-   * is logged, not thrown.
+   * is logged, not thrown. The stream serves the whole connection, so it acts
+   * for no person.
    */
   private listen(): Promise<void> {
-    const turn = this.listenQueue.then(() => this.openListenStream());
+    const turn = this.listenQueue.then(() => runForNoOne(() => this.openListenStream()));
     this.listenQueue = turn.catch(() => {});
     return turn;
   }
@@ -1730,7 +1732,7 @@ export class McpSource implements ToolSource {
       return this.subscription !== null;
     }
     try {
-      await client.subscribeResource({ uri });
+      await runForNoOne(() => client.subscribeResource({ uri }));
     } catch (err) {
       log.debug(
         "mcp",
@@ -2052,7 +2054,7 @@ export class McpSource implements ToolSource {
     const client = this.client;
     if (!client?.getServerCapabilities()?.resources) return [];
     try {
-      const list = await readResourceTemplatePages(client);
+      const list = await runForNoOne(() => readResourceTemplatePages(client));
       if (this.client === client) {
         this.resourceTemplatesMemo = list;
         this.resourceTemplatesRetryAt = 0;
@@ -2202,7 +2204,8 @@ export class McpSource implements ToolSource {
     const client = this.client;
     const hidden = this.hiddenTools();
     const p = (async () => {
-      const response = await client.listTools();
+      // The listing is cached and shared by everyone in the workspace.
+      const response = await runForNoOne(() => client.listTools());
       return response.tools
         .filter((t) => !hidden.has(t.name))
         .map((t) => {
@@ -3049,7 +3052,10 @@ export class McpSource implements ToolSource {
   async listResources(): Promise<{ resources: unknown[]; ok: boolean }> {
     if (!this.client) return { resources: [], ok: false };
     try {
-      const { resources } = await this.client.listResources(undefined, { cacheMode: "bypass" });
+      const client = this.client;
+      const { resources } = await runForNoOne(() =>
+        client.listResources(undefined, { cacheMode: "bypass" }),
+      );
       return { resources, ok: true };
     } catch {
       return { resources: [], ok: false };
@@ -3124,7 +3130,8 @@ export class McpSource implements ToolSource {
    * and a misbehaving server must not restart-storm the source.
    */
   async listSkills(): Promise<{ entries: unknown[]; ok: boolean; truncated: boolean }> {
-    if (!this.client) return { entries: [], ok: false, truncated: false };
+    const client = this.client;
+    if (!client) return { entries: [], ok: false, truncated: false };
     const probing = this.skillsDiscovery() === "probe";
     const entries: unknown[] = [];
     let cursor: string | undefined;
@@ -3135,9 +3142,9 @@ export class McpSource implements ToolSource {
         // `skills/list`: SDK v2 strips `resultType` from a result before
         // validating it against a schema that requires it, so it rejects every
         // conforming `skills/list` result (modelcontextprotocol/typescript-sdk#2789).
-        const result = await this.client.request(
-          { method: SKILLS_LIST_METHOD, params: cursor ? { cursor } : {} },
-          SkillsListResultSchema,
+        const params = cursor ? { cursor } : {};
+        const result = await runForNoOne(() =>
+          client.request({ method: SKILLS_LIST_METHOD, params }, SkillsListResultSchema),
         );
         entries.push(...result.skills);
         cursor = result.nextCursor;
@@ -4013,7 +4020,7 @@ export function classifyConnectionFailure(err: unknown): ConnectionFailure {
     err === null ||
     typeof err !== "object" ||
     err instanceof RemoteResponseTooLargeError ||
-    isRefusedBeforeSend(err)
+    err instanceof RefusedBeforeSendError
   ) {
     return "none";
   }
@@ -4112,19 +4119,6 @@ export function classifyConnectionFailure(err: unknown): ConnectionFailure {
   if (isTornTransport(code, msg)) return "transport-dead";
   // Couldn't positively classify it — let the caller decide (recover vs surface).
   return "unknown";
-}
-
-/**
- * A request the minting fetch refused before sending, because what it needs to
- * name is missing or malformed: no person for a `principal: "user"` call, or a
- * user the authorizer would refuse. The transport is up and a restart cannot
- * supply a person, so it surfaces as the call's error.
- */
-function isRefusedBeforeSend(err: object): boolean {
-  return (
-    err instanceof MintError &&
-    (err.code === "no_principal" || err.code === "invalid_user" || err.code === "payload_too_large")
-  );
 }
 
 /**

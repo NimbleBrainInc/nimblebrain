@@ -59,12 +59,13 @@ def test_missing_identity_fails_closed(headers: dict[str, str], message: str) ->
     }
 
 
-def test_user_id_is_read_only_when_asked() -> None:
+def test_user_header_is_deprecated_and_still_reads_its_header() -> None:
     headers = {"x-tenant-id": "t1", "x-workspace-id": "ws_a", "x-user-id": " u1 "}
-    assert security_context_from_edge_headers(headers).user_id is None
-    assert security_context_from_edge_headers(headers, user_header="x-user-id").user_id == "u1"
+    with pytest.warns(DeprecationWarning, match="ctx.user"):
+        assert security_context_from_edge_headers(headers, user_header="x-user-id").user_id == "u1"
     del headers["x-user-id"]
-    assert security_context_from_edge_headers(headers, user_header="x-user-id").user_id is None
+    with pytest.warns(DeprecationWarning, match="ctx.user"):
+        assert security_context_from_edge_headers(headers, user_header="x-user-id").user_id is None
 
 
 def test_identity_columns_are_the_active_workspace() -> None:
@@ -86,8 +87,8 @@ def test_verified_user_is_read_from_both_user_headers() -> None:
     ctx = security_context_from_edge_headers({**EDGE, **PERSON})
     assert ctx.user == VerifiedUser(id="usr_a", email="person@example.test")
     assert require_verified_user(ctx) is ctx.user
-    # The user headers are not the optional recorded user_id, which stays opt-in.
-    assert ctx.user_id is None
+    # user_id is the verified person's id: one user identity, never a second header.
+    assert ctx.user_id == "usr_a"
 
 
 @pytest.mark.parametrize(
@@ -103,6 +104,7 @@ def test_verified_user_is_read_from_both_user_headers() -> None:
 def test_no_verified_user_without_both_headers(extra: dict[str, str]) -> None:
     ctx = security_context_from_edge_headers({**EDGE, **extra})
     assert ctx.user is None
+    assert ctx.user_id is None
     with pytest.raises(UserRequiredError) as err:
         require_verified_user(ctx)
     assert isinstance(err.value, AuthError)

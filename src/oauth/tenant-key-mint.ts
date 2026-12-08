@@ -1,4 +1,5 @@
 import { injectTraceparent } from "../observability/index.ts";
+import { RefusedBeforeSendError } from "../tools/credential-provider.ts";
 import { WORKSPACE_ID_RE } from "../workspace/workspace-id-pattern.ts";
 import { ALLOWED_TID_PATTERN, EnvelopeError, isUniformByte, signMacEnvelope } from "./envelope.ts";
 
@@ -17,11 +18,10 @@ import { ALLOWED_TID_PATTERN, EnvelopeError, isUniformByte, signMacEnvelope } fr
  *
  * The request rides the SAME MAC envelope as the OAuth callback state
  * (`signEnvelope`) — one crypto construction, `signMacEnvelope` — with a payload
- * of `(workspace, audience, scope)`, plus `user: { id, email }` when the token
- * must name the person the request acts for (a `principal: "user"` source). The
- * authorizer verifies it with `verifyMintRequest`, honours `user` only for the
- * audiences it allows to carry one, and mints it as the `user_id` and `email`
- * claims.
+ * of `(workspace, audience, scope)`, plus `user: { id, email }` when the request
+ * acts for a person. The authorizer verifies it with `verifyMintRequest`, and
+ * mints `user` as the `user_id` and `email` claims for the audiences it allows
+ * to carry a person; its allowlist is the one place that decides which do.
  *
  * A missing key here is a HARD error, not a graceful no-op: a service configured for tenant-key auth cannot be reached without it,
  * and silently falling back would surface as an opaque downstream 401. Fail at
@@ -195,13 +195,12 @@ export type MintFailureCode =
   | "invalid_scope"
   | "invalid_user"
   | "payload_too_large"
-  | "no_principal"
   | "invalid_key"
   | "unprovisioned"
   | "http_error"
   | "bad_response";
 
-export class MintError extends Error {
+export class MintError extends RefusedBeforeSendError {
   readonly code: MintFailureCode;
   constructor(code: MintFailureCode, message: string) {
     super(message);
@@ -432,19 +431,20 @@ export class ServiceTokenCache {
    */
   async getToken(req: TokenRequest, opts: { forceRefresh?: boolean } = {}): Promise<string> {
     const key = cacheKey(this.identity.tid, req);
+    const nowSeconds = this.now();
     const slot = this.slots.get(key) ?? {};
 
     if (opts.forceRefresh) {
       slot.token = undefined;
     }
 
-    const nowSeconds = this.now();
     if (slot.token && slot.token.expiresAt - RENEW_SKEW_SECONDS > nowSeconds) {
       return slot.token.accessToken;
     }
     if (slot.inflight) {
       return (await slot.inflight).accessToken;
     }
+    this.dropExpired(nowSeconds);
 
     const inflight = mintServiceToken({
       tokenUrl: req.tokenUrl,
@@ -469,6 +469,24 @@ export class ServiceTokenCache {
       slot.inflight = undefined;
     }
   }
+
+  /** How many tokens and mints in flight the cache holds, for inspection. */
+  get size(): number {
+    return this.slots.size;
+  }
+
+  /**
+   * Drop every slot whose token has expired and has no mint in flight. Run on
+   * each mint, so a slot for a person who stopped calling is gone by the next
+   * mint after their token expires, and the cache holds only live tokens.
+   */
+  private dropExpired(nowSeconds: number): void {
+    for (const [key, slot] of this.slots) {
+      if (!slot.inflight && (!slot.token || slot.token.expiresAt <= nowSeconds)) {
+        this.slots.delete(key);
+      }
+    }
+  }
 }
 
 /**
@@ -485,8 +503,9 @@ export function getDefaultServiceTokenCache(): ServiceTokenCache {
 
 /**
  * The person a request acts for, resolved when the request is sent: the chat
- * user, or the owner of an unattended run. `undefined` when no person is in
- * scope or their email cannot be resolved.
+ * user, or the owner of an unattended run. `undefined` when the request acts for
+ * no one: no person is in scope, their email cannot be resolved, or the work is
+ * shared host work that names no one.
  */
 export type CallingUserResolver = () => Promise<MintUser | undefined>;
 
@@ -498,64 +517,49 @@ export interface MintingFetchOptions {
   audience: string;
   scope: string;
   /**
-   * Set for a source whose tokens name the person each request acts for
-   * (`principal: "user"`). Read per request, so one connection serves every
-   * person in the workspace with a token naming each.
+   * The person each request acts for, read when it is sent, so one connection
+   * serves every person in the workspace with a token naming each. Absent: every
+   * token names no one.
    */
   callingUser?: CallingUserResolver;
   /** Underlying fetch the authorized request is sent with. Defaults to global. */
   baseFetch?: typeof fetch;
 }
 
-/**
- * JSON-RPC methods that keep a connection up and describe the server, and so
- * do no work for anyone: the handshake, discovery, listings, subscriptions the
- * connection re-arms on reconnect, and every notification.
- */
-const CONNECTION_METHODS = new Set([
-  "initialize",
-  "ping",
-  "server/discover",
-  "tools/list",
-  "resources/list",
-  "resources/templates/list",
-  "prompts/list",
-  "resources/subscribe",
-  "resources/unsubscribe",
-  "logging/setLevel",
-]);
+/** JSON-RPC methods the protocol itself sends to keep a connection up. */
+const PROTOCOL_UPKEEP_METHODS = new Set(["initialize", "ping"]);
 
-function isConnectionMessage(message: unknown): boolean {
+function isProtocolUpkeepMessage(message: unknown): boolean {
   if (message === null || typeof message !== "object") return false;
   const method = (message as { method?: unknown }).method;
-  // A response to a request the server sent carries no method: it answers, it
-  // starts nothing.
+  // A response to a request the server sent carries no method.
   if (method === undefined) return "result" in message || "error" in message;
   return (
     typeof method === "string" &&
-    (CONNECTION_METHODS.has(method) || method.startsWith("notifications/"))
+    (PROTOCOL_UPKEEP_METHODS.has(method) || method.startsWith("notifications/"))
   );
 }
 
 /**
- * Whether a request does work for a person, and so must carry a token naming
- * them. Only a request positively recognized as connection upkeep does not: the
- * standalone stream (`GET`), the session close (`DELETE`), and a `POST` whose
- * every JSON-RPC message is one of {@link CONNECTION_METHODS}, a notification,
- * or a response. Anything else, an unreadable body included, acts for a person.
+ * Whether the protocol fixes a request as acting for no one, whatever context
+ * it is sent in: the standalone stream and its resumption (`GET`), the session
+ * close (`DELETE`), and a `POST` whose every JSON-RPC message is `initialize`,
+ * `ping`, a notification, or a response. The transport sends these on its own,
+ * so no caller can declare them. Every other request acts for the person in its
+ * context, if it has one.
  */
-export function requestActsForPerson(init?: Parameters<typeof fetch>[1]): boolean {
+export function protocolActsForNoOne(init?: Parameters<typeof fetch>[1]): boolean {
   const method = (init?.method ?? "GET").toUpperCase();
-  if (method === "GET" || method === "HEAD" || method === "DELETE") return false;
-  if (typeof init?.body !== "string") return true;
+  if (method === "GET" || method === "HEAD" || method === "DELETE") return true;
+  if (typeof init?.body !== "string") return false;
   let parsed: unknown;
   try {
     parsed = JSON.parse(init.body);
   } catch {
-    return true;
+    return false;
   }
   const messages = Array.isArray(parsed) ? parsed : [parsed];
-  return messages.length === 0 || !messages.every(isConnectionMessage);
+  return messages.length > 0 && messages.every(isProtocolUpkeepMessage);
 }
 
 /**
@@ -564,12 +568,13 @@ export function requestActsForPerson(init?: Parameters<typeof fetch>[1]): boolea
  * 401/403 — the service rejected the token (early expiry, key rotation) — it
  * force-re-mints and retries exactly once, then surfaces the result.
  *
- * With `callingUser`, a request that does work for a person
- * ({@link requestActsForPerson}) carries a token naming that person, resolved at
- * send time. With no person resolvable it is refused before anything is sent
- * (`no_principal`): it is never sent on a workspace token instead. Connection
- * upkeep (the handshake, listings, the standalone stream) carries the workspace
- * token, since it acts for no one and runs wherever the connection was opened.
+ * A request that acts for a person carries a token naming that person
+ * (`callingUser`, read at send time); the authorizer decides whether the
+ * audience receives the person. A request that acts for no one
+ * ({@link protocolActsForNoOne}, or a context with no person) carries a token
+ * naming no one, and a server that acts only for a person refuses it. A person
+ * the authorizer would refuse (an email outside its grammar, a payload over
+ * its cap) is refused here before anything is sent, with a {@link MintError}.
  *
  * Intended as the MCP transport's `fetch` override, so the runtime reaches a
  * tenant-key data-plane service unattended: no interactive OAuth, no static
@@ -584,15 +589,9 @@ export function createMintingFetch(opts: MintingFetchOptions): typeof fetch {
     scope: opts.scope,
   };
   const tokenRequestFor = async (init?: Parameters<typeof fetch>[1]): Promise<TokenRequest> => {
-    if (!opts.callingUser || !requestActsForPerson(init)) return workspaceToken;
+    if (!opts.callingUser || protocolActsForNoOne(init)) return workspaceToken;
     const user = await opts.callingUser();
-    if (!user) {
-      throw new MintError(
-        "no_principal",
-        `connector for aud=${opts.audience} acts for the person calling it, and this call has no signed-in person with an email address; it was not sent`,
-      );
-    }
-    return { ...workspaceToken, user };
+    return user ? { ...workspaceToken, user } : workspaceToken;
   };
   const minting = async (
     input: Parameters<typeof fetch>[0],

@@ -384,6 +384,7 @@ import {
   callMayUseTool,
   getRequestContext,
   type RequestContext,
+  runForNoOne,
   runWithRequestContext,
 } from "./request-context.ts";
 import { type BufferedRunEvent, RunBus } from "./run-bus.ts";
@@ -1236,7 +1237,7 @@ export class Runtime {
     // before startWorkspaceConnectors. Idempotent (last-writer-wins); doing it
     // here instead of per-entry-point avoids a provider-auth source failing to boot under any
     // path that forgot to register. Registered once the user store exists: a
-    // `principal: "user"` source reads an unattended run owner's email from it.
+    // minted token names an unattended run's owner by the email stored there.
     registerBuiltinCredentialProviders({ callingUser: createCallingUserResolver(userStore) });
     const workspaceStore = new WorkspaceStore(workDir);
     telemetryManager.setPersonSource(async (userId) => {
@@ -4236,8 +4237,8 @@ export class Runtime {
       .find((s) => s.name === serverName);
     const unwrapped = source instanceof SharedSourceRef ? source.unwrap() : source;
     if (!(unwrapped instanceof McpSource)) return { ok: false, reason: "unreachable" };
-    const text = await unwrapped
-      .readResource(entry.uri)
+    // A skill body is cached for the whole workspace, so its read names no person.
+    const text = await runForNoOne(() => unwrapped.readResource(entry.uri))
       .then((data) => data?.text)
       .catch(() => undefined);
     if (!text) {
@@ -4334,7 +4335,8 @@ export class Runtime {
   /** Check if an MCP source exposes a specific resource URI. */
   private async hasResource(source: McpSource, uri: string): Promise<boolean> {
     try {
-      const data = await source.readResource(uri);
+      // Part of skill discovery, which is shared by the workspace: names no person.
+      const data = await runForNoOne(() => source.readResource(uri));
       return data !== null;
     } catch {
       return false;

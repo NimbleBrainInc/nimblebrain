@@ -7,8 +7,8 @@ import {
   createMintingFetch,
   MintError,
   mintServiceToken,
+  protocolActsForNoOne,
   readTenantIdentityFromEnv,
-  requestActsForPerson,
   resolveAuthorizerTokenUrl,
   ServiceTokenCache,
   type TenantIdentity,
@@ -358,35 +358,34 @@ describe("buildMintRequest — local validation", () => {
   });
 });
 
-describe("requestActsForPerson", () => {
+describe("protocolActsForNoOne", () => {
   const post = (body: unknown) => ({ method: "POST", body: JSON.stringify(body) });
 
-  it("reads connection upkeep as acting for no one", () => {
-    expect(requestActsForPerson({ method: "GET" })).toBe(false);
-    expect(requestActsForPerson(undefined)).toBe(false);
-    expect(requestActsForPerson({ method: "DELETE" })).toBe(false);
-    for (const method of ["initialize", "tools/list", "ping", "notifications/initialized"]) {
-      expect(requestActsForPerson(post({ jsonrpc: "2.0", id: 1, method }))).toBe(false);
+  it("reads what the protocol sends on its own as acting for no one", () => {
+    expect(protocolActsForNoOne({ method: "GET" })).toBe(true);
+    expect(protocolActsForNoOne(undefined)).toBe(true);
+    expect(protocolActsForNoOne({ method: "DELETE" })).toBe(true);
+    for (const method of ["initialize", "ping", "notifications/initialized"]) {
+      expect(protocolActsForNoOne(post({ jsonrpc: "2.0", id: 1, method }))).toBe(true);
     }
-    expect(requestActsForPerson(post({ jsonrpc: "2.0", id: 1, result: {} }))).toBe(false);
+    expect(protocolActsForNoOne(post({ jsonrpc: "2.0", id: 1, result: {} }))).toBe(true);
   });
 
-  it("reads anything else as acting for a person, an unreadable body included", () => {
-    expect(requestActsForPerson(post({ jsonrpc: "2.0", id: 1, method: "tools/call" }))).toBe(true);
+  it("leaves every other request to its context, listings and unreadable bodies included", () => {
+    for (const method of ["tools/call", "tools/list", "skills/list", "resources/read"]) {
+      expect(protocolActsForNoOne(post({ jsonrpc: "2.0", id: 1, method }))).toBe(false);
+    }
     expect(
-      requestActsForPerson(
+      protocolActsForNoOne(
         post([
           { jsonrpc: "2.0", method: "notifications/initialized" },
           { jsonrpc: "2.0", id: 2, method: "tools/call" },
         ]),
       ),
-    ).toBe(true);
-    expect(requestActsForPerson(post([]))).toBe(true);
-    expect(requestActsForPerson({ method: "POST", body: "not json" })).toBe(true);
-    expect(requestActsForPerson({ method: "POST" })).toBe(true);
-    expect(requestActsForPerson(post({ jsonrpc: "2.0", id: 1, method: "resources/read" }))).toBe(
-      true,
-    );
+    ).toBe(false);
+    expect(protocolActsForNoOne(post([]))).toBe(false);
+    expect(protocolActsForNoOne({ method: "POST", body: "not json" })).toBe(false);
+    expect(protocolActsForNoOne({ method: "POST" })).toBe(false);
   });
 });
 
@@ -606,6 +605,24 @@ describe("ServiceTokenCache", () => {
     mode = "ok";
     expect(await cache.getToken(req)).toBe("tok-artifacts-1");
   });
+
+  it("drops an expired slot, so a person who stopped calling leaves no token behind", async () => {
+    let clock = 1000;
+    const authz = fakeAuthorizer({ expiresIn: 300, now: () => clock });
+    const cache = new ServiceTokenCache({
+      identity: IDENTITY,
+      fetchImpl: authz.fetchImpl,
+      now: () => clock,
+    });
+    await cache.getToken({ ...req, user: { id: "usr_alice", email: "alice@example.test" } });
+    await cache.getToken(req);
+    expect(cache.size).toBe(2);
+
+    clock = 1400; // both tokens expired at 1300
+    await cache.getToken(req);
+    // Alice's slot is gone; the workspace slot was read and re-minted.
+    expect(cache.size).toBe(1);
+  });
 });
 
 describe("createMintingFetch", () => {
@@ -736,16 +753,19 @@ describe("createMintingFetch", () => {
     expect(sent).toBe(0);
   });
 
-  it("with a calling user, refuses a call with no person and sends nothing", async () => {
-    const authz = fakeAuthorizer({ now: () => 1000 });
-    const cache = new ServiceTokenCache({
-      identity: IDENTITY,
-      fetchImpl: authz.fetchImpl,
-      now: () => 1000,
+  it("sends a call with no person on a token naming no one, leaving the refusal to the server", async () => {
+    const users: (string | undefined)[] = [];
+    const authz = fakeFetch(async (_input, init) => {
+      const wire = new URLSearchParams(String(init?.body)).get("tenant_assertion") ?? "";
+      const v = verifyMintAsAuthorizer(wire, MASTER, 1000);
+      if (!v.ok) return new Response("bad", { status: 400 });
+      users.push(v.user?.id);
+      return Response.json({ access_token: "tok-ws", expires_in: 300 });
     });
-    let sent = 0;
-    const baseFetch = fakeFetch(async () => {
-      sent++;
+    const cache = new ServiceTokenCache({ identity: IDENTITY, fetchImpl: authz, now: () => 1000 });
+    const seen: (string | null)[] = [];
+    const baseFetch = fakeFetch(async (_input, init) => {
+      seen.push(new Headers(init?.headers).get("Authorization"));
       return new Response("ok");
     });
     const f = createMintingFetch({ cache, ...req, baseFetch, callingUser: async () => undefined });
@@ -753,9 +773,57 @@ describe("createMintingFetch", () => {
       method: "POST",
       body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call" }),
     };
-    await expect(f("https://mail.test/mcp", call)).rejects.toMatchObject({ code: "no_principal" });
-    expect(sent).toBe(0);
-    expect(authz.calls()).toBe(0);
+    expect((await f("https://mail.test/mcp", call)).status).toBe(200);
+    expect(seen).toEqual(["Bearer tok-ws"]);
+    expect(users).toEqual([undefined]);
+  });
+
+  it("never attaches one person's token to another's call when their mints interleave", async () => {
+    // Alice's mint is slow and Bob's is fast, so Bob's resolves first.
+    const authz = fakeFetch(async (_input, init) => {
+      const wire = new URLSearchParams(String(init?.body)).get("tenant_assertion") ?? "";
+      const v = verifyMintAsAuthorizer(wire, MASTER, 1000);
+      if (!v.ok) return new Response("bad", { status: 400 });
+      if (v.user?.id === "usr_alice") await new Promise((r) => setTimeout(r, 40));
+      return Response.json({ access_token: `tok-${v.user?.id}`, expires_in: 300 });
+    });
+    const cache = new ServiceTokenCache({ identity: IDENTITY, fetchImpl: authz, now: () => 1000 });
+    const seen: { body: string; authorization: string | null }[] = [];
+    const baseFetch = fakeFetch(async (_input, init) => {
+      seen.push({
+        body: String(init?.body),
+        authorization: new Headers(init?.headers).get("Authorization"),
+      });
+      return new Response("ok");
+    });
+    // The person comes from the async context each call runs in, as in the runtime.
+    const { AsyncLocalStorage } = await import("node:async_hooks");
+    const who = new AsyncLocalStorage<{ id: string; email: string }>();
+    const f = createMintingFetch({
+      cache,
+      ...req,
+      baseFetch,
+      callingUser: async () => who.getStore(),
+    });
+    const callAs = (id: string, n: number) =>
+      who.run({ id, email: `${id}@example.test` }, () =>
+        f("https://mail.test/mcp", {
+          method: "POST",
+          body: JSON.stringify({ jsonrpc: "2.0", id: n, method: "tools/call", params: { id } }),
+        }),
+      );
+
+    await Promise.all([
+      callAs("usr_alice", 1),
+      callAs("usr_bob", 2),
+      callAs("usr_alice", 3),
+      callAs("usr_bob", 4),
+    ]);
+    expect(seen).toHaveLength(4);
+    for (const { body, authorization } of seen) {
+      const caller = (JSON.parse(body) as { params: { id: string } }).params.id;
+      expect(authorization).toBe(`Bearer tok-${caller}`);
+    }
   });
 
   it("does not retry on a non-auth error (e.g. 500)", async () => {

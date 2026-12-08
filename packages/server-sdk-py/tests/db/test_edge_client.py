@@ -22,7 +22,7 @@ def server(*, contract: bool = True) -> FastMCP:
     @mcp.tool(annotations=READS)
     async def who(tenant_id: str | None = None, workspace_id: str | None = None) -> dict:
         """Report the identity the call runs under. The arguments are bait: never read."""
-        ctx = security_context_from_edge_headers(get_http_headers(), user_header="x-user-id")
+        ctx = security_context_from_edge_headers(get_http_headers())
         return {"tenant": ctx.tenant_id, "workspace": ctx.workspace_id, "user": ctx.user_id}
 
     return mcp
@@ -36,7 +36,12 @@ async def test_edge_client_supplies_the_identity(mode: Mode) -> None:
 
 
 async def test_edge_client_sends_other_headers_but_never_overrides_the_identity() -> None:
-    headers = {"x-user-id": "u1", "x-tenant-id": "forged", "x-workspace-id": "forged"}
+    headers = {
+        "x-user-id": "u1",
+        "x-user-email": "u1@example.test",
+        "x-tenant-id": "forged",
+        "x-workspace-id": "forged",
+    }
     async with edge_client(
         server(), tenant_id="t1", workspace_id="ws_a", headers=headers
     ) as client:

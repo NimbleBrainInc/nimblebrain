@@ -94,7 +94,7 @@ Mixing shapes fails closed: a session bound for one shape matches no row of anot
 
 ### The person a request acts for
 
-A token minted for a [connector that acts for the person calling it](/config/connectors-catalog/#a-minted-connector-that-acts-for-the-caller) also names that person, and the edge injects them as `x-user-id` and `x-user-email`. `security_context_from_edge_headers` reads both into `ctx.user`, a `VerifiedUser` with `id` and `email`. Without both headers, `ctx.user` is `None`.
+A token [minted for a call that acts for a person](/config/connectors-catalog/#the-person-a-minted-token-names) names that person when the authorizer lets the server's audience receive one, and the edge injects them as `x-user-id` and `x-user-email`. `security_context_from_edge_headers` reads both into `ctx.user`, a `VerifiedUser` with `id` and `email`, the context's one user identity; `ctx.user_id` is its id. Without both headers, both are `None`.
 
 A tool that acts only for the caller, such as one that sends to the caller's own address, calls `require_verified_user(ctx)`. It returns the person, or raises `UserRequiredError` (an `auth_required` `AuthError`) when the token names no one. Take the recipient from it, never from a tool argument.
 

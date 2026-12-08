@@ -16,9 +16,10 @@ which is logged and never sent.
 
 For a token that names a person (an audience the authorizer allows to carry one), the edge
 also injects the verified ``x-user-id`` and ``x-user-email``, read into
-``SecurityContext.user``. A request whose token names no one has neither, and ``user`` is
-``None``. A server that acts only for a person calls :func:`require_verified_user`, which
-raises :class:`UserRequiredError` rather than act for no one.
+``SecurityContext.user``, the one user identity a context carries; ``user_id`` is its id. A
+request whose token names no one has neither, and both are ``None``. A server that acts only
+for a person calls :func:`require_verified_user`, which raises :class:`UserRequiredError`
+rather than act for no one.
 
 A test has no edge in front of it. ``nimblebrain_server_sdk.db.testing.edge_client`` connects a
 client that sends the two headers, the way the edge delivers a request.
@@ -37,6 +38,7 @@ framework. A server passes its framework's request headers::
 
 from __future__ import annotations
 
+import warnings
 from collections.abc import Mapping
 
 from nimblebrain_server_sdk.errors import ErrorCode, ServiceError
@@ -116,15 +118,25 @@ def security_context_from_edge_headers(
     """The per-request :class:`SecurityContext` from the edge's identity headers.
 
     Tenant and workspace are stripped of surrounding whitespace; either one missing or empty
-    raises :class:`AuthError`, tenant checked first. ``user_header`` names a header to read
-    ``user_id`` from, for a server that records one; it is ``None`` when the header is absent
-    or empty, and it is never an authorization input. ``user`` is the verified person from
-    ``x-user-id`` and ``x-user-email``, ``None`` unless both are present and non-empty.
+    raises :class:`AuthError`, tenant checked first. ``user`` is the verified person from
+    ``x-user-id`` and ``x-user-email``, ``None`` unless both are present and non-empty, and
+    ``user_id`` is ``user.id``.
+
+    ``user_header`` is deprecated and removed in 0.11: it read ``user_id`` from a header the
+    edge does not verify. Read ``ctx.user`` instead. Passing it still reads that header into
+    ``user_id``, with a :class:`DeprecationWarning`.
     """
     tenant_id = (headers.get(TENANT_HEADER) or "").strip()
     workspace_id = (headers.get(WORKSPACE_HEADER) or "").strip()
-    user_id = None
+    user = _verified_user(headers)
+    user_id = user.id if user else None
     if user_header is not None:
+        warnings.warn(
+            "security_context_from_edge_headers(user_header=...) is deprecated and removed in "
+            "0.11: read the verified person from ctx.user",
+            DeprecationWarning,
+            stacklevel=2,
+        )
         user_id = (headers.get(user_header) or "").strip() or None
 
     if not tenant_id:
@@ -144,5 +156,5 @@ def security_context_from_edge_headers(
         # Exactly the active workspace, never a client-controlled value.
         allowed_workspaces=frozenset({workspace_id}),
         user_id=user_id,
-        user=_verified_user(headers),
+        user=user,
     )

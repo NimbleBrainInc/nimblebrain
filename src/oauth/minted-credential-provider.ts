@@ -14,11 +14,8 @@ import {
 } from "./tenant-key-mint.ts";
 
 /** The provider name a catalog/source auth config selects: `{ type: "provider";
- *  provider: "minted"; config: { audience, scope, tokenUrl?, principal? } }`. */
+ *  provider: "minted"; config: { audience, scope, tokenUrl? } }`. */
 export const MINTED_PROVIDER = "minted";
-
-/** The `principal` a minted source may declare: its tokens name the person each call acts for. */
-export const USER_PRINCIPAL = "user";
 
 /**
  * Whether a transport is the operator-provisioned fleet rail — the one carrying
@@ -38,36 +35,19 @@ export function isMintedFleetSource(config: RemoteTransportConfig | undefined): 
 /** What the composition root supplies the minting provider. */
 export interface MintedProviderDeps {
   /**
-   * The person the current request acts for, read at send time. Without it a
-   * `principal: "user"` source refuses to build: no source may mint a token
-   * naming no one in place of one naming a person.
+   * The person the current request acts for, read at send time. Without it
+   * every token names no one.
    */
   callingUser?: CallingUserResolver;
   /** The token cache. Defaults to the process-wide one. */
   cache?: () => ServiceTokenCache;
 }
 
-/** Read `config.principal`: absent is the workspace, `"user"` the calling person, anything else a config error. */
-function readPrincipal(config: Record<string, unknown>): "workspace" | "user" {
-  const { principal } = config;
-  if (principal === undefined) return "workspace";
-  if (principal === USER_PRINCIPAL) return "user";
-  throw new Error(
-    `minted transport credential: \`principal\` must be "${USER_PRINCIPAL}" or absent (got ${JSON.stringify(principal)})`,
-  );
-}
-
 /** The settings a minted credential is built from, validated: each missing or malformed one throws, naming it. */
 function readMintedConfig(
   workspaceId: string | undefined,
   config: Record<string, unknown>,
-): {
-  workspace: string;
-  tokenUrl: string;
-  audience: string;
-  scope: string;
-  principal: "workspace" | "user";
-} {
+): { workspace: string; tokenUrl: string; audience: string; scope: string } {
   if (!workspaceId) {
     throw new Error(
       "minted transport credential requires a workspaceId (the connection's workspace dimension)",
@@ -93,7 +73,7 @@ function readMintedConfig(
   if (typeof scope !== "string" || scope.length === 0) {
     throw new Error("minted transport credential requires a string `scope` in config");
   }
-  return { workspace: workspaceId, tokenUrl, audience, scope, principal: readPrincipal(config) };
+  return { workspace: workspaceId, tokenUrl, audience, scope };
 }
 
 /**
@@ -105,14 +85,13 @@ function readMintedConfig(
  * read path uses it too), but `remote-transport.ts` reaches it only through this
  * registered provider, never by import.
  *
- * `config`: `{ audience: string; scope: string; tokenUrl?: string; principal?: "user" }`.
+ * `config`: `{ audience: string; scope: string; tokenUrl?: string }`.
  * The authorizer token endpoint resolves via `resolveAuthorizerTokenUrl`: the
  * config's `tokenUrl`, else `NB_FLEET_AUTHORIZER_TOKEN_URL`. Workspace comes from
  * the connection (the dimension the token is scoped to), NOT from config.
  *
- * `principal: "user"` makes each call's token also name the person it acts for
- * (`createMintingFetch`'s `callingUser`). It is read only from this config,
- * which comes from the operator's catalog entry, so no tool call can set it.
+ * A request that acts for a person names them (`createMintingFetch`'s
+ * `callingUser`); the authorizer decides whether the audience receives them.
  */
 export function createMintedCredentialProvider(
   deps: MintedProviderDeps = {},
@@ -122,22 +101,14 @@ export function createMintedCredentialProvider(
       workspaceId: string | undefined,
       config: Record<string, unknown>,
     ): TransportCredential {
-      const { workspace, tokenUrl, audience, scope, principal } = readMintedConfig(
-        workspaceId,
-        config,
-      );
-      if (principal === "user" && !deps.callingUser) {
-        throw new Error(
-          'minted transport credential with `principal: "user"` needs the runtime to resolve the calling person; none is registered',
-        );
-      }
+      const { workspace, tokenUrl, audience, scope } = readMintedConfig(workspaceId, config);
       const fetch = createMintingFetch({
         cache: (deps.cache ?? getDefaultServiceTokenCache)(),
         tokenUrl,
         workspace,
         audience,
         scope,
-        ...(principal === "user" && deps.callingUser ? { callingUser: deps.callingUser } : {}),
+        ...(deps.callingUser ? { callingUser: deps.callingUser } : {}),
       }) as FetchLike;
       return { fetch };
     },
@@ -146,8 +117,7 @@ export function createMintedCredentialProvider(
 
 /**
  * Register the built-in credential providers. Called once at the composition
- * root (`Runtime.start`), which passes the calling-person resolver a
- * `principal: "user"` source needs. Idempotent.
+ * root (`Runtime.start`), which passes the calling-person resolver. Idempotent.
  */
 export function registerBuiltinCredentialProviders(deps: MintedProviderDeps = {}): void {
   registerCredentialProvider(MINTED_PROVIDER, createMintedCredentialProvider(deps));
