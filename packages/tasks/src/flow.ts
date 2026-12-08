@@ -19,14 +19,16 @@
 
 import { batchAccount, batchRunEnded, batchRunRefused, pumpBatch, sharingOf } from "./batches.ts";
 import { privateError, sharedSchemaError } from "./contract.ts";
-import type {
-  Batch,
-  FenceAnswer,
-  Notice,
-  OfferedEvent,
-  RunAnswer,
-  RunRecord,
-  TaskDef,
+import { workDeliver } from "./deliver.ts";
+import {
+  type Batch,
+  type FenceAnswer,
+  MAX_DELIVER_TARGETS,
+  type Notice,
+  type OfferedEvent,
+  type RunAnswer,
+  type RunRecord,
+  type TaskDef,
 } from "./model.ts";
 import {
   allTasks,
@@ -316,6 +318,7 @@ function dropRuns(tx: Tx, ids: Set<string>): void {
     tx.dropBlob(blobNames.input(id));
     tx.dropBlob(blobNames.answer(id));
     tx.dropBlob(blobNames.result(id));
+    for (let i = 0; i < MAX_DELIVER_TARGETS; i++) tx.dropBlob(blobNames.delivery(id, i));
   }
   for (const [ref, fence] of Object.entries(state.fences)) {
     const { answer } = fence;
@@ -626,6 +629,11 @@ function workSpec(
     spendAccounts: accounts.length > 0 ? accounts : undefined,
     exclusiveKey: run.batchId ? undefined : `task:${task.uid}`,
     trigger: run.trigger,
+    // A batch's runs deliver nothing: one message per item is not what a person asked for.
+    deliver:
+      task.deliver?.length && run.batchId === undefined
+        ? workDeliver(task.deliver, task.name)
+        : undefined,
   };
   const work: Record<string, unknown> = { kind: "agent", prompt: task.prompt };
   for (const [k, v] of Object.entries(fields)) if (v !== undefined) work[k] = v;

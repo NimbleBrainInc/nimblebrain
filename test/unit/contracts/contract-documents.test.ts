@@ -231,7 +231,7 @@ describe("the tasks contract document", () => {
   test("names the contract and states its own URL", () => {
     expect(doc.contract).toBe("ai.nimblebrain.tasks");
     expect(doc.$id).toBe("https://schemas.nimblebrain.ai/contracts/tasks/v1/contract.json");
-    expect(doc.version).toBe("1.0");
+    expect(doc.version).toBe("1.1");
     expect(doc.cardinality).toBe("singleton");
   });
 
@@ -374,6 +374,7 @@ describe("the tasks contract document", () => {
       "due",
       "end_run",
       "offer_event",
+      "record_delivery",
     ]);
   });
 

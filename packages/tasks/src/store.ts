@@ -59,7 +59,13 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
-import { emptyState, type LogFile, type RunRecord, type WorkspaceState } from "./model.ts";
+import {
+  emptyState,
+  type LogFile,
+  MAX_DELIVER_TARGETS,
+  type RunRecord,
+  type WorkspaceState,
+} from "./model.ts";
 
 /**
  * The most runs a log file is written with: a call that ends more fills several, since one
@@ -459,6 +465,7 @@ function referencedBlobs(ws: Workspace): Set<string> {
     names.add(`input-${run.id}`);
     names.add(`answer-${run.id}`);
     names.add(`result-${run.id}`);
+    for (let i = 0; i < MAX_DELIVER_TARGETS; i++) names.add(`delivery-${run.id}-${i}`);
   }
   for (const id of Object.keys(ws.state.batches)) names.add(`batch-${id}`);
   return names;

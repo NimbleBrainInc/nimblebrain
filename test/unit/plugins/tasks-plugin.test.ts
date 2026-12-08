@@ -48,6 +48,8 @@ let store: Store;
 let token = 1;
 /** The host's clock: the `now` stamped on every call's context; `due` and `begin` move it. */
 let clock = T0;
+/** The `contractVersion` every call's context states; none by default (answered as at 1.0). */
+let contractVersion: string | undefined;
 
 /** A tool's answer, read loosely: each was checked against its contract schema. */
 // biome-ignore lint/suspicious/noExplicitAny: answers are read field by field in assertions
@@ -58,6 +60,7 @@ beforeEach(() => {
   store = new Store(dir);
   token = 1;
   clock = T0;
+  contractVersion = undefined;
   ids.clear();
 });
 
@@ -89,10 +92,11 @@ async function call(
   args: Record<string, unknown>,
   principal: "host" | "person" = "person",
 ) {
+  const version = contractVersion ? { contractVersion } : {};
   const ctx = (who: "host" | "person") =>
     who === "host"
-      ? { principal: who, workspaceId: WS, now: iso(clock) }
-      : { principal: who, workspaceId: WS, ownerId: OWNER, now: iso(clock) };
+      ? { principal: who, workspaceId: WS, now: iso(clock), ...version }
+      : { principal: who, workspaceId: WS, ownerId: OWNER, now: iso(clock), ...version };
   const given = principal === "person" ? asHostWould(tool, args) : args;
   const r = (await callTool({ store }, tool, given, ctx(principal))) as Result;
   const task = (r.structuredContent as { task?: { id?: string } } | undefined)?.task;
@@ -1116,5 +1120,103 @@ describe("run consent is the host's (CONTRACT.md §9)", () => {
       expect(task).not.toHaveProperty("revision");
       expect(task).not.toHaveProperty("grant");
     }
+  });
+});
+
+describe("delivery (CONTRACT.md §5.9)", () => {
+  const send = {
+    tool: "mail__send_to_me",
+    input: { subject: "{{ task }}: {{headline}}", markdown_body: "{{output}}", link: "{{link}}" },
+  };
+  const manifest = (extra: Record<string, unknown> = {}) => ({
+    name: "Brief",
+    allowedTools: ["mail__*"],
+    deliver: [send],
+    ...extra,
+  });
+  const errorOf = (r: Result) => JSON.parse(r.content[0]?.text ?? "{}") as Answer;
+
+  beforeEach(() => {
+    contractVersion = "1.1";
+  });
+
+  test("a save refuses a target its allowedTools do not reach, a glob, or an unknown placeholder", async () => {
+    for (const bad of [
+      manifest({ allowedTools: ["files__*"] }),
+      manifest({ deliver: [{ tool: "mail__*" }] }),
+      manifest({ deliver: [{ tool: "mail__send", input: { body: "{{title}}" } }] }),
+    ]) {
+      const r = await call("create", { manifest: bad, body: "p" });
+      expect(errorOf(r).code).toBe("invalid_input");
+    }
+  });
+
+  test("the work spec carries the targets with {{task}} filled in, and the host's placeholders left", async () => {
+    await ok("create", { manifest: manifest(), body: "p" });
+    expect((await ok("status", { taskId: "brief" })).task.deliver).toEqual([send]);
+    const { runId } = await ok("run", { taskId: "brief" });
+    const begun = await begin(`r:${runId}`, T0);
+    expect(begun.work.deliver).toEqual([
+      {
+        tool: "mail__send_to_me",
+        input: { subject: "Brief: {{headline}}", markdown_body: "{{output}}", link: "{{link}}" },
+      },
+    ]);
+  });
+
+  test("a batch's runs deliver nothing", async () => {
+    await ok("create", { manifest: manifest(), body: "p" });
+    await ok("run_batch", { taskId: "brief", items: [1] });
+    const occ = (await due(T0)).occurrences[0];
+    expect((await begin(occ.ref, T0)).work.deliver).toBeUndefined();
+  });
+
+  test("record_delivery keeps the first outcome per target, raises a content-free notice when it failed, and run_result carries it", async () => {
+    await ok("create", { manifest: manifest(), body: "p" });
+    const { runId } = await ok("run", { taskId: "brief" });
+    const begun = await begin(`r:${runId}`, T0);
+    const early = await call(
+      "record_delivery",
+      { runId, index: 0, tool: send.tool, status: "delivered", attempts: 1 },
+      "host",
+    );
+    expect(errorOf(early).code).toBe("invalid_input");
+    await end(begun, outcome(T0));
+    const failedOnce = {
+      runId,
+      index: 0,
+      tool: send.tool,
+      status: "failed",
+      attempts: 3,
+      error: "timeout",
+    };
+    const first = await ok("record_delivery", failedOnce, "host");
+    expect(first.notices).toHaveLength(1);
+    expect(JSON.stringify(first.notices)).not.toContain("Brief");
+    expect(JSON.stringify(first.notices)).not.toContain(send.tool);
+    const repeat = await ok("record_delivery", { ...failedOnce, status: "delivered" }, "host");
+    expect(repeat.notices).toEqual(first.notices);
+    const beyond = await call("record_delivery", { ...failedOnce, index: 1 }, "host");
+    expect(errorOf(beyond).code).toBe("invalid_input");
+    const read = await ok("run_result", { runId });
+    expect(read.result.deliveries).toEqual([
+      { tool: send.tool, status: "failed", attempts: 3, error: "timeout" },
+    ]);
+  });
+
+  test("a call at 1.0 is answered without what 1.1 added, and cannot name record_delivery", async () => {
+    await ok("create", { manifest: manifest(), body: "p" });
+    const { runId } = await ok("run", { taskId: "brief" });
+    contractVersion = "1.0";
+    expect((await ok("status", { taskId: "brief" })).task.deliver).toBeUndefined();
+    const begun = await begin(`r:${runId}`, T0);
+    expect(begun.work.deliver).toBeUndefined();
+    await end(begun, outcome(T0));
+    const r = await call(
+      "record_delivery",
+      { runId, index: 0, tool: send.tool, status: "delivered", attempts: 1 },
+      "host",
+    );
+    expect(errorOf(r).code).toBe("unknown_tool");
   });
 });

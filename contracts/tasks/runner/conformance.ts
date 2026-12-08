@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 /**
- * Black-box conformance runner for `ai.nimblebrain.tasks` 1.0.
+ * Black-box conformance runner for `ai.nimblebrain.tasks` 1.1.
  *
  * It speaks only MCP (Streamable HTTP) to the URL it is given and reads only the contract's
  * published document (`schemas/contracts/tasks/v1/contract.json`: tools, visibility,
@@ -501,6 +501,9 @@ function auditError(audit: Audit, tool: string, r: CallResult): void {
     return;
   }
   const visibility = CONTRACT.tools[tool]?.visibility ?? "public";
+  // A tool a later minor added answers a call at an earlier minor as a name the server does
+  // not have (host-context §8): the public list's code, whatever the tool's visibility.
+  if (body.code === "unknown_tool") return;
   if (visibility === "private") {
     if (!PRIVATE_CODES.has(body.code)) {
       audit.errorViolations.push(`${tool}: ${body.code} is not in errors.private`);
@@ -925,6 +928,13 @@ function privateArgs(now: number): Record<string, Obj> {
         title: "t",
         receivedAt: at(now),
       },
+    },
+    record_delivery: {
+      runId: "run_absent",
+      index: 0,
+      tool: "mail__send_to_me",
+      status: "delivered",
+      attempts: 1,
     },
     delete_runs: { endedBefore: at(now) },
     delete_workspace: {},
@@ -1416,6 +1426,117 @@ async function definitionCases(c: FullCtx): Promise<void> {
       expectPublicError(await person.call("create", args), "invalid_input", what);
     }
   });
+}
+
+// ── Delivery ─────────────────────────────────────────────────────────────
+
+async function deliveryCases(c: FullCtx): Promise<void> {
+  const { h, audit } = c;
+  const { host, person } = scenario(c, "delivery");
+  const name = taskName(audit, "delivered");
+  const target = {
+    tool: "mail__send_to_me",
+    input: { subject: "{{task}}: {{headline}}", body: "{{output}}", link: "{{ link }}" },
+  };
+  let taskId = "";
+  await h.run(
+    "a save refuses a delivery target allowedTools do not reach, or an unknown placeholder",
+    async () => {
+      for (const [what, deliver, allowedTools] of [
+        ["a tool outside allowedTools", [target], ["files__*"]],
+        ["a glob", [{ tool: "mail__*" }], ["mail__*"]],
+        ["an unknown placeholder", [{ tool: target.tool, input: { s: "{{title}}" } }], ["mail__*"]],
+      ] as const) {
+        expectPublicError(
+          await person.call("create", {
+            manifest: { name: taskName(audit, "refused delivery"), allowedTools, deliver },
+            body: "x",
+          }),
+          "invalid_input",
+          what,
+        );
+      }
+    },
+  );
+  await h.run(
+    "begin_run answers deliver with {{task}} filled in and the host's placeholders kept",
+    async () => {
+      taskId = await createTask(
+        person,
+        { name, allowedTools: ["mail__*"], deliver: [target] },
+        "x",
+      );
+      const { occ, runId } = await requestRun(host, person, taskId, CLOCK_START);
+      const work = obj((await beginRun(host, occ, 1, CLOCK_START)).work, "work");
+      eq(
+        work.deliver,
+        [{ tool: target.tool, input: { ...target.input, subject: `${name}: {{headline}}` } }],
+        "work.deliver",
+      );
+      expectCode(
+        await host.conn.call("record_delivery", {
+          runId,
+          index: 0,
+          tool: target.tool,
+          status: "delivered",
+          attempts: 1,
+        }),
+        "invalid_input",
+        "record_delivery before end_run",
+      );
+      await host.end(runId, 1, outcome({ start: CLOCK_START }));
+      const failed = {
+        runId,
+        index: 0,
+        tool: target.tool,
+        status: "failed",
+        attempts: 3,
+        error: "timeout",
+      };
+      const first = await okCall(host.conn, "record_delivery", failed);
+      assert(list(first.notices, "notices").length === 1, "a failed delivery raised no notice");
+      const repeat = await okCall(host.conn, "record_delivery", { ...failed, status: "delivered" });
+      eq(repeat.notices, first.notices, "a repeat's notices");
+      expectCode(
+        await host.conn.call("record_delivery", { ...failed, index: 1 }),
+        "invalid_input",
+        "record_delivery for a target the work did not deliver",
+      );
+      expectCode(
+        await host.conn.call("record_delivery", { ...failed, runId: "run_absent" }),
+        "run_not_found",
+        "record_delivery for an unknown run",
+      );
+      const result = obj((await runResult(person, runId)).result, "result");
+      eq(
+        result.deliveries,
+        [{ tool: target.tool, status: "failed", attempts: 3, error: "timeout" }],
+        "result.deliveries",
+      );
+    },
+  );
+  await h.run(
+    "a call at 1.0 is answered without deliver, and cannot name record_delivery",
+    async () => {
+      const old = host.conn.as({ contractVersion: "1.0" });
+      const { occ, runId } = await requestRun(host, person, taskId, CLOCK_START + HOUR);
+      hostClock.now = CLOCK_START + HOUR;
+      const answer = await okCall(old, "begin_run", { ref: occ.ref, token: 1 });
+      assert(!("deliver" in obj(answer.work, "work")), "begin_run at 1.0 answered deliver");
+      await host.end(runId, 1, outcome({ start: CLOCK_START + HOUR }));
+      expectCode(
+        await old.call("record_delivery", {
+          runId,
+          index: 0,
+          tool: target.tool,
+          status: "delivered",
+          attempts: 1,
+        }),
+        "unknown_tool",
+        "record_delivery at 1.0",
+      );
+    },
+  );
 }
 
 // ── The clock rule and due ───────────────────────────────────────────────
@@ -3130,6 +3251,7 @@ const FLOW_GROUPS: Array<[string, (c: FullCtx) => Promise<void>]> = [
   ["paging", pagingCases],
   ["fencing", fencingCases],
   ["run flow", runFlowCases],
+  ["delivery", deliveryCases],
   ["cancel", cancelCases],
   ["assessment", assessmentCases],
   ["batches", batchCases],

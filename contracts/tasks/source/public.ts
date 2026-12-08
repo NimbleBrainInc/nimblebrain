@@ -272,6 +272,46 @@ const AllowedToolsField = Type.Array(
   },
 );
 
+/** The most delivery targets a definition names, and the largest serialized `input` of one. */
+export const MAX_DELIVER_TARGETS = 5;
+export const MAX_DELIVER_INPUT_BYTES = 16 * 1024;
+
+/**
+ * The placeholders a delivery target's `input` may use (CONTRACT.md §5.9): the task's name, the
+ * run's headline and whole output, and a link to the run.
+ */
+export const DELIVER_PLACEHOLDERS = ["task", "headline", "output", "link"] as const;
+
+/** One tool call a completed run delivers its result through. */
+export const DeliverTarget = Type.Object(
+  {
+    tool: Type.String({
+      minLength: 1,
+      maxLength: MAX_TOOL_GLOB_LENGTH,
+      description:
+        "The tool to call, by its exact name (not a glob). It must match an allowedTools entry: a delivery reaches only what the task's runs may reach.",
+    }),
+    input: Type.Optional(
+      Type.Unsafe<Record<string, unknown>>({
+        type: "object",
+        description:
+          `The tool's arguments, at most ${MAX_DELIVER_INPUT_BYTES} bytes of compact UTF-8 JSON. ` +
+          "Each string in it (keys included) may use {{task}} (the task's name), {{headline}} " +
+          "(the output's first line), {{output}} (the whole output) and {{link}} (where the run " +
+          "can be read); no other {{name}}.",
+      }),
+    ),
+  },
+  { additionalProperties: false },
+);
+
+const DeliverField = Type.Array(DeliverTarget, {
+  minItems: 1,
+  maxItems: MAX_DELIVER_TARGETS,
+  description:
+    "Tool calls made as you after each run that completes, in order, to deliver its result (an email to yourself, a chat message). Each is retried on failure; its outcome is on the run's result.",
+});
+
 const SkillsField = Type.Array(Type.String({ minLength: 1, maxLength: MAX_SKILL_NAME_LENGTH }), {
   minItems: 1,
   maxItems: 5,
@@ -301,6 +341,7 @@ const DefinitionFields = {
   tokenBudget: Type.Optional(TokenBudget),
   inputSchema: Type.Optional(InputSchemaField),
   outputSchema: Type.Optional(OutputSchemaField),
+  deliver: Type.Optional(DeliverField),
 };
 
 const CreateManifest = Type.Object(
@@ -347,6 +388,7 @@ const UpdateManifest = Type.Object(
     tokenBudget: clearable(TokenBudget, "null: no limit."),
     inputSchema: clearable(InputSchemaField, "null: any input."),
     outputSchema: clearable(OutputSchemaField, "null: not checked."),
+    deliver: clearable(DeliverField, "Replaces the list; null: no delivery."),
   },
   {
     additionalProperties: false,
@@ -779,6 +821,11 @@ const TaskRecord = Type.Object({
   skills: Type.Optional(Type.Array(Type.String())),
   inputSchema: Type.Optional(JsonObject),
   outputSchema: Type.Optional(JsonObject),
+  deliver: Type.Optional(
+    Type.Array(Type.Object({ tool: Type.String(), input: Type.Optional(JsonObject) }), {
+      description: "The tool calls each completed run delivers its result through.",
+    }),
+  ),
   maxIterations: Type.Optional(Type.Number()),
   maxInputTokens: Type.Optional(Type.Number()),
   maxRunDurationMs: Type.Optional(Type.Number()),
@@ -897,6 +944,16 @@ const TaskRunView = Type.Object(
   },
 );
 
+/** How one delivery target of a run ended (CONTRACT.md §5.9). */
+const TaskRunDelivery = Type.Object({
+  tool: Type.String(),
+  status: OpenString(["delivered", "failed", "denied", "skipped"] as const),
+  attempts: Type.Integer({ minimum: 1, description: "How many times the tool was called." }),
+  error: Type.Optional(
+    Type.String({ description: "Why it did not deliver: a class, not the tool's text." }),
+  ),
+});
+
 /** A run's whole deliverable and what the host reported of it. */
 const TaskRunResultBody = Type.Object({
   completedAt: Type.String(),
@@ -925,6 +982,12 @@ const TaskRunResultBody = Type.Object({
     }),
   ),
   stopReason: Type.Optional(Type.String()),
+  deliveries: Type.Optional(
+    Type.Array(TaskRunDelivery, {
+      description:
+        "Each delivery target that has finished, in the definition's order. A target still being tried is absent.",
+    }),
+  ),
   skillsDelivered: Type.Optional(
     Type.Array(
       Type.Object({

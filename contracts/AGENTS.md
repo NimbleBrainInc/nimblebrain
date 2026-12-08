@@ -55,7 +55,10 @@ version is one JSON document, emitted to the published tree at
   `visibility`, `unattended`, `consent` or `annotations` among it) is a new major directory. Each
   `CONTRACT.md` points at it and lists only what a minor of that contract may add beyond it. A
   change to the emitted document is a contract change: decide which it is before landing it.
-- **The three contracts are fixed at 1.0** (`VERSIONING.md` §1).
+- **Each contract's `v1/` changes only by an additive minor** (`VERSIONING.md` §1); its document
+  states the version. A server answers a call at an earlier minor without what later minors
+  added (host-context §8): the tasks plugin's `answeredAt10` (`packages/tasks/src/server.ts`) is
+  the pattern.
 - **The call context is one shared spec, not each contract's.** `host-context/CONTEXT.md` is
   the normative rule for how a host stamps scope and principal on every request
   (`params._meta["ai.nimblebrain/context"]`) and when a server believes it; its schema is
