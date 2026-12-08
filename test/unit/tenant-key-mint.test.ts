@@ -1,4 +1,4 @@
-import { describe, expect, it } from "bun:test";
+import { describe, expect, it, spyOn } from "bun:test";
 import { createHmac, hkdfSync, randomBytes, timingSafeEqual } from "node:crypto";
 import { readFileSync } from "node:fs";
 import {
@@ -13,6 +13,7 @@ import {
   ServiceTokenCache,
   type TenantIdentity,
 } from "../../src/oauth/tenant-key-mint.ts";
+import { log } from "../../src/observability/log.ts";
 import { fakeFetch } from "../helpers/fake-fetch.ts";
 
 // ---------------------------------------------------------------------------
@@ -718,40 +719,64 @@ describe("createMintingFetch", () => {
     expect(minted).toEqual(["usr_alice", "usr_bob", undefined]);
   });
 
-  it("with a calling user whose email is not ASCII, refuses before signing and sends nothing", async () => {
-    const authz = fakeAuthorizer({ now: () => 1000 });
-    const cache = new ServiceTokenCache({
-      identity: IDENTITY,
-      fetchImpl: authz.fetchImpl,
-      now: () => 1000,
-    });
-    let sent = 0;
-    const baseFetch = fakeFetch(async () => {
-      sent++;
-      return new Response("ok");
-    });
-    const f = createMintingFetch({
-      cache,
-      ...req,
-      baseFetch,
-      callingUser: async () => ({ id: "usr_alice", email: "用户@example.com" }),
-    });
-    const call = {
-      method: "POST",
-      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call" }),
-    };
-    let err: unknown;
-    try {
-      await f("https://mail.test/mcp", call);
-    } catch (e) {
-      err = e;
-    }
-    expect(err).toBeInstanceOf(MintError);
-    expect((err as MintError).code).toBe("invalid_user");
-    expect((err as MintError).message).not.toContain("example.com");
-    expect(authz.calls()).toBe(0);
-    expect(sent).toBe(0);
-  });
+  it.each([
+    [
+      "an email that is not ASCII",
+      { scope: req.scope, user: { id: "usr_alice", email: "用户@example.com" } },
+    ],
+    [
+      "a payload over the cap",
+      {
+        scope: "s".repeat(500),
+        user: { id: "u".repeat(128), email: `${"a".repeat(230)}@example.com` },
+      },
+    ],
+  ])(
+    "with a person it cannot name (%s), sends naming no one and warns by id only",
+    async (_label, c) => {
+      const users: (string | undefined)[] = [];
+      const authz = fakeFetch(async (_input, init) => {
+        const wire = new URLSearchParams(String(init?.body)).get("tenant_assertion") ?? "";
+        const v = verifyMintAsAuthorizer(wire, MASTER, 1000);
+        if (!v.ok) return new Response("bad", { status: 400 });
+        users.push(v.user?.id);
+        return Response.json({ access_token: "tok-ws", expires_in: 300 });
+      });
+      const cache = new ServiceTokenCache({
+        identity: IDENTITY,
+        fetchImpl: authz,
+        now: () => 1000,
+      });
+      const seen: (string | null)[] = [];
+      const baseFetch = fakeFetch(async (_input, init) => {
+        seen.push(new Headers(init?.headers).get("Authorization"));
+        return new Response("ok");
+      });
+      const f = createMintingFetch({
+        cache,
+        ...req,
+        scope: c.scope,
+        baseFetch,
+        callingUser: async () => c.user,
+      });
+      const warn = spyOn(log, "warn").mockImplementation(() => {});
+      try {
+        const res = await f("https://mail.test/mcp", {
+          method: "POST",
+          body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call" }),
+        });
+        expect(res.status).toBe(200);
+        expect(seen).toEqual(["Bearer tok-ws"]);
+        expect(users).toEqual([undefined]);
+        expect(warn).toHaveBeenCalledTimes(1);
+        const logged = JSON.stringify(warn.mock.calls);
+        expect(logged).toContain(c.user.id);
+        expect(logged).not.toContain("example.com");
+      } finally {
+        warn.mockRestore();
+      }
+    },
+  );
 
   it("sends a call with no person on a token naming no one, leaving the refusal to the server", async () => {
     const users: (string | undefined)[] = [];

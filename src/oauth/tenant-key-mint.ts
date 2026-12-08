@@ -1,4 +1,5 @@
 import { injectTraceparent } from "../observability/index.ts";
+import { log } from "../observability/log.ts";
 import { RefusedBeforeSendError } from "../tools/credential-provider.ts";
 import { WORKSPACE_ID_RE } from "../workspace/workspace-id-pattern.ts";
 import { ALLOWED_TID_PATTERN, EnvelopeError, isUniformByte, signMacEnvelope } from "./envelope.ts";
@@ -526,6 +527,9 @@ export interface MintingFetchOptions {
   baseFetch?: typeof fetch;
 }
 
+/** The refusals that mean the person cannot be named, though a token naming no one can be minted. */
+const UNNAMEABLE_USER = new Set<MintFailureCode>(["invalid_user", "payload_too_large"]);
+
 /** JSON-RPC methods the protocol itself sends to keep a connection up. */
 const PROTOCOL_UPKEEP_METHODS = new Set(["initialize", "ping"]);
 
@@ -574,7 +578,9 @@ export function protocolActsForNoOne(init?: Parameters<typeof fetch>[1]): boolea
  * ({@link protocolActsForNoOne}, or a context with no person) carries a token
  * naming no one, and a server that acts only for a person refuses it. A person
  * the authorizer would refuse (an email outside its grammar, a payload over
- * its cap) is refused here before anything is sent, with a {@link MintError}.
+ * its cap) is not named: the request carries a token naming no one, and a
+ * warning names the person by id only, so a connector that does not need the
+ * person keeps working for them.
  *
  * Intended as the MCP transport's `fetch` override, so the runtime reaches a
  * tenant-key data-plane service unattended: no interactive OAuth, no static
@@ -593,13 +599,26 @@ export function createMintingFetch(opts: MintingFetchOptions): typeof fetch {
     const user = await opts.callingUser();
     return user ? { ...workspaceToken, user } : workspaceToken;
   };
+  const tokenFor = async (req: TokenRequest, forceRefresh: boolean): Promise<string> => {
+    try {
+      return await opts.cache.getToken(req, { forceRefresh });
+    } catch (err) {
+      if (!req.user || !(err instanceof MintError) || !UNNAMEABLE_USER.has(err.code)) throw err;
+      log.warn("[mint] the calling person cannot be named in a token; sending naming no one", {
+        audience: opts.audience,
+        user_id: req.user.id,
+        reason: err.code,
+      });
+      return opts.cache.getToken(workspaceToken, { forceRefresh });
+    }
+  };
   const minting = async (
     input: Parameters<typeof fetch>[0],
     init?: Parameters<typeof fetch>[1],
   ): Promise<Response> => {
     const req = await tokenRequestFor(init);
     const send = async (forceRefresh: boolean): Promise<Response> => {
-      const token = await opts.cache.getToken(req, { forceRefresh });
+      const token = await tokenFor(req, forceRefresh);
       // We own Authorization for this connection; the transport's own headers
       // (content-type, session id) ride through via `init`.
       const headers = new Headers(init?.headers);
