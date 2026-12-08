@@ -315,7 +315,7 @@ By default a `minted` connector's token names the workspace and no one in it. Se
 
 - **Each tool call's token names the person it acts for**: the signed-in person in a chat, or the owner of a scheduled task's run. The runtime reads that person when the call is sent, so one connection serves everyone in the workspace, and each person's token is cached apart from everyone else's.
 - **The token carries the person's id and email.** A chat uses the email the person signed in with. A run uses the email on the owner's profile.
-- **A call with no person is refused before it is sent.** If the call has no signed-in person, or the owner has no email or is deactivated, the tool returns an error. The runtime never sends such a call on a workspace token instead.
+- **A call with no person is refused before it is sent.** If the call has no signed-in person, or the owner has no email or is deactivated, the tool returns an error. So does an email that is not printable ASCII without spaces, since it travels to the server in an HTTP header. The runtime never sends such a call on a workspace token instead.
 - **Keeping the connection up acts for no one.** The handshake, tool listing and the server's event stream carry the workspace token.
 - **Only the catalog entry sets it.** A tool call or a workspace cannot. The authorizer must also allow the audience to carry a person, and it refuses a person named for any other audience.
 - **The email is never logged.** The runtime keeps it out of log lines, spans and error messages.

@@ -83,15 +83,18 @@ export interface MintRequestParams {
 
 /** The authorizer's user-id grammar: an opaque id, never free text. */
 const USER_ID_RE = /^[A-Za-z0-9_.:-]{1,128}$/;
-/** No whitespace or control character anywhere in an email. */
-const EMAIL_FORBIDDEN_RE = /[\s\p{Cc}]/u;
+/**
+ * The authorizer's email grammar: printable ASCII with no space, exactly one
+ * `@`, text on both sides. The email reaches the server as an HTTP header,
+ * which carries no non-ASCII byte.
+ */
+const EMAIL_RE = /^[\x21-\x3F\x41-\x7E]+@[\x21-\x3F\x41-\x7E]+$/;
 
 /**
  * Refuse a user the authorizer would refuse, at the signer: an id outside
- * {@link USER_ID_RE}; an email over {@link MAX_EMAIL_BYTES} bytes, with
- * whitespace or a control character, or without exactly one `@` with text on
- * both sides. The messages name the field and never its value: an email is
- * never written to a log line.
+ * {@link USER_ID_RE}; an email outside {@link EMAIL_RE} or over
+ * {@link MAX_EMAIL_BYTES} bytes. The messages name the field and never its
+ * value: an email is never written to a log line.
  */
 function assertMintUser(user: MintUser): void {
   if (typeof user.id !== "string" || !USER_ID_RE.test(user.id)) {
@@ -101,18 +104,10 @@ function assertMintUser(user: MintUser): void {
     );
   }
   const email = user.email;
-  const parts = typeof email === "string" ? email.split("@") : [];
-  if (
-    typeof email !== "string" ||
-    Buffer.byteLength(email, "utf8") > MAX_EMAIL_BYTES ||
-    EMAIL_FORBIDDEN_RE.test(email) ||
-    parts.length !== 2 ||
-    !parts[0] ||
-    !parts[1]
-  ) {
+  if (typeof email !== "string" || email.length > MAX_EMAIL_BYTES || !EMAIL_RE.test(email)) {
     throw new MintError(
       "invalid_user",
-      `mint user email must be one address of at most ${MAX_EMAIL_BYTES} bytes`,
+      `mint user email must be one address of at most ${MAX_EMAIL_BYTES} bytes of printable ASCII with no spaces`,
     );
   }
 }

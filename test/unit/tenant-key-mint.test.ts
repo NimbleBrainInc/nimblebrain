@@ -94,7 +94,7 @@ function verifyMintAsAuthorizer(wire: string, master: Buffer, nowSeconds: number
     !ALLOWED_USER_ID.test(u.id) ||
     typeof u.email !== "string" ||
     Buffer.byteLength(u.email) > 254 ||
-    !/^[^\s@\p{Cc}]+@[^\s@\p{Cc}]+$/u.test(u.email)
+    !/^[\x21-\x3F\x41-\x7E]+@[\x21-\x3F\x41-\x7E]+$/.test(u.email)
   ) {
     return { ok: false, reason: "invalid_user" };
   }
@@ -327,6 +327,9 @@ describe("buildMintRequest — local validation", () => {
     ["an email with whitespace", { ...user, email: "alice @example.test" }],
     ["an email with a control character", { ...user, email: "alice\u0000@example.test" }],
     ["an email over 254 bytes", { ...user, email: `${"a".repeat(250)}@x.io` }],
+    ["an email with a non-ASCII local part", { ...user, email: "用户@example.test" }],
+    ["an email with a non-ASCII domain", { ...user, email: "alice@exämple.test" }],
+    ["an email with a DEL character", { ...user, email: "alice\u007f@example.test" }],
   ])("refuses %s, naming the field and not the value", (_label, bad) => {
     let err: unknown;
     try {
@@ -696,6 +699,41 @@ describe("createMintingFetch", () => {
     ]);
     // One mint per person and one for the workspace: tokens are cached per user.
     expect(minted).toEqual(["usr_alice", "usr_bob", undefined]);
+  });
+
+  it("with a calling user whose email is not ASCII, refuses before signing and sends nothing", async () => {
+    const authz = fakeAuthorizer({ now: () => 1000 });
+    const cache = new ServiceTokenCache({
+      identity: IDENTITY,
+      fetchImpl: authz.fetchImpl,
+      now: () => 1000,
+    });
+    let sent = 0;
+    const baseFetch = fakeFetch(async () => {
+      sent++;
+      return new Response("ok");
+    });
+    const f = createMintingFetch({
+      cache,
+      ...req,
+      baseFetch,
+      callingUser: async () => ({ id: "usr_alice", email: "用户@example.com" }),
+    });
+    const call = {
+      method: "POST",
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call" }),
+    };
+    let err: unknown;
+    try {
+      await f("https://mail.test/mcp", call);
+    } catch (e) {
+      err = e;
+    }
+    expect(err).toBeInstanceOf(MintError);
+    expect((err as MintError).code).toBe("invalid_user");
+    expect((err as MintError).message).not.toContain("example.com");
+    expect(authz.calls()).toBe(0);
+    expect(sent).toBe(0);
   });
 
   it("with a calling user, refuses a call with no person and sends nothing", async () => {
