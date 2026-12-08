@@ -322,6 +322,12 @@ export type McpTransportMode =
        * with a 401 that starts sign-in; see `createCredentialRequiredFetch`.
        */
       requireCredential?: boolean;
+      /**
+       * Called after a restart reconnects (`restart()`, whether `HealthMonitor`
+       * or an inline recovery drove it). Not called for the first `start()`;
+       * whoever awaits that sees it succeed.
+       */
+      onRestarted?: () => void;
     }
   | {
       type: "inProcess";
@@ -3875,6 +3881,13 @@ export class McpSource implements ToolSource {
         type: "connector.health",
         data: { source: this.name, event: "source.restarted" },
       });
+      // The connection is up whatever the observer does; its failure must not
+      // turn this restart into a `source.restart_failed`.
+      try {
+        if (this.mode.type === "remote") this.mode.onRestarted?.();
+      } catch (err) {
+        log.warn(`[mcp] ${this.name} restart observer threw: ${String(err)}`);
+      }
       return true;
     } catch (err) {
       if (this.stopGeneration !== ownStopGeneration) return false;

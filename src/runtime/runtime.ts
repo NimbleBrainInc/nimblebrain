@@ -51,7 +51,10 @@ import {
   serverNameFromRef,
   slugifyServerName,
 } from "../connectors/runtime/paths.ts";
-import { setConnectionRunningHandler } from "../connectors/runtime/pending-auth-buffer.ts";
+import {
+  setConnectionRunningHandler,
+  setSourceRecoveredHandler,
+} from "../connectors/runtime/pending-auth-buffer.ts";
 import type { ConnectorMcpDeps } from "../connectors/runtime/startup.ts";
 import type { ConnectorInstance, PlacementDeclaration } from "../connectors/runtime/types.ts";
 import {
@@ -1343,6 +1346,9 @@ export class Runtime {
     // emit the `connection.state_changed` SSE event for the UI.
     setConnectionRunningHandler((wsId, serverName) => {
       lifecycle.recordConnectionStateChange(serverName, wsId, "_workspace", "running");
+    });
+    setSourceRecoveredHandler((wsId, serverName) => {
+      lifecycle.recordSourceRecovered(serverName, wsId);
     });
 
     const gate = config.confirmationGate ?? new NoopConfirmationGate();
