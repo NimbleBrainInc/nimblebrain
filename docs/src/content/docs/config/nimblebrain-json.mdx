@@ -229,7 +229,7 @@ A slot left unset resolves to the default model of a configured [provider](#prov
 | `nebius` | `nebius:zai-org/GLM-5.3` |
 | `greenpt` | `greenpt:glm-5.3` |
 
-The default stays inside each provider's `models` allowlist and [`modelPolicy.allowed`](#modelpolicy): a provider whose default model they leave out supplies the first model on its allowlist, then the first policy entry for it, and a provider with no permitted model is passed over. With no provider configured, or behind a [model gateway](#through-a-model-gateway), an unset slot is `anthropic:claude-sonnet-5-5`.
+The default stays inside each provider's `models` allowlist and [`modelPolicy.allowed`](#modelpolicy): a provider whose default model they leave out supplies the first model on its allowlist, then the first policy entry for it, and a provider with no permitted model is passed over. Behind a [model gateway](#through-a-model-gateway), the configured providers are the ones the gateway says it serves; until it has answered, and with no provider configured, an unset slot is `anthropic:claude-sonnet-5-5`.
 
 The slots are independent: an unset `fast` takes the default model above, not the value of `models.default`. A slot you set is used as written; one that names a provider that is not configured fails each chat, naming that provider. When `providers.local` is the only provider and lists no `models`, the chat names that list instead.
 
