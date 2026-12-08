@@ -957,6 +957,8 @@ export function createRunWorker(deps: RunWorkerDeps): RunWorker {
     if (answer.notices?.length) deps.deliver(workspaceId, answer.notices);
     if (answer.completed) {
       const { output, ...run } = answer.completed;
+      // Its end is recorded: what it held is free.
+      releaseHold(run.runId);
       await enqueueDeliveries(workspaceId, run, output);
     }
     return answer.interrupted ? closeInterrupted(workspaceId, answer.interrupted) : true;

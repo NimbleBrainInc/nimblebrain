@@ -1455,24 +1455,35 @@ describe("run worker — deliveries", () => {
     expect(h.delivered.at(-1)).toEqual({ workspaceId: WS, notices: [notice] });
   });
 
-  it("delivers from a later claim's skip when the completed run's end was never acknowledged", async () => {
+  it("delivers from a later claim's skip when the completed run's end was never acknowledged, and frees its key", async () => {
     let begun = false;
     const skip = {
       decision: "skip",
       reason: "an earlier claim received this run, and it has ended",
-      completed: { runId: "run-a", taskId: TASK, ownerId: OWNER, work: work(), output },
+      completed: {
+        runId: "run-a",
+        taskId: TASK,
+        ownerId: OWNER,
+        work: work({ exclusiveKey: "k" }),
+        output,
+      },
     };
     useFakeTimers();
     const h = harness(
       {
-        begin_run: async () => {
+        begin_run: async (args) => {
+          if (args.ref === "r:b") {
+            const { deliver: _, ...plain } = work({ exclusiveKey: "k" });
+            return { ...answer(), runId: "run-b", work: plain };
+          }
           if (begun) return skip;
           begun = true;
-          return answer();
+          return answer({ exclusiveKey: "k" });
         },
-        // The end lands, and every acknowledgement is lost.
-        end_run: async () => {
-          throw new Error("connection reset");
+        // run-a's end lands, and every acknowledgement of it is lost.
+        end_run: async (args) => {
+          if (args.runId === "run-a") throw new Error("connection reset");
+          return { notices: [] };
         },
       },
       { execute },
@@ -1481,6 +1492,10 @@ describe("run worker — deliveries", () => {
     await h.add("r:a");
     await h.worker.start();
     await advance(30_000);
+    // A later run of the same key runs: the recovered run's hold is released.
+    await h.add("r:b");
+    await advance(30_000);
+    expect(h.ends.find((e) => e.runId === "run-b")?.outcome.stopReason).toBe("complete");
     expect(h.dispatched.map((d) => d.input)).toEqual([
       {
         subject: "Brief: Today in brief",
