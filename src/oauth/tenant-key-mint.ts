@@ -17,8 +17,11 @@ import { ALLOWED_TID_PATTERN, EnvelopeError, isUniformByte, signMacEnvelope } fr
  *
  * The request rides the SAME MAC envelope as the OAuth callback state
  * (`signEnvelope`) — one crypto construction, `signMacEnvelope` — with a payload
- * of `(workspace, audience, scope)`. The authorizer verifies it with
- * `verifyMintRequest`.
+ * of `(workspace, audience, scope)`, plus `user: { id, email }` when the token
+ * must name the person the request acts for (a `principal: "user"` source). The
+ * authorizer verifies it with `verifyMintRequest`, honours `user` only for the
+ * audiences it allows to carry one, and mints it as the `user_id` and `email`
+ * claims.
  *
  * A missing key here is a HARD error, not a graceful no-op: a service configured for tenant-key auth cannot be reached without it,
  * and silently falling back would surface as an opaque downstream 401. Fail at
@@ -33,6 +36,9 @@ const TENANT_KEY_GRANT = "urn:nimblebrain:params:oauth:grant-type:tenant-key";
  *  400 from the wire. */
 const MAX_AUDIENCE_LENGTH = 128;
 const MAX_SCOPE_LENGTH = 512;
+const MAX_USER_ID_LENGTH = 128;
+/** The longest address SMTP carries (RFC 5321 path limit). */
+const MAX_EMAIL_BYTES = 254;
 const MIN_TENANT_KEY_BYTES = 32;
 
 /**
@@ -50,6 +56,16 @@ const MINT_REQUEST_TTL_SECONDS = 120;
  */
 const RENEW_SKEW_SECONDS = 30;
 
+/**
+ * The person a minted token names: the runtime's user id and that user's email.
+ * Asserted by the runtime for the request it acts on, so it proves provenance
+ * (this tenant's runtime says this person), not authority.
+ */
+export interface MintUser {
+  id: string;
+  email: string;
+}
+
 export interface MintRequestParams {
   tid: string;
   /** Workspace dimension — becomes the token's `workspace_id` claim. Validated
@@ -58,9 +74,47 @@ export interface MintRequestParams {
   workspace: string;
   audience: string;
   scope: string;
+  /** The person the token names. Absent: a workspace token naming no one. */
+  user?: MintUser;
   tenantKey: Buffer;
   ttlSeconds?: number;
   now?: number;
+}
+
+/** The authorizer's user-id grammar: an opaque id, never free text. */
+const USER_ID_RE = /^[A-Za-z0-9_.:-]{1,128}$/;
+/** No whitespace or control character anywhere in an email. */
+const EMAIL_FORBIDDEN_RE = /[\s\p{Cc}]/u;
+
+/**
+ * Refuse a user the authorizer would refuse, at the signer: an id outside
+ * {@link USER_ID_RE}; an email over {@link MAX_EMAIL_BYTES} bytes, with
+ * whitespace or a control character, or without exactly one `@` with text on
+ * both sides. The messages name the field and never its value: an email is
+ * never written to a log line.
+ */
+function assertMintUser(user: MintUser): void {
+  if (typeof user.id !== "string" || !USER_ID_RE.test(user.id)) {
+    throw new MintError(
+      "invalid_user",
+      `mint user id must be 1..${MAX_USER_ID_LENGTH} chars of [A-Za-z0-9_.:-]`,
+    );
+  }
+  const email = user.email;
+  const parts = typeof email === "string" ? email.split("@") : [];
+  if (
+    typeof email !== "string" ||
+    Buffer.byteLength(email, "utf8") > MAX_EMAIL_BYTES ||
+    EMAIL_FORBIDDEN_RE.test(email) ||
+    parts.length !== 2 ||
+    !parts[0] ||
+    !parts[1]
+  ) {
+    throw new MintError(
+      "invalid_user",
+      `mint user email must be one address of at most ${MAX_EMAIL_BYTES} bytes`,
+    );
+  }
 }
 
 /**
@@ -100,6 +154,7 @@ export function buildMintRequest(params: MintRequestParams): string {
   ) {
     throw new MintError("invalid_scope", `mint scope must be 1..${MAX_SCOPE_LENGTH} bytes`);
   }
+  if (params.user) assertMintUser(params.user);
   if (params.tenantKey.length < MIN_TENANT_KEY_BYTES) {
     throw new MintError(
       "invalid_key",
@@ -113,16 +168,39 @@ export function buildMintRequest(params: MintRequestParams): string {
     workspace: params.workspace,
     audience: params.audience,
     scope: params.scope,
+    ...(params.user ? { user: { id: params.user.id, email: params.user.email } } : {}),
     iat: now,
     exp: now + ttl,
   };
-  return signMacEnvelope(payload, params.tenantKey);
+  return signMintPayload(payload, params.tenantKey);
+}
+
+/**
+ * Sign a mint payload. The authorizer caps the encoded payload at the same size
+ * the envelope does, so a request over it is refused here, naming the cause,
+ * rather than at the wire.
+ */
+function signMintPayload(payload: { user?: MintUser }, tenantKey: Buffer): string {
+  try {
+    return signMacEnvelope(payload, tenantKey);
+  } catch (err) {
+    if (err instanceof EnvelopeError && err.code === "invalid_payload") {
+      throw new MintError(
+        "payload_too_large",
+        `mint request payload exceeds the envelope's encoded cap${payload.user ? " (with its user)" : ""}`,
+      );
+    }
+    throw err;
+  }
 }
 
 export type MintFailureCode =
   | "invalid_workspace"
   | "invalid_audience"
   | "invalid_scope"
+  | "invalid_user"
+  | "payload_too_large"
+  | "no_principal"
   | "invalid_key"
   | "unprovisioned"
   | "http_error"
@@ -226,6 +304,8 @@ export interface MintServiceTokenOptions {
   workspace: string;
   audience: string;
   scope: string;
+  /** The person the token names; absent for a workspace token. */
+  user?: MintUser;
   identity: TenantIdentity;
   /** Injectable for tests; defaults to global `fetch`. */
   fetchImpl?: typeof fetch;
@@ -244,6 +324,7 @@ export async function mintServiceToken(opts: MintServiceTokenOptions): Promise<S
     workspace: opts.workspace,
     audience: opts.audience,
     scope: opts.scope,
+    ...(opts.user ? { user: opts.user } : {}),
     tenantKey: opts.identity.tenantKey,
     now: nowSeconds,
   });
@@ -271,11 +352,13 @@ export async function mintServiceToken(opts: MintServiceTokenOptions): Promise<S
 
   if (!res.ok) {
     // The authorizer returns an OAuth-style form error; include its text so a
-    // misconfig (audience not allowed, key drift) is diagnosable from logs.
+    // misconfig (audience not allowed, key drift) is diagnosable from logs. A
+    // user is named by id only: the email never reaches a log line.
     const detail = await res.text().catch(() => "");
+    const user = opts.user ? ` user=${opts.user.id}` : "";
     throw new MintError(
       "http_error",
-      `mint for aud=${opts.audience} workspace=${opts.workspace} rejected ${res.status}: ${detail.slice(0, 300)}`,
+      `mint for aud=${opts.audience} workspace=${opts.workspace}${user} rejected ${res.status}: ${detail.slice(0, 300)}`,
     );
   }
 
@@ -299,16 +382,14 @@ export async function mintServiceToken(opts: MintServiceTokenOptions): Promise<S
 }
 
 /** Cache key — one minted token per distinct `(tokenUrl, tid, workspace, audience,
- *  scope)`. tid is included so a key-rotation that changes identity can't serve a
- *  stale token; tokenUrl namespaces by authorizer endpoint. */
-function cacheKey(
-  tokenUrl: string,
-  tid: string,
-  workspace: string,
-  audience: string,
-  scope: string,
-): string {
-  return [tokenUrl, tid, workspace, audience, scope].join("|");
+ *  scope, user)`. tid is included so a key-rotation that changes identity can't
+ *  serve a stale token; tokenUrl namespaces by authorizer endpoint. A token that
+ *  names a person is keyed by that person (id and the email it carries), so one
+ *  person's token is never presented for another, and a workspace token (no
+ *  user) never shares a slot with one that names someone. */
+function cacheKey(tid: string, req: TokenRequest): string {
+  const user = req.user ? [req.user.id, req.user.email] : null;
+  return JSON.stringify([req.tokenUrl, tid, req.workspace, req.audience, req.scope, user]);
 }
 
 interface CacheSlot {
@@ -323,12 +404,14 @@ export interface TokenRequest {
   workspace: string;
   audience: string;
   scope: string;
+  /** The person the token names; absent for a workspace token. */
+  user?: MintUser;
 }
 
 /**
  * Expiry-aware, single-flight cache over `mintServiceToken`. One instance backs
  * all tenant-key connections in a runtime: it dedupes concurrent mints for the
- * same `(tokenUrl, tid, workspace, audience, scope)` and re-mints just before expiry
+ * same `(tokenUrl, tid, workspace, audience, scope, user)` and re-mints just before expiry
  * (or on demand after a 401).
  *
  * Identity (`tid` + key) is read once from the env at construction and reused —
@@ -353,7 +436,7 @@ export class ServiceTokenCache {
    * fresh. `forceRefresh` discards any cached token first — the 401-retry path.
    */
   async getToken(req: TokenRequest, opts: { forceRefresh?: boolean } = {}): Promise<string> {
-    const key = cacheKey(req.tokenUrl, this.identity.tid, req.workspace, req.audience, req.scope);
+    const key = cacheKey(this.identity.tid, req);
     const slot = this.slots.get(key) ?? {};
 
     if (opts.forceRefresh) {
@@ -373,6 +456,7 @@ export class ServiceTokenCache {
       workspace: req.workspace,
       audience: req.audience,
       scope: req.scope,
+      ...(req.user ? { user: req.user } : {}),
       identity: this.identity,
       fetchImpl: this.fetchImpl,
       now: this.now,
@@ -404,6 +488,13 @@ export function getDefaultServiceTokenCache(): ServiceTokenCache {
   return defaultCache;
 }
 
+/**
+ * The person a request acts for, resolved when the request is sent: the chat
+ * user, or the owner of an unattended run. `undefined` when no person is in
+ * scope or their email cannot be resolved.
+ */
+export type CallingUserResolver = () => Promise<MintUser | undefined>;
+
 export interface MintingFetchOptions {
   cache: ServiceTokenCache;
   /** Authorizer token endpoint the cache mints against (POST target, not `iss`). */
@@ -411,8 +502,65 @@ export interface MintingFetchOptions {
   workspace: string;
   audience: string;
   scope: string;
+  /**
+   * Set for a source whose tokens name the person each request acts for
+   * (`principal: "user"`). Read per request, so one connection serves every
+   * person in the workspace with a token naming each.
+   */
+  callingUser?: CallingUserResolver;
   /** Underlying fetch the authorized request is sent with. Defaults to global. */
   baseFetch?: typeof fetch;
+}
+
+/**
+ * JSON-RPC methods that keep a connection up and describe the server, and so
+ * do no work for anyone: the handshake, discovery, listings, subscriptions the
+ * connection re-arms on reconnect, and every notification.
+ */
+const CONNECTION_METHODS = new Set([
+  "initialize",
+  "ping",
+  "server/discover",
+  "tools/list",
+  "resources/list",
+  "resources/templates/list",
+  "prompts/list",
+  "resources/subscribe",
+  "resources/unsubscribe",
+  "logging/setLevel",
+]);
+
+function isConnectionMessage(message: unknown): boolean {
+  if (message === null || typeof message !== "object") return false;
+  const method = (message as { method?: unknown }).method;
+  // A response to a request the server sent carries no method: it answers, it
+  // starts nothing.
+  if (method === undefined) return "result" in message || "error" in message;
+  return (
+    typeof method === "string" &&
+    (CONNECTION_METHODS.has(method) || method.startsWith("notifications/"))
+  );
+}
+
+/**
+ * Whether a request does work for a person, and so must carry a token naming
+ * them. Only a request positively recognized as connection upkeep does not: the
+ * standalone stream (`GET`), the session close (`DELETE`), and a `POST` whose
+ * every JSON-RPC message is one of {@link CONNECTION_METHODS}, a notification,
+ * or a response. Anything else, an unreadable body included, acts for a person.
+ */
+export function requestActsForPerson(init?: Parameters<typeof fetch>[1]): boolean {
+  const method = (init?.method ?? "GET").toUpperCase();
+  if (method === "GET" || method === "HEAD" || method === "DELETE") return false;
+  if (typeof init?.body !== "string") return true;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(init.body);
+  } catch {
+    return true;
+  }
+  const messages = Array.isArray(parsed) ? parsed : [parsed];
+  return messages.length === 0 || !messages.every(isConnectionMessage);
 }
 
 /**
@@ -421,22 +569,41 @@ export interface MintingFetchOptions {
  * 401/403 — the service rejected the token (early expiry, key rotation) — it
  * force-re-mints and retries exactly once, then surfaces the result.
  *
+ * With `callingUser`, a request that does work for a person
+ * ({@link requestActsForPerson}) carries a token naming that person, resolved at
+ * send time. With no person resolvable it is refused before anything is sent
+ * (`no_principal`): it is never sent on a workspace token instead. Connection
+ * upkeep (the handshake, listings, the standalone stream) carries the workspace
+ * token, since it acts for no one and runs wherever the connection was opened.
+ *
  * Intended as the MCP transport's `fetch` override, so the runtime reaches a
  * tenant-key data-plane service unattended: no interactive OAuth, no static
  * secret, a short-lived workspace-scoped bearer minted on demand.
  */
 export function createMintingFetch(opts: MintingFetchOptions): typeof fetch {
   const base = opts.baseFetch ?? fetch;
-  const req: TokenRequest = {
+  const workspaceToken: TokenRequest = {
     tokenUrl: opts.tokenUrl,
     workspace: opts.workspace,
     audience: opts.audience,
     scope: opts.scope,
   };
+  const tokenRequestFor = async (init?: Parameters<typeof fetch>[1]): Promise<TokenRequest> => {
+    if (!opts.callingUser || !requestActsForPerson(init)) return workspaceToken;
+    const user = await opts.callingUser();
+    if (!user) {
+      throw new MintError(
+        "no_principal",
+        `connector for aud=${opts.audience} acts for the person calling it, and this call has no signed-in person with an email address; it was not sent`,
+      );
+    }
+    return { ...workspaceToken, user };
+  };
   const minting = async (
     input: Parameters<typeof fetch>[0],
     init?: Parameters<typeof fetch>[1],
   ): Promise<Response> => {
+    const req = await tokenRequestFor(init);
     const send = async (forceRefresh: boolean): Promise<Response> => {
       const token = await opts.cache.getToken(req, { forceRefresh });
       // We own Authorization for this connection; the transport's own headers

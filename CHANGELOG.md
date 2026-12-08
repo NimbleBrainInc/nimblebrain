@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- A `minted` connector can set `principal: user`, so each tool call's token names the person it acts for (the chat user, or a run's owner) and a call with no person is refused ([docs](https://docs.nimblebrain.ai/config/connectors-catalog/#a-minted-connector-that-acts-for-the-caller)).
+
 ## [0.92.0] - 2026-12-05
 
 ### Breaking

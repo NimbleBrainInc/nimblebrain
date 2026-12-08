@@ -14,6 +14,12 @@ edge (or the edge is misconfigured), and :func:`security_context_from_edge_heade
 message is safe to show a caller, and the header and deployment it points at are in ``detail``,
 which is logged and never sent.
 
+For a token that names a person (an audience the authorizer allows to carry one), the edge
+also injects the verified ``x-user-id`` and ``x-user-email``, read into
+``SecurityContext.user``. A request whose token names no one has neither, and ``user`` is
+``None``. A server that acts only for a person calls :func:`require_verified_user`, which
+raises :class:`UserRequiredError` rather than act for no one.
+
 A test has no edge in front of it. ``nimblebrain_server_sdk.db.testing.edge_client`` connects a
 client that sends the two headers, the way the edge delivers a request.
 
@@ -35,17 +41,23 @@ from collections.abc import Mapping
 
 from nimblebrain_server_sdk.errors import ErrorCode, ServiceError
 
-from .context import SecurityContext
+from .context import SecurityContext, VerifiedUser
 
 __all__ = [
     "TENANT_HEADER",
+    "USER_EMAIL_HEADER",
+    "USER_ID_HEADER",
     "WORKSPACE_HEADER",
     "AuthError",
+    "UserRequiredError",
+    "require_verified_user",
     "security_context_from_edge_headers",
 ]
 
 TENANT_HEADER = "x-tenant-id"
 WORKSPACE_HEADER = "x-workspace-id"
+USER_ID_HEADER = "x-user-id"
+USER_EMAIL_HEADER = "x-user-email"
 
 
 class AuthError(ServiceError):
@@ -64,6 +76,40 @@ class AuthError(ServiceError):
         super().__init__(ErrorCode.AUTH_REQUIRED, self.MESSAGE, detail=detail)
 
 
+class UserRequiredError(AuthError):
+    """The request names no verified person, and the server acts only for one.
+
+    Raised by :func:`require_verified_user`. An :class:`AuthError` (``auth_required``):
+    ``message`` is all a caller sees, and ``detail`` says what was missing for the operator's
+    logs, never an address.
+    """
+
+    MESSAGE = "This request names no verified person, so the server did not run it."
+
+
+def require_verified_user(ctx: SecurityContext) -> VerifiedUser:
+    """The person ``ctx`` acts for, or :class:`UserRequiredError` when it names none.
+
+    For a tool that must act for the person calling it, such as one that sends to that
+    person's own address: the person comes from the verified token, never from an argument.
+    """
+    if ctx.user is None:
+        raise UserRequiredError(
+            f"no verified user ({USER_ID_HEADER} / {USER_EMAIL_HEADER}); "
+            "the token for this request names no person"
+        )
+    return ctx.user
+
+
+def _verified_user(headers: Mapping[str, str]) -> VerifiedUser | None:
+    """Both user headers, or ``None``: one without the other is not a verified person."""
+    user_id = (headers.get(USER_ID_HEADER) or "").strip()
+    email = (headers.get(USER_EMAIL_HEADER) or "").strip()
+    if not user_id or not email:
+        return None
+    return VerifiedUser(id=user_id, email=email)
+
+
 def security_context_from_edge_headers(
     headers: Mapping[str, str], *, user_header: str | None = None
 ) -> SecurityContext:
@@ -72,7 +118,8 @@ def security_context_from_edge_headers(
     Tenant and workspace are stripped of surrounding whitespace; either one missing or empty
     raises :class:`AuthError`, tenant checked first. ``user_header`` names a header to read
     ``user_id`` from, for a server that records one; it is ``None`` when the header is absent
-    or empty, and it is never an authorization input.
+    or empty, and it is never an authorization input. ``user`` is the verified person from
+    ``x-user-id`` and ``x-user-email``, ``None`` unless both are present and non-empty.
     """
     tenant_id = (headers.get(TENANT_HEADER) or "").strip()
     workspace_id = (headers.get(WORKSPACE_HEADER) or "").strip()
@@ -97,4 +144,5 @@ def security_context_from_edge_headers(
         # Exactly the active workspace, never a client-controlled value.
         allowed_workspaces=frozenset({workspace_id}),
         user_id=user_id,
+        user=_verified_user(headers),
     )

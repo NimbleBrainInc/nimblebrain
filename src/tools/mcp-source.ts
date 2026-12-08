@@ -58,6 +58,7 @@ import {
   resourceArgumentsClientExtension,
 } from "../host-resources/index.ts";
 import { resolveRequestOwnerId } from "../identity/owner.ts";
+import { MintError } from "../oauth/tenant-key-mint.ts";
 import { addSpanEvent, requestIdentityAttrs, withSpan } from "../observability/index.ts";
 import { log } from "../observability/log.ts";
 import { getRequestContext } from "../runtime/request-context.ts";
@@ -4008,7 +4009,12 @@ function isClientActionable(err: unknown): boolean {
  *   distinct from `transport-dead` — see `recover`'s `recoverUnknown`.
  */
 export function classifyConnectionFailure(err: unknown): ConnectionFailure {
-  if (err === null || typeof err !== "object" || err instanceof RemoteResponseTooLargeError) {
+  if (
+    err === null ||
+    typeof err !== "object" ||
+    err instanceof RemoteResponseTooLargeError ||
+    isRefusedBeforeSend(err)
+  ) {
     return "none";
   }
   const code = (err as { code?: unknown }).code;
@@ -4106,6 +4112,19 @@ export function classifyConnectionFailure(err: unknown): ConnectionFailure {
   if (isTornTransport(code, msg)) return "transport-dead";
   // Couldn't positively classify it — let the caller decide (recover vs surface).
   return "unknown";
+}
+
+/**
+ * A request the minting fetch refused before sending, because what it needs to
+ * name is missing or malformed: no person for a `principal: "user"` call, or a
+ * user the authorizer would refuse. The transport is up and a restart cannot
+ * supply a person, so it surfaces as the call's error.
+ */
+function isRefusedBeforeSend(err: object): boolean {
+  return (
+    err instanceof MintError &&
+    (err.code === "no_principal" || err.code === "invalid_user" || err.code === "payload_too_large")
+  );
 }
 
 /**

@@ -299,6 +299,29 @@ A `minted` connector is the exception to the verbatim copy: it mints with the `p
 
 Every workspace installing such an entry shares the one key, so the gateway sees a single caller. You get no per-workspace attribution and no independent revocation. Where a vendor offers a brokered path as well, prefer it.
 
+#### A minted connector that acts for the caller
+
+By default a `minted` connector's token names the workspace and no one in it. Set `principal: user` in its `config` when the service must know which person a call acts for, for example to send that person their own results:
+
+```yaml
+        auth: provider
+        providerAuth:
+          provider: minted
+          config:
+            audience: mail
+            scope: mail:send
+            principal: user
+```
+
+- **Each tool call's token names the person it acts for**: the signed-in person in a chat, or the owner of a scheduled task's run. The runtime reads that person when the call is sent, so one connection serves everyone in the workspace, and each person's token is cached apart from everyone else's.
+- **The token carries the person's id and email.** A chat uses the email the person signed in with. A run uses the email on the owner's profile.
+- **A call with no person is refused before it is sent.** If the call has no signed-in person, or the owner has no email or is deactivated, the tool returns an error. The runtime never sends such a call on a workspace token instead.
+- **Keeping the connection up acts for no one.** The handshake, tool listing and the server's event stream carry the workspace token.
+- **Only the catalog entry sets it.** A tool call or a workspace cannot. The authorizer must also allow the audience to carry a person, and it refuses a person named for any other audience.
+- **The email is never logged.** The runtime keeps it out of log lines, spans and error messages.
+
+The token proves that your runtime named this person. It does not prove that the person may do whatever the service does. The service decides that, for example by sending only to the tenant's own domains. Servers read the person with the [Server SDK](/server-sdk/data/#the-person-a-request-acts-for).
+
 ### auth: composio with API keys
 
 Some Composio toolkits authenticate by **API key** rather than OAuth. They skip the redirect: the user pastes the key (and any region/host) into a form, the platform hands it to Composio at connect time, and only an opaque account pointer is persisted — never the key.

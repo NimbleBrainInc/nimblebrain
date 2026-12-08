@@ -9,6 +9,9 @@ from nimblebrain_server_sdk.db import (
     WORKSPACE_HEADER,
     AuthError,
     SecurityContext,
+    UserRequiredError,
+    VerifiedUser,
+    require_verified_user,
     security_context_from_edge_headers,
 )
 from nimblebrain_server_sdk.errors import ErrorCode, ServiceError
@@ -73,3 +76,46 @@ def test_identity_columns_are_the_active_workspace() -> None:
 
 def test_auth_error_is_a_service_error() -> None:
     assert issubclass(AuthError, ServiceError)
+
+
+EDGE = {"x-tenant-id": "t1", "x-workspace-id": "ws_a"}
+PERSON = {"x-user-id": " usr_a ", "x-user-email": " person@example.test "}
+
+
+def test_verified_user_is_read_from_both_user_headers() -> None:
+    ctx = security_context_from_edge_headers({**EDGE, **PERSON})
+    assert ctx.user == VerifiedUser(id="usr_a", email="person@example.test")
+    assert require_verified_user(ctx) is ctx.user
+    # The user headers are not the optional recorded user_id, which stays opt-in.
+    assert ctx.user_id is None
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {},
+        {"x-user-id": "usr_a"},
+        {"x-user-email": "person@example.test"},
+        {"x-user-id": " ", "x-user-email": "person@example.test"},
+        {"x-user-id": "usr_a", "x-user-email": ""},
+    ],
+)
+def test_no_verified_user_without_both_headers(extra: dict[str, str]) -> None:
+    ctx = security_context_from_edge_headers({**EDGE, **extra})
+    assert ctx.user is None
+    with pytest.raises(UserRequiredError) as err:
+        require_verified_user(ctx)
+    assert isinstance(err.value, AuthError)
+    assert err.value.code is ErrorCode.AUTH_REQUIRED
+    assert str(err.value) == err.value.message == UserRequiredError.MESSAGE
+    assert err.value.detail is not None
+    assert err.value.detail.startswith("no verified user (x-user-id / x-user-email)")
+    for internal in ("x-user", "edge", "header", "example.test"):
+        assert internal not in err.value.message
+
+
+def test_a_context_never_prints_the_email() -> None:
+    ctx = security_context_from_edge_headers({**EDGE, **PERSON})
+    assert "person@example.test" not in repr(ctx)
+    assert "person@example.test" not in str(ctx)
+    assert "usr_a" in repr(ctx)

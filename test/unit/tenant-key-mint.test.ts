@@ -8,6 +8,7 @@ import {
   MintError,
   mintServiceToken,
   readTenantIdentityFromEnv,
+  requestActsForPerson,
   resolveAuthorizerTokenUrl,
   ServiceTokenCache,
   type TenantIdentity,
@@ -34,8 +35,19 @@ function deriveTenantKey(master: Buffer, tid: string): Buffer {
   return Buffer.from(hkdfSync("sha256", master, Buffer.from(tid, "utf8"), HKDF_INFO, 32));
 }
 
+// The authorizer's user rules: absent or exactly `{ id, email }`.
+const ALLOWED_USER_ID = /^[A-Za-z0-9_.:-]{1,128}$/;
+
 type VerifyResult =
-  | { ok: true; tid: string; workspace: string; audience: string; scope: string; exp: number }
+  | {
+      ok: true;
+      tid: string;
+      workspace: string;
+      audience: string;
+      scope: string;
+      user?: { id: string; email: string };
+      exp: number;
+    }
   | { ok: false; reason: string };
 
 function verifyMintAsAuthorizer(wire: string, master: Buffer, nowSeconds: number): VerifyResult {
@@ -56,7 +68,7 @@ function verifyMintAsAuthorizer(wire: string, master: Buffer, nowSeconds: number
     return { ok: false, reason: "bad_mac" };
   }
 
-  const { workspace, audience, scope, iat, exp } = peeked;
+  const { workspace, audience, scope, user, iat, exp } = peeked;
   if (typeof workspace !== "string" || !ALLOWED_WORKSPACE.test(workspace)) {
     return { ok: false, reason: "invalid_workspace" };
   }
@@ -72,7 +84,21 @@ function verifyMintAsAuthorizer(wire: string, master: Buffer, nowSeconds: number
   if (exp - iat > MAX_ENVELOPE_LIFETIME) return { ok: false, reason: "lifetime_too_long" };
   if (nowSeconds > exp) return { ok: false, reason: "expired" };
   if (nowSeconds < iat - CLOCK_SKEW) return { ok: false, reason: "issued_in_future" };
-  return { ok: true, tid, workspace, audience, scope, exp };
+  if (user === undefined) return { ok: true, tid, workspace, audience, scope, exp };
+  const u = user as { id?: unknown; email?: unknown } | null;
+  if (
+    u === null ||
+    typeof u !== "object" ||
+    Object.keys(u).sort().join(",") !== "email,id" ||
+    typeof u.id !== "string" ||
+    !ALLOWED_USER_ID.test(u.id) ||
+    typeof u.email !== "string" ||
+    Buffer.byteLength(u.email) > 254 ||
+    !/^[^\s@\p{Cc}]+@[^\s@\p{Cc}]+$/u.test(u.email)
+  ) {
+    return { ok: false, reason: "invalid_user" };
+  }
+  return { ok: true, tid, workspace, audience, scope, user: { id: u.id, email: u.email }, exp };
 }
 
 const MASTER = randomBytes(32);
@@ -100,6 +126,30 @@ describe("buildMintRequest — authorizer parity", () => {
       audience: "artifacts",
       scope: "artifacts:write",
     });
+  });
+
+  it("carries a user the authorizer reads back, and omits the field without one", () => {
+    const now = 1_700_000_000;
+    const params = {
+      tid: TID,
+      workspace: "ws_006ecec8527e3353",
+      audience: "mail",
+      scope: "mail:send",
+      tenantKey: TENANT_KEY,
+      now,
+    };
+    const withUser = verifyMintAsAuthorizer(
+      buildMintRequest({ ...params, user: { id: "usr_alice", email: "alice@example.test" } }),
+      MASTER,
+      now,
+    );
+    expect(withUser).toMatchObject({
+      ok: true,
+      user: { id: "usr_alice", email: "alice@example.test" },
+    });
+    const wire = buildMintRequest(params);
+    const payload = JSON.parse(Buffer.from(wire.split(".")[1] ?? "", "base64url").toString());
+    expect("user" in payload).toBe(false);
   });
 
   it("is rejected when signed with the wrong tenant key (the key is the boundary)", () => {
@@ -180,6 +230,43 @@ describe("buildMintRequest — cross-impl vector", () => {
   });
 });
 
+describe("buildMintRequest — cross-impl vector with a user", () => {
+  it("reproduces the committed wire byte-for-byte", () => {
+    const vector = JSON.parse(
+      readFileSync(
+        new URL("./fixtures/authorizer-mint-cross-impl-user-v1.json", import.meta.url),
+        "utf8",
+      ),
+    ) as {
+      masterKeyB64: string;
+      tid: string;
+      workspace: string;
+      audience: string;
+      scope: string;
+      user: { id: string; email: string };
+      iat: number;
+      exp: number;
+      wire: string;
+    };
+    const master = Buffer.from(vector.masterKeyB64, "base64");
+    const wire = buildMintRequest({
+      tid: vector.tid,
+      workspace: vector.workspace,
+      audience: vector.audience,
+      scope: vector.scope,
+      user: vector.user,
+      tenantKey: deriveTenantKey(master, vector.tid),
+      now: vector.iat,
+      ttlSeconds: vector.exp - vector.iat,
+    });
+    expect(wire).toBe(vector.wire);
+    expect(verifyMintAsAuthorizer(wire, master, vector.iat)).toMatchObject({
+      ok: true,
+      user: vector.user,
+    });
+  });
+});
+
 describe("buildMintRequest — local validation", () => {
   const base = {
     tid: TID,
@@ -218,6 +305,85 @@ describe("buildMintRequest — local validation", () => {
 
   it("rejects a short tenant key", () => {
     expect(() => buildMintRequest({ ...base, tenantKey: randomBytes(16) })).toThrow(MintError);
+  });
+
+  const user = { id: "usr_alice", email: "alice@example.test" };
+
+  it("accepts a user the authorizer accepts", () => {
+    expect(() => buildMintRequest({ ...base, user })).not.toThrow();
+    expect(() =>
+      buildMintRequest({ ...base, user: { id: "usr_oidc_a.b:c-d", email: "a+b@x.example" } }),
+    ).not.toThrow();
+  });
+
+  it.each([
+    ["an empty id", { ...user, id: "" }],
+    ["an id outside the grammar", { ...user, id: "usr alice" }],
+    ["an over-long id", { ...user, id: "u".repeat(129) }],
+    ["an email with no @", { ...user, email: "alice.example.test" }],
+    ["an email with two @", { ...user, email: "a@b@example.test" }],
+    ["an email with nothing before @", { ...user, email: "@example.test" }],
+    ["an email with nothing after @", { ...user, email: "alice@" }],
+    ["an email with whitespace", { ...user, email: "alice @example.test" }],
+    ["an email with a control character", { ...user, email: "alice\u0000@example.test" }],
+    ["an email over 254 bytes", { ...user, email: `${"a".repeat(250)}@x.io` }],
+  ])("refuses %s, naming the field and not the value", (_label, bad) => {
+    let err: unknown;
+    try {
+      buildMintRequest({ ...base, user: bad });
+    } catch (e) {
+      err = e;
+    }
+    expect(err).toBeInstanceOf(MintError);
+    expect((err as MintError).code).toBe("invalid_user");
+    expect((err as MintError).message).not.toContain("example.test");
+  });
+
+  it("refuses a user-bearing payload over the envelope cap with a clear error", () => {
+    let err: unknown;
+    try {
+      buildMintRequest({
+        ...base,
+        scope: "s".repeat(500),
+        user: { id: "u".repeat(128), email: `${"a".repeat(230)}@example.test` },
+      });
+    } catch (e) {
+      err = e;
+    }
+    expect(err).toBeInstanceOf(MintError);
+    expect((err as MintError).code).toBe("payload_too_large");
+  });
+});
+
+describe("requestActsForPerson", () => {
+  const post = (body: unknown) => ({ method: "POST", body: JSON.stringify(body) });
+
+  it("reads connection upkeep as acting for no one", () => {
+    expect(requestActsForPerson({ method: "GET" })).toBe(false);
+    expect(requestActsForPerson(undefined)).toBe(false);
+    expect(requestActsForPerson({ method: "DELETE" })).toBe(false);
+    for (const method of ["initialize", "tools/list", "ping", "notifications/initialized"]) {
+      expect(requestActsForPerson(post({ jsonrpc: "2.0", id: 1, method }))).toBe(false);
+    }
+    expect(requestActsForPerson(post({ jsonrpc: "2.0", id: 1, result: {} }))).toBe(false);
+  });
+
+  it("reads anything else as acting for a person, an unreadable body included", () => {
+    expect(requestActsForPerson(post({ jsonrpc: "2.0", id: 1, method: "tools/call" }))).toBe(true);
+    expect(
+      requestActsForPerson(
+        post([
+          { jsonrpc: "2.0", method: "notifications/initialized" },
+          { jsonrpc: "2.0", id: 2, method: "tools/call" },
+        ]),
+      ),
+    ).toBe(true);
+    expect(requestActsForPerson(post([]))).toBe(true);
+    expect(requestActsForPerson({ method: "POST", body: "not json" })).toBe(true);
+    expect(requestActsForPerson({ method: "POST" })).toBe(true);
+    expect(requestActsForPerson(post({ jsonrpc: "2.0", id: 1, method: "resources/read" }))).toBe(
+      true,
+    );
   });
 });
 
@@ -490,6 +656,68 @@ describe("createMintingFetch", () => {
     expect(serviceCalls).toBe(2);
     expect(authz.calls()).toBe(2); // initial mint + one forced re-mint
     expect(seen).toEqual(["Bearer tok-artifacts-1", "Bearer tok-artifacts-2"]);
+  });
+
+  it("with a calling user, names each person in their call's token and the workspace in upkeep", async () => {
+    const minted: (string | undefined)[] = [];
+    const authz = fakeFetch(async (_input, init) => {
+      const wire = new URLSearchParams(String(init?.body)).get("tenant_assertion") ?? "";
+      const v = verifyMintAsAuthorizer(wire, MASTER, 1000);
+      if (!v.ok) return new Response("bad", { status: 400 });
+      minted.push(v.user?.id);
+      return Response.json({ access_token: `tok-${v.user?.id ?? "ws"}`, expires_in: 300 });
+    });
+    const cache = new ServiceTokenCache({ identity: IDENTITY, fetchImpl: authz, now: () => 1000 });
+    const seen: (string | null)[] = [];
+    const baseFetch = fakeFetch(async (_input, init) => {
+      seen.push(new Headers(init?.headers).get("Authorization"));
+      return new Response("ok");
+    });
+    let current: { id: string; email: string } | undefined;
+    const f = createMintingFetch({ cache, ...req, baseFetch, callingUser: async () => current });
+    const call = {
+      method: "POST",
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call" }),
+    };
+
+    current = { id: "usr_alice", email: "alice@example.test" };
+    await f("https://mail.test/mcp", call);
+    current = { id: "usr_bob", email: "bob@example.test" };
+    await f("https://mail.test/mcp", call);
+    await f("https://mail.test/mcp", { method: "GET" });
+    current = { id: "usr_alice", email: "alice@example.test" };
+    await f("https://mail.test/mcp", call);
+
+    expect(seen).toEqual([
+      "Bearer tok-usr_alice",
+      "Bearer tok-usr_bob",
+      "Bearer tok-ws",
+      "Bearer tok-usr_alice",
+    ]);
+    // One mint per person and one for the workspace: tokens are cached per user.
+    expect(minted).toEqual(["usr_alice", "usr_bob", undefined]);
+  });
+
+  it("with a calling user, refuses a call with no person and sends nothing", async () => {
+    const authz = fakeAuthorizer({ now: () => 1000 });
+    const cache = new ServiceTokenCache({
+      identity: IDENTITY,
+      fetchImpl: authz.fetchImpl,
+      now: () => 1000,
+    });
+    let sent = 0;
+    const baseFetch = fakeFetch(async () => {
+      sent++;
+      return new Response("ok");
+    });
+    const f = createMintingFetch({ cache, ...req, baseFetch, callingUser: async () => undefined });
+    const call = {
+      method: "POST",
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call" }),
+    };
+    await expect(f("https://mail.test/mcp", call)).rejects.toMatchObject({ code: "no_principal" });
+    expect(sent).toBe(0);
+    expect(authz.calls()).toBe(0);
   });
 
   it("does not retry on a non-auth error (e.g. 500)", async () => {
