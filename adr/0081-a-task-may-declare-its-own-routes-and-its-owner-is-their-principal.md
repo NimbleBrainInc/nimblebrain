@@ -22,7 +22,7 @@ member, and what fires is the run's end.
 ## Decision
 
 **A task may declare its own routes, and like any route its principal is its
-author: the task's owner.** The tasks contract's `deliver` (1.1) names the tool
+author: the task's owner.** The tasks contract's `deliver` names the tool
 calls; after a run ends `complete` the kernel makes each through the unattended
 dispatch door as the owner, which applies membership, the unattended policy, the
 workspace wall, the owner's permissions, the timeout and the audit line. A

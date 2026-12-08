@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 /**
- * Black-box conformance runner for `ai.nimblebrain.tasks` 1.1.
+ * Black-box conformance runner for `ai.nimblebrain.tasks` 1.0.
  *
  * It speaks only MCP (Streamable HTTP) to the URL it is given and reads only the contract's
  * published document (`schemas/contracts/tasks/v1/contract.json`: tools, visibility,
@@ -501,9 +501,6 @@ function auditError(audit: Audit, tool: string, r: CallResult): void {
     return;
   }
   const visibility = CONTRACT.tools[tool]?.visibility ?? "public";
-  // A tool a later minor added answers a call at an earlier minor as a name the server does
-  // not have (host-context §8): the public list's code, whatever the tool's visibility.
-  if (body.code === "unknown_tool") return;
   if (visibility === "private") {
     if (!PRIVATE_CODES.has(body.code)) {
       audit.errorViolations.push(`${tool}: ${body.code} is not in errors.private`);
@@ -1524,28 +1521,6 @@ async function deliveryCases(c: FullCtx): Promise<void> {
         result.deliveries,
         [{ tool: target.tool, status: "failed", attempts: 3, error: "timeout" }],
         "result.deliveries",
-      );
-    },
-  );
-  await h.run(
-    "a call at 1.0 is answered without deliver, and cannot name record_delivery",
-    async () => {
-      const old = host.conn.as({ contractVersion: "1.0" });
-      const { occ, runId } = await requestRun(host, person, taskId, CLOCK_START + HOUR);
-      hostClock.now = CLOCK_START + HOUR;
-      const answer = await okCall(old, "begin_run", { ref: occ.ref, token: 1 });
-      assert(!("deliver" in obj(answer.work, "work")), "begin_run at 1.0 answered deliver");
-      await host.end(runId, 1, outcome({ start: CLOCK_START + HOUR }));
-      expectCode(
-        await old.call("record_delivery", {
-          runId,
-          index: 0,
-          tool: target.tool,
-          status: "delivered",
-          attempts: 1,
-        }),
-        "unknown_tool",
-        "record_delivery at 1.0",
       );
     },
   );

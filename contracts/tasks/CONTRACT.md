@@ -1,4 +1,4 @@
-# The tasks contract, `ai.nimblebrain.tasks` 1.1
+# The tasks contract, `ai.nimblebrain.tasks` 1.0
 
 An implementation of this contract holds a deployment's unattended work: task definitions,
 their schedules, their runs and their batches. The **host** (the NimbleBrain runtime) owns the
@@ -20,7 +20,7 @@ The key words MUST, MUST NOT, SHOULD and MAY are as in RFC 2119.
 ```json
 { "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://schemas.nimblebrain.ai/contracts/tasks/v1/contract.json",
-  "contract": "ai.nimblebrain.tasks", "version": "1.1", "cardinality": "singleton",
+  "contract": "ai.nimblebrain.tasks", "version": "1.0", "cardinality": "singleton",
   "tools": { "create": { "visibility": "public", "unattended": "refused",
                          "consent": { "scope": "definition", "subject": "/task/id",
                                       "statedTools": "/manifest/allowedTools" },
@@ -537,7 +537,7 @@ agent run through the host's door. Every level is closed.
 | `spendAccounts` | no | Up to 8 of `{ id, unit, remaining, sharedBy? }` (below) |
 | `exclusiveKey` | no | At most one run per key in flight in the workspace (§5.5) |
 | `trigger` | no | `scheduled`, `manual` or `event`: telemetry only |
-| `deliver` | no | Up to 5 of `{ tool, input? }`: the definition's targets, `{{task}}` filled in, which the host calls after the run completes (§5.9). Since 1.1 |
+| `deliver` | no | Up to 5 of `{ tool, input? }`: the definition's targets, `{{task}}` filled in, which the host calls after the run completes (§5.9) |
 
 - **Containment and the output-schema instruction are the host's.** The implementation passes
   data and a schema; it never writes prompt text that wraps them.
@@ -754,12 +754,6 @@ is [`contracts/VERSIONING.md`](../VERSIONING.md), shared by every contract. For 
   it does not know (§7). The host likewise sends an implementation only the `stopReason`,
   `error.code` and `errorReason` values its declared minor defines, mapping a newer one to
   `other`, `internal` or `tool_error`.
-- **1.1 adds delivery** (§5.9): `deliver` on a definition and in the work spec, `completed`
-  on a `begin_run` skip, the private tool `record_delivery`, and `result.deliveries` on
-  `run_result`. A call whose `contractVersion` is 1.0, or that states none, is answered without
-  them (host-context §8): no `deliver` in a work spec or a task, no `completed` on a skip, no
-  `deliveries` on a result, and `record_delivery`
-  answered as a tool the server does not have (`unknown_tool`) to a host.
 - **Planned minors.** *Judging*: acceptance criteria and a judge on a definition, the `assess`
   and `judges` tools, a `call` work kind through which the host runs the judge's call, a
   person's verdict, and the verdict `uncertain` in use. *Poor-result policy*: `onPoorResult`
@@ -798,8 +792,7 @@ the runner checks at least:
   placeholder; `begin_run` answering `deliver` with `{{task}}` filled in and the host's
   placeholders kept; `record_delivery` refused before `end_run` and for an index the work did
   not deliver, `run_not_found` for an unknown run, first-wins with the same notices on a repeat,
-  a notice for a failed target, and the record on `run_result`; and at 1.0, no `deliver` in the
-  work spec and `record_delivery` answered `unknown_tool`;
+  a notice for a failed target, and the record on `run_result`;
 - an owner id that is an object key of the language (`__proto__`) walled like any other;
 - cancel: a cancelled run that `begin_run` answered appears in `due`'s `cancel` on every call
   until its `end_run`, and no id outside those runs ever does;

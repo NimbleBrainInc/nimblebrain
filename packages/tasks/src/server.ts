@@ -29,7 +29,6 @@ import {
   type CallContext,
   contractSchema,
   declareHostMeta,
-  isHost,
   readHostContext,
   refuseUnlessAllowed,
   refuseUnmetVersion,
@@ -260,41 +259,6 @@ function runPublic<T extends Tool>(store: Store, tool: T, caller: pub.Caller, in
   ) as Args;
 }
 
-/** What 1.1 added: a call stating an earlier minor, or none, is answered without it (§8). */
-const DELIVERY_MINOR = 1;
-
-/** Whether the call states a minor of this major at or above `minor`; one stating none is at `.0`. */
-function statesMinor(ctx: CallContext, minor: number): boolean {
-  const stated = ctx.contractVersion?.split(".")[1];
-  return stated !== undefined && Number(stated) >= minor;
-}
-
-/**
- * An answer as a call at 1.0 reads it: the work spec's `deliver`, a skip's `completed`, a
- * task's `deliver` and a result's `deliveries` left out (host-context §8, "a server answers nothing contractVersion
- * does not define").
- */
-function answeredAt10(tool: Tool, answer: Args): Args {
-  if (tool === "begin_run" && answer.decision === "run") {
-    const { deliver: _deliver, ...work } = answer.work as Args;
-    return { ...answer, work };
-  }
-  if (tool === "begin_run") {
-    const { completed: _completed, ...skip } = answer;
-    return skip;
-  }
-  const out = { ...answer };
-  if (out.task && typeof out.task === "object") {
-    const { deliver: _deliver, ...task } = out.task as Args;
-    out.task = task;
-  }
-  if (out.result && typeof out.result === "object") {
-    const { deliveries: _deliveries, ...result } = out.result as Args;
-    out.result = result;
-  }
-  return out;
-}
-
 /**
  * One `tools/call` decided as the server decides it (steps 1 to 7 above), for a context
  * already read. Exported so tests drive the contract in process.
@@ -305,10 +269,7 @@ export async function callTool(
   args: Args,
   ctx: CallContext,
 ): Promise<ReturnType<typeof success> | ToolErrorResult> {
-  const current = statesMinor(ctx, DELIVERY_MINOR);
-  // A tool a later minor added is one a host at an earlier minor cannot name (§8). It is
-  // private, so anyone else is refused forbidden first, which says nothing either way.
-  if (!isTool(tool) || (tool === "record_delivery" && !current && isHost(ctx))) {
+  if (!isTool(tool)) {
     return toolError("unknown_tool", `Unknown tool "${tool}"`);
   }
   const checked = admitted(tool, args, ctx);
@@ -318,13 +279,10 @@ export async function callTool(
   if ("missing" in scope) return scopeMissing(tool, scope.missing);
   const visibility = toolVisibility(CONTRACT, tool);
   try {
-    const at = (answer: Args) => (current ? answer : answeredAt10(tool, answer));
-    if (visibility === "public") {
-      return success(at(runPublic(opts.store, tool, scope, input)), true);
-    }
+    if (visibility === "public") return success(runPublic(opts.store, tool, scope, input), true);
     const answer = runPrivate(opts, tool, scope, input);
     await opts.store.sweep();
-    return success(at(answer), false);
+    return success(answer, false);
   } catch (err) {
     if (err instanceof ToolCallError) return toolError(err.code, err.message);
     logInternal(tool, err);

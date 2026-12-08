@@ -4,7 +4,7 @@
   "title": "Tasks contract",
   "description": "The ai.nimblebrain.tasks contract: its identity, version, cardinality, its tools with their visibility, unattended marking, consent marking, annotations and schemas, the schemas tools share, and the closed list of errors. Every tool error is a tools/call result with isError: true whose first text content is JSON {code, error}. A private tool's code is from errors.private; a public tool's code, and the answer to a tool name the server does not have, is from errors.public. code is the API; error is free text for people and models, never matched on. A request refused before any tool runs is the transport's answer and outside this list. Normative rules: contracts/tasks/CONTRACT.md in the NimbleBrain repository.",
   "contract": "ai.nimblebrain.tasks",
-  "version": "1.1",
+  "version": "1.0",
   "cardinality": "singleton",
   "tools": {
     "create": {
@@ -4522,7 +4522,7 @@
             },
             "completed": {
               "additionalProperties": false,
-              "description": "An earlier claim's run that ended complete while a target of its work's deliver has no record: its runId, taskId and ownerId, the work spec it was answered and its output. The host enqueues its deliveries as after an acknowledged end_run (§5.9). Since 1.1.",
+              "description": "An earlier claim's run that ended complete while a target of its work's deliver has no record: its runId, taskId and ownerId, the work spec it was answered and its output. The host enqueues its deliveries as after an acknowledged end_run (§5.9).",
               "type": "object",
               "required": [
                 "runId",
@@ -5097,7 +5097,7 @@
             "deliver": {
               "minItems": 1,
               "maxItems": 5,
-              "description": "Since 1.1. The tool calls the host makes as ownerId after the run ends complete, in order, through its unattended dispatch, each reaching only a tool the run itself could reach (CONTRACT.md §5.9).",
+              "description": "The tool calls the host makes as ownerId after the run ends complete, in order, through its unattended dispatch, each reaching only a tool the run itself could reach (CONTRACT.md §5.9).",
               "type": "array",
               "items": {
                 "additionalProperties": false,

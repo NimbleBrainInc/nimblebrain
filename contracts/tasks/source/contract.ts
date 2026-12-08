@@ -41,7 +41,7 @@ export const CONTRACT = {
     "outside this list. " +
     "Normative rules: contracts/tasks/CONTRACT.md in the NimbleBrain repository.",
   contract: "ai.nimblebrain.tasks",
-  version: "1.1",
+  version: "1.0",
   cardinality: "singleton",
   tools: {
     create: { visibility: "public", unattended: "refused", consent: SAVED, annotations: ADDITIVE },

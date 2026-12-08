@@ -1,7 +1,7 @@
 # Tasks plugin
 
 Scope: `packages/tasks/`. An implementation of the tasks contract
-(`contracts/tasks/CONTRACT.md`, `ai.nimblebrain.tasks` 1.1): an Agent Plugin with one MCP
+(`contracts/tasks/CONTRACT.md`, `ai.nimblebrain.tasks` 1.0): an Agent Plugin with one MCP
 server, on the local filesystem, its screen and its skill. The runtime binds it by default as
 a system plugin (`src/config/plugins.ts`), starts its server over stdio, and runs its due work
 through its run worker (`src/runtime/AGENTS.md`, "The run worker"). How to run it standalone is
@@ -37,9 +37,6 @@ in `README.md`.
 - **A call whose `contractVersion` this server does not meet** (another major, or a higher
   minor; host-context §8) is refused before any tool runs: a JSON-RPC `-32602` error with
   `data.code` `version_unsupported` (the server SDK's `refuseUnmetVersion`, thrown in `src/server.ts`).
-- **A call at 1.0, or stating no version, is answered without what 1.1 added** (host-context
-  §8; `answeredAt10` in `src/server.ts`): no `deliver` in a work spec or a task, no
-  `completed` on a skip, no `deliveries` on a result, and `record_delivery` answered `unknown_tool` to a host.
 - **Every `tools/call` is decided in one order** (`src/server.ts`): `unknown_tool`, `forbidden`
   (private tool, principal not `host`), `unattended_refused` (public tool marked refused, call
   with `unattended: true`), `invalid_input`, `scope_missing` (public tools and

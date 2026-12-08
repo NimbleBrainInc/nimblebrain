@@ -1,7 +1,7 @@
 # Tasks plugin
 
 Scheduled and unattended work for NimbleBrain: an [Agent Plugins](https://agent-plugins.org)
-1.0.0 plugin with one MCP server that implements the `ai.nimblebrain.tasks` 1.1 contract
+1.0.0 plugin with one MCP server that implements the `ai.nimblebrain.tasks` 1.0 contract
 ([`contracts/tasks/CONTRACT.md`](../../contracts/tasks/CONTRACT.md)) on the local filesystem.
 
 - **Public tools** (people and agents): `create`, `update`, `delete`, `list`, `status`, `run`,

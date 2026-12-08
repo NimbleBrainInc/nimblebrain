@@ -48,8 +48,6 @@ let store: Store;
 let token = 1;
 /** The host's clock: the `now` stamped on every call's context; `due` and `begin` move it. */
 let clock = T0;
-/** The `contractVersion` every call's context states; none by default (answered as at 1.0). */
-let contractVersion: string | undefined;
 
 /** A tool's answer, read loosely: each was checked against its contract schema. */
 // biome-ignore lint/suspicious/noExplicitAny: answers are read field by field in assertions
@@ -60,7 +58,6 @@ beforeEach(() => {
   store = new Store(dir);
   token = 1;
   clock = T0;
-  contractVersion = undefined;
   ids.clear();
 });
 
@@ -92,11 +89,10 @@ async function call(
   args: Record<string, unknown>,
   principal: "host" | "person" = "person",
 ) {
-  const version = contractVersion ? { contractVersion } : {};
   const ctx = (who: "host" | "person") =>
     who === "host"
-      ? { principal: who, workspaceId: WS, now: iso(clock), ...version }
-      : { principal: who, workspaceId: WS, ownerId: OWNER, now: iso(clock), ...version };
+      ? { principal: who, workspaceId: WS, now: iso(clock) }
+      : { principal: who, workspaceId: WS, ownerId: OWNER, now: iso(clock) };
   const given = principal === "person" ? asHostWould(tool, args) : args;
   const r = (await callTool({ store }, tool, given, ctx(principal))) as Result;
   const task = (r.structuredContent as { task?: { id?: string } } | undefined)?.task;
@@ -1136,10 +1132,6 @@ describe("delivery (CONTRACT.md §5.9)", () => {
   });
   const errorOf = (r: Result) => JSON.parse(r.content[0]?.text ?? "{}") as Answer;
 
-  beforeEach(() => {
-    contractVersion = "1.1";
-  });
-
   test("a save refuses a target its allowedTools do not reach, a glob, or an unknown placeholder", async () => {
     for (const bad of [
       manifest({ allowedTools: ["files__*"] }),
@@ -1220,9 +1212,6 @@ describe("delivery (CONTRACT.md §5.9)", () => {
     });
     const again = await ok("begin_run", { ref: `r:${runId}`, token: token - 1 }, "host");
     expect(again).toEqual(later);
-    contractVersion = "1.0";
-    expect((await begin(`r:${runId}`, T0)).completed).toBeUndefined();
-    contractVersion = "1.1";
     expect((await begin(`r:${runId}`, T0)).completed).toEqual(later.completed);
     await ok(
       "record_delivery",
@@ -1246,21 +1235,5 @@ describe("delivery (CONTRACT.md §5.9)", () => {
     const later = await begin(`r:${runId}`, T0);
     expect(later.decision).toBe("skip");
     expect(later.completed).toBeUndefined();
-  });
-
-  test("a call at 1.0 is answered without what 1.1 added, and cannot name record_delivery", async () => {
-    await ok("create", { manifest: manifest(), body: "p" });
-    const { runId } = await ok("run", { taskId: "brief" });
-    contractVersion = "1.0";
-    expect((await ok("status", { taskId: "brief" })).task.deliver).toBeUndefined();
-    const begun = await begin(`r:${runId}`, T0);
-    expect(begun.work.deliver).toBeUndefined();
-    await end(begun, outcome(T0));
-    const r = await call(
-      "record_delivery",
-      { runId, index: 0, tool: send.tool, status: "delivered", attempts: 1 },
-      "host",
-    );
-    expect(errorOf(r).code).toBe("unknown_tool");
   });
 });

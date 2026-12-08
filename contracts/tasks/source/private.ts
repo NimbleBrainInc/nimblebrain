@@ -207,7 +207,7 @@ const AgentWorkSpec = Type.Object(
           minItems: 1,
           maxItems: MAX_DELIVER_TARGETS,
           description:
-            "Since 1.1. The tool calls the host makes as ownerId after the run ends complete, in order, through its unattended dispatch, each reaching only a tool the run itself could reach (CONTRACT.md §5.9).",
+            "The tool calls the host makes as ownerId after the run ends complete, in order, through its unattended dispatch, each reaching only a tool the run itself could reach (CONTRACT.md §5.9).",
         },
       ),
     ),
@@ -538,7 +538,7 @@ export const PRIVATE_SCHEMAS = {
                   "An earlier claim's run that ended complete while a target of its work's " +
                   "deliver has no record: its runId, taskId and ownerId, the work spec it was " +
                   "answered and its output. The host enqueues its deliveries as after an " +
-                  "acknowledged end_run (§5.9). Since 1.1.",
+                  "acknowledged end_run (§5.9).",
               },
             ),
           ),
