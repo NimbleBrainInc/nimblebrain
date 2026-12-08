@@ -523,6 +523,25 @@ export const PRIVATE_SCHEMAS = {
             ),
           ),
           notices: Type.Optional(Notices),
+          completed: Type.Optional(
+            Type.Object(
+              {
+                runId: RunId,
+                taskId: Type.String({ minLength: 1 }),
+                ownerId: Type.String({ minLength: 1 }),
+                work: Ref("work_spec", WorkSpec),
+                output: Type.String({ description: "The run's output, as its end_run gave it." }),
+              },
+              {
+                ...CLOSED,
+                description:
+                  "An earlier claim's run that ended complete while a target of its work's " +
+                  "deliver has no record: its runId, taskId and ownerId, the work spec it was " +
+                  "answered and its output. The host enqueues its deliveries as after an " +
+                  "acknowledged end_run (§5.9). Since 1.1.",
+              },
+            ),
+          ),
         },
         CLOSED,
       ),

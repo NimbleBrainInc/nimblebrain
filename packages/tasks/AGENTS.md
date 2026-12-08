@@ -39,7 +39,7 @@ in `README.md`.
   `data.code` `version_unsupported` (the server SDK's `refuseUnmetVersion`, thrown in `src/server.ts`).
 - **A call at 1.0, or stating no version, is answered without what 1.1 added** (host-context
   §8; `answeredAt10` in `src/server.ts`): no `deliver` in a work spec or a task, no
-  `deliveries` on a result, and `record_delivery` answered `unknown_tool` to a host.
+  `completed` on a skip, no `deliveries` on a result, and `record_delivery` answered `unknown_tool` to a host.
 - **Every `tools/call` is decided in one order** (`src/server.ts`): `unknown_tool`, `forbidden`
   (private tool, principal not `host`), `unattended_refused` (public tool marked refused, call
   with `unattended: true`), `invalid_input`, `scope_missing` (public tools and
@@ -105,7 +105,9 @@ and nothing here removes a run by age.
   `record_delivery` writes the target's outcome once, as the blob `delivery-<run>-<index>`, for
   an ended run whose work named that index; a repeat answers the first's notice. A `failed` or
   `denied` target answers a content-free notice. `run_result` reads the blobs into
-  `result.deliveries`. This plugin calls no tool and renders only `{{task}}`.
+  `result.deliveries`. A skip fence naming an ended run keeps its id (`endedRunId`), so every
+  later claim of the ref is answered `completed` (`owedDelivery`) while the run ended
+  `complete` and a target has no blob. This plugin calls no tool and renders only `{{task}}`.
 - **`end_run`** derives the record from the outcome (`src/runs.ts`): its start (the outcome's,
   except an `interrupted` close keeps the `begin_run`'s context `now`, since that host never saw the run), status, execution,
   unrecovered tool failures, the output-schema verdict; then the task's state: run count,

@@ -1459,7 +1459,7 @@ async function deliveryCases(c: FullCtx): Promise<void> {
     },
   );
   await h.run(
-    "begin_run answers deliver with {{task}} filled in and the host's placeholders kept",
+    "begin_run answers deliver with {{task}} filled in, and a later claim hands an unrecorded delivery over",
     async () => {
       taskId = await createTask(
         person,
@@ -1467,7 +1467,8 @@ async function deliveryCases(c: FullCtx): Promise<void> {
         "x",
       );
       const { occ, runId } = await requestRun(host, person, taskId, CLOCK_START);
-      const work = obj((await beginRun(host, occ, 1, CLOCK_START)).work, "work");
+      const begun = await beginRun(host, occ, 1, CLOCK_START);
+      const work = obj(begun.work, "work");
       eq(
         work.deliver,
         [{ tool: target.tool, input: { ...target.input, subject: `${name}: {{headline}}` } }],
@@ -1484,7 +1485,13 @@ async function deliveryCases(c: FullCtx): Promise<void> {
         "invalid_input",
         "record_delivery before end_run",
       );
-      await host.end(runId, 1, outcome({ start: CLOCK_START }));
+      await host.end(runId, 1, outcome({ start: CLOCK_START, output: "done" }));
+      const later = await host.begin(occ.ref, 2, CLOCK_START);
+      eq(
+        later.completed,
+        { runId, taskId: begun.taskId, ownerId: begun.ownerId, work, output: "done" },
+        "a later claim's completed, before any delivery is recorded",
+      );
       const failed = {
         runId,
         index: 0,
@@ -1497,6 +1504,11 @@ async function deliveryCases(c: FullCtx): Promise<void> {
       assert(list(first.notices, "notices").length === 1, "a failed delivery raised no notice");
       const repeat = await okCall(host.conn, "record_delivery", { ...failed, status: "delivered" });
       eq(repeat.notices, first.notices, "a repeat's notices");
+      const recorded = await host.begin(occ.ref, 3, CLOCK_START);
+      assert(
+        !("completed" in recorded),
+        "a skip carried completed after every target was recorded",
+      );
       expectCode(
         await host.conn.call("record_delivery", { ...failed, index: 1 }),
         "invalid_input",

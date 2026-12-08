@@ -1365,6 +1365,16 @@ export type BeginRunOutput = {
     token: number;
   };
   notices?: Notice[];
+  /** An earlier claim's run that ended complete while a target of its work's deliver has no record: its runId, taskId and ownerId, the work spec it was answered and its output. The host enqueues its deliveries as after an acknowledged end_run (§5.9). Since 1.1. */
+  completed?: {
+    /** The run's id, minted by the implementation. */
+    runId: string;
+    taskId: string;
+    ownerId: string;
+    work: WorkSpec;
+    /** The run's output, as its end_run gave it. */
+    output: string;
+  };
 } | {
   decision: "run";
   /** The run's id, minted by the implementation. */

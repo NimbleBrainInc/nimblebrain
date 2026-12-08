@@ -4519,6 +4519,41 @@
               "items": {
                 "$ref": "#/$defs/notice"
               }
+            },
+            "completed": {
+              "additionalProperties": false,
+              "description": "An earlier claim's run that ended complete while a target of its work's deliver has no record: its runId, taskId and ownerId, the work spec it was answered and its output. The host enqueues its deliveries as after an acknowledged end_run (§5.9). Since 1.1.",
+              "type": "object",
+              "required": [
+                "runId",
+                "taskId",
+                "ownerId",
+                "work",
+                "output"
+              ],
+              "properties": {
+                "runId": {
+                  "minLength": 1,
+                  "maxLength": 128,
+                  "description": "The run's id, minted by the implementation.",
+                  "type": "string"
+                },
+                "taskId": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "ownerId": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "work": {
+                  "$ref": "#/$defs/work_spec"
+                },
+                "output": {
+                  "description": "The run's output, as its end_run gave it.",
+                  "type": "string"
+                }
+              }
             }
           }
         },

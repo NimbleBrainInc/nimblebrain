@@ -317,10 +317,10 @@ runs**, runs it, and enforces every limit. Nothing runs except through this flow
    to the workspace, judged at the context's `now` (§6). `token` is the claim's fencing token;
    it alone fences (item 8).
 7. **The implementation answers a skip or a run:**
-   - `{ decision: "skip", reason, interrupted?, notices? }` for an occurrence that is no longer
-     owed (the definition changed, was disabled or deleted, the run was cancelled while queued,
-     a budget is spent). It records what its own records need, and the skip settles the item.
-     `reason` is diagnostic.
+   - `{ decision: "skip", reason, interrupted?, notices?, completed? }` for an occurrence that
+     is no longer owed (the definition changed, was disabled or deleted, the run was cancelled
+     while queued, a budget is spent). It records what its own records need, and the skip
+     settles the item. `reason` is diagnostic; `completed` is §5.9's.
    - `{ decision: "run", runId, taskId, ownerId, work }`: the run's id, minted by the
      implementation; the id of the definition it runs; the owner the implementation stored for
      that definition (the caller that saved it); and the work spec (§7). The host looks up the
@@ -337,7 +337,8 @@ runs**, runs it, and enforces every limit. Nothing runs except through this flow
    cost its metering recorded for the run, which closes the record, its budget and its notices.
    The host that sends that `end_run` did not start the run, so the outcome's `startedAt` is
    not when it started: the implementation records the run's start as the context `now` of the
-   `begin_run` that answered it, and ignores the outcome's.
+   `begin_run` that answered it, and ignores the outcome's. A run that has already ended is
+   answered `skip` without `interrupted`, carrying `completed` while it owes deliveries (§5.9).
    A scheduled run that crashed after `begin_run` is recorded, never run again: running it
    again would repeat what it already sent or wrote.
 
@@ -454,6 +455,11 @@ the host makes the calls and reports each one's end. Nothing here names a channe
   (the whole output) and `{{link}}` (where a person reads the run; empty when the host cannot
   build one). A run that ends any other way delivers nothing: it already raises its own notice
   (§11), and its partial output is not a result to send.
+- **A later claim of the run's `ref` hands the deliveries over again.** While the run ended
+  `complete` and a target of its work has no record, the skip answering it (§5.2 item 9) carries
+  `completed: { runId, taskId, ownerId, work, output }`: the work spec the run was answered and
+  its output. The host enqueues those deliveries as after an acknowledged `end_run`, so a lost
+  acknowledgement, or a host that stopped before enqueueing, loses none.
 - **Each target is a tool call as `ownerId`, made through the host's unattended dispatch**, so it
   passes the gates a run's own calls do: the owner is a member now (else `skipped`), the tool is
   not one the host refuses to unattended calls, and the workspace wall and the owner's
@@ -748,10 +754,11 @@ is [`contracts/VERSIONING.md`](../VERSIONING.md), shared by every contract. For 
   it does not know (§7). The host likewise sends an implementation only the `stopReason`,
   `error.code` and `errorReason` values its declared minor defines, mapping a newer one to
   `other`, `internal` or `tool_error`.
-- **1.1 adds delivery** (§5.9): `deliver` on a definition and in the work spec, the private
-  tool `record_delivery`, and `result.deliveries` on `run_result`. A call whose
-  `contractVersion` is 1.0, or that states none, is answered without them (host-context §8):
-  no `deliver` in a work spec or a task, no `deliveries` on a result, and `record_delivery`
+- **1.1 adds delivery** (§5.9): `deliver` on a definition and in the work spec, `completed`
+  on a `begin_run` skip, the private tool `record_delivery`, and `result.deliveries` on
+  `run_result`. A call whose `contractVersion` is 1.0, or that states none, is answered without
+  them (host-context §8): no `deliver` in a work spec or a task, no `completed` on a skip, no
+  `deliveries` on a result, and `record_delivery`
   answered as a tool the server does not have (`unknown_tool`) to a host.
 - **Planned minors.** *Judging*: acceptance criteria and a judge on a definition, the `assess`
   and `judges` tools, a `call` work kind through which the host runs the judge's call, a

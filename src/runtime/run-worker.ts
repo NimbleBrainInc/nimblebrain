@@ -211,8 +211,17 @@ type BeginAnswer =
       reason: string;
       interrupted?: { runId: string; token: number };
       notices?: RunNotice[];
+      completed?: RunAnswer & { output: string };
     }
-  | { decision: "run"; runId: string; taskId: string; ownerId: string; work: WorkSpec };
+  | ({ decision: "run" } & RunAnswer);
+
+/** A run as `begin_run` answers it: what its deliveries are made from. */
+interface RunAnswer {
+  runId: string;
+  taskId: string;
+  ownerId: string;
+  work: WorkSpec;
+}
 
 /**
  * The bound server, as the worker reaches it: as `host`, by contract. `call` answers
@@ -936,14 +945,20 @@ export function createRunWorker(deps: RunWorkerDeps): RunWorker {
   }
 
   /**
-   * A skip: its notices delivered, an earlier claim's interrupted run closed.
-   * False while that run's end is not acknowledged: the item is claimed again.
+   * A skip: its notices delivered, an earlier claim's interrupted run closed, and the
+   * deliveries an earlier claim's completed run still owes enqueued (its acknowledgement was
+   * lost, or the host stopped first). False while that run's end is not acknowledged: the
+   * item is claimed again.
    */
   async function skipped(
     workspaceId: string,
     answer: Extract<BeginAnswer, { decision: "skip" }>,
   ): Promise<boolean> {
     if (answer.notices?.length) deps.deliver(workspaceId, answer.notices);
+    if (answer.completed) {
+      const { output, ...run } = answer.completed;
+      await enqueueDeliveries(workspaceId, run, output);
+    }
     return answer.interrupted ? closeInterrupted(workspaceId, answer.interrupted) : true;
   }
 
@@ -987,7 +1002,7 @@ export function createRunWorker(deps: RunWorkerDeps): RunWorker {
    */
   async function enqueueDeliveries(
     workspaceId: string,
-    answer: Extract<BeginAnswer, { decision: "run" }>,
+    answer: RunAnswer,
     output: string,
   ): Promise<void> {
     const link = deps.runLink(workspaceId, answer.runId);

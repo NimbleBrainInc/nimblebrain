@@ -270,14 +270,18 @@ function statesMinor(ctx: CallContext, minor: number): boolean {
 }
 
 /**
- * An answer as a call at 1.0 reads it: the work spec's `deliver`, a task's `deliver` and a
- * result's `deliveries` left out (host-context §8, "a server answers nothing contractVersion
+ * An answer as a call at 1.0 reads it: the work spec's `deliver`, a skip's `completed`, a
+ * task's `deliver` and a result's `deliveries` left out (host-context §8, "a server answers nothing contractVersion
  * does not define").
  */
 function answeredAt10(tool: Tool, answer: Args): Args {
   if (tool === "begin_run" && answer.decision === "run") {
     const { deliver: _deliver, ...work } = answer.work as Args;
     return { ...answer, work };
+  }
+  if (tool === "begin_run") {
+    const { completed: _completed, ...skip } = answer;
+    return skip;
   }
   const out = { ...answer };
   if (out.task && typeof out.task === "object") {

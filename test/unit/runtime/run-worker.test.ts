@@ -1454,4 +1454,42 @@ describe("run worker — deliveries", () => {
     ]);
     expect(h.delivered.at(-1)).toEqual({ workspaceId: WS, notices: [notice] });
   });
+
+  it("delivers from a later claim's skip when the completed run's end was never acknowledged", async () => {
+    let begun = false;
+    const skip = {
+      decision: "skip",
+      reason: "an earlier claim received this run, and it has ended",
+      completed: { runId: "run-a", taskId: TASK, ownerId: OWNER, work: work(), output },
+    };
+    useFakeTimers();
+    const h = harness(
+      {
+        begin_run: async () => {
+          if (begun) return skip;
+          begun = true;
+          return answer();
+        },
+        // The end lands, and every acknowledgement is lost.
+        end_run: async () => {
+          throw new Error("connection reset");
+        },
+      },
+      { execute },
+    );
+    current = h.worker;
+    await h.add("r:a");
+    await h.worker.start();
+    await advance(30_000);
+    expect(h.dispatched.map((d) => d.input)).toEqual([
+      {
+        subject: "Brief: Today in brief",
+        markdown_body: output,
+        link: `https://shell.example/w/${WS}/tasks#run-a`,
+      },
+    ]);
+    expect(h.records).toEqual([
+      { runId: "run-a", index: 0, tool: "mail__send_to_me", status: "delivered", attempts: 1 },
+    ]);
+  });
 });

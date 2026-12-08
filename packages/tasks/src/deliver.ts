@@ -163,6 +163,37 @@ export function recordDelivery(
   return { notices: noticesOf(run, outcome) };
 }
 
+/** What a skip's `completed` carries: an ended run's handoff to the host's deliveries. */
+export interface OwedDelivery {
+  runId: string;
+  taskId: string;
+  ownerId: string;
+  work: Record<string, unknown>;
+  output: string;
+}
+
+/**
+ * The deliveries an ended run still owes, or undefined: it ended `complete`, and a target of
+ * its work has no record. A later claim of its ref carries them (`completed`), so a host whose
+ * `end_run` acknowledgement was lost, or that stopped before enqueueing, still makes them.
+ */
+export function owedDelivery(tx: Tx, runId: string): OwedDelivery | undefined {
+  const run = tx.ws.ended.get(runId);
+  if (run?.stopReason !== "complete") return undefined;
+  const given = tx.readBlob<RunAnswer>(blobNames.answer(runId));
+  const targets = given?.work.deliver;
+  if (!given || !Array.isArray(targets) || targets.length === 0) return undefined;
+  if (targets.every((_, i) => tx.readBlob(blobNames.delivery(runId, i)))) return undefined;
+  const result = tx.readBlob<{ output?: string }>(blobNames.result(runId));
+  return {
+    runId,
+    taskId: given.taskId,
+    ownerId: given.ownerId,
+    work: given.work,
+    output: result?.output ?? "",
+  };
+}
+
 /** An ended run's recorded deliveries, in the definition's order, as `run_result` carries them. */
 export function deliveriesOf(tx: Tx, runId: string): Array<Record<string, unknown>> {
   const out: Array<Record<string, unknown>> = [];

@@ -246,6 +246,8 @@ export type FenceAnswer =
       reason: string;
       interrupted?: { runId: string; token: number };
       notices?: Notice[];
+      /** The ended run an earlier claim received: answered as `completed` while it owes deliveries. */
+      endedRunId?: string;
     };
 
 export interface Fence {

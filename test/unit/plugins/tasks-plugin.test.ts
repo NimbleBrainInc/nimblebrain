@@ -1204,6 +1204,50 @@ describe("delivery (CONTRACT.md §5.9)", () => {
     ]);
   });
 
+  test("a later claim of a completed run's ref hands its unrecorded deliveries over, until each is recorded", async () => {
+    await ok("create", { manifest: manifest(), body: "p" });
+    const { runId } = await ok("run", { taskId: "brief" });
+    const begun = await begin(`r:${runId}`, T0);
+    await end(begun, outcome(T0));
+    const later = await begin(`r:${runId}`, T0);
+    expect(later.decision).toBe("skip");
+    expect(later.completed).toEqual({
+      runId,
+      taskId: begun.taskId,
+      ownerId: OWNER,
+      work: begun.work,
+      output: "done",
+    });
+    const again = await ok("begin_run", { ref: `r:${runId}`, token: token - 1 }, "host");
+    expect(again).toEqual(later);
+    contractVersion = "1.0";
+    expect((await begin(`r:${runId}`, T0)).completed).toBeUndefined();
+    contractVersion = "1.1";
+    expect((await begin(`r:${runId}`, T0)).completed).toEqual(later.completed);
+    await ok(
+      "record_delivery",
+      { runId, index: 0, tool: send.tool, status: "delivered", attempts: 1 },
+      "host",
+    );
+    expect((await begin(`r:${runId}`, T0)).completed).toBeUndefined();
+  });
+
+  test("a run that did not complete hands nothing over", async () => {
+    await ok("create", { manifest: manifest(), body: "p" });
+    const { runId } = await ok("run", { taskId: "brief" });
+    const begun = await begin(`r:${runId}`, T0);
+    await end(
+      begun,
+      outcome(T0, {
+        stopReason: "error",
+        error: { code: "internal", transient: false, message: "x" },
+      }),
+    );
+    const later = await begin(`r:${runId}`, T0);
+    expect(later.decision).toBe("skip");
+    expect(later.completed).toBeUndefined();
+  });
+
   test("a call at 1.0 is answered without what 1.1 added, and cannot name record_delivery", async () => {
     await ok("create", { manifest: manifest(), body: "p" });
     const { runId } = await ok("run", { taskId: "brief" });
