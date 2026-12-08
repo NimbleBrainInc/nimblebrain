@@ -128,6 +128,8 @@ export const DESCRIPTIONS: Record<string, string> = {
   begin_run: "A claimed occurrence: skip it, or the run to execute, its task and its work spec.",
   end_run: "Record how a run ended; answers the notices to deliver.",
   offer_event: "Offer a routed notification to an event-scheduled task.",
+  record_delivery:
+    "Record how one delivery target of an ended run ended; answers the notices to deliver.",
   delete_runs:
     "Remove the workspace's runs that ended before `endedBefore`, earliest first, at most 1000 a call, with the one-offs they leave unused. `more` says a repeat would remove more.",
   delete_workspace:

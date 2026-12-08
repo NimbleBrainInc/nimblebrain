@@ -374,6 +374,7 @@ describe("the tasks contract document", () => {
       "due",
       "end_run",
       "offer_event",
+      "record_delivery",
     ]);
   });
 

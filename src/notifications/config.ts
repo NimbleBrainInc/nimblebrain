@@ -25,10 +25,10 @@ import {
   type NotificationRouteInput,
   type NotificationRouteMatch,
 } from "../platform/schemas/notifications.ts";
+import { PLACEHOLDER_RE } from "../util/placeholders.ts";
 import { serializePerWorkspace } from "../workspace/serialize.ts";
 import type { Workspace } from "../workspace/types.ts";
 import type { WorkspaceStore } from "../workspace/workspace-store.ts";
-import { PLACEHOLDER_RE } from "./template.ts";
 import { NOTIFICATION_LEVELS, type NotificationLevel } from "./types.ts";
 
 export { DEFAULT_SOURCE_MAX_LEVEL };

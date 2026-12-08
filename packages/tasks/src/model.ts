@@ -48,6 +48,27 @@ export interface DefinitionFields {
   tokenBudget?: TokenBudget;
   inputSchema?: Record<string, unknown>;
   outputSchema?: Record<string, unknown>;
+  /** Tool calls the host makes as the owner after each run that completes (CONTRACT.md §5.9). */
+  deliver?: DeliverTarget[];
+}
+
+/** The most delivery targets a definition names (the contract's bound). */
+export const MAX_DELIVER_TARGETS = 5;
+
+/** One tool call a completed run delivers its result through. */
+export interface DeliverTarget {
+  tool: string;
+  input?: Record<string, unknown>;
+}
+
+/** How one delivery target of a run ended, as the host reported it. */
+export interface DeliveryOutcome {
+  /** The target's position in the run's work spec `deliver`. */
+  index: number;
+  tool: string;
+  status: "delivered" | "failed" | "denied" | "skipped";
+  attempts: number;
+  error?: string;
 }
 
 /** How a once schedule's one occurrence ended. */
@@ -225,6 +246,8 @@ export type FenceAnswer =
       reason: string;
       interrupted?: { runId: string; token: number };
       notices?: Notice[];
+      /** The ended run an earlier claim received: answered as `completed` while it owes deliveries. */
+      endedRunId?: string;
     };
 
 export interface Fence {

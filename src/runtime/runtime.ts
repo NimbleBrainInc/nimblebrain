@@ -339,7 +339,11 @@ import {
   READ_RESOURCE_TOOL,
   RECORD_READ_MAX_CHARS,
 } from "../tools/system-tools.ts";
-import { runToolFilter, unmatchedAllowedTools } from "../tools/tool-pattern.ts";
+import {
+  runToolFilter,
+  toolNameMatchesPattern,
+  unmatchedAllowedTools,
+} from "../tools/tool-pattern.ts";
 import type { ResourceData, Tool, ToolSource } from "../tools/types.ts";
 import { toToolSchema } from "../tools/types.ts";
 import { ledgerUsageByRun } from "../usage/aggregate.ts";
@@ -356,6 +360,7 @@ import {
   WorkspaceStore,
   type WorkspaceTombstone,
 } from "../workspace/workspace-store.ts";
+import { taskRunUrl } from "../workspace/workspace-url.ts";
 import { createRunAdmission, type RunAdmission } from "./admission.ts";
 import { createCallingUserResolver } from "./calling-user.ts";
 import { chatResponseBody } from "./chat-response.ts";
@@ -1806,6 +1811,19 @@ export class Runtime {
       },
       metered: (wsId, runId, range) =>
         ledgerUsageByRun(this.getWorkDir(), new Set([runId]), range, wsId).get(runId),
+      dispatch: (opts) => this.dispatchUnattended(opts),
+      matchesTool: (tool, globs) => globs.some((glob) => toolNameMatchesPattern(tool, glob)),
+      runLink: (wsId, runId) => {
+        try {
+          return taskRunUrl(wsId, runId);
+        } catch (err) {
+          // A misconfigured public origin: the rest of the delivery is still worth sending.
+          log.warn("[run-worker] could not build a run link for a delivery", {
+            error: err instanceof Error ? err.message : String(err),
+          });
+          return "";
+        }
+      },
     });
   }
 

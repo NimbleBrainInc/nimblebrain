@@ -70,6 +70,15 @@ export type CreateInput = {
     outputSchema?: {
       [key: string]: unknown;
     };
+    /** Tool calls made as you after each run that completes, in order, to deliver its result (an email to yourself, a chat message). Each is retried on failure; its outcome is on the run's result. */
+    deliver?: {
+      /** The tool to call, by its exact name (not a glob). It must match an allowedTools entry: a delivery reaches only what the task's runs may reach. */
+      tool: string;
+      /** The tool's arguments, at most 16384 bytes of compact UTF-8 JSON. Each string in it (keys included) may use {{task}} (the task's name), {{headline}} (the output's first line), {{output}} (the whole output) and {{link}} (where the run can be read); no other {{name}}. */
+      input?: {
+        [key: string]: unknown;
+      };
+    }[];
   };
   /** The prompt every run starts from: the job, and where to deliver its result. */
   body: string;
@@ -119,6 +128,14 @@ export type CreateOutput = {
     outputSchema?: {
       [key: string]: unknown;
     };
+    /** The tool calls each completed run delivers its result through. */
+    deliver?: {
+      tool: string;
+      input?: {
+        [key: string]: unknown;
+      };
+      [key: string]: unknown;
+    }[];
     maxIterations?: number;
     maxInputTokens?: number;
     maxRunDurationMs?: number;
@@ -231,6 +248,15 @@ export type UpdateInput = {
     outputSchema?: {
       [key: string]: unknown;
     } | null;
+    /** Replaces the list; null: no delivery. */
+    deliver?: {
+      /** The tool to call, by its exact name (not a glob). It must match an allowedTools entry: a delivery reaches only what the task's runs may reach. */
+      tool: string;
+      /** The tool's arguments, at most 16384 bytes of compact UTF-8 JSON. Each string in it (keys included) may use {{task}} (the task's name), {{headline}} (the output's first line), {{output}} (the whole output) and {{link}} (where the run can be read); no other {{name}}. */
+      input?: {
+        [key: string]: unknown;
+      };
+    }[] | null;
   };
   /** New prompt. Omit to keep the current prompt. */
   body?: string;
@@ -280,6 +306,14 @@ export type UpdateOutput = {
     outputSchema?: {
       [key: string]: unknown;
     };
+    /** The tool calls each completed run delivers its result through. */
+    deliver?: {
+      tool: string;
+      input?: {
+        [key: string]: unknown;
+      };
+      [key: string]: unknown;
+    }[];
     maxIterations?: number;
     maxInputTokens?: number;
     maxRunDurationMs?: number;
@@ -448,6 +482,14 @@ export type StatusOutput = {
     outputSchema?: {
       [key: string]: unknown;
     };
+    /** The tool calls each completed run delivers its result through. */
+    deliver?: {
+      tool: string;
+      input?: {
+        [key: string]: unknown;
+      };
+      [key: string]: unknown;
+    }[];
     maxIterations?: number;
     maxInputTokens?: number;
     maxRunDurationMs?: number;
@@ -581,6 +623,15 @@ export type RunInput = {
       outputSchema?: {
         [key: string]: unknown;
       };
+      /** Tool calls made as you after each run that completes, in order, to deliver its result (an email to yourself, a chat message). Each is retried on failure; its outcome is on the run's result. */
+      deliver?: {
+        /** The tool to call, by its exact name (not a glob). It must match an allowedTools entry: a delivery reaches only what the task's runs may reach. */
+        tool: string;
+        /** The tool's arguments, at most 16384 bytes of compact UTF-8 JSON. Each string in it (keys included) may use {{task}} (the task's name), {{headline}} (the output's first line), {{output}} (the whole output) and {{link}} (where the run can be read); no other {{name}}. */
+        input?: {
+          [key: string]: unknown;
+        };
+      }[];
       /** What to call it in the Runs list. Display only: it need not be unique and is not part of what an idempotencyKey compares. */
       name?: string;
     };
@@ -691,6 +742,17 @@ export type RunResultOutput = {
       [key: string]: unknown;
     };
     stopReason?: string;
+    /** Each delivery target that has finished, in the definition's order. A target still being tried is absent. */
+    deliveries?: {
+      tool: string;
+      /** Known values: delivered, failed, denied, skipped. Any other is unknown (CONTRACT.md §4). */
+      status: string;
+      /** How many times the tool was called. */
+      attempts: number;
+      /** Why it did not deliver: a class, not the tool's text. */
+      error?: string;
+      [key: string]: unknown;
+    }[];
     skillsDelivered?: {
       name: string;
       loadedBy?: string;
@@ -952,6 +1014,15 @@ export type RunBatchInput = {
       outputSchema?: {
         [key: string]: unknown;
       };
+      /** Tool calls made as you after each run that completes, in order, to deliver its result (an email to yourself, a chat message). Each is retried on failure; its outcome is on the run's result. */
+      deliver?: {
+        /** The tool to call, by its exact name (not a glob). It must match an allowedTools entry: a delivery reaches only what the task's runs may reach. */
+        tool: string;
+        /** The tool's arguments, at most 16384 bytes of compact UTF-8 JSON. Each string in it (keys included) may use {{task}} (the task's name), {{headline}} (the output's first line), {{output}} (the whole output) and {{link}} (where the run can be read); no other {{name}}. */
+        input?: {
+          [key: string]: unknown;
+        };
+      }[];
       /** What to call it in the Runs list. Display only: it need not be unique and is not part of what an idempotencyKey compares. */
       name?: string;
     };
@@ -1294,6 +1365,16 @@ export type BeginRunOutput = {
     token: number;
   };
   notices?: Notice[];
+  /** An earlier claim's run that ended complete while a target of its work's deliver has no record: its runId, taskId and ownerId, the work spec it was answered and its output. The host enqueues its deliveries as after an acknowledged end_run (§5.9). */
+  completed?: {
+    /** The run's id, minted by the implementation. */
+    runId: string;
+    taskId: string;
+    ownerId: string;
+    work: WorkSpec;
+    /** The run's output, as its end_run gave it. */
+    output: string;
+  };
 } | {
   decision: "run";
   /** The run's id, minted by the implementation. */
@@ -1347,6 +1428,24 @@ export type OfferEventOutput = {
   /** One line an operator can act on. */
   reason: string;
   notices?: Notice[];
+};
+
+export type RecordDeliveryInput = {
+  /** The run's id, minted by the implementation. */
+  runId: string;
+  /** The target's position in the run's work spec `deliver`. */
+  index: number;
+  tool: string;
+  /** delivered: the call succeeded. failed: every attempt failed. denied: a gate refused it (policy, consent, permission); only a person changes that. skipped: the owner is not a member of the workspace now. */
+  status: "delivered" | "failed" | "denied" | "skipped";
+  /** How many times the host called the tool, or tried to. */
+  attempts: number;
+  /** Unless delivered: the host's class for why, never the tool's text. Diagnostic. */
+  error?: string;
+};
+
+export type RecordDeliveryOutput = {
+  notices: Notice[];
 };
 
 export type DeleteRunsInput = {
@@ -1422,6 +1521,14 @@ export type WorkSpec = {
   exclusiveKey?: string;
   /** What woke the run, for the host's telemetry. Decides nothing. */
   trigger?: "scheduled" | "manual" | "event";
+  /** The tool calls the host makes as ownerId after the run ends complete, in order, through its unattended dispatch, each reaching only a tool the run itself could reach (CONTRACT.md §5.9). */
+  deliver?: {
+    tool: string;
+    /** The tool's arguments, with {{task}} already the task's name. The host renders {{headline}}, {{output}} and {{link}}. */
+    input?: {
+      [key: string]: unknown;
+    };
+  }[];
 };
 
 export type RunOutcome = {
@@ -1514,6 +1621,7 @@ export interface Tools {
   begin_run: { input: BeginRunInput; output: BeginRunOutput };
   end_run: { input: EndRunInput; output: EndRunOutput };
   offer_event: { input: OfferEventInput; output: OfferEventOutput };
+  record_delivery: { input: RecordDeliveryInput; output: RecordDeliveryOutput };
   delete_runs: { input: DeleteRunsInput; output: DeleteRunsOutput };
   delete_workspace: { input: DeleteWorkspaceInput; output: DeleteWorkspaceOutput };
 }

@@ -52,6 +52,7 @@ import type {
   NotificationDeliverTarget,
   NotificationLevel,
 } from "../platform/schemas/notifications.ts";
+import { deliveryRetryDelayMs, MAX_DELIVERY_ATTEMPTS } from "../util/delivery-attempts.ts";
 import type { WorkspaceStore } from "../workspace/workspace-store.ts";
 import { notificationInboxUrl } from "../workspace/workspace-url.ts";
 import { type NotificationRoute, readNotificationsConfig, setRouteDisabled } from "./config.ts";
@@ -64,20 +65,6 @@ import {
   notificationId,
   notificationPresentation,
 } from "./types.ts";
-
-/**
- * Attempts one tool target gets before the row goes `failed`, and the waits
- * between them.
- *
- * Three attempts spanning five minutes: immediately, a minute later, four
- * minutes after that. Long enough to ride out a connector restart or a brief
- * upstream outage, short enough that an operator watching the ledger after
- * writing a route learns the answer while still watching. Beyond that the
- * failure is not transient and a fourth attempt is a message nobody is waiting
- * for any more.
- */
-export const MAX_ROUTE_ATTEMPTS = 3;
-const ROUTE_RETRY_DELAYS_MS = [60_000, 240_000] as const;
 
 /** How often the loop looks for a retry that has come due. */
 export const RETRY_TICK_MS = 20_000;
@@ -386,7 +373,7 @@ export class RouteDispatcher {
           if (!this.#pending.has(key)) {
             this.#pending.set(key, {
               ...entry,
-              dueAt: this.#now() + retryDelayMs(Math.max(entry.attempts, 1)),
+              dueAt: this.#now() + deliveryRetryDelayMs(Math.max(entry.attempts, 1)),
             });
           }
         }
@@ -601,7 +588,7 @@ export class RouteDispatcher {
       ...(result.classification ? { classification: result.classification } : {}),
       ...(result.error ? { lastError: truncateError(result.error) } : {}),
       ...(outcome === "pending"
-        ? { nextAttemptAt: new Date(this.#now() + retryDelayMs(attempts)).toISOString() }
+        ? { nextAttemptAt: new Date(this.#now() + deliveryRetryDelayMs(attempts)).toISOString() }
         : {}),
     };
     this.#writeLedger(wsId, ref, [row]);
@@ -614,7 +601,7 @@ export class RouteDispatcher {
         target: target.name,
         index: target.index,
         attempts,
-        dueAt: this.#now() + retryDelayMs(attempts),
+        dueAt: this.#now() + deliveryRetryDelayMs(attempts),
       };
       this.#pending.set(pendingKeyOf(entry), entry);
       return;
@@ -945,18 +932,8 @@ function ledgerOutcome(result: UnattendedDispatchResult, attempts: number): Deli
     case "skipped":
       return "skipped";
     default:
-      return attempts >= MAX_ROUTE_ATTEMPTS ? "failed" : "pending";
+      return attempts >= MAX_DELIVERY_ATTEMPTS ? "failed" : "pending";
   }
-}
-
-/**
- * How long to wait before attempt `attempts + 1`: the ladder's step for it, the
- * last step once past its end. A notification that has not been delivered in
- * five minutes is one nobody is still waiting for.
- */
-function retryDelayMs(attempts: number): number {
-  if (attempts <= 0) return 0;
-  return ROUTE_RETRY_DELAYS_MS[Math.min(attempts - 1, ROUTE_RETRY_DELAYS_MS.length - 1)] ?? 0;
 }
 
 /** Ledger rows cross to the browser; a tool's error text does not set the size. */

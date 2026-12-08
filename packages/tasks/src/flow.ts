@@ -19,14 +19,16 @@
 
 import { batchAccount, batchRunEnded, batchRunRefused, pumpBatch, sharingOf } from "./batches.ts";
 import { privateError, sharedSchemaError } from "./contract.ts";
-import type {
-  Batch,
-  FenceAnswer,
-  Notice,
-  OfferedEvent,
-  RunAnswer,
-  RunRecord,
-  TaskDef,
+import { type OwedDelivery, owedDelivery, workDeliver } from "./deliver.ts";
+import {
+  type Batch,
+  type FenceAnswer,
+  MAX_DELIVER_TARGETS,
+  type Notice,
+  type OfferedEvent,
+  type RunAnswer,
+  type RunRecord,
+  type TaskDef,
 } from "./model.ts";
 import {
   allTasks,
@@ -316,6 +318,7 @@ function dropRuns(tx: Tx, ids: Set<string>): void {
     tx.dropBlob(blobNames.input(id));
     tx.dropBlob(blobNames.answer(id));
     tx.dropBlob(blobNames.result(id));
+    for (let i = 0; i < MAX_DELIVER_TARGETS; i++) tx.dropBlob(blobNames.delivery(id, i));
   }
   for (const [ref, fence] of Object.entries(state.fences)) {
     const { answer } = fence;
@@ -365,6 +368,7 @@ export type BeginAnswer =
       reason: string;
       interrupted?: { runId: string; token: number };
       notices?: Notice[];
+      completed?: OwedDelivery;
     };
 
 /** `begin_run`: a claimed occurrence, answered skip or run, fenced per ref. */
@@ -378,12 +382,16 @@ export function beginRun(tx: Tx, now: string, args: { ref: string; token: number
     );
   }
   if (fence && args.token === fence.token) return answerOf(tx, fence.answer);
-  // The run an earlier claim received, whether this ref's last answer was that run or an
-  // interrupted skip naming it: every higher claim reports it until its `end_run` lands.
+  // The run an earlier claim received, whether this ref's last answer was that run or a skip
+  // naming it: every higher claim reports it until its `end_run` lands, and hands over its
+  // deliveries while it owes them.
   const held =
     fence?.answer.decision === "run"
       ? { runId: fence.answer.runId, token: fence.token }
-      : fence?.answer.interrupted;
+      : (fence?.answer.interrupted ??
+        (fence?.answer.endedRunId === undefined
+          ? undefined
+          : { runId: fence.answer.endedRunId, token: fence.token }));
   if (held) return interrupt(tx, { ...args, now }, held.token, held.runId);
   const answer = decide(tx, args.ref, args.token, Date.parse(now));
   state.fences[args.ref] = { token: args.token, answer: fenceAnswer(answer), at: now };
@@ -395,9 +403,16 @@ function fenceAnswer(answer: BeginAnswer): FenceAnswer {
   return answer;
 }
 
-/** The stored answer, repeated: a run's work spec is read back as it was given. */
+/**
+ * The stored answer, repeated: a run's work spec is read back as it was given, and a skip
+ * naming an ended run carries that run's owed deliveries while it has any.
+ */
 function answerOf(tx: Tx, answer: FenceAnswer): BeginAnswer {
-  if (answer.decision === "skip") return answer;
+  if (answer.decision === "skip") {
+    const { endedRunId, ...skip } = answer;
+    const completed = endedRunId === undefined ? undefined : owedDelivery(tx, endedRunId);
+    return completed ? { ...skip, completed } : skip;
+  }
   const given = tx.readBlob<RunAnswer>(blobNames.answer(answer.runId));
   if (!given) throw new Error(`the answer to run ${answer.runId} is missing`);
   return {
@@ -421,13 +436,17 @@ function interrupt(
   runId: string,
 ): BeginAnswer {
   const run = Object.hasOwn(tx.ws.state.open, runId) ? tx.ws.state.open[runId] : undefined;
-  const answer: BeginAnswer = run
+  const answer: FenceAnswer = run
     ? {
         decision: "skip",
         reason: "an earlier claim received this run; it is recorded interrupted",
         interrupted: { runId, token: earlier },
       }
-    : { decision: "skip", reason: "an earlier claim received this run, and it has ended" };
+    : {
+        decision: "skip",
+        reason: "an earlier claim received this run, and it has ended",
+        endedRunId: runId,
+      };
   if (run && !run.interruptedAt) {
     run.interruptedAt = args.now;
     run.error =
@@ -435,7 +454,7 @@ function interrupt(
     run.transient = true;
   }
   tx.ws.state.fences[args.ref] = { token: args.token, answer, at: args.now };
-  return answer;
+  return answerOf(tx, answer);
 }
 
 /** Decide a first claim of a ref (or a higher claim after a skip) from the records. */
@@ -626,6 +645,11 @@ function workSpec(
     spendAccounts: accounts.length > 0 ? accounts : undefined,
     exclusiveKey: run.batchId ? undefined : `task:${task.uid}`,
     trigger: run.trigger,
+    // A batch's runs deliver nothing: one message per item is not what a person asked for.
+    deliver:
+      task.deliver?.length && run.batchId === undefined
+        ? workDeliver(task.deliver, task.name)
+        : undefined,
   };
   const work: Record<string, unknown> = { kind: "agent", prompt: task.prompt };
   for (const [k, v] of Object.entries(fields)) if (v !== undefined) work[k] = v;

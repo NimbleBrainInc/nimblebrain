@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- A scheduled task can deliver its result after each completed run: `deliver` names tool calls (an email to yourself, a chat post) made as the task's owner, with `{{task}}`, `{{headline}}`, `{{output}}` and `{{link}}` placeholders, retried on failure, each outcome on the run's result ([docs](https://docs.nimblebrain.ai/using/tasks/#delivering-the-result)).
+
 ## [0.93.0] - 2026-12-08
 
 ### Added
