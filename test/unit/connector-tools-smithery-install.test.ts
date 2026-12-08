@@ -321,8 +321,18 @@ describe("manage_connectors.install (smithery-auth)", () => {
 
     // The harness has no real MCP server, so the eager start fails — but that it
     // was ATTEMPTED is the assertion: the warning only exists on that path.
-    const structured = result.structuredContent as { warning?: string } | undefined;
+    const structured = result.structuredContent as
+      | { warning?: string; serverName?: string }
+      | undefined;
     expect(structured?.warning).toBeTruthy();
+    // The seed recorded the connection running; the failed start must undo that,
+    // or the Plugins page reads it as Connected.
+    const connection = h.runtime
+      .getLifecycle()
+      .getInstance(structured?.serverName ?? "", h.wsId)
+      ?.connections?.get("_workspace");
+    expect(connection?.state).toBe("dead");
+    expect(connection?.lastError).toBe(structured?.warning);
   });
 
   test("(e2) refuses when the broker returns no session coordinates", async () => {
