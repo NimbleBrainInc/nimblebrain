@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- A `minted` connector's token names the person a call acts for (the chat user, or a run's owner) beside the workspace; the authorizer decides which audiences receive the person, and shared work such as listings names no one ([docs](https://docs.nimblebrain.ai/config/connectors-catalog/#the-person-a-minted-token-names)).
+
 ## [0.92.0] - 2026-12-05
 
 ### Breaking

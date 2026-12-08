@@ -357,6 +357,7 @@ import {
   type WorkspaceTombstone,
 } from "../workspace/workspace-store.ts";
 import { createRunAdmission, type RunAdmission } from "./admission.ts";
+import { createCallingUserResolver } from "./calling-user.ts";
 import { chatResponseBody } from "./chat-response.ts";
 import {
   type ConversationCarry,
@@ -383,6 +384,7 @@ import {
   callMayUseTool,
   getRequestContext,
   type RequestContext,
+  runForNoOne,
   runWithRequestContext,
 } from "./request-context.ts";
 import { type BufferedRunEvent, RunBus } from "./run-bus.ts";
@@ -1132,12 +1134,6 @@ export class Runtime {
     // reader below shares, so the composition root installs it too.
     loadBrand(config);
 
-    // Register built-in transport credential providers (e.g. `minted`) at the
-    // ONE composition root every entry point (`serve`, tests, embedders) reaches
-    // before startWorkspaceConnectors. Idempotent (last-writer-wins); doing it
-    // here instead of per-entry-point avoids a provider-auth source failing to boot under any
-    // path that forgot to register.
-    registerBuiltinCredentialProviders();
     // Composio's transport credential, registered here for the same reason: a
     // connected Composio connector starts inside `startWorkspaceConnectors` below,
     // and an unregistered credential name fails its source start.
@@ -1236,6 +1232,13 @@ export class Runtime {
     setHostLoopbackAlias(hostLoopback);
     const allowInsecureRemotes = config.allowInsecureRemotes === true || hostLoopback !== null;
     const userStore = new UserStore(workDir);
+    // Register built-in transport credential providers (e.g. `minted`) at the
+    // ONE composition root every entry point (`serve`, tests, embedders) reaches
+    // before startWorkspaceConnectors. Idempotent (last-writer-wins); doing it
+    // here instead of per-entry-point avoids a provider-auth source failing to boot under any
+    // path that forgot to register. Registered once the user store exists: a
+    // minted token names an unattended run's owner by the email stored there.
+    registerBuiltinCredentialProviders({ callingUser: createCallingUserResolver(userStore) });
     const workspaceStore = new WorkspaceStore(workDir);
     telemetryManager.setPersonSource(async (userId) => {
       const user = await userStore.get(userId);
@@ -1466,7 +1469,7 @@ export class Runtime {
       // The `credential` transport credential resolves a secret from the
       // connection's workspace, so it can only be registered once the store is
       // installed — which is why it is not in `registerBuiltinCredentialProviders`
-      // with `minted` at the top of `start`. Still ahead of
+      // with `minted` once the user store exists. Still ahead of
       // `startWorkspaceConnectors`, which is the ordering that matters: an
       // unregistered provider name fails a boot-started source outright.
       registerCredentialTransportCredentialProvider();
@@ -4234,8 +4237,8 @@ export class Runtime {
       .find((s) => s.name === serverName);
     const unwrapped = source instanceof SharedSourceRef ? source.unwrap() : source;
     if (!(unwrapped instanceof McpSource)) return { ok: false, reason: "unreachable" };
-    const text = await unwrapped
-      .readResource(entry.uri)
+    // A skill body is cached for the whole workspace, so its read names no person.
+    const text = await runForNoOne(() => unwrapped.readResource(entry.uri))
       .then((data) => data?.text)
       .catch(() => undefined);
     if (!text) {
@@ -4332,7 +4335,8 @@ export class Runtime {
   /** Check if an MCP source exposes a specific resource URI. */
   private async hasResource(source: McpSource, uri: string): Promise<boolean> {
     try {
-      const data = await source.readResource(uri);
+      // Part of skill discovery, which is shared by the workspace: names no person.
+      const data = await runForNoOne(() => source.readResource(uri));
       return data !== null;
     } catch {
       return false;
