@@ -299,6 +299,10 @@ A `minted` connector is the exception to the verbatim copy: it mints with the `p
 
 Every workspace installing such an entry shares the one key, so the gateway sees a single caller. You get no per-workspace attribution and no independent revocation. Where a vendor offers a brokered path as well, prefer it.
 
+#### The person a minted token names
+
+A `minted` connector's token names the workspace, and also the person a call acts for when it acts for one: the signed-in person in a chat, or the owner of a scheduled task's run, by id and email. The authorizer decides which audiences receive the person, and a service that acts only for a person refuses a call that names none. Work the runtime shares across the workspace names no one: the handshake, listings, skill discovery and the notification outbox. A person whose email is not printable ASCII without spaces cannot be named, since the service receives the email in an HTTP header: their calls name no one, and the runtime logs a warning with their id. The email is never logged. The token proves that your runtime named the person, not that the person may do what the service does. Services read the person with the [Server SDK](/server-sdk/data/#the-person-a-request-acts-for).
+
 ### auth: composio with API keys
 
 Some Composio toolkits authenticate by **API key** rather than OAuth. They skip the redirect: the user pastes the key (and any region/host) into a form, the platform hands it to Composio at connect time, and only an opaque account pointer is persisted — never the key.

@@ -17,6 +17,7 @@ import type { ConnectorInstance } from "../connectors/runtime/types.ts";
 import { log } from "../observability/log.ts";
 import type { BriefingItem } from "../platform/schemas/home.ts";
 import { sanitizeLineField } from "../prompt/containment.ts";
+import { runForNoOne } from "../runtime/request-context.ts";
 import type { McpSource } from "../tools/mcp-source.ts";
 import { createFacetCache, type FacetCache, type FacetReading } from "./briefing-cache.ts";
 import {
@@ -103,7 +104,8 @@ export function createBriefingCollector(deps: BriefingCollectorDeps): BriefingCo
   async function readCount(source: McpSource, facet: DiscoveredFacet): Promise<number> {
     const signal = AbortSignal.timeout(readTimeoutMs);
     const data = await Promise.race([
-      source.readResource(facet.uri, { signal }),
+      // A count is cached for the workspace, so its read names no person.
+      runForNoOne(() => source.readResource(facet.uri, { signal })),
       new Promise<null>((resolve) => signal.addEventListener("abort", () => resolve(null))),
     ]);
     const parsed = signal.aborted

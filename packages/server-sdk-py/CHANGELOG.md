@@ -5,10 +5,16 @@
 ### Added
 
 - `host_context(ctx)` reads the host context a call carries (`params._meta["ai.nimblebrain/context"]`) as a `HostContext`: the principal, workspace, owner, conversation, run, `unattended`, the host's `now` and the `contract_version` the host binds the server under. It accepts exactly what the `host-context/v1` schema accepts and reads anything else as `None`. `read_host_context(meta)`, `is_host`, `Principal` and `HOST_CONTEXT_META_KEY` come with it. `contract_version_met(own, context)` says whether a server at its contract version meets the call's, and `VERSION_UNSUPPORTED` is the `data.code` of the `-32602` refusal of one it does not. See [Host context](https://docs.nimblebrain.ai/server-sdk/host-context/).
+- `SecurityContext.user` is the verified person a request acts for (`VerifiedUser`: `id`, `email`), read by `security_context_from_edge_headers` from the edge's `x-user-id` and `x-user-email`, and `None` when the token names no one. It is the context's one user identity. `require_verified_user(ctx)` returns it or raises `UserRequiredError` (`auth_required`). The email is left out of `repr` and never bound to a log line. See [Data](https://docs.nimblebrain.ai/server-sdk/data/#the-person-a-request-acts-for).
 
 ### Changed
 
+- `security_context_from_edge_headers` sets `user_id` to the verified person's id (`ctx.user.id`), and `None` when the token names no one.
 - A surfaced `not_found`, `conflict` and `forbidden` error is logged at `WARNING` rather than `ERROR`, as `bad_input` already was. `auth_required` and every other code stay at `ERROR`. `service_errors_total` is unchanged. See [Errors](https://docs.nimblebrain.ai/server-sdk/errors/).
+
+### Deprecated
+
+- `security_context_from_edge_headers(user_header=...)`: it read `user_id` from a header the edge does not verify. Read `ctx.user`. Passing it warns, and it is removed in 0.11.
 
 ## [0.9.1]
 
