@@ -2,9 +2,16 @@
 
 ## [Unreleased]
 
+## [0.93.0] - 2026-12-08
+
 ### Added
 
 - A `minted` connector's token names the person a call acts for (the chat user, or a run's owner) beside the workspace; the authorizer decides which audiences receive the person, and shared work such as listings names no one ([docs](https://docs.nimblebrain.ai/config/connectors-catalog/#the-person-a-minted-token-names)).
+- Gemini 4 Carbon, Neon and Hydrogen in the model catalog, with their rates and thinking levels ([docs](https://docs.nimblebrain.ai/config/nimblebrain-json/#models)).
+
+### Changed
+
+- Google's default model changes from Gemini 4 Argon to `google:gemini-4-neon` ([model selection](https://docs.nimblebrain.ai/config/nimblebrain-json/#models)). Google is retiring Argon on 2026-12-15, and keys in newly created Google projects already cannot call it.
 
 ## [0.92.0] - 2026-12-05
 
