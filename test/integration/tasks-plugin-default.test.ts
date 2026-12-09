@@ -30,6 +30,8 @@ import { join } from "node:path";
 import type { LanguageModelV4CallOptions } from "@ai-sdk/provider";
 import { type Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { runConformance } from "../../contracts/tasks/runner/conformance.ts";
+import { removeManifest, turnOnManifest } from "../../packages/tasks/ui/src/lib/deliveries.ts";
+import type { TaskDetail } from "../../packages/tasks/ui/src/types.ts";
 import { RESOURCE_SOURCE_META_KEY } from "../../src/api/mcp-server.ts";
 import { type ServerHandle, startServer } from "../../src/api/server.ts";
 import { textContent } from "../../src/engine/content-helpers.ts";
@@ -475,6 +477,52 @@ describe("a task that delivers its result", () => {
     expect(read.result.deliveries).toEqual([
       { tool: "mailtest__send_to_me", status: "delivered", attempts: 1 },
     ]);
+  }, 30_000);
+});
+
+describe("the task page's delivery switch", () => {
+  it("turning an offer on saves its call and tool and records consent, so a run delivers; off removes it", async () => {
+    const sent: Array<Record<string, unknown>> = [];
+    const mail = await makeInProcessSource("mailswitch", [
+      {
+        name: "send_to_me",
+        description: "Send the caller a message.",
+        inputSchema: {
+          type: "object",
+          properties: { subject: { type: "string" }, markdown_body: { type: "string" } },
+        },
+        handler: async (input) => {
+          sent.push(input);
+          return { content: textContent("sent"), isError: false };
+        },
+      },
+    ]);
+    (await runtime.ensureWorkspaceRegistry(WS)).addSource(mail);
+    const offer = {
+      id: "mailswitch/email-me",
+      connector: "Mail",
+      label: "Email me the result",
+      tool: "mailswitch__send_to_me",
+      input: { subject: "{{task}}: {{headline}}", markdown_body: "{{output}}" },
+    };
+    const id = await create("Switched", "deliver this result", { allowedTools: ["tasks__list"] });
+    const before = answer<{ task: TaskDetail }>(await tasks("status", { taskId: id })).task;
+
+    await tasks("update", { taskId: id, manifest: turnOnManifest(before, offer) });
+    const on = answer<{ task: TaskDetail }>(await tasks("status", { taskId: id })).task;
+    expect(on.deliver).toEqual([{ tool: offer.tool, input: offer.input }]);
+    expect(on.allowedTools).toEqual(["tasks__list", "mailswitch__send_to_me"]);
+    expect((await consentOf(id))?.tools).toEqual(["tasks__list", "mailswitch__send_to_me"]);
+
+    const { runId } = await runNow(id);
+    const ended = await waitForRun(runtime, OWNER, WS, runId);
+    expect(ended.run.execution).toBe("completed");
+    await eventually(() => sent.length === 1, 10_000, "the delivery");
+
+    await tasks("update", { taskId: id, manifest: removeManifest(on, offer) });
+    const off = answer<{ task: TaskDetail }>(await tasks("status", { taskId: id })).task;
+    expect(off.deliver).toBeUndefined();
+    expect(off.allowedTools).toEqual(["tasks__list", "mailswitch__send_to_me"]);
   }, 30_000);
 });
 

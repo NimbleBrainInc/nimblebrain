@@ -71,6 +71,9 @@ export function normalizeHostMeta(raw: unknown): HostManifestMeta | undefined {
   if (Object.hasOwn(raw, "recordArguments")) {
     out.recordArguments = raw.recordArguments === true;
   }
+  if (Object.hasOwn(raw, "deliveries")) {
+    out.deliveries = raw.deliveries as HostManifestMeta["deliveries"];
+  }
   return out;
 }
 

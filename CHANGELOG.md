@@ -5,6 +5,8 @@
 ### Added
 
 - A scheduled task can deliver its result after each completed run: `deliver` names tool calls (an email to yourself, a chat post) made as the task's owner, with `{{task}}`, `{{headline}}`, `{{output}}` and `{{link}}` placeholders, retried on failure, each outcome on the run's result ([docs](https://docs.nimblebrain.ai/using/tasks/#delivering-the-result)).
+- A task's page on the Scheduled page shows where its result goes and how each run's deliveries ended, with a switch for each delivery an installed connector offers and **Remove** for the rest ([docs](https://docs.nimblebrain.ai/using/tasks/#on-the-tasks-page)).
+- A connector can offer deliveries in its host metadata (`ai.nimblebrain/host` `deliveries`), additive in `host/v1` ([docs](https://docs.nimblebrain.ai/host/deliveries/)).
 
 ### Fixed
 

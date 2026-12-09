@@ -330,6 +330,17 @@ A task can send its result itself after each run, instead of waiting for someone
 
 To stop delivering, update the task with `"deliver": null`.
 
+### On the task's page
+
+A task's page on the Scheduled page has a **Delivery** section, and each run shows how its deliveries ended.
+
+- **A switch for each delivery a connector offers.** A connector can offer deliveries, such as **Email me the result**, which the page lists with the connector's name, for every installed connector whose tool you may call. Turning one on adds its call to `deliver` and saves the task's tools, adding that tool when they do not already cover it, so your consent covers it and the first run delivers. Turning it off removes exactly that call; the tool stays in the task's tools.
+- **Every other delivery is shown as the call it makes**, read-only, with **Remove**. To change one, ask in chat, where the agent can read the tool's arguments.
+- **With no delivery offered and none set**, the section says the task keeps its results on the page.
+- **Each run's deliveries** are listed under its result: **Delivered**, **Failed**, **Not allowed** (`denied`) or **Skipped**, with why it did not go through.
+
+A connector declares the deliveries it offers in its host metadata; see [Deliveries](/host/deliveries/).
+
 ## Notices
 
 A task tells its workspace that something needs attention with a notice in the workspace inbox, from the source `tasks`, which the workspace's [notification routes](/using/notifications) can deliver. A notice is raised when:

@@ -2,7 +2,11 @@ import { describe, expect, test } from "bun:test";
 import Ajv from "ajv";
 import schema from "../../schemas/host/v1/host.schema.json";
 import { RETIRED_HOOK_KEYS, RETIRED_HOST_KEYS } from "../../src/connectors/catalog/host-meta.ts";
-import type { HostManifestMeta, PlacementDeclaration } from "../../src/connectors/runtime/types.ts";
+import type {
+  DeliveryOfferDeclaration,
+  HostManifestMeta,
+  PlacementDeclaration,
+} from "../../src/connectors/runtime/types.ts";
 import type { HookDeclaration } from "../../src/hooks/types.ts";
 
 /**
@@ -19,7 +23,16 @@ const HOST_KEYS = {
   notifications: true,
   adminTools: true,
   recordArguments: true,
+  deliveries: true,
 } as const satisfies Record<keyof HostManifestMeta, true>;
+
+const DELIVERY_KEYS = {
+  id: true,
+  label: true,
+  tool: true,
+  input: true,
+  description: true,
+} as const satisfies Record<keyof DeliveryOfferDeclaration, true>;
 
 const HOOK_KEYS = {
   vendor: true,
@@ -48,6 +61,11 @@ describe("schemas/host/v1/host.schema.json and the runtime's types", () => {
   test("a hook's properties are HookDeclaration's keys", () => {
     const props = schema.$defs.HookDeclaration.properties;
     expect(sorted(Object.keys(props))).toEqual(sorted(Object.keys(HOOK_KEYS)));
+  });
+
+  test("a delivery offer's properties are DeliveryOfferDeclaration's keys", () => {
+    const props = schema.$defs.DeliveryOfferDeclaration.properties;
+    expect(sorted(Object.keys(props))).toEqual(sorted(Object.keys(DELIVERY_KEYS)));
   });
 
   test("a placement's properties are PlacementDeclaration's keys", () => {
@@ -91,5 +109,31 @@ describe("the published host schema is camelCase only", () => {
     expect(validate({ hostVersion: "1.0", placements: [{ ...placement, size: "full" }] })).toBe(
       false,
     );
+  });
+});
+
+describe("a delivery offer in the published host schema", () => {
+  const validate = new Ajv({ strict: false }).compile(schema);
+  const offer = {
+    id: "email-me",
+    label: "Email me the result",
+    tool: "send_to_me",
+    input: { subject: "{{task}}: {{headline}}", markdown_body: "{{output}}", link: "{{link}}" },
+  };
+
+  test("names a bare tool on its own server", () => {
+    expect(validate({ hostVersion: "1.0", deliveries: [offer] })).toBe(true);
+    expect(validate({ hostVersion: "1.0", deliveries: [{ ...offer, tool: "mail__send" }] })).toBe(
+      false,
+    );
+    expect(validate({ hostVersion: "1.0", deliveries: [{ ...offer, tool: "send_*" }] })).toBe(
+      false,
+    );
+  });
+
+  test("needs an id, a label and a tool, and carries nothing else", () => {
+    const { label: _label, ...noLabel } = offer;
+    expect(validate({ hostVersion: "1.0", deliveries: [noLabel] })).toBe(false);
+    expect(validate({ hostVersion: "1.0", deliveries: [{ ...offer, extra: 1 }] })).toBe(false);
   });
 });

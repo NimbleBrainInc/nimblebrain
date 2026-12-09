@@ -177,6 +177,8 @@ function harness(
   const records: Array<Record<string, unknown>> = [];
   const dispatched: UnattendedDispatchOptions[] = [];
   const delivered: Array<{ workspaceId: string; notices: unknown[] }> = [];
+  /** Each owner told a delivery's outcome was recorded, with its workspace. */
+  const recorded: Array<{ workspaceId: string; ownerId: string }> = [];
   /** The workspace of each `due` call and each hint watch opened, in order. */
   const dues: string[] = [];
   const watches: string[] = [];
@@ -251,6 +253,7 @@ function harness(
     onWorkspaceCreated: opts.onWorkspaceCreated ?? (() => () => {}),
     deliver: (workspaceId, notices) => delivered.push({ workspaceId, notices: [...notices] }),
     ended: () => {},
+    deliveryRecorded: (workspaceId, ownerId) => recorded.push({ workspaceId, ownerId }),
     metered: () => undefined,
     dispatch: async (opts_) => {
       dispatched.push(opts_);
@@ -280,6 +283,7 @@ function harness(
     records,
     dispatched,
     delivered,
+    recorded,
     dues,
     watches,
     callOpts,
@@ -1377,6 +1381,8 @@ describe("run worker — deliveries", () => {
     expect(h.records).toEqual([
       { runId: "run-a", index: 0, tool: "mail__send_to_me", status: "delivered", attempts: 1 },
     ]);
+    // The owner's views re-read, so a page already open shows the outcome.
+    expect(h.recorded).toEqual([{ workspaceId: WS, ownerId: OWNER }]);
   });
 
   it("delivers nothing after a run that did not complete", async () => {
