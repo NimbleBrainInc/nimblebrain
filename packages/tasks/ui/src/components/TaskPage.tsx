@@ -786,11 +786,15 @@ export function TaskPage({
   }, [taskId, statusTool, statsTool, runsTool, refreshKey]);
 
   // The latest run's full result, for its preview: structured output when it has one.
+  // A data change re-reads it in place: its deliveries are recorded after the run ends.
   const latestId = runs?.[0] && !isOpenRun(runs[0]) ? runs[0].id : null;
   const detailId = detail?.id;
   useEffect(() => {
     setLatestResult(undefined);
     setLatestError(undefined);
+  }, [latestId, detailId]);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `refreshKey` moves when the panel's data changes, which is when the result is re-read
+  useEffect(() => {
     if (!latestId || !detailId) return;
     let cancelled = false;
     void readResult(resultTool.call, latestId).then((read) => {
@@ -801,7 +805,7 @@ export function TaskPage({
     return () => {
       cancelled = true;
     };
-  }, [latestId, detailId, resultTool]);
+  }, [latestId, detailId, resultTool, refreshKey]);
 
   // A run in flight changes the page when it ends; poll its row until it does.
   // The 30-day figures are not part of this poll: a run recorded or assessed

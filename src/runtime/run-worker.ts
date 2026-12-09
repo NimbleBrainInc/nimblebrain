@@ -283,6 +283,8 @@ export interface RunWorkerDeps {
     ownerId: string,
     run: { runId: string; outcome: RunOutcome; trigger?: string },
   ): void;
+  /** A delivery's outcome was recorded: refresh its owner's views, which show it on the run. */
+  deliveryRecorded(workspaceId: string, ownerId: string): void;
   /** What the ledger recorded for a run, for one interrupted with nothing reported. */
   metered(
     workspaceId: string,
@@ -1175,6 +1177,7 @@ export function createRunWorker(deps: RunWorkerDeps): RunWorker {
       });
       const { notices } = answerAs<{ notices: RunNotice[] }>(answer);
       if (notices.length > 0) deps.deliver(item.workspaceId, notices);
+      deps.deliveryRecorded(item.workspaceId, item.ownerId);
       return "done";
     } catch (err) {
       const code = codeOf(err);

@@ -282,12 +282,14 @@ function stateOf(
 
 /**
  * Load a run's record and result, and its task's name; poll while the run is
- * still open. The task is the one given, else the run's own once read.
+ * still open, and read again when `refreshKey` moves (a delivery is recorded
+ * after the run ends). The task is the one given, else the run's own once read.
  */
 export function useRunResult(
   runId: string,
   taskId?: string,
   initialRun?: TaskRun,
+  refreshKey?: number,
 ): RunResultState & { reload: () => void } {
   const resultTool = useTool<string>("run_result");
   const statusTool = useTool<string>("status");
@@ -298,7 +300,7 @@ export function useRunResult(
   });
   const [tick, setTick] = useState(0);
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `initialRun` is only the fallback shown until the first read lands, so a new one must not re-read; `tick` is the poll and reload signal
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `initialRun` is only the fallback shown until the first read lands, so a new one must not re-read; `tick` is the poll and reload signal, `refreshKey` the data-change one
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | undefined;
     let cancelled = false;
@@ -314,7 +316,7 @@ export function useRunResult(
       cancelled = true;
       if (timer) clearTimeout(timer);
     };
-  }, [runId, taskId, resultTool, statusTool, tick]);
+  }, [runId, taskId, resultTool, statusTool, tick, refreshKey]);
 
   const reload = useCallback(() => setTick((t) => t + 1), []);
   return { ...state, reload };
@@ -495,6 +497,7 @@ export function ResultScreen({
   taskId,
   taskName,
   initialRun,
+  refreshKey,
   onBack,
   onRerun,
   onOpenRun,
@@ -508,6 +511,8 @@ export function ResultScreen({
   /** Absent when the task was deleted. */
   taskName?: string;
   initialRun?: TaskRun;
+  /** Moves when the panel's data changes: the run is read again. */
+  refreshKey?: number;
   onBack: () => void;
   onRerun?: (task: { id: string; name: string }, input: unknown) => void;
   onOpenRun: (runId: string, taskId?: string) => void;
@@ -520,7 +525,7 @@ export function ResultScreen({
   onAsk?: (message: string) => void;
 }) {
   const ownerTaskId = taskId ?? initialRun?.taskId;
-  const state = useRunResult(runId, ownerTaskId, initialRun);
+  const state = useRunResult(runId, ownerTaskId, initialRun, refreshKey);
   const offers = useOffers();
   // Told once the record is read, not on each poll that re-reads it.
   const loadedStart = state.run?.startedAt;

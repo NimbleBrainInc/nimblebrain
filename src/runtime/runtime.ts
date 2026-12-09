@@ -1807,6 +1807,10 @@ export class Runtime {
         if (name) this.announceIdentitySourceChange(name, ownerId);
         captureUnattendedRunEnded(this, wsId, ownerId, run);
       },
+      deliveryRecorded: (_wsId, ownerId) => {
+        const name = CONTRACT_SOURCE_NAMES.get(TASKS_CONTRACT);
+        if (name) this.announceIdentitySourceChange(name, ownerId);
+      },
       metered: (wsId, runId, range) =>
         ledgerUsageByRun(this.getWorkDir(), new Set([runId]), range, wsId).get(runId),
       dispatch: (opts) => this.dispatchUnattended(opts),
