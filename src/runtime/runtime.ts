@@ -99,11 +99,7 @@ import type {
 import { CONNECTOR_SKILL_SYNTHETIC, SKILL_ACTIVATED_SYNTHETIC } from "../engine/types.ts";
 import { AgentRuntimeError } from "../execution/agent-runtime-error.ts";
 import { NATIVE_RUNTIME_ID } from "../execution/native-runtime.ts";
-import {
-  type AgentRuntimes,
-  createAgentRuntimes,
-  type OwnModelOwner,
-} from "../execution/registry.ts";
+import { type AgentRuntimes, createAgentRuntimes } from "../execution/registry.ts";
 import type { AgentRuntime, RuntimeModel } from "../execution/types.ts";
 import { FILES_CONTRACT, filesServerEnv } from "../files/contract.ts";
 import { createFilesHost, type FilesHost, type OwnerScope } from "../files/host.ts";
@@ -2047,6 +2043,7 @@ export class Runtime {
       // delegating to `chat()`, so without this a detached conversation would
       // reach `_chatInner` already existing and unpinned.
       model: this.resolveRequestModelString(request.model),
+      ...(request.model === undefined ? { useOwnModel: true } : {}),
       ...(request.newConversationId ? { id: request.newConversationId } : {}),
     });
 
@@ -2238,6 +2235,7 @@ export class Runtime {
       workspaceId: convWsId,
       // The conversation's model binding, fixed for its whole life.
       model: this.resolveRequestModelString(request.model),
+      ...(request.model === undefined ? { useOwnModel: true } : {}),
       ...(request.newConversationId ? { id: request.newConversationId } : {}),
     });
 
@@ -2410,6 +2408,7 @@ export class Runtime {
         ...(request.spendAccounts ? { spendAccounts: request.spendAccounts } : {}),
       },
       model: this.resolveRequestModelString(request.model),
+      ...(request.model === undefined ? { useOwnModel: true } : {}),
       ...(request.thinkingEffort ? { thinkingEffort: request.thinkingEffort } : {}),
       ...(request.signal ? { signal: request.signal } : {}),
       ...(request.runId ? { runId: request.runId } : {}),
@@ -2543,13 +2542,8 @@ export class Runtime {
     // and file correlation and returned to the caller. A caller that handed out
     // a handle for the run before it started names the id it minted.
     const runId = spec.runId ?? `run_${crypto.randomUUID().slice(0, 12)}`;
-    const { runtime: agentRuntime, budgetFallback } = this.agentRuntimeFor(spec, runId);
-    const useOwnModel = this.resolveRunOwnModel(
-      spec.model,
-      agentRuntime,
-      Boolean(binding),
-      budgetFallback,
-    );
+    const agentRuntime = this.agentRuntimeFor(spec, runId);
+    const useOwnModel = runUsesOwnModel(spec, agentRuntime);
 
     const { workWorkspace, activeWorkspace } = await this.resolveRunWorkspaces(spec);
     const briefingWsId = spec.briefingWorkspaceId;
@@ -2586,26 +2580,23 @@ export class Runtime {
     // Resolved against the run's model so the cap fits that model's own
     // ceiling. `maxOutputTokens` is not an input to `resolveThinking` — it
     // reaches the engine on EngineConfig, which is the only layer that knows
-    // whether the provider meters thinking in tokens at all. A model an
-    // own-model runtime names (`claude-code-subscription:opus`) has no catalog
-    // entry, so its run is sized from the slot model, as that runtime's runs are.
-    const sizedOn = sizingModel(spec.model, agentRuntime, () => this.getDefaultModel());
+    // whether the provider meters thinking in tokens at all.
     const resolvedMaxOutputTokens = resolveMaxOutputTokens({
       configValue: this.config.maxOutputTokens,
-      model: sizedOn,
+      model: spec.model,
     });
     const resolvedThinking = resolveThinking({
       configMode: this.config.thinking,
       configEffort: spec.thinkingEffort ?? this.config.thinkingEffort,
       configBudgetTokens: this.config.thinkingBudgetTokens,
-      model: sizedOn,
+      model: spec.model,
     });
     // Compose the per-call message budget from the model's actual context
     // window minus the static per-call overhead. The configured value is
     // treated as a CAP — never a target. Per-run override beats config beats
     // default. See `src/runtime/resolve-message-budget.ts`.
     const messageBudget = resolveMessageBudget({
-      model: sizedOn,
+      model: spec.model,
       configMaxInputTokens: this.getMaxInputTokens(),
       systemPrompt,
       tools,
@@ -2949,45 +2940,17 @@ export class Runtime {
     return this.agentRuntimes.select(this.config.execution?.default).capabilities.promotesTools;
   }
 
-  /**
-   * One layer decides whether a worker-model pin can run: a pin named under
-   * another runtime's own model fails loudly here rather than silently running
-   * on another agent or telling the user to configure a provider for a
-   * subscription id. Returns `true` when an own-model runtime should run a
-   * pin not owned by any runtime on its own model (`ResolvedRun.useOwnModel`).
-   */
-  private resolveRunOwnModel(
-    model: string,
-    agentRuntime: AgentRuntime,
-    isConversation: boolean,
-    budgetFallback?: BudgetFallback,
-  ): boolean {
-    const owner = this.agentRuntimes.ownModelOwner(model);
-    if (owner && !namesOwnModel(model, agentRuntime)) {
-      throw new AgentRuntimeError(
-        "agent_model_unavailable",
-        ownModelUnavailableMessage(owner, agentRuntime, isConversation, budgetFallback),
-      );
-    }
-    return agentRuntime.capabilities.ownModel !== undefined && !owner;
-  }
-
-  private agentRuntimeFor(
-    spec: RunSpec,
-    runId: string,
-  ): { runtime: AgentRuntime; budgetFallback?: BudgetFallback } {
+  private agentRuntimeFor(spec: RunSpec, runId: string): AgentRuntime {
     const preferred = this.agentRuntimes.select(this.config.execution?.default);
-    const unheld = termsTheRuntimeCannotHold(preferred, spec, this.holdsByGrant(preferred));
-    const [first] = unheld;
-    if (!first) return { runtime: preferred };
+    const unheld = termTheRuntimeCannotHold(preferred, spec, this.holdsByGrant(preferred));
+    if (!unheld) return preferred;
     const native = this.agentRuntimes.select(NATIVE_RUNTIME_ID);
     log.info("[runtime] run executes on the native runtime: the default cannot hold its terms", {
       runId,
       default: preferred.id,
-      term: first,
-      ...(unheld.length > 1 ? { terms: unheld } : {}),
+      term: unheld,
     });
-    return { runtime: native, budgetFallback: { preferred, terms: unheld } };
+    return native;
   }
 
   /**
@@ -3570,15 +3533,14 @@ export class Runtime {
     // An empty id is malformed rather than bare, and is refused as not
     // permitted below.
     if (requestModel.trim() !== "") requireQualifiedModelId(requestModel);
-    // A model the default runtime's own model names (`claude-code-subscription:opus`)
-    // runs on that runtime, which needs no provider, so a conversation may pin
-    // it under the model policy alone. Only here, at the pin: a saved preference
-    // becomes the slot default, which sizes runs and serves the native engine,
-    // so it stays a catalog model (`isModelPermitted`).
-    const ownModel =
-      isModelInPolicy(requestModel, this.config.modelPolicy?.allowed) &&
-      namesOwnModel(requestModel, this.agentRuntimes.select(this.config.execution?.default));
-    if (!ownModel && !this.isModelPermitted(requestModel)) {
+    // An own-model runtime calls its vendor through the worker's own login
+    // rather than `config.providers`, so policy alone gates what may be pinned.
+    const onOwnModel =
+      this.agentRuntimes.select(this.config.execution?.default).capabilities.ownModel !== undefined;
+    const allowed = onOwnModel
+      ? isModelInPolicy(requestModel, this.config.modelPolicy?.allowed)
+      : this.isModelPermitted(requestModel);
+    if (!allowed) {
       throw new ModelNotAllowedError(requestModel, this.getConfiguredProviders());
     }
     return requestModel;
@@ -6560,11 +6522,6 @@ export class Runtime {
     // allowlist is an explicit operator statement, so when one exists it binds
     // whether or not providers are configured.
     if (!isModelInPolicy(modelString, this.config.modelPolicy?.allowed)) return false;
-    // A model named under any own-model runtime (`claude-code-subscription:opus`)
-    // is never a caller's default: a preference becomes the slot default, which
-    // sizes runs and serves the native engine, and the catalog knows neither.
-    // A conversation may still pin one on its runtime (`resolveRequestModelString`).
-    if (this.agentRuntimes.ownModelOwner(modelString)) return false;
     // With no provider configured the model is let through, so the turn fails
     // as the resolver fails it: naming how to configure one.
     if (Object.keys(this.config.providers ?? {}).length === 0 && !this._gatewayProviders)
@@ -6611,12 +6568,9 @@ export class Runtime {
         ...(described.model ? { model: described.model } : {}),
         ...(described.models?.length
           ? {
-              // Only what a conversation could pin: under the runtime's own
-              // model and inside the model policy.
-              models: described.models.filter(
-                (m) =>
-                  namesOwnModel(m.id, runtime) &&
-                  isModelInPolicy(m.id, this.config.modelPolicy?.allowed),
+              // Only what a conversation could pin under the model policy.
+              models: described.models.filter((m) =>
+                isModelInPolicy(m.id, this.config.modelPolicy?.allowed),
               ),
             }
           : {}),
@@ -7753,29 +7707,6 @@ function callEstablished(spec: RunSpec, ctx: RequestContext, runId: string): voi
   });
 }
 
-/**
- * Whether `model` is one `runtime`'s own model names as its provider
- * (`claude-code-subscription:opus` for `claude-code-subscription`): a model
- * its agent offers, which only that runtime can run.
- */
-export function namesOwnModel(model: string, runtime: Pick<AgentRuntime, "capabilities">): boolean {
-  const own = runtime.capabilities.ownModel;
-  return own !== undefined && model.startsWith(`${own}:`) && model.length > own.length + 1;
-}
-
-/**
- * The model a run is sized from: its own, unless it is one the runtime's own
- * model names, which the catalog has no limits for; then the slot model,
- * which sizes every run on that runtime (`RuntimeCapabilities.ownModel`).
- */
-export function sizingModel(
-  model: string,
-  runtime: Pick<AgentRuntime, "capabilities">,
-  slotModel: () => string,
-): string {
-  return namesOwnModel(model, runtime) ? slotModel() : model;
-}
-
 /** How long bootstrap waits for a runtime's agent to describe itself. */
 const PROBE_TIMEOUT_MS = 1500;
 
@@ -7789,8 +7720,8 @@ export interface RunsOn {
   /** The model its turns run on (`Sonnet`), when its agent said. */
   model?: string;
   /**
-   * The models a new conversation may pin to run on it, its own first, when
-   * its agent offers a choice. Each id is named under the runtime's own model.
+   * The catalog models a new conversation may pin to run on it, its own first,
+   * when its agent offers a choice.
    */
   models?: RuntimeModel[];
   /** Whether its agent answered just now. */
@@ -8677,74 +8608,24 @@ function syncCoreSkills(workDir: string): void {
   }
 }
 
-type UnheldRuntimeTerm = "spend_accounts" | "max_run_input_tokens";
-
-interface BudgetFallback {
-  preferred: AgentRuntime;
-  terms: UnheldRuntimeTerm[];
-}
-
-const UNHELD_TERM_COPY: Record<UnheldRuntimeTerm, { cause: string; removeLabel: string }> = {
-  spend_accounts: {
-    cause: "spend accounts",
-    removeLabel: "spend budget",
-  },
-  max_run_input_tokens: {
-    cause: "input-token cap",
-    removeLabel: "input-token cap",
-  },
-};
-
-/**
- * Error copy when a run or conversation is pinned to an own-model runtime's
- * model that the selected runtime cannot run. When budget terms routed the run
- * to native, the message names the preferred runtime, every unheld budget term,
- * and switching to a configured provider model (plus removing those terms when
- * the preferred runtime owns the pin and accepts a pinned model, conditioned on
- * the default Claude Code worker offering that model); otherwise it
- * names the current runtime and the fix to switch runtimes or models.
- */
-function ownModelUnavailableMessage(
-  owner: OwnModelOwner,
-  agentRuntime: AgentRuntime,
-  isConversation: boolean,
-  budgetFallback?: BudgetFallback,
-): string {
-  const subject = isConversation ? "This conversation" : "This run";
-  if (budgetFallback) {
-    const blocker = budgetFallback.preferred.title ?? budgetFallback.preferred.id;
-    const cause = budgetFallback.terms.map((t) => UNHELD_TERM_COPY[t].cause).join(" and ");
-    const removeTarget = budgetFallback.terms
-      .map((t) => UNHELD_TERM_COPY[t].removeLabel)
-      .join(" and ");
-    const modelFix = isConversation
-      ? "Start a new conversation on a configured provider model"
-      : "Use a configured provider model";
-    const removeFix =
-      budgetFallback.preferred.capabilities.ownModel === owner.ownModel && owner.switchFix
-        ? `, or remove the run's ${removeTarget} if the default Claude Code worker offers the pinned model`
-        : "";
-    return `${subject} is pinned to ${owner.title} model "${owner.modelId}", but ${blocker} cannot enforce its ${cause}, so it was routed to the native runtime, which cannot run ${owner.title} models. ${modelFix}${removeFix}.`;
-  }
-  const target = agentRuntime.title ?? "the current runtime";
-  const fallbackFix = isConversation ? "Start a new conversation." : "Update the run's model.";
-  return `${subject} is pinned to ${owner.title} model "${owner.modelId}", which ${target} cannot run. ${owner.switchFix ?? fallbackFix}`;
+/** True when an unpinned one-shot run should keep an own-model runtime's start model. */
+function runUsesOwnModel(spec: RunSpec, runtime: AgentRuntime): boolean {
+  return Boolean(spec.useOwnModel && runtime.capabilities.ownModel);
 }
 
 /**
- * The run terms an agent runtime cannot hold. A runtime with a spend gate
- * checks each model call against the run's spend accounts and its run-wide
+ * The run term an agent runtime cannot hold, if any. A runtime with a spend
+ * gate checks each model call against the run's spend accounts and its run-wide
  * input-token cap; one held by the gateway's grant is held to both by the grant
  * its credential carries (ADR-0063).
  */
-function termsTheRuntimeCannotHold(
+function termTheRuntimeCannotHold(
   runtime: AgentRuntime,
   spec: RunSpec,
   heldByGrant: boolean,
-): UnheldRuntimeTerm[] {
-  if (runtime.capabilities.spendGate || heldByGrant) return [];
-  const terms: UnheldRuntimeTerm[] = [];
-  if (spec.budget.spendAccounts?.length) terms.push("spend_accounts");
-  if (spec.budget.maxRunInputTokens !== undefined) terms.push("max_run_input_tokens");
-  return terms;
+): "spend_accounts" | "max_run_input_tokens" | undefined {
+  if (runtime.capabilities.spendGate || heldByGrant) return undefined;
+  if (spec.budget.spendAccounts?.length) return "spend_accounts";
+  if (spec.budget.maxRunInputTokens !== undefined) return "max_run_input_tokens";
+  return undefined;
 }

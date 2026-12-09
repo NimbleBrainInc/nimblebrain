@@ -123,8 +123,8 @@ export interface ResolvedRun {
   internal?: boolean;
   /**
    * Run on the agent's own model without setting a model config option: set by
-   * the door when a runtime that brings its own model (`ownModel`) runs a
-   * conversation whose pin is not one of its own models (such as the default slot).
+   * the door for an unpinned one-shot run on a runtime that brings its own
+   * model (`ownModel`).
    */
   useOwnModel?: boolean;
 }
@@ -157,9 +157,8 @@ export interface RuntimeDescription {
   /** The model its turns run on, as a person names it (`Sonnet`), when it chooses its own. */
   model?: string;
   /**
-   * The models a conversation may pin to run on it, its own first, when its
-   * agent offers a choice. Each `id` is a model id the runtime's own model
-   * (`RuntimeCapabilities.ownModel`) names as its provider.
+   * The catalog models a conversation may pin to run on it, its own first,
+   * when its agent offers a choice.
    */
   models?: RuntimeModel[];
 }

@@ -94,28 +94,26 @@ export interface ChooseModelContext {
   /** Human-readable agent name (`Claude Code`, or the runtime id). */
   agentName: string;
   /**
-   * True when the runtime brings its own model and the door did not set
-   * `useOwnModel`: the run explicitly pinned one of this runtime's models, so
-   * an agent offering no `model` option or not listing that model must fail
-   * rather than run its own.
+   * True when the runtime brings its own model: an agent that advertises a
+   * `model` option must list the run's pinned model or fail loudly rather than
+   * silently running another model.
    */
   required: boolean;
   /** Actionable fix sentence for a person when the pinned model is unavailable. */
   fix?: (model: string, isConversation: boolean) => string;
-  /** How to format a model id in user-facing error messages. Defaults to the raw id. */
-  displayModelId?: (model: string) => string;
 }
 
 /**
  * Run the session on the run's pinned model via ACP's `model` session config
  * option (`category: "model"`, a select). When `run.internal` or
- * `run.useOwnModel` is set, the door has chosen the agent's own model and this
- * is a no-op. When `ctx.required` is false and the agent offers no `model`
- * option or does not list the run's model, the agent keeps its own model and
- * this returns `false`. Otherwise the pinned model must be current or listed
- * and accepted by `session/set_config_option`, or the run fails with
- * `AgentRuntimeError` (`agent_model_unavailable`) rather than silently running
- * on another model. Resolves whether it changed the option.
+ * `run.useOwnModel` is set, or when the agent advertises no `model` select
+ * option (such as Codex or an older worker), the agent keeps its own model and
+ * this is a no-op. When `ctx.required` is false and the agent does not list
+ * the run's model, the agent keeps its own model and this returns `false`.
+ * Otherwise the pinned model must be current or listed and accepted by
+ * `session/set_config_option`, or the run fails with `AgentRuntimeError`
+ * (`agent_model_unavailable`) rather than silently running on another model.
+ * Resolves whether it changed the option.
  */
 export async function chooseModel(
   agent: Pick<acp.ClientContext, "request">,
@@ -125,16 +123,8 @@ export async function chooseModel(
   ctx: ChooseModelContext,
 ): Promise<boolean> {
   if (run.internal || run.useOwnModel) return false;
-  const label = (model: string) => ctx.displayModelId?.(model) ?? model;
   const option = configOptions?.find((o) => o.category === "model" && o.type === "select");
-  if (option?.type !== "select") {
-    if (!ctx.required) return false;
-    throw modelUnavailableError(
-      ctx,
-      run,
-      `${ctx.agentName} does not offer model "${label(run.config.model)}".`,
-    );
-  }
+  if (option?.type !== "select") return false;
   if (option.currentValue === run.config.model) return false;
   const values = option.options.flatMap((o) =>
     "value" in o ? [o.value] : o.options.map((v) => v.value),
@@ -144,7 +134,7 @@ export async function chooseModel(
     throw modelUnavailableError(
       ctx,
       run,
-      `${ctx.agentName} does not offer model "${label(run.config.model)}".`,
+      `${ctx.agentName} does not offer model "${run.config.model}".`,
     );
   }
   let response: acp.SetSessionConfigOptionResponse;
@@ -159,7 +149,7 @@ export async function chooseModel(
     throw modelUnavailableError(
       ctx,
       run,
-      `${ctx.agentName} refused model "${label(run.config.model)}".`,
+      `${ctx.agentName} refused model "${run.config.model}".`,
       err,
     );
   }
@@ -171,7 +161,7 @@ export async function chooseModel(
     throw modelUnavailableError(
       ctx,
       run,
-      `${ctx.agentName} kept model "${label(updated?.currentValue ?? option.currentValue)}" instead of "${label(run.config.model)}".`,
+      `${ctx.agentName} kept model "${updated?.currentValue ?? option.currentValue}" instead of "${run.config.model}".`,
     );
   }
   return true;

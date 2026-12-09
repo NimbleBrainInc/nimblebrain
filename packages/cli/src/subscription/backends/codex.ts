@@ -27,7 +27,6 @@ import {
   emptyUsage,
   spawnFailure,
   subscriptionEnv,
-  subscriptionModelId,
   type TokenUsage,
   type TurnInput,
   type TurnResult,
@@ -250,7 +249,7 @@ export function codexTranslator(emit: Emit, timeline?: Timeline) {
     failure: () => failed,
     totals: () => ({
       usage,
-      calls: [{ model: subscriptionModelId("codex", "codex"), purpose: "turn" as const, usage }],
+      calls: [{ model: "codex-subscription:codex", purpose: "turn" as const, usage }],
     }),
   });
 }

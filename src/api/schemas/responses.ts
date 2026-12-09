@@ -264,8 +264,8 @@ export interface RunsOnInfo {
   /** The model its turns run on (`Sonnet`), when its agent said. */
   model?: string;
   /**
-   * The models a new conversation may pin to run on it, its own first, when
-   * its agent offers a choice (`claude-code-subscription:opus`, "Opus").
+   * The catalog models a new conversation may pin to run on it, its own first,
+   * when its agent offers a choice (`anthropic:claude-opus-5-5`, "Claude Opus 5.5").
    */
   models?: { id: string; name: string }[];
   /** Whether its agent answered when the bootstrap asked. */

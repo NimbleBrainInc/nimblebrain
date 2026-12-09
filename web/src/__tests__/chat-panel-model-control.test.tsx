@@ -73,7 +73,7 @@ function SendModelProbe() {
     React.createElement("button", {
       type: "button",
       "data-pick-opus": "true",
-      onClick: () => setPendingModel("claude-code-subscription:opus"),
+      onClick: () => setPendingModel("anthropic:claude-opus-5-5"),
     }),
   );
 }
@@ -198,29 +198,29 @@ describe("ChatPanel model control on a runtime that brings its own model", () =>
     expect(container.textContent).toContain("Claude Code · Claude Max");
   });
 
-  test("offers the models its agent lists, its own first, and states a binding to one of them", async () => {
+  test("offers the catalog models its agent lists, its own first, and states a binding to one of them", async () => {
     const OFFERING = {
       ...CLAUDE,
       model: "Sonnet",
       models: [
-        { id: "claude-code-subscription:sonnet", name: "Sonnet" },
-        { id: "claude-code-subscription:opus", name: "Opus" },
+        { id: "anthropic:claude-sonnet-5-5", name: "Claude Sonnet 5.5" },
+        { id: "anthropic:claude-opus-5-5", name: "Claude Opus 5.5" },
       ],
     };
     await mountPanel(undefined, OFFERING);
-    expect(modelControl()?.textContent).toContain("Sonnet");
+    expect(modelControl()?.textContent).toContain("Sonnet 5.5");
     // The control states the model, so the label names only the runtime and plan.
     expect(container.textContent).toContain("Claude Code · Claude Max");
     expect(container.textContent).not.toContain("(Sonnet)");
     act(() => root.unmount());
     container.remove();
 
-    mockConversationModel = "claude-code-subscription:opus";
+    mockConversationModel = "anthropic:claude-opus-5-5";
     await mountPanel("conv_existing", OFFERING);
-    expect(modelControl()?.textContent).toContain("Opus");
+    expect(modelControl()?.textContent).toContain("Opus 5.5");
   });
 
-  test("a first send with nothing picked sends no model while showing the agent's own, and an explicit pick pins it", async () => {
+  test("defaults to the worker's catalog model when nothing is picked, and an explicit pick pins the chosen catalog id", async () => {
     container = document.createElement("div");
     document.body.appendChild(container);
     root = ReactDOMClient.createRoot(container);
@@ -241,8 +241,8 @@ describe("ChatPanel model control on a runtime that brings its own model", () =>
                 runsOn: {
                   ...CLAUDE,
                   models: [
-                    { id: "claude-code-subscription:sonnet", name: "Sonnet" },
-                    { id: "claude-code-subscription:opus", name: "Opus" },
+                    { id: "anthropic:claude-sonnet-5-5", name: "Claude Sonnet 5.5" },
+                    { id: "anthropic:claude-opus-5-5", name: "Claude Opus 5.5" },
                   ],
                 },
               },
@@ -253,22 +253,22 @@ describe("ChatPanel model control on a runtime that brings its own model", () =>
       );
     });
     const output = container.querySelector("output");
-    expect(output?.getAttribute("data-default-model")).toBe("claude-code-subscription:sonnet");
+    expect(output?.getAttribute("data-default-model")).toBe("anthropic:claude-sonnet-5-5");
     expect(output?.getAttribute("data-send-model")).toBe("");
     await act(async () => {
       container.querySelector<HTMLButtonElement>("[data-pick-opus]")?.click();
     });
-    expect(output?.getAttribute("data-send-model")).toBe("claude-code-subscription:opus");
+    expect(output?.getAttribute("data-send-model")).toBe("anthropic:claude-opus-5-5");
   });
 
   test("offers nothing for a conversation bound to a model its agent does not list", async () => {
-    // That conversation runs on the agent's own model, so the control would
-    // state something false.
-    mockConversationModel = "anthropic:claude-sonnet-5";
+    // That conversation's model is not in the worker's offered list, so the
+    // control hides rather than showing a false choice.
+    mockConversationModel = "openai:gpt-6.1-sol";
     await mountPanel("conv_existing", {
       ...CLAUDE,
       model: "Sonnet",
-      models: [{ id: "claude-code-subscription:sonnet", name: "Sonnet" }],
+      models: [{ id: "anthropic:claude-sonnet-5-5", name: "Claude Sonnet 5.5" }],
     });
     expect(modelControl()).toBeNull();
     // With no control, the label names the model the turns run on.
@@ -292,7 +292,7 @@ describe("ChatPanel model control on a runtime that brings its own model", () =>
     await mountPanel(undefined, {
       ...CLAUDE,
       model: "Sonnet",
-      models: [{ id: "claude-code-subscription:opus", name: "Opus" }],
+      models: [{ id: "anthropic:claude-opus-5-5", name: "Claude Opus 5.5" }],
     });
     expect(container.textContent).toContain("Claude Code (Sonnet) · Claude Max");
     expect(modelControl()?.textContent).toContain("Model");
@@ -300,11 +300,11 @@ describe("ChatPanel model control on a runtime that brings its own model", () =>
       modelControl()?.click();
     });
     const option = container.querySelector('[role="option"]');
-    expect(option?.textContent).toContain("Opus");
+    expect(option?.textContent).toContain("Opus 5.5");
     await act(async () => {
       (option as HTMLButtonElement | null)?.click();
     });
-    expect(modelControl()?.textContent).toContain("Opus");
+    expect(modelControl()?.textContent).toContain("Opus 5.5");
     expect(container.textContent).not.toContain("(Sonnet)");
   });
 });

@@ -12,7 +12,6 @@ import {
   BackendRefused,
   type Refusal,
   type SessionPurpose,
-  subscriptionModelId,
   type TurnInput,
 } from "./backends/types.ts";
 import type { Bridge } from "./bridge.ts";
@@ -45,7 +44,7 @@ interface Session {
   purpose: SessionPurpose;
   /** The session's bridge to its NimbleBrain tools; none for an internal session. */
   mcpUrl?: string;
-  /** The model the session chose, as the CLI takes it; absent, the worker's own. */
+  /** The model the session chose (catalog id); absent, the worker's own. */
   model?: string;
   release(): void;
   turn?: AbortController;
@@ -57,15 +56,11 @@ interface Session {
  */
 export function createWorkerAgent(backend: Backend, bridge: Bridge, plan?: string): acp.AgentApp {
   const sessions = new Map<string, Session>();
-  // Each choice by its option value (`claude-code-subscription:opus`) and the id its CLI takes.
-  const models = (backend.models ?? []).map((m) => ({
-    value: subscriptionModelId(backend.id, m.id),
-    cliId: m.id,
-    name: m.name,
-  }));
+  // Each choice is a catalog model id (`anthropic:claude-opus-5-5`) and its display name.
+  const models = backend.models ?? [];
   /** The session's `model` option, at the model it runs on; none when the backend offers no choice. */
   const configOptions = (session: Session): acp.SessionConfigOption[] => {
-    const current = models.find((m) => m.cliId === session.model) ?? models[0];
+    const current = models.find((m) => m.id === session.model) ?? models[0];
     if (!current) return [];
     return [
       {
@@ -73,8 +68,8 @@ export function createWorkerAgent(backend: Backend, bridge: Bridge, plan?: strin
         name: "Model",
         category: "model",
         type: "select",
-        currentValue: current.value,
-        options: models.map((m) => ({ value: m.value, name: m.name })),
+        currentValue: current.id,
+        options: models.map((m) => ({ value: m.id, name: m.name })),
       },
     ];
   };
@@ -103,7 +98,7 @@ export function createWorkerAgent(backend: Backend, bridge: Bridge, plan?: strin
               ...(plan ? { [PLAN_META_KEY]: plan } : {}),
               ...(backend.modelLabel ? { [MODEL_META_KEY]: backend.modelLabel } : {}),
               ...(models.length > 0
-                ? { [MODELS_META_KEY]: models.map((m) => ({ id: m.value, name: m.name })) }
+                ? { [MODELS_META_KEY]: models.map((m) => ({ id: m.id, name: m.name })) }
                 : {}),
             },
           }
@@ -137,7 +132,7 @@ export function createWorkerAgent(backend: Backend, bridge: Bridge, plan?: strin
       // An internal session runs on the fast model and offered no option.
       const chosen =
         session.purpose === "turn" && ctx.params.configId === MODEL_OPTION && "value" in ctx.params
-          ? models.find((m) => m.value === ctx.params.value)
+          ? models.find((m) => m.id === ctx.params.value)
           : undefined;
       if (!chosen) {
         throw acp.RequestError.invalidParams(
@@ -145,7 +140,7 @@ export function createWorkerAgent(backend: Backend, bridge: Bridge, plan?: strin
           `no session option ${ctx.params.configId} takes ${String(ctx.params.value)}`,
         );
       }
-      session.model = chosen.cliId;
+      session.model = chosen.id;
       return { configOptions: configOptions(session) };
     })
     .onRequest(acp.methods.agent.session.prompt, async (ctx) => {

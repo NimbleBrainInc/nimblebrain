@@ -49,40 +49,6 @@ export function subscriptionOwnModel(cli: SubscriptionCli): string {
   return `${cli}-subscription`;
 }
 
-/**
- * If `model` is named under a subscription CLI's own model
- * (`claude-code-subscription:opus`), return that CLI's name, model id, and the
- * `use` command pinned to that model when the CLI exposes a session model
- * option; otherwise `undefined`.
- */
-export function parseSubscriptionModel(model: string):
-  | {
-      cli: SubscriptionCli;
-      ownModel: string;
-      modelId: string;
-      title: string;
-      useCommand?: string;
-    }
-  | undefined {
-  for (const [cli, info] of Object.entries(SUBSCRIPTION_CLIS) as [
-    SubscriptionCli,
-    (typeof SUBSCRIPTION_CLIS)[SubscriptionCli],
-  ][]) {
-    const ownModel = subscriptionOwnModel(cli);
-    if (model.startsWith(`${ownModel}:`) && model.length > ownModel.length + 1) {
-      const modelId = model.slice(ownModel.length + 1);
-      return {
-        cli,
-        ownModel,
-        modelId,
-        title: info.title,
-        ...(info.useCommand ? { useCommand: useModelCommand(info.useCommand, modelId) } : {}),
-      };
-    }
-  }
-  return undefined;
-}
-
 export function createSubscriptionCliDriver(cli: SubscriptionCli): AcpDriver {
   const info = SUBSCRIPTION_CLIS[cli];
   return {
@@ -91,13 +57,13 @@ export function createSubscriptionCliDriver(cli: SubscriptionCli): AcpDriver {
     unreachableFix:
       "Start it on this machine with `npx nimblebrain up`, then send your message again.",
     modelUnavailableFix: (model, isConversation) => {
-      if (info.useCommand) {
-        const id = parseSubscriptionModel(model)?.modelId ?? model;
-        return `Run \`${useModelCommand(info.useCommand, id)}\`, or start a new conversation.`;
+      if (info.useCommand && model.startsWith("anthropic:")) {
+        const id = model.slice("anthropic:".length);
+        const fallback = isConversation ? "start a new conversation" : "update the run's model";
+        return `Run \`${useModelCommand(info.useCommand, id)}\`, or ${fallback}.`;
       }
       return isConversation ? "Start a new conversation." : "Update the run's model.";
     },
-    displayModelId: (model) => parseSubscriptionModel(model)?.modelId ?? model,
     capabilities: { spendGate: false, ownModel: subscriptionOwnModel(cli) },
     toolSurface: cli === "claude-code" ? "projection" : "mixed",
     outcome: subscriptionOutcome,

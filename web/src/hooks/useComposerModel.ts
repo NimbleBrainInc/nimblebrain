@@ -17,7 +17,11 @@ export function useComposerModel() {
   const offered = useMemo<PickerModel[]>(
     () =>
       runsOn
-        ? (runsOn.models ?? []).map((m) => ({ id: m.id, name: m.name, provider: runsOn.title }))
+        ? (runsOn.models ?? []).map((m) => ({
+            id: m.id,
+            name: m.name,
+            provider: m.id.includes(":") ? m.id.slice(0, m.id.indexOf(":")) : runsOn.title,
+          }))
         : all,
     [runsOn, all],
   );
@@ -37,16 +41,21 @@ export function useComposerModel() {
   // model named here would actually take effect on it, mid-conversation. There
   // is nothing true for the control to state and nothing safe for it to offer,
   // so it shows nothing. On a runtime with its own model, a conversation bound
-  // to a model its agent does not offer is not one of the picker's choices (a
-  // catalog pin runs on the agent's own; an unavailable worker pin fails at
-  // send), so the control shows nothing there either.
+  // to a model its agent does not offer is not one of the picker's choices, so
+  // the control shows nothing there either.
   const bindingUnknown =
     Boolean(conversationId) &&
     (!boundModel || (runsOn !== undefined && !offered.some((m) => m.id === boundModel)));
 
   const defaultModel = runsOn
     ? runsOn.model !== undefined
-      ? offered.find((m) => m.name === runsOn.model || shortModelName(m.name) === runsOn.model)?.id
+      ? offered.find(
+          (m) =>
+            m.id === runsOn.model ||
+            m.name === runsOn.model ||
+            shortModelName(m.name) === runsOn.model ||
+            shortModelName(m.name).startsWith(`${runsOn.model} `),
+        )?.id
       : offered[0]?.id
     : newConversationModel;
 

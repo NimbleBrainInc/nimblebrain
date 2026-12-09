@@ -208,6 +208,11 @@ export interface RunSpec {
    */
   model: string;
   /**
+   * True for an unpinned one-shot run when an own-model runtime should run its
+   * own model instead of selecting `model` via `session/set_config_option`.
+   */
+  useOwnModel?: boolean;
+  /**
    * Reasoning depth for this run, in place of the configured
    * `thinkingEffort`. It stands where that tier does in `resolveThinking`, so
    * an operator's `thinking` of `off` or `adaptive` still wins and a model

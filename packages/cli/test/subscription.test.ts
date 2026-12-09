@@ -148,27 +148,35 @@ describe("the Claude Code backend", () => {
     expect(args[args.indexOf("--allowedTools") + 1]).toBe("mcp__nimblebrain");
   });
 
-  test("a session's chosen model wins over the worker's own", async () => {
+  test("a session's chosen model wins over the worker's own, stripping the provider prefix for claude --model", async () => {
     const fake = fakeBin(CLAUDE_TURN);
     await createClaudeBackend({ bin: fake.bin, model: "sonnet" }).run({
       ...turn().input,
-      model: "opus",
+      model: "anthropic:claude-opus-5-5",
     });
     const args = fake.args();
-    expect(args[args.indexOf("--model") + 1]).toBe("opus");
+    expect(args[args.indexOf("--model") + 1]).toBe("claude-opus-5-5");
   });
 
-  test("offers the worker's own model first, then each alias it is not", () => {
-    expect(claudeModels("sonnet").map((m) => m.id)).toEqual(["sonnet", "opus", "haiku"]);
+  test("offers the worker's own model first as a catalog id, then each standard Claude model it is not", () => {
+    expect(claudeModels("sonnet").map((m) => m.id)).toEqual([
+      "anthropic:claude-sonnet-5-5",
+      "anthropic:claude-opus-5-5",
+      "anthropic:claude-haiku-5-5",
+    ]);
     expect(claudeModels("claude-sonnet-4-5[1m]")).toEqual([
-      { id: "claude-sonnet-4-5[1m]", name: "claude-sonnet-4-5[1m]" },
-      { id: "sonnet", name: "Sonnet" },
-      { id: "opus", name: "Opus" },
-      { id: "haiku", name: "Haiku" },
+      { id: "anthropic:claude-sonnet-4-5[1m]", name: "claude-sonnet-4-5[1m]" },
+      { id: "anthropic:claude-sonnet-5-5", name: "Claude Sonnet 5.5" },
+      { id: "anthropic:claude-opus-5-5", name: "Claude Opus 5.5" },
+      { id: "anthropic:claude-haiku-5-5", name: "Claude Haiku 5.5" },
     ]);
     expect(createClaudeBackend({ model: "opus" }).models?.[0]).toEqual({
-      id: "opus",
-      name: "Opus",
+      id: "anthropic:claude-opus-5-5",
+      name: "Claude Opus 5.5",
+    });
+    expect(createClaudeBackend({ model: "anthropic:claude-opus-5-5" }).models?.[0]).toEqual({
+      id: "anthropic:claude-opus-5-5",
+      name: "Claude Opus 5.5",
     });
     expect(createClaudeBackend({}).models).toBeUndefined();
   });
@@ -614,13 +622,13 @@ describe("the worker's ACP agent", () => {
       models: claudeModels("sonnet"),
     };
     const { connection, init, sessionId: untouched } = await connect(backend);
-    const SONNET = "claude-code-subscription:sonnet";
-    const OPUS = "claude-code-subscription:opus";
-    const HAIKU = "claude-code-subscription:haiku";
+    const SONNET = "anthropic:claude-sonnet-5-5";
+    const OPUS = "anthropic:claude-opus-5-5";
+    const HAIKU = "anthropic:claude-haiku-5-5";
     expect(init._meta?.[MODELS_META_KEY]).toEqual([
-      { id: SONNET, name: "Sonnet" },
-      { id: OPUS, name: "Opus" },
-      { id: HAIKU, name: "Haiku" },
+      { id: SONNET, name: "Claude Sonnet 5.5" },
+      { id: OPUS, name: "Claude Opus 5.5" },
+      { id: HAIKU, name: "Claude Haiku 5.5" },
     ]);
     const created = await connection.agent.request(acp.methods.agent.session.new, {
       cwd: "/",
@@ -634,9 +642,9 @@ describe("the worker's ACP agent", () => {
         type: "select",
         currentValue: SONNET,
         options: [
-          { value: SONNET, name: "Sonnet" },
-          { value: OPUS, name: "Opus" },
-          { value: HAIKU, name: "Haiku" },
+          { value: SONNET, name: "Claude Sonnet 5.5" },
+          { value: OPUS, name: "Claude Opus 5.5" },
+          { value: HAIKU, name: "Claude Haiku 5.5" },
         ],
       },
     ]);
@@ -650,7 +658,7 @@ describe("the worker's ACP agent", () => {
         sessionId: id,
         prompt: [{ type: "text", text: "hi" }],
       });
-    expect(seen.map((t) => t.model)).toEqual(["opus", undefined]);
+    expect(seen.map((t) => t.model)).toEqual([OPUS, undefined]);
     // An internal session runs on the fast model and takes no choice.
     const internal = await connection.agent.request(acp.methods.agent.session.new, {
       cwd: "/",

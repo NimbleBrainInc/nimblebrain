@@ -47,14 +47,14 @@ export interface TurnInput {
   purpose: SessionPurpose;
   /** The loopback MCP endpoint that serves this session's NimbleBrain tools; absent for `internal`. */
   mcpUrl?: string;
-  /** The model the session chose (`session/set_config_option`), as the CLI takes it; absent, the worker's own. */
+  /** The model the session chose (`session/set_config_option`), as a catalog id; absent, the worker's own. */
   model?: string;
   signal: AbortSignal;
   /** Stream one ACP session update to the runtime. */
   emit(update: acp.SessionUpdate): void;
 }
 
-/** A model a backend offers: the id its CLI takes, and its name for a person. */
+/** A model a backend offers: its catalog id (`anthropic:claude-opus-5-5`) and name for a person. */
 export interface ModelChoice {
   id: string;
   name: string;
@@ -124,15 +124,6 @@ export function subscriptionEnv(from: NodeJS.ProcessEnv = process.env): Record<s
 
 export function emptyUsage(): TokenUsage {
   return { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 };
-}
-
-/**
- * A backend's model id as the runtime knows it (`<backend>-subscription:<model>`).
- * Shared by the session's `model` config option and each backend's reported
- * usage calls, so both speak the same id.
- */
-export function subscriptionModelId(backendId: Backend["id"], model: string): string {
-  return `${backendId}-subscription:${model}`;
 }
 
 /**

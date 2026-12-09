@@ -131,16 +131,11 @@ export interface AcpDriver {
   readonly unreachableFix?: string;
   /**
    * What a person does when the agent cannot run a pinned model, as one
-   * sentence (`Run \`npx nimblebrain use claude --model opus\`, or start a new
-   * conversation.`, or `Start a new conversation.` / `Update the run's model.`
-   * when no command can put that model in the worker's list).
+   * sentence (`Run \`npx nimblebrain use claude --model claude-opus-5-5\`, or
+   * start a new conversation.`, or `Start a new conversation.` / `Update the
+   * run's model.` when no command can put that model in the worker's list).
    */
   readonly modelUnavailableFix?: (model: string, isConversation: boolean) => string;
-  /**
-   * How a model id should be shown to a person in errors (`opus` for
-   * `claude-code-subscription:opus`). Absent, the raw model id is shown.
-   */
-  readonly displayModelId?: (model: string) => string;
   /** What the agent said about itself at `initialize`, in its own terms (`_meta`). */
   describe?(init: acp.InitializeResponse): RuntimeDescription;
   /**

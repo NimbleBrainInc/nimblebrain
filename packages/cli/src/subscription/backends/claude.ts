@@ -18,7 +18,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import type * as acp from "@agentclientprotocol/sdk/unstable";
-import { CLAUDE_ALIASES, modelLabel } from "../command.ts";
+import { modelLabel } from "../command.ts";
 import { classifyFailure, TurnFailed } from "./failure.ts";
 import { startTimeline, type Timeline } from "./timeline.ts";
 import {
@@ -30,7 +30,6 @@ import {
   type ReportedCall,
   spawnFailure,
   subscriptionEnv,
-  subscriptionModelId,
   type TokenUsage,
   type TurnInput,
   type TurnResult,
@@ -50,20 +49,56 @@ export function createClaudeBackend(
     takesSystemPrompt: true,
     toolsAreNimbleBrainOnly: true,
     preflight: () => claudePreflight(bin),
-    run: (input) => runClaude(bin, input.model ?? opts.model, input, opts.log, opts.noteMs),
+    run: (input) =>
+      runClaude(bin, claudeCliModel(input.model ?? opts.model), input, opts.log, opts.noteMs),
   };
 }
 
 /**
- * What a session may choose: the worker's own model first, then each alias it
- * is not. Only with a model of its own: on the CLI's default, which no alias
- * names, there is nothing to put first.
+ * Claude Code's aliases mapped to the catalog model ids they resolve to, in
+ * the order offered when `use` names none.
+ */
+export const CLAUDE_CATALOG_MODELS: readonly {
+  readonly alias: string;
+  readonly id: string;
+  readonly name: string;
+}[] = [
+  { alias: "sonnet", id: "anthropic:claude-sonnet-5-5", name: "Claude Sonnet 5.5" },
+  { alias: "opus", id: "anthropic:claude-opus-5-5", name: "Claude Opus 5.5" },
+  { alias: "haiku", id: "anthropic:claude-haiku-5-5", name: "Claude Haiku 5.5" },
+];
+
+const ANTHROPIC_PREFIX = "anthropic:";
+
+/**
+ * The model id as `claude -p --model` takes it: a catalog id's `anthropic:`
+ * prefix stripped, or an alias / bare id as given.
+ */
+export function claudeCliModel(model: string | undefined): string | undefined {
+  if (!model) return undefined;
+  return model.startsWith(ANTHROPIC_PREFIX) ? model.slice(ANTHROPIC_PREFIX.length) : model;
+}
+
+/**
+ * What a session may choose: the worker's own model first as a catalog id,
+ * then each standard Claude model it is not. Only with a model of its own: on
+ * the CLI's default, which no alias names, there is nothing to put first.
  */
 export function claudeModels(own: string): ModelChoice[] {
-  return [own, ...CLAUDE_ALIASES.filter((alias) => alias !== own)].map((id) => ({
-    id,
-    name: modelLabel(id),
-  }));
+  const bare = claudeCliModel(own) ?? own;
+  const known = CLAUDE_CATALOG_MODELS.find(
+    (m) => m.alias === own || m.id === own || claudeCliModel(m.id) === bare,
+  );
+  const first: ModelChoice = known
+    ? { id: known.id, name: known.name }
+    : {
+        id: own.startsWith(ANTHROPIC_PREFIX) ? own : `${ANTHROPIC_PREFIX}${own}`,
+        name: bare,
+      };
+  return [
+    first,
+    ...CLAUDE_CATALOG_MODELS.filter((m) => m.id !== first.id).map(({ id, name }) => ({ id, name })),
+  ];
 }
 
 interface AuthStatus {
@@ -486,7 +521,7 @@ function claudeTotals(final: ClaudeMessage | undefined): {
   calls: ReportedCall[];
 } {
   const calls: ReportedCall[] = Object.entries(final?.modelUsage ?? {}).map(([model, u]) => ({
-    model: subscriptionModelId("claude-code", model),
+    model: `claude-code-subscription:${model}`,
     purpose: "turn",
     usage: {
       inputTokens: u.inputTokens ?? 0,
