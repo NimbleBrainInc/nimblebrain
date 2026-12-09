@@ -11,7 +11,7 @@ import {
 import { buildManagedConnectorRegistry } from "../../src/connectors/providers/registry.ts";
 import {
   _resetInstanceOAuthClientsForTest,
-  bindInstanceOAuthClients,
+  declareInstanceOAuthClients,
 } from "../../src/connectors/runtime/instance-oauth-clients.ts";
 import { ConnectorLifecycleManager } from "../../src/connectors/runtime/lifecycle.ts";
 import type { ConnectorRef, OAuthClientConfig } from "../../src/connectors/runtime/types.ts";
@@ -38,6 +38,7 @@ import {
   connectorListCatalog,
   connectorListListings,
   connectorListPluginRuntime,
+  publishedFrom,
 } from "../helpers/connector-list-catalog.ts";
 import { installTestCredentialStore } from "../helpers/credential-store.ts";
 import { stub } from "../helpers/stub.ts";
@@ -2161,9 +2162,7 @@ async function declareDropboxInstanceClient(): Promise<void> {
   setConnectorsConfig({
     oauthClients: { [DROPBOX_ID]: { clientId: "inst-cid", clientSecret: "inst-sec" } },
   });
-  await bindInstanceOAuthClients(() =>
-    connectorListCatalog(CONNECTOR_FIXTURE_DIR).catalogByIdMap(),
-  );
+  declareInstanceOAuthClients(publishedFrom(connectorListCatalog(CONNECTOR_FIXTURE_DIR)));
 }
 
 describe("manage_connectors with an instance OAuth client", () => {

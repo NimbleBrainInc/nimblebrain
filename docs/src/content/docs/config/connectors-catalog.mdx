@@ -600,9 +600,10 @@ The key is the catalog id of an `auth: static` entry. `clientSecret` takes a lit
 - The entry installs in every workspace without asking for an OAuth client, and setting a workspace's own client for it is refused. A workspace's own record for that id is ignored.
 - It is offered as a [personal connector](/using/personal-connectors/) too, so each person can sign in with their own account.
 - The installed connector names the client and copies neither its id nor its secret, so changing either is a config change and a restart. Connectors already installed with a workspace's own client keep using it.
-- The client is used only for the URL the catalog publishes for its id. A connector at any other URL fails to connect rather than send the secret elsewhere.
+- The client is used only for the one URL the configured catalogs publish for its id, whether a catalog carries the server inline or inside a plugin. A connector at any other URL fails to connect rather than send the secret elsewhere. The check runs at every install and connect, so a catalog that moves the server moves the client with it.
+- It fails closed. When no configured catalog publishes the id as `auth: static`, a publication cannot be read, a catalog's latest read failed (even when an older copy of it is kept), or two catalogs publish it at different URLs, the client serves nothing: installs are refused and connections fail, each naming the reason.
 
-Startup fails when a declared client has no `clientId` or no secret. An id the catalog does not publish as `auth: static` is logged and unused.
+Startup fails when a declared client has no `clientId` or no secret. It reads no catalog, so an unreachable catalog does not stop the instance.
 
 ## Migrating from a pre-alignment install
 
