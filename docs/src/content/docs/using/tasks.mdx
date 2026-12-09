@@ -322,10 +322,10 @@ A task can send its result itself after each run, instead of waiting for someone
 ]
 ```
 
-- **Placeholders** fill in each string of `input`: `{{task}}` the task's name, `{{headline}}` the first line of the run's output (a Markdown heading's `#` marks dropped, at most 200 characters), `{{output}}` the whole output, and `{{link}}` the Scheduled page, where the run can be read. Use `{{output}}` to send the result itself, or `{{headline}}` and `{{link}}` to send a pointer to it. Any other `{{name}}` is refused when the task is saved.
+- **Placeholders** fill in each string of `input`: `{{task}}` the task's name, `{{headline}}` the first sentence of the run's output's first line (a Markdown heading's `#` marks dropped, at most 100 characters, cut at a word with `…` when longer), `{{output}}` the whole output, and `{{link}}` the Scheduled page, where the run can be read. Use `{{output}}` to send the result itself, or `{{headline}}` and `{{link}}` to send a pointer to it. Any other `{{name}}` is refused when the task is saved.
 - **Only a run that completes delivers.** A run that fails sends nothing; it raises a [notice](#notices) instead. A batch's runs never deliver.
 - **A delivery is a call made as the task's owner**, with no one present. It reaches only a tool the task's runs may call: the tool must match one of its `allowedTools`, or saving the task is refused, and the owner's [run consent](#who-a-task-runs-as) must still cover it when the call is made. The owner must still be a member of the workspace, and the workspace's tool permissions apply as they do to a run.
-- **A delivery that does not go through is tried again**, three times in all over about five minutes. A call that timed out may have run, so a message can arrive twice. A refusal (a permission, a tool the owner's consent no longer covers) is not tried again.
+- **A delivery that does not go through is tried again**, three times in all over about five minutes. A call that timed out may have run, so a message can arrive twice. A refusal (a permission, a tool the owner's consent no longer covers) is not tried again, and neither is a tool error the tool marks as not worth retrying (such as an argument it rejects).
 - **Each delivery's outcome is on the run's result** (`tasks__run_result`'s `result.deliveries`): the tool, `delivered`, `failed`, `denied` or `skipped` (the owner left the workspace), how many times it was called, and why it did not deliver. A `failed` or `denied` delivery also raises a notice.
 
 To stop delivering, update the task with `"deliver": null`.

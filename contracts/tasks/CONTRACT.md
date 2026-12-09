@@ -450,8 +450,9 @@ the host makes the calls and reports each one's end. Nothing here names a channe
   carry none. Placeholders are rendered in every string of `input`, keys included, as text,
   with no escaping; `{{ name }}` is spaced freely.
 - **Only a run that ends `complete` delivers.** After its `end_run` is acknowledged, the host
-  renders the run's own placeholders in each target's input: `{{headline}}` (the output's first
-  non-blank line, a Markdown heading's `#` marks dropped, at most 200 characters), `{{output}}`
+  renders the run's own placeholders in each target's input: `{{headline}}` (the first sentence
+  of the output's first non-blank line, a Markdown heading's `#` marks dropped, at most 100
+  characters, cut at a word boundary with `…` when longer), `{{output}}`
   (the whole output) and `{{link}}` (where a person reads the run; empty when the host cannot
   build one). A run that ends any other way delivers nothing: it already raises its own notice
   (§11), and its partial output is not a result to send.
@@ -469,7 +470,7 @@ the host makes the calls and reports each one's end. Nothing here names a channe
 - **Delivery is at least once.** A call that does not complete (an error, a timeout, a lost
   claim) is tried again, at most three times in all: at once, a minute later, four minutes after
   that. A call that timed out may have run, so a target can be called twice. A refusal is not
-  tried again.
+  tried again, nor is a tool error the tool marks not retryable.
 - **`record_delivery({ runId, index, tool, status, attempts, error? })`** reports how one
   target ended: `delivered`, `failed` (every attempt failed), `denied` (a gate refused it: only a
   person changes that) or `skipped` (the owner is not a member now); `index` its position in

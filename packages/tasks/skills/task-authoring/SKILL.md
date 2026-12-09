@@ -100,7 +100,7 @@ completes, by the host.
   caller, with `nb__search`) and its arguments. Its connector's
   `<connector>__*` glob must be in `allowedTools`, or the save is refused.
 - Strings in `input` may use `{{task}}` (the task's name), `{{headline}}` (the
-  output's first line), `{{output}}` (the whole output) and `{{link}}` (where
+  first sentence of the output's first line, at most 100 characters), `{{output}}` (the whole output) and `{{link}}` (where
   the run can be read). Use `{{output}}` when they want the result itself, and
   `{{headline}}` with `{{link}}` when they want a pointer to it.
 - When the tool takes a link or URL argument, always set it to `{{link}}`, so
