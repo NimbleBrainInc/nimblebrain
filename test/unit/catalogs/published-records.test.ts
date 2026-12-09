@@ -4,6 +4,16 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { publishedServerRecords } from "../../../src/catalogs/published-records.ts";
 import { createCatalogListings } from "../../../src/catalogs/reader.ts";
+import {
+  _resetConnectorsConfigForTest,
+  setConnectorsConfig,
+} from "../../../src/connectors/providers/config.ts";
+import {
+  _resetInstanceOAuthClientsForTest,
+  declareInstanceOAuthClients,
+  InstanceOAuthClientRefusedError,
+  resolveInstanceOAuthClient,
+} from "../../../src/connectors/runtime/instance-oauth-clients.ts";
 import { listingDocument, pathCatalog } from "../../helpers/ai-catalog.ts";
 import {
   artifactEntry,
@@ -32,6 +42,8 @@ beforeEach(() => {
 
 afterEach(() => {
   rmSync(workDir, { recursive: true, force: true });
+  _resetConnectorsConfigForTest();
+  _resetInstanceOAuthClientsForTest();
 });
 
 /** A plugin entry carrying `server` in its archive, and the bytes it is served with. */
@@ -46,18 +58,24 @@ function plugin(name: string, server: FixtureServer) {
   return { entry, path, bytes };
 }
 
-/** Snapshots of path catalogs, each listing `entries`. */
-async function snapshotsOf(catalogs: Record<string, unknown[]>) {
-  const resolved = Object.entries(catalogs).map(([name, entries]) => {
+/** Path catalogs, each listing `entries`, written under the work directory. */
+function pathCatalogs(catalogs: Record<string, unknown[]>) {
+  return Object.entries(catalogs).map(([name, entries]) => {
     const dir = join(workDir, "listings", name);
     mkdirSync(dir, { recursive: true });
     writeFileSync(join(dir, "ai-catalog.json"), JSON.stringify(listingDocument(entries)));
     return pathCatalog(name, dir);
   });
-  return createCatalogListings({
-    catalogs: resolved,
-    cacheDir: join(workDir, "cache"),
-  }).snapshots();
+}
+
+/** A reader over `catalogs`, caching under the work directory. */
+function listingsOf(catalogs: ReturnType<typeof pathCatalogs>) {
+  return createCatalogListings({ catalogs, cacheDir: join(workDir, "cache") });
+}
+
+/** Snapshots of path catalogs, each listing `entries`. */
+async function snapshotsOf(catalogs: Record<string, unknown[]>) {
+  return listingsOf(pathCatalogs(catalogs)).snapshots();
 }
 
 /** A fetch that serves each artifact at its path, and refuses everything else. */
@@ -126,5 +144,52 @@ describe("publishedServerRecords", () => {
     });
     expect(fetched).toBe(false);
     expect(result).toEqual({ records: [], unreadable: [] });
+  });
+});
+
+describe("a catalog whose latest read failed", () => {
+  const entry = () => bareConnectorEntry("example", { name: ID, url: URL_A, meta: STATIC });
+
+  test("is unreadable even when the reader keeps the copy read before", async () => {
+    const catalogs = pathCatalogs({ nb: [entry()] });
+    const listings = listingsOf(catalogs);
+    await listings.snapshots();
+    rmSync(join(workDir, "listings", "nb"), { recursive: true, force: true });
+    const snapshots = await listings.refresh();
+    expect(snapshots[0]?.origin).toBe("source");
+    expect(snapshots[0]?.error).toBeDefined();
+
+    const result = await publishedServerRecords(snapshots, ID, { workDir, fetchImpl: serving([]) });
+    expect(result.records).toEqual([]);
+    expect(result.unreadable).toHaveLength(1);
+  });
+
+  test("is unreadable when only its cached copy is left", async () => {
+    const catalogs = pathCatalogs({ nb: [entry()] });
+    await listingsOf(catalogs).snapshots();
+    rmSync(join(workDir, "listings", "nb"), { recursive: true, force: true });
+    const snapshots = await listingsOf(catalogs).snapshots();
+    expect(snapshots[0]?.origin).toBe("cache");
+
+    const result = await publishedServerRecords(snapshots, ID, { workDir, fetchImpl: serving([]) });
+    expect(result.records).toEqual([]);
+    expect(result.unreadable).toHaveLength(1);
+  });
+
+  test("refuses the instance OAuth client its kept copy would have served", async () => {
+    const listings = listingsOf(pathCatalogs({ nb: [entry()] }));
+    setConnectorsConfig({ oauthClients: { [ID]: { clientId: "cid", clientSecret: "sec" } } });
+    declareInstanceOAuthClients(async (id) =>
+      publishedServerRecords(await listings.snapshots(), id, { workDir, fetchImpl: serving([]) }),
+    );
+    expect((await resolveInstanceOAuthClient(ID, URL_A)).clientId).toBe("cid");
+
+    rmSync(join(workDir, "listings", "nb"), { recursive: true, force: true });
+    await listings.refresh();
+    const err = await resolveInstanceOAuthClient(ID, URL_A).then(
+      () => null,
+      (e: unknown) => e,
+    );
+    expect(err).toBeInstanceOf(InstanceOAuthClientRefusedError);
   });
 });

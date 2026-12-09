@@ -43,7 +43,8 @@ Scope: `src/catalogs/`. The AI Catalog listings the operator names in `catalogs`
   the converter.
 - **Every publication of one id is read where an instance OAuth client asks which server it
   is** (`published-records.ts`): inline records and plugin artifacts that name it, across all
-  configured catalogs, with what could not be read reported rather than skipped, so the client
+  configured catalogs, with what could not be read reported rather than skipped (a catalog whose latest read failed
+  counts, even with an older copy kept), so the client
   can refuse when catalogs disagree. Only entries naming the id are opened, each artifact once
   per digest, and only at install or connect, never during Browse.
 - **The default catalog is `<NB_PLUGIN_CATALOG_URL>/.well-known/ai-catalog.json`**, read live,

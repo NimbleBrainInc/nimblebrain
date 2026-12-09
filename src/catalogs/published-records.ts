@@ -8,7 +8,8 @@
  * server do the operator's catalogs say this id is? Every publication counts,
  * not the first, so a caller can refuse when catalogs disagree. A publication
  * that cannot be read is reported, never skipped, for the same reason: an
- * entry nobody could read might name another server.
+ * entry nobody could read might name another server. So is a catalog whose
+ * latest read failed, even when the reader keeps an older copy of it.
  *
  * Lazy and bounded: only entries that name `name` are opened, each artifact
  * once per digest. A throw means the listings themselves cannot be read, and
@@ -34,7 +35,9 @@ export async function publishedServerRecords(
   const out: PublishedServers = { records: [], unreadable: [] };
   const inline = await listedServerRecords(snapshots);
   for (const snapshot of snapshots) {
-    if (snapshot.origin === "none") {
+    // A failed read leaves `error` set even when an older copy is kept: that copy
+    // cannot say what the catalog publishes now, so it counts as unreadable.
+    if (snapshot.origin === "none" || snapshot.error !== undefined) {
       out.unreadable.push(`catalog "${snapshot.catalog.name}" (${snapshot.error ?? "never read"})`);
       continue;
     }
