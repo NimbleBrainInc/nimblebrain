@@ -103,6 +103,8 @@ completes, by the host.
   output's first line), `{{output}}` (the whole output) and `{{link}}` (where
   the run can be read). Use `{{output}}` when they want the result itself, and
   `{{headline}}` with `{{link}}` when they want a pointer to it.
+- When the tool takes a link or URL argument, always set it to `{{link}}`, so
+  the person can open the run from what they receive.
 - Example: `{"manifest": {"name": "Morning brief", "schedule": {"cron": "0 7 * * *", "timezone": "America/New_York"}, "allowedTools": ["web__*", "mail__*"], "deliver": [{"tool": "mail__send_to_me", "input": {"subject": "{{task}}: {{headline}}", "markdown_body": "{{output}}", "link": "{{link}}"}}]}, "body": "Brief me on today's AI news in five bullets."}`
 - Only a run that completes delivers; a failed one raises a notice instead.
   Each delivery's outcome is in `tasks__run_result`'s `result.deliveries`.
