@@ -6460,12 +6460,16 @@ export class Runtime {
       if (value === null) delete models[slot];
       else if (value !== undefined) models[slot] = value;
     }
-    // A slot left unset gets the configured providers' default model, so an
+    // A slot left unset gets the reachable providers' default model, so an
     // install keyed for any one provider works without naming a model. Behind a
-    // model gateway, which reaches every provider, it stays the fallback.
+    // model gateway those are the providers it says it serves; until it has
+    // answered, every provider counts as served and the slot is the fallback.
+    const policy = this.config.modelPolicy?.allowed;
     const fallback = this.config.execution?.modelGateway
-      ? FALLBACK_DEFAULT_MODEL
-      : defaultModelFor(this.config.providers ?? {}, this.config.modelPolicy?.allowed);
+      ? this._gatewayProviders?.served()
+        ? defaultModelFor(this.getProviderConfigs(), policy)
+        : FALLBACK_DEFAULT_MODEL
+      : defaultModelFor(this.config.providers ?? {}, policy);
     return {
       default: models.default ?? fallback,
       fast: models.fast ?? fallback,
