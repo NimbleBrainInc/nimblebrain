@@ -1455,6 +1455,37 @@ describe("run worker — deliveries", () => {
     expect(h.delivered.at(-1)).toEqual({ workspaceId: WS, notices: [notice] });
   });
 
+  it("records a tool error marked not retryable failed on its first attempt", async () => {
+    const calls: number[] = [];
+    const h = await deliver({
+      dispatch: async () => {
+        calls.push(1);
+        return {
+          outcome: "error",
+          classification: "tool_error",
+          error: "subject too long",
+          result: {
+            content: [{ type: "text", text: "subject too long" }],
+            isError: true,
+            structuredContent: { error: { code: "bad_input", retryable: false } },
+          },
+        };
+      },
+    });
+    await advance(10 * 60_000);
+    expect(calls).toHaveLength(1);
+    expect(h.records).toEqual([
+      {
+        runId: "run-a",
+        index: 0,
+        tool: "mail__send_to_me",
+        status: "failed",
+        attempts: 1,
+        error: "tool_error",
+      },
+    ]);
+  });
+
   it("delivers from a later claim's skip when the completed run's end was never acknowledged, and frees its key", async () => {
     let begun = false;
     const skip = {

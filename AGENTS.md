@@ -217,7 +217,7 @@ packages/
 
 | Setting | Value |
 |---------|-------|
-| `models.default`, `models.fast` | the first configured provider's default model (`src/model/default-model.ts`); `anthropic:claude-sonnet-5-5` with none or behind a gateway |
+| `models.default`, `models.fast` | the first configured provider's default model (`src/model/default-model.ts`); behind a gateway, the providers it serves; `anthropic:claude-sonnet-5-5` with none, or before the gateway answers |
 | Max iterations | 25 (hard cap: 50) |
 | Max input tokens | 500,000 |
 | Max output tokens | the model's catalog output limit (16,384 for a model the catalog lacks) |

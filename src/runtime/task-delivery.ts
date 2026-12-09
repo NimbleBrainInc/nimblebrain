@@ -18,14 +18,17 @@ import type {
   UnattendedDispatchClassification,
   UnattendedDispatchResult,
 } from "../orchestrator/unattended-dispatch.ts";
-import { MAX_DELIVERY_ATTEMPTS } from "../util/delivery-attempts.ts";
+import { deliveryRetryOwed, MAX_DELIVERY_ATTEMPTS } from "../util/delivery-attempts.ts";
 import { renderPlaceholders } from "../util/placeholders.ts";
 
 /** The work queue item kind of one delivery: its payload is a {@link DeliveryItem}. */
 export const DELIVERY_ITEM_KIND = "tasks.deliver";
 
-/** The longest `{{headline}}`, in characters, before it is cut with an ellipsis. */
-export const HEADLINE_MAX_CHARS = 200;
+/**
+ * The longest `{{headline}}`, in characters, ellipsis included. A headline fills a subject line
+ * or a notification title beside the task's name, and a mail tool may refuse a longer subject.
+ */
+export const HEADLINE_MAX_CHARS = 100;
 
 /** One target as the work spec carries it: `{{task}}` already the task's name. */
 export interface DeliverTarget {
@@ -57,8 +60,9 @@ export type AttemptSettlement =
   | { status: "retry"; error: string };
 
 /**
- * The output's headline: its first non-blank line, a Markdown heading's `#` marks dropped,
- * at most {@link HEADLINE_MAX_CHARS} characters. Cut from the text, never written by a model.
+ * The output's headline: the first sentence of its first non-blank line, a Markdown heading's
+ * `#` marks dropped, at most {@link HEADLINE_MAX_CHARS} characters, cut at a word boundary with
+ * `…` when longer. Cut from the text, never written by a model.
  */
 export function headlineOf(output: string): string {
   const line =
@@ -67,7 +71,21 @@ export function headlineOf(output: string): string {
       .map((l) => l.trim())
       .find((l) => l !== "") ?? "";
   const text = line.replace(/^#{1,6}\s+/, "");
-  return text.length > HEADLINE_MAX_CHARS ? `${text.slice(0, HEADLINE_MAX_CHARS - 1)}…` : text;
+  // A sentence ends at `.`, `!` or `?` followed by a space: `v1.2` and `example.com` do not end one.
+  const end = /[.!?]+(?=\s)/.exec(text);
+  const sentence = end ? text.slice(0, end.index + end[0].length) : text;
+  return clip(sentence, HEADLINE_MAX_CHARS);
+}
+
+/** `text` in at most `max` characters (code points): whole, or cut at a word boundary with `…`. */
+function clip(text: string, max: number): string {
+  const chars = Array.from(text);
+  if (chars.length <= max) return text;
+  const room = chars.slice(0, max - 1).join("");
+  // Back to the last space, unless that drops more than half: one long word is cut mid-word.
+  const space = room.lastIndexOf(" ");
+  const cut = space > room.length / 2 ? room.slice(0, space) : room;
+  return `${cut.replace(/[\s,;:.!?-]+$/, "")}…`;
 }
 
 /**
@@ -103,7 +121,9 @@ export function deliveryItemOf(payload: unknown): DeliveryItem | null {
 /**
  * Read one dispatch's answer as attempt `attempt` of a delivery: a gate's refusal is `denied`
  * and a non-member owner `skipped` (the door's own classification, never retried); a call that
- * did not complete is tried again until {@link MAX_DELIVERY_ATTEMPTS}, then `failed`.
+ * did not complete is tried again while {@link deliveryRetryOwed} says so (the routes' rule:
+ * up to {@link MAX_DELIVERY_ATTEMPTS}, never after a tool error marked not retryable), then
+ * `failed`.
  */
 export function settleAttempt(
   result: UnattendedDispatchResult,
@@ -118,8 +138,8 @@ export function settleAttempt(
     case "skipped":
       return { status: "skipped", error: error ?? "skipped" };
     default:
-      return attempt >= MAX_DELIVERY_ATTEMPTS
-        ? { status: "failed", error: error ?? "tool_error" }
-        : { status: "retry", error: error ?? "tool_error" };
+      return deliveryRetryOwed(result, attempt)
+        ? { status: "retry", error: error ?? "tool_error" }
+        : { status: "failed", error: error ?? "tool_error" };
   }
 }

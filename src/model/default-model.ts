@@ -34,7 +34,7 @@ export const PROVIDER_DEFAULT_MODEL: Record<HostedProvider, string> = {
  */
 const PREFERENCE = ["local", ...MODEL_PROVIDERS] as const;
 
-/** Used when no configured provider supplies one: none is configured, or a model gateway reaches them all. */
+/** Used when no configured provider supplies one: none is configured, or a model gateway has not yet said which it serves. */
 export const FALLBACK_DEFAULT_MODEL = `anthropic:${PROVIDER_DEFAULT_MODEL.anthropic}`;
 
 /**
