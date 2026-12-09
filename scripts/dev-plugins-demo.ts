@@ -98,7 +98,7 @@ async function main(): Promise<void> {
     `[plugins-demo]   ${summary.personal} personal plugins; skills ${JSON.stringify(summary.skills)}`,
   );
   log.info(
-    `[plugins-demo]   ${summary.tasks} scheduled tasks; Scheduled page: http://localhost:${ports.web}/w/${(summary.workspaces[0]?.id ?? "").replace(/^ws_/, "")}/app/@nimblebraininc/tasks`,
+    `[plugins-demo]   ${summary.tasks} scheduled tasks; Scheduled page: http://localhost:${ports.web}/w/${(summary.workspaces[0]?.id ?? "").replace(/^ws_/, "")}/tasks`,
   );
   log.info(`[plugins-demo]   Web: http://localhost:${ports.web}`);
 
