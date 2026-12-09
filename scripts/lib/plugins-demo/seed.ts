@@ -7,19 +7,22 @@
  * `IdentityConnectorStore`, `PermissionStore`, the configured
  * `CredentialStore` behind `McpOAuthRecords`, the skill writer, and the
  * conversations plugin's own store in the data directory the runtime gives
- * it), and each connector row has the shape the matching
+ * it, the tasks plugin's own store and the run consents it is read with), and
+ * each connector row has the shape the matching
  * install path writes (`handleInstallDirectUrl`, `buildRemoteConnectorRef` in
  * `src/tools/connector-tools.ts`). So the runtime boots it like any workdir and
  * derives every plugin's state itself.
  *
  * Idempotent: a workspace is found by name before it is created, a connector
- * row is replaced by server name, and a skill or the conversation is written
- * only when absent. What a person changes in the running demo survives a
+ * row is replaced by server name, and a skill, the conversation or a scheduled
+ * task (with its runs) is written only when absent. What a person changes in the running demo survives a
  * relaunch, except the URLs of the mock servers, which move with their ports.
  */
 
 import { join } from "node:path";
 import { createStore } from "../../../packages/conversations/src/store.ts";
+import { callTool as callTasksTool } from "../../../packages/tasks/src/server.ts";
+import { Store as TasksStore } from "../../../packages/tasks/src/store.ts";
 import type { SecretsConfig } from "../../../src/config/secrets.ts";
 import { projectServerDetailToCatalogListing } from "../../../src/connectors/catalog/projection.ts";
 import { readCatalogEntries } from "../../../src/connectors/catalog/read.ts";
@@ -32,6 +35,7 @@ import { UserStore } from "../../../src/identity/user.ts";
 import { FALLBACK_DEFAULT_MODEL } from "../../../src/model/default-model.ts";
 import { PermissionStore } from "../../../src/permissions/permission-store.ts";
 import { pluginDataDir } from "../../../src/plugins/index.ts";
+import { openRunConsents } from "../../../src/runtime/run-consent.ts";
 import { readSkill, writeSkill } from "../../../src/skills/writer.ts";
 import { type CredentialStore, setCredentialStore } from "../../../src/tools/credential-store.ts";
 import {
@@ -44,8 +48,10 @@ import type { Workspace, WorkspaceOAuthClient } from "../../../src/workspace/typ
 import { WorkspaceStore } from "../../../src/workspace/workspace-store.ts";
 import {
   DEMO_CONVERSATION_ID,
+  DEMO_TASKS,
   DEMO_USER_ID,
   DEMO_WORKSPACES,
+  type DemoTask,
   type DemoWorkspace,
   MOCK_SERVERS,
   ORG_SKILLS,
@@ -69,6 +75,8 @@ export interface SeedSummary {
   workspaces: { id: string; name: string; plugins: Record<WorkspacePlugin["state"], number> }[];
   personal: number;
   skills: { org: number; workspace: number; user: number };
+  /** Scheduled tasks in the first workspace. */
+  tasks: number;
 }
 
 const SEEDED_AT = "2026-11-02T09:00:00.000Z";
@@ -93,6 +101,7 @@ export async function seedPluginsDemo(opts: SeedOptions): Promise<SeedSummary> {
     workspaces: [],
     personal: 0,
     skills: { org: 0, workspace: 0, user: 0 },
+    tasks: 0,
   };
   const ids = new Map<string, string>();
   for (const demo of DEMO_WORKSPACES) {
@@ -114,7 +123,10 @@ export async function seedPluginsDemo(opts: SeedOptions): Promise<SeedSummary> {
   );
 
   const first = summary.workspaces[0];
-  if (first) await seedConversation(opts.workDir, first.id);
+  if (first) {
+    await seedConversation(opts.workDir, first.id);
+    summary.tasks = await seedTasks(opts.workDir, first.id);
+  }
   return summary;
 }
 
@@ -453,4 +465,94 @@ async function seedConversation(workDir: string, wsId: string): Promise<void> {
     DEMO_CONVERSATION_ID,
     events.map((e) => ({ ...e })),
   );
+}
+
+/** The tasks contract's id, which its run consents are recorded under. */
+const TASKS_CONTRACT = "ai.nimblebrain.tasks";
+
+/**
+ * The scheduled tasks in `wsId`, each with the runs its fixture names, written
+ * through the tasks plugin's own calls on the store the runtime gives it, in
+ * the order the host makes them: the owner's `create`, the run consent the
+ * host records for it, then each run asked for, claimed, ended complete, and
+ * its deliveries recorded. A task already there is left as it is.
+ */
+async function seedTasks(workDir: string, wsId: string): Promise<number> {
+  const store = new TasksStore(pluginDataDir(workDir, "tasks"));
+  const consents = openRunConsents(workDir);
+  try {
+    let token = 1;
+    for (const task of DEMO_TASKS) {
+      const call = async (
+        tool: string,
+        args: Record<string, unknown>,
+        now: string,
+        principal: "host" | "person" = "person",
+      ) => {
+        const ctx =
+          principal === "host"
+            ? { principal, workspaceId: wsId, now }
+            : { principal, workspaceId: wsId, ownerId: DEMO_USER_ID, now };
+        const r = (await callTasksTool({ store }, tool, args, ctx)) as {
+          isError?: boolean;
+          structuredContent?: Record<string, unknown>;
+          content?: { text?: string }[];
+        };
+        if (r.isError) throw new Error(`[plugins-demo] tasks ${tool}: ${r.content?.[0]?.text}`);
+        return r.structuredContent ?? {};
+      };
+      const listed = (await call("list", {}, SEEDED_AT)).tasks as { name: string }[] | undefined;
+      if (listed?.some((t) => t.name === task.name)) continue;
+      const created = await call("create", createArgs(task), SEEDED_AT);
+      const taskId = String((created.task as { id: string }).id);
+      await consents.put(
+        { contract: TASKS_CONTRACT, workspaceId: wsId, ownerId: DEMO_USER_ID, subject: taskId },
+        { tools: [...task.allowedTools] },
+      );
+      for (const run of task.runs) {
+        const { runId } = (await call("run", { taskId }, run.startedAt)) as { runId: string };
+        const t = token++;
+        await call("begin_run", { ref: `r:${runId}`, token: t }, run.startedAt, "host");
+        const endedAt = new Date(Date.parse(run.startedAt) + 90_000).toISOString();
+        await call(
+          "end_run",
+          {
+            runId,
+            token: t,
+            outcome: {
+              startedAt: run.startedAt,
+              endedAt,
+              output: run.output,
+              stopReason: "complete",
+              usage: { inputTokens: 2400, outputTokens: 180 },
+              costUsd: 0.01,
+              toolCalls: [],
+              filesWritten: [],
+            },
+          },
+          endedAt,
+          "host",
+        );
+        for (const [index, d] of run.deliveries.entries()) {
+          const target = task.deliver?.[index];
+          if (!target) throw new Error(`[plugins-demo] ${task.name} has no deliver[${index}]`);
+          await call("record_delivery", { runId, index, tool: target.tool, ...d }, endedAt, "host");
+        }
+      }
+    }
+  } finally {
+    await consents.close();
+  }
+  return DEMO_TASKS.length;
+}
+
+function createArgs(task: DemoTask): Record<string, unknown> {
+  return {
+    manifest: {
+      name: task.name,
+      allowedTools: task.allowedTools,
+      ...(task.deliver ? { deliver: task.deliver } : {}),
+    },
+    body: task.body,
+  };
 }
