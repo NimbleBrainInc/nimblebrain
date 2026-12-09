@@ -8,6 +8,7 @@ import { inputSummary, runName, runTime } from "../lib/plain.ts";
 import { readResult } from "../lib/runResult.ts";
 import { renderMarkdown } from "../markdown.ts";
 import {
+  type DeliveryOffer,
   isOpenExecution,
   type RunFileRef,
   type TaskDetail,
@@ -23,6 +24,8 @@ import { RunBadge } from "./RunBadge.tsx";
 import { Elapsed, RunSteps } from "./RunSteps.tsx";
 import { Section, Sections, SummaryStrip, type Tile } from "./Section.tsx";
 import { asJson, ResultPreview } from "./StructuredView.tsx";
+import { RunDeliveries } from "./Deliveries.tsx";
+import { useOffers } from "../useOffers.ts";
 
 const EXECUTION_TEXT: Record<string, string> = {
   queued: "Waiting for a run slot",
@@ -401,6 +404,7 @@ export function ResultBody({
   onOpenBatch,
   onEdit,
   onAsk,
+  offers,
 }: {
   state: RunResultState;
   onOpenFile?: (file: RunFileRef) => void;
@@ -410,6 +414,8 @@ export function ResultBody({
   onEdit?: () => void;
   /** Ask the agent in chat about the run, given why it needs the person. */
   onAsk?: (sentence: string) => void;
+  /** The deliveries the workspace offers, to name the run's delivery targets by. */
+  offers?: readonly DeliveryOffer[];
 }) {
   const status = <ResultStatus state={state} />;
   if (state.status !== "ready" && (state.status !== "loading" || !state.run)) return status;
@@ -431,6 +437,11 @@ export function ResultBody({
       )}
       <RunSummary run={run} result={result} />
       <Deliverable result={result} run={run} onOpenFile={onOpenFile} />
+      {result?.deliveries && result.deliveries.length > 0 && (
+        <Section title="Delivery">
+          <RunDeliveries deliveries={result.deliveries} offers={offers} />
+        </Section>
+      )}
       <RunSteps log={result?.activityLog ?? []} />
       <RelatedLinks run={run} onOpenRun={onOpenRun} onOpenBatch={onOpenBatch} />
     </Sections>
@@ -510,6 +521,7 @@ export function ResultScreen({
 }) {
   const ownerTaskId = taskId ?? initialRun?.taskId;
   const state = useRunResult(runId, ownerTaskId, initialRun);
+  const offers = useOffers();
   // Told once the record is read, not on each poll that re-reads it.
   const loadedStart = state.run?.startedAt;
   const reportLoaded = useEffectEvent(() => {
@@ -598,6 +610,7 @@ export function ResultScreen({
         <div className="view-pad result-content">
           <ResultBody
             state={state}
+            offers={offers}
             onOpenFile={openFile}
             onOpenRun={(id) => onOpenRun(id, taskId)}
             onOpenBatch={onOpenBatch}

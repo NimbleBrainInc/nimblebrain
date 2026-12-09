@@ -177,6 +177,13 @@ is its own package, installed, built, tested and typechecked with the platform a
 built in the image (the Dockerfile). The handshake carries `_meta["ai.nimblebrain/host"]` with
 the sidebar placement (`HOST_META`), through the server SDK's `declareHostMeta`.
 
+- **A task's Delivery section** (`ui/src/components/Deliveries.tsx`, `ui/src/lib/deliveries.ts`)
+  reads the offers the host sends as the `deliveries` host-context key, never a connector or
+  tool it knows itself. An offer's switch is on when `deliver` holds its exact call (tool and
+  input); turning it on states `allowedTools` (its tool added when no entry covers it), so the
+  person's save records run consent; turning it off removes that call only, and the last one
+  removed sends `deliver: null`. Any other target is shown read-only and can be removed.
+
 ## Behaviour worth knowing
 
 - **Judging is not here** (CONTRACT.md §15): no criteria, judge, `assess`, `judges`, person's

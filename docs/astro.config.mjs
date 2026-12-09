@@ -253,6 +253,7 @@ export default defineConfig({
                   { label: 'Admin-only Tools', slug: 'host/admin-tools' },
                   { label: 'Inbound Webhooks', slug: 'host/webhooks' },
                   { label: 'Notifications', slug: 'host/notifications' },
+                  { label: 'Deliveries', slug: 'host/deliveries' },
                 ],
               },
               {
