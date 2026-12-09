@@ -11,6 +11,7 @@ import type { ConversationStreamEvents, TurnFrame } from "../api/schemas/events.
 import { loadBrand } from "../brand/index.ts";
 import { listedServerRecords } from "../catalogs/listed-records.ts";
 import { plainConnectorRecords } from "../catalogs/plain-records.ts";
+import { publishedServerRecords } from "../catalogs/published-records.ts";
 import {
   type CatalogListings,
   createCatalogListings,
@@ -44,7 +45,7 @@ import {
 import { sanitizePlacements } from "../connectors/runtime/defaults.ts";
 import { resolveHostLoopback, setHostLoopbackAlias } from "../connectors/runtime/host-loopback.ts";
 import { setInBandAuthErrorsCatalog } from "../connectors/runtime/in-band-auth-errors.ts";
-import { bindInstanceOAuthClients } from "../connectors/runtime/instance-oauth-clients.ts";
+import { declareInstanceOAuthClients } from "../connectors/runtime/instance-oauth-clients.ts";
 import { ConnectorLifecycleManager } from "../connectors/runtime/lifecycle.ts";
 import {
   assertRuntimeSourceNamesReserved,
@@ -1166,15 +1167,12 @@ export class Runtime {
       cacheDir: join(workDir, "cache", "catalogs"),
     });
 
-    // Instance OAuth clients, bound to the URL the catalog publishes for each id
-    // before any connector starts: every connect resolves its client through this
-    // bind, and it is what keeps the operator's secret on the catalog's server.
-    // A listing's bare connector is read first, as every connector-list read is.
-    // Throws on a declared client with no client id or secret.
-    await bindInstanceOAuthClients(() =>
-      new ConnectorCatalog(async () =>
-        listedServerRecords(await catalogListings.snapshots()),
-      ).catalogByIdMap(),
+    // Instance OAuth clients: each declared client's id and secret, resolved now
+    // (throws on a missing one), and the reader that decides at every connect and
+    // install which URL a client serves: the one every configured catalog
+    // publishes its id at, inline or inside a plugin's verified artifact.
+    declareInstanceOAuthClients(async (catalogId) =>
+      publishedServerRecords(await catalogListings.snapshots(), catalogId, { workDir }),
     );
     // Each remote connection reads its entry's in-band auth errors from the
     // catalog when its source is built: a fresh read, so an edit reaches the

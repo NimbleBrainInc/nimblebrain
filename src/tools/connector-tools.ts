@@ -27,7 +27,11 @@ import { brokeredRef } from "../connectors/runtime/brokered.ts";
 import { WORKSPACE_PRINCIPAL_ID } from "../connectors/runtime/connection.ts";
 import { sanitizePlacements } from "../connectors/runtime/defaults.ts";
 import { isLoopbackHostname, loopbackDial } from "../connectors/runtime/host-loopback.ts";
-import { instanceOAuthClient } from "../connectors/runtime/instance-oauth-clients.ts";
+import {
+  InstanceOAuthClientRefusedError,
+  isInstanceOAuthClientDeclared,
+  resolveInstanceOAuthClient,
+} from "../connectors/runtime/instance-oauth-clients.ts";
 import {
   isReservedServerName,
   matchesServerName,
@@ -156,7 +160,7 @@ function identityInstallableAuth(
   auth: string,
   catalogId: string,
 ): boolean {
-  if (auth === "static") return instanceOAuthClient(catalogId) !== undefined;
+  if (auth === "static") return isInstanceOAuthClientDeclared(catalogId);
   return auth === "dcr" || providerFor(ctx, auth)?.initiate !== undefined;
 }
 
@@ -700,7 +704,7 @@ async function handleListDirectory(
   const isOAuthClientConfigured =
     wsId && ws && credStore
       ? async (catalogId: string, clientSecretKey?: string): Promise<boolean> => {
-          if (instanceOAuthClient(catalogId)) return true;
+          if (isInstanceOAuthClientDeclared(catalogId)) return true;
           if (!ws.oauthClients?.[catalogId]?.clientId) return false;
           // A plugin row whose secret key is in its artifact: the client id decides.
           if (!clientSecretKey) return true;
@@ -1103,7 +1107,9 @@ async function applyRemoteConnectionState(
   if (conn?.authorizationUrl) entry.authorizationUrl = conn.authorizationUrl;
   if (conn?.lastError) entry.lastError = conn.lastError;
   if (isInstanceOAuthClientRef(ref.oauthClient)) {
-    if (!instanceOAuthClient(ref.oauthClient.instanceClient)) entry.missingOAuthClient = true;
+    if (!isInstanceOAuthClientDeclared(ref.oauthClient.instanceClient)) {
+      entry.missingOAuthClient = true;
+    }
     return;
   }
   const clientSecret = oauthClientSecretRef(ref.oauthClient);
@@ -1130,7 +1136,9 @@ async function applyWorkspaceOAuthClient(
 ): Promise<void> {
   // An instance OAuth client is the operator's: there is no workspace record to show or edit.
   const op =
-    cat?.auth === "static" && !instanceOAuthClient(cat.id) ? ws?.oauthClients?.[cat.id] : undefined;
+    cat?.auth === "static" && !isInstanceOAuthClientDeclared(cat.id)
+      ? ws?.oauthClients?.[cat.id]
+      : undefined;
   if (!op) return;
   const label = await resolveUserLabel(op.configuredBy);
   entry.workspaceOAuthClient = {
@@ -2015,7 +2023,7 @@ async function identityConnectorRef(
 ): Promise<ConnectorRef | { __err: string }> {
   let oauthClient: OAuthClientConfig | undefined;
   if (action.auth === "static") {
-    const instanceClient = instanceOAuthClientFor(entry, action);
+    const instanceClient = await instanceOAuthClientFor(entry, action);
     if (!instanceClient) return { __err: `"${entry.name}" has no instance OAuth client.` };
     if ("__err" in instanceClient) return instanceClient;
     oauthClient = instanceClient;
@@ -3014,7 +3022,7 @@ async function loadStaticOAuthClient(
     return { __err: "static-auth wiring requested for non-static install" };
   }
   // A client the operator declared for the instance wins over this workspace's own.
-  const instanceClient = instanceOAuthClientFor(entry, action);
+  const instanceClient = await instanceOAuthClientFor(entry, action);
   if (instanceClient) return instanceClient;
   const setup = action.oauthClientSetup;
   const workspaceClient = ws.oauthClients?.[entry.id];
@@ -3043,24 +3051,22 @@ async function loadStaticOAuthClient(
  * The OAuth client naming the instance OAuth client for a static-auth entry, or
  * `undefined` when the operator declared none for its id.
  *
- * The client is bound, at boot, to the URL the catalog published for the id then.
- * The install action is the plugin's current server record, so the two differ
- * only when the catalog moved the entry since boot; the install is refused
- * until a restart rebinds the client.
- * The resolver checks the same binding on every connect
- * (`resolveStaticOAuthClient`), which is what keeps the operator's secret on the
- * server the catalog named.
+ * Asks the same question every connect asks (`resolveInstanceOAuthClient`):
+ * whether the configured catalogs publish the id at exactly the URL this
+ * install connects to. A refusal (catalogs that disagree, a publication that
+ * cannot be read) refuses the install here, where the person installing sees
+ * why, rather than at the first sign-in.
  */
-function instanceOAuthClientFor(
+async function instanceOAuthClientFor(
   entry: CatalogListing,
   action: RemoteOAuthInstall,
-): OAuthClientConfig | { __err: string } | undefined {
-  const client = instanceOAuthClient(entry.id);
-  if (!client) return undefined;
-  if (action.url !== client.url) {
-    return {
-      __err: `"${entry.name}" moved to ${action.url} in the catalog; the instance OAuth client serves ${client.url} until a restart.`,
-    };
+): Promise<OAuthClientConfig | { __err: string } | undefined> {
+  if (!isInstanceOAuthClientDeclared(entry.id)) return undefined;
+  try {
+    await resolveInstanceOAuthClient(entry.id, action.url);
+  } catch (err) {
+    if (!(err instanceof InstanceOAuthClientRefusedError)) throw err;
+    return { __err: `"${entry.name}" cannot use this instance's OAuth client: ${err.message}` };
   }
   return { instanceClient: entry.id };
 }
@@ -4946,7 +4952,9 @@ async function handleSetOAuthClient(
   if (entry.auth !== "static") {
     return errResult(`"${entry.name}" is a DCR connector — OAuth client setup not required.`);
   }
-  if (instanceOAuthClient(catalogId)) return errResult(instanceClientOwnsSetupMessage(entry.name));
+  if (isInstanceOAuthClientDeclared(catalogId)) {
+    return errResult(instanceClientOwnsSetupMessage(entry.name));
+  }
   const clientSecretKey = entry.oauthClientSetup?.clientSecretKey;
   if (!clientSecretKey) {
     return errResult(
