@@ -52,7 +52,7 @@ import type {
   NotificationDeliverTarget,
   NotificationLevel,
 } from "../platform/schemas/notifications.ts";
-import { deliveryRetryDelayMs, MAX_DELIVERY_ATTEMPTS } from "../util/delivery-attempts.ts";
+import { deliveryRetryDelayMs, deliveryRetryOwed } from "../util/delivery-attempts.ts";
 import type { WorkspaceStore } from "../workspace/workspace-store.ts";
 import { notificationInboxUrl } from "../workspace/workspace-url.ts";
 import { type NotificationRoute, readNotificationsConfig, setRouteDisabled } from "./config.ts";
@@ -890,14 +890,6 @@ function rowIndex(row: DeliveryRecord): number {
 }
 
 /**
- * Where one dispatch result leaves the row.
- *
- * The retry decision is the door's, read rather than re-derived: `denied` is a
- * gate's refusal and retrying changes nothing until configuration does;
- * `skipped` is a dormant author, which comes back on its own; `error` is a
- * call that did not complete and is worth a retry until the budget runs out.
- */
-/**
  * The item's address in the workspace inbox, or `""` when one cannot be built.
  *
  * `webOrigin()` throws on a malformed configured origin — a boot-time
@@ -923,6 +915,15 @@ function inboxUrlFor(wsId: string, item: Notification): string {
   }
 }
 
+/**
+ * Where one dispatch result leaves the row.
+ *
+ * The retry decision is the door's, read rather than re-derived: `denied` is a
+ * gate's refusal and retrying changes nothing until configuration does;
+ * `skipped` is a dormant author, which comes back on its own; `error` is a
+ * call that did not complete and is worth a retry until the budget runs out,
+ * unless the tool marked its error not retryable (`deliveryRetryOwed`).
+ */
 function ledgerOutcome(result: UnattendedDispatchResult, attempts: number): DeliveryOutcome {
   switch (result.outcome) {
     case "ok":
@@ -932,7 +933,7 @@ function ledgerOutcome(result: UnattendedDispatchResult, attempts: number): Deli
     case "skipped":
       return "skipped";
     default:
-      return attempts >= MAX_DELIVERY_ATTEMPTS ? "failed" : "pending";
+      return deliveryRetryOwed(result, attempts) ? "pending" : "failed";
   }
 }
 
