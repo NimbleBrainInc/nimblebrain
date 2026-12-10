@@ -113,6 +113,20 @@ export declare const Plugin: import("@sinclair/typebox").TObject<{
      * be updated. Absent while its catalog cannot be read.
      */
     noLongerOffered: import("@sinclair/typebox").TOptional<import("@sinclair/typebox").TBoolean>;
+    /**
+     * True when its catalog lists it at a digest other than the installed one
+     * (ADR-0077, "Updates"). What it runs, its placements, delivery offers and
+     * every other field of its servers' records stay as installed until
+     * `manage_connectors` `update_plugin` applies it. Absent while its catalog
+     * cannot be read.
+     */
+    updateAvailable: import("@sinclair/typebox").TOptional<import("@sinclair/typebox").TBoolean>;
+    /**
+     * The catalog item it was installed from, `name@catalog`: what
+     * `update_plugin` and `uninstall` take. Absent for a connector no catalog
+     * install recorded.
+     */
+    address: import("@sinclair/typebox").TOptional<import("@sinclair/typebox").TString>;
 }>;
 export type Plugin = Static<typeof Plugin>;
 export declare const PluginsListOutput: import("@sinclair/typebox").TObject<{
@@ -175,6 +189,20 @@ export declare const PluginsListOutput: import("@sinclair/typebox").TObject<{
          * be updated. Absent while its catalog cannot be read.
          */
         noLongerOffered: import("@sinclair/typebox").TOptional<import("@sinclair/typebox").TBoolean>;
+        /**
+         * True when its catalog lists it at a digest other than the installed one
+         * (ADR-0077, "Updates"). What it runs, its placements, delivery offers and
+         * every other field of its servers' records stay as installed until
+         * `manage_connectors` `update_plugin` applies it. Absent while its catalog
+         * cannot be read.
+         */
+        updateAvailable: import("@sinclair/typebox").TOptional<import("@sinclair/typebox").TBoolean>;
+        /**
+         * The catalog item it was installed from, `name@catalog`: what
+         * `update_plugin` and `uninstall` take. Absent for a connector no catalog
+         * install recorded.
+         */
+        address: import("@sinclair/typebox").TOptional<import("@sinclair/typebox").TString>;
     }>>;
 }>;
 export type PluginsListOutput = Static<typeof PluginsListOutput>;
