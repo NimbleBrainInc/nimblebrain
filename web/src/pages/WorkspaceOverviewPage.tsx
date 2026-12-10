@@ -72,8 +72,6 @@ export function WorkspaceOverviewPage() {
   // connector needing attention never appears after the rest have settled.
   const connectorsReady = workspace != null && connectors?.workspaceId === workspace.id;
 
-  const { runsOn, defaultModel } = useComposerModel();
-
   /** Send a question and open the chat over the main area. */
   const ask = useCallback(
     (text: string, files?: File[], model?: string) => {
@@ -88,10 +86,9 @@ export function WorkspaceOverviewPage() {
       const { target } = action;
       if (target.type === "navigate") navigate(target.to);
       else if (target.type === "conversation") openFullscreen(target.id);
-      else if (target.type === "ask")
-        ask(target.prompt, undefined, runsOn ? defaultModel : undefined);
+      else if (target.type === "ask") ask(target.prompt);
     },
-    [navigate, openFullscreen, ask, runsOn, defaultModel],
+    [navigate, openFullscreen, ask],
   );
 
   if (!workspace) {

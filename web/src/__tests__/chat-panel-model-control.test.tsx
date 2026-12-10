@@ -313,7 +313,7 @@ describe("ChatPanel model control on a runtime that brings its own model", () =>
     expect(container.textContent).not.toContain("(Sonnet)");
   });
 
-  test("matches a bare worker model id to its catalog entry and sends it when unpicked", async () => {
+  test("matches a bare worker model id to its catalog entry and sends undefined when unpicked", async () => {
     await mountPanel(undefined, {
       ...CLAUDE,
       model: "claude-opus-5-5",
@@ -335,7 +335,7 @@ describe("ChatPanel model control on a runtime that brings its own model", () =>
     await act(async () => {
       container.querySelector<HTMLButtonElement>('button[aria-label="Send message"]')?.click();
     });
-    expect(lastSendModel).toBe("anthropic:claude-opus-5-5");
+    expect(lastSendModel).toBeUndefined();
   });
 
   test("sends undefined when nothing is picked on a non-own-model runtime", async () => {

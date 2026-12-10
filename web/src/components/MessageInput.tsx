@@ -237,23 +237,8 @@ export function MessageInput({
       return;
     }
 
-    onSend(
-      trimmed,
-      attachedFiles.length > 0 ? attachedFiles : undefined,
-      pendingModel ?? (runsOn ? defaultModel : undefined),
-    );
-  }, [
-    text,
-    attachedFiles,
-    limitProblem,
-    pendingModel,
-    runsOn,
-    defaultModel,
-    busy,
-    onSend,
-    onNewConversation,
-    setDraft,
-  ]);
+    onSend(trimmed, attachedFiles.length > 0 ? attachedFiles : undefined, pendingModel);
+  }, [text, attachedFiles, limitProblem, pendingModel, busy, onSend, onNewConversation, setDraft]);
 
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent<HTMLTextAreaElement>) => {

@@ -28,13 +28,16 @@ import { createHttpConnection } from "../../../src/execution/acp/http-connection
 import { AgentRuntimeError } from "../../../src/execution/agent-runtime-error.ts";
 import type { UserIdentity } from "../../../src/identity/provider.ts";
 import { getModelByString } from "../../../src/model/catalog.ts";
+import { PROVIDER_DEFAULT_MODEL } from "../../../src/model/default-model.ts";
 import { ModelNotAllowedError } from "../../../src/runtime/errors.ts";
 import { Runtime } from "../../../src/runtime/runtime.ts";
 import type { RuntimeConfig } from "../../../src/runtime/types.ts";
 import { emptyLog, scriptedConnection, scriptedDriver } from "../../helpers/acp/scripted-agent.ts";
 import { devProvider } from "../../helpers/dev-provider.ts";
 import { createEchoModel } from "../../helpers/echo-model.ts";
+import { startFakeAnthropic } from "../../helpers/fake-anthropic.ts";
 import { makeIdentity } from "../../helpers/identity.ts";
+import { runKeyJwk, runKeyRingValue } from "../../helpers/run-key.ts";
 import { provisionTestWorkspace, TEST_WORKSPACE_ID } from "../../helpers/test-workspace.ts";
 
 const USER: UserIdentity = makeIdentity({
@@ -728,6 +731,98 @@ describe("a subscription runtime's agent, described and failing", () => {
         await nextRt.shutdown();
       }
     } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 20_000);
+
+  test("unpicked conversations behind a non-Anthropic gateway pin the worker's offered catalog model", async () => {
+    const RUN_KEY_ENV = "NB_TEST_OWN_MODEL_GW_RUN_KEY";
+    const gateway = startFakeAnthropic({ toolInput: "{}", providers: ["google"] });
+    const dir = join(tmpdir(), `nimblebrain-own-google-gw-${Date.now()}`);
+    mkdirSync(dir, { recursive: true });
+    process.env[RUN_KEY_ENV] = runKeyRingValue(runKeyJwk("run-1"));
+    const WORKER_DEFAULT = "anthropic:claude-opus-5-5";
+    const rt = await Runtime.start({
+      identityProvider: devProvider,
+      logging: { disabled: true },
+      workDir: dir,
+      secrets: { runKeyEnv: RUN_KEY_ENV },
+      execution: { default: "claude-code", modelGateway: gateway.rootUrl },
+      agentRuntimes: [
+        createAcpRuntime(
+          "claude-code",
+          createSubscriptionCliDriver("claude-code"),
+          scriptedConnection({
+            script: (p) =>
+              p.includes("Generate a 3-6 word title")
+                ? [{ text: TITLE }]
+                : [{ text: "from claude behind google gateway" }],
+            modelOption: [WORKER_DEFAULT, "anthropic:claude-sonnet-5-5"],
+            initMeta: {
+              [SUBSCRIPTION_MODEL_META_KEY]: "Opus",
+              [SUBSCRIPTION_MODELS_META_KEY]: [
+                { id: WORKER_DEFAULT, name: "Claude Opus 5.5" },
+                { id: "anthropic:claude-sonnet-5-5", name: "Claude Sonnet 5.5" },
+              ],
+            },
+          }),
+        ),
+      ],
+    });
+    try {
+      const deadline = Date.now() + 5_000;
+      while (rt.getGatewayProviders()?.served() === undefined && Date.now() < deadline) {
+        await Bun.sleep(10);
+      }
+      expect(rt.getDefaultModel()).toBe(`google:${PROVIDER_DEFAULT_MODEL.google}`);
+
+      await provisionTestWorkspace(rt);
+      await rt.getWorkspaceStore().addMember(TEST_WORKSPACE_ID, USER.id, "member");
+
+      // Unpicked chat + resumed turn 2 both succeed and pin the worker's catalog model.
+      const first = await rt.chat({
+        message: "unpicked chat",
+        workspaceId: TEST_WORKSPACE_ID,
+        identity: USER,
+      });
+      expect(first.response).toBe("from claude behind google gateway");
+      const conv = await rt.findConversation(TEST_WORKSPACE_ID, first.conversationId, {
+        userId: USER.id,
+      });
+      expect(conv?.model).toBe(WORKER_DEFAULT);
+
+      const second = await rt.chat({
+        conversationId: first.conversationId,
+        message: "turn 2",
+        workspaceId: TEST_WORKSPACE_ID,
+        identity: USER,
+      });
+      expect(second.response).toBe("from claude behind google gateway");
+
+      // Unpicked detached startTurn pins the worker's catalog model too.
+      const detached = await rt.startTurn({
+        message: "unpicked detached",
+        workspaceId: TEST_WORKSPACE_ID,
+        identity: USER,
+      });
+      const done = await awaitDetachedDone(rt, detached.conversationId);
+      expect(done.response).toBe("from claude behind google gateway");
+      const detachedConv = await rt.findConversation(TEST_WORKSPACE_ID, detached.conversationId, {
+        userId: USER.id,
+      });
+      expect(detachedConv?.model).toBe(WORKER_DEFAULT);
+
+      // Unpicked one-shot executeTask also runs on the worker's own model.
+      const task = await rt.executeTask({
+        prompt: "unpicked task",
+        workspaceId: TEST_WORKSPACE_ID,
+        identity: USER,
+      });
+      expect(task.output).toBe("from claude behind google gateway");
+    } finally {
+      await rt.shutdown();
+      await gateway.close();
+      delete process.env[RUN_KEY_ENV];
       rmSync(dir, { recursive: true, force: true });
     }
   }, 20_000);
