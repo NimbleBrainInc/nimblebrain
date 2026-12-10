@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+## [0.94.1] - 2026-12-10
+
+### Added
+
+- A catalog plugin whose catalog lists a newer version shows that an update is available, and an **Update** button applies it ([docs](https://docs.nimblebrain.ai/config/connectors-catalog/)). An installed plugin keeps what it was installed with until someone updates it.
+
+## [0.94.0] - 2026-12-09
+
 ### Added
 
 - A scheduled task can deliver its result after each completed run: `deliver` names tool calls (an email to yourself, a chat post) made as the task's owner, with `{{task}}`, `{{headline}}`, `{{output}}` and `{{link}}` placeholders, retried on failure, each outcome on the run's result ([docs](https://docs.nimblebrain.ai/using/tasks/#delivering-the-result)).
