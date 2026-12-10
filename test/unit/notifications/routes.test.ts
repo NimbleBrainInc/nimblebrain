@@ -489,6 +489,36 @@ describe("the retry bound", () => {
     expect(eventsOfType("notification.delivery_failed")).toHaveLength(1);
   });
 
+  test("a tool error marked not retryable is failed at once, with no retry", async () => {
+    answers = [
+      {
+        outcome: "error",
+        classification: "tool_error",
+        error: "subject too long",
+        result: {
+          content: [{ type: "text", text: "subject too long" }],
+          isError: true,
+          structuredContent: { error: { code: "bad_input", retryable: false } },
+        },
+      },
+    ];
+    await configure({ routes: [toolRoute({})] });
+    const item = seed();
+    const disp = dispatcher();
+    await disp.onItem(wsId, item);
+    expect(ledger(item)[0]).toMatchObject({
+      outcome: "failed",
+      attempts: 1,
+      classification: "tool_error",
+    });
+    expect(ledger(item)[0]?.nextAttemptAt).toBeUndefined();
+
+    advance(3_600_000);
+    await disp.sweepRetries();
+    expect(calls).toHaveLength(1);
+    expect(eventsOfType("notification.delivery_failed")).toHaveLength(1);
+  });
+
   test("a retry that succeeds stops the ladder", async () => {
     answers = [failing, { outcome: "ok" }];
     await configure({ routes: [toolRoute({})] });

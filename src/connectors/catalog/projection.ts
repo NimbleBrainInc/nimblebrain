@@ -24,6 +24,7 @@ import { parseAdminToolsDeclaration } from "../../permissions/admin-tools.ts";
 import { validateAdditionalAuthorizationParams } from "../../util/oauth-params.ts";
 import { isHttpUrl } from "../../util/url.ts";
 import { parseAccountLookup } from "./account-lookup.ts";
+import { parseDeliveryOffers } from "./delivery-offers.ts";
 import { getNimbleBrainHostMeta, hostBlockViolation } from "./host-meta.ts";
 import {
   type ComposioConnectorConfig,
@@ -195,7 +196,16 @@ export function serverDetailToCatalogEntry(s: ServerDetail): ConnectorCatalogEnt
     ...(notifications ? { notifications } : {}),
     ...(adminTools ? { adminTools } : {}),
     ...(recordArguments ? { recordArguments: true as const } : {}),
+    ...deliveriesField(host),
   };
+}
+
+/** The entry's checked delivery offers, as a field only when there is one. */
+function deliveriesField(
+  host: ReturnType<typeof getNimbleBrainHostMeta>,
+): Pick<ConnectorCatalogEntry, "deliveries"> {
+  const deliveries = parseDeliveryOffers(host);
+  return deliveries.length > 0 ? { deliveries } : {};
 }
 
 /**

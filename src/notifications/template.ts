@@ -18,31 +18,12 @@
  * template out of. A route that needs a sixth name is a design question, not a
  * missing placeholder.
  *
- * **No escaping, because there is no markup.** Mustache's `{{ }}` / `{{{ }}}`
- * distinction exists to HTML-escape by default; here the output is a JSON
- * value handed to a tool's own input schema, so escaping for a syntax nobody
- * is in would corrupt an apostrophe in a subject line. The value is inserted
- * as text and the tool decides what text means.
+ * The grammar and the renderer are `src/util/placeholders.ts`, shared with a task's delivery.
  */
 
-import {
-  NOTIFICATION_PLACEHOLDERS,
-  type NotificationPlaceholder,
-} from "../platform/schemas/notifications.ts";
+import type { NotificationPlaceholder } from "../platform/schemas/notifications.ts";
+import { renderPlaceholders } from "../util/placeholders.ts";
 import type { NotificationPresentation } from "./types.ts";
-
-/**
- * Every `{{…}}` occurrence, however spaced.
- *
- * Shared with the write-time validator in `config.ts`, which refuses a name
- * this renderer would not resolve. One regex, because a validator that
- * recognised a form the renderer did not would pass a route that renders
- * literal braces into somebody's channel — the exact failure it exists to
- * prevent.
- */
-export const PLACEHOLDER_RE = /\{\{\s*([^}]*?)\s*\}\}/g;
-
-const PLACEHOLDERS = new Set<string>(NOTIFICATION_PLACEHOLDERS);
 
 /** What one render produced, and how much of it the runtime could not resolve. */
 export interface RenderedInput {
@@ -82,7 +63,7 @@ export function renderDeliverInput(
   const state = { misses: 0 };
   const values = placeholderValues(presentation, host);
   return {
-    input: renderValue(input, values, state) as Record<string, unknown>,
+    input: renderPlaceholders(input, values, state) as Record<string, unknown>,
     misses: state.misses,
   };
 }
@@ -111,38 +92,4 @@ function placeholderValues(
     "link.resource": presentation.link?.resource ?? "",
     "inbox.url": host.inboxUrl,
   };
-}
-
-function renderValue(
-  value: unknown,
-  values: Readonly<Record<NotificationPlaceholder, string>>,
-  state: { misses: number },
-): unknown {
-  if (typeof value === "string") return renderString(value, values, state);
-  if (Array.isArray(value)) return value.map((item) => renderValue(item, values, state));
-  if (value && typeof value === "object") {
-    const out: Record<string, unknown> = {};
-    for (const [key, item] of Object.entries(value)) {
-      out[renderString(key, values, state)] = renderValue(item, values, state);
-    }
-    return out;
-  }
-  return value;
-}
-
-function renderString(
-  text: string,
-  values: Readonly<Record<NotificationPlaceholder, string>>,
-  state: { misses: number },
-): string {
-  // `replace` with a global regex resets `lastIndex` itself, so the shared
-  // pattern is safe to reuse across calls; `matchAll` on the same object would
-  // not be.
-  return text.replace(PLACEHOLDER_RE, (_whole, rawName: string) => {
-    if (!PLACEHOLDERS.has(rawName)) {
-      state.misses++;
-      return "";
-    }
-    return values[rawName as NotificationPlaceholder];
-  });
 }

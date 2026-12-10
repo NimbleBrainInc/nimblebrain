@@ -31,6 +31,33 @@ export interface PlacementDeclaration {
   route?: string;
 }
 
+/**
+ * A delivery a server offers: one call of one of its own tools that a scheduled
+ * task can make after each completed run to send its result somewhere (CONTRACT.md
+ * §5.9 of the tasks contract). It grants nothing: the host shows it to a person as
+ * a switch on a task's page, and only their switch writes it into the task's
+ * `deliver` and `allowedTools`.
+ *
+ * `tool` is a bare name on THIS server. The host qualifies it with the server's
+ * own name, so an offer can never name another server's tool.
+ */
+export interface DeliveryOfferDeclaration {
+  /** Unique among this server's offers; lowercase letters, digits, `-` and `_`. */
+  id: string;
+  /** What it does, in a person's words: "Email me the result". */
+  label: string;
+  /** The bare name of the tool on this server that delivers. */
+  tool: string;
+  /**
+   * The tool's arguments. Its strings may use `{{task}}`, `{{headline}}`,
+   * `{{output}}` and `{{link}}`, which are filled in per run, and no other
+   * `{{name}}`.
+   */
+  input?: Record<string, unknown>;
+  /** A sentence more, when the label needs one. */
+  description?: string;
+}
+
 /** Resolved placement entry — PlacementDeclaration + the server it belongs to. */
 export interface PlacementEntry extends PlacementDeclaration {
   serverName: string;
@@ -396,6 +423,14 @@ export interface HostManifestMeta {
    * catalog only, like {@link adminTools}: the grant is the operator's.
    */
   recordArguments?: boolean;
+  /**
+   * The deliveries this server offers a scheduled task's results
+   * ({@link DeliveryOfferDeclaration}). Grants nothing, like
+   * {@link notifications}: a person turns one on for a task, and that write
+   * records their run consent for the tool. Read from the catalog entry today;
+   * a malformed offer is dropped, the rest kept.
+   */
+  deliveries?: DeliveryOfferDeclaration[];
 }
 
 /** Runtime tracking for an installed connector. One per source. */

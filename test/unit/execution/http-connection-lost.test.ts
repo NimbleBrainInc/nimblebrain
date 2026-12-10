@@ -81,6 +81,17 @@ async function connect(worker: Worker): Promise<{
   return { target, writer };
 }
 
+/**
+ * Wait for the transport to report a failed delivery. A write resolves once the
+ * message is queued, so the failure arrives on the readable side, the way the
+ * runtime sees it.
+ */
+const failure = (target: AcpConnectionTarget): Promise<unknown> =>
+  (target.target as acp.Stream).readable
+    .getReader()
+    .read()
+    .catch(() => {});
+
 const request = (id: number): acp.AnyMessage => ({
   jsonrpc: "2.0",
   id,
@@ -94,6 +105,7 @@ describe("a worker connection", () => {
     const { target, writer } = await connect(worker);
     expect(target.lost?.()).toBe(false);
     await writer.write(request(1)).catch(() => {});
+    await failure(target);
     expect(target.lost?.()).toBe(true);
   });
 
@@ -101,6 +113,7 @@ describe("a worker connection", () => {
     const worker = scriptedWorker(() => Promise.reject(new TypeError("socket closed")));
     const { target, writer } = await connect(worker);
     await writer.write(request(1)).catch(() => {});
+    await failure(target);
     expect(target.lost?.()).toBe(true);
   });
 

@@ -60,7 +60,7 @@ import {
 import { resolveRequestOwnerId } from "../identity/owner.ts";
 import { addSpanEvent, requestIdentityAttrs, withSpan } from "../observability/index.ts";
 import { log } from "../observability/log.ts";
-import { getRequestContext } from "../runtime/request-context.ts";
+import { getRequestContext, runForNoOne } from "../runtime/request-context.ts";
 import { facetsClientExtension } from "../services/facets-extension.ts";
 import { lifecycleClientExtension } from "../services/lifecycle-extension.ts";
 import {
@@ -71,6 +71,7 @@ import {
 } from "../skills/skills-extension.ts";
 import { appsClientExtension } from "./apps-extension.ts";
 import { coerceInputForSchema } from "./coerce-input.ts";
+import { RefusedBeforeSendError } from "./credential-provider.ts";
 import {
   inlineTaskClient,
   TASKS_EXTENSION_ID,
@@ -321,6 +322,12 @@ export type McpTransportMode =
        * with a 401 that starts sign-in; see `createCredentialRequiredFetch`.
        */
       requireCredential?: boolean;
+      /**
+       * Called after a restart reconnects (`restart()`, whether `HealthMonitor`
+       * or an inline recovery drove it). Not called for the first `start()`;
+       * whoever awaits that sees it succeed.
+       */
+      onRestarted?: () => void;
     }
   | {
       type: "inProcess";
@@ -890,8 +897,9 @@ export class McpSource implements ToolSource {
     // Connect outside any host-resources call scope. A start can run inside a
     // tool call (an on-demand reconnect, a restart after a lost session), and
     // the standalone stream it opens, with its reconnects, would otherwise carry
-    // that call's user into every later request the server sends on it.
-    const starting = hostCallScope.exit(() => this.doStart());
+    // that call's user into every later request the server sends on it. For
+    // the same reason the connection's setup acts for no person.
+    const starting = runForNoOne(() => hostCallScope.exit(() => this.doStart()));
     this.startInFlight = starting;
     try {
       await starting;
@@ -1270,10 +1278,11 @@ export class McpSource implements ToolSource {
    * ending it, or the connection dropping it) re-listens, and a failed listen,
    * or a stream that ends as soon as it opens, retries with backoff, both for
    * as long as this client is the source's current one. A failure costs change notifications and nothing else, so it
-   * is logged, not thrown.
+   * is logged, not thrown. The stream serves the whole connection, so it acts
+   * for no person.
    */
   private listen(): Promise<void> {
-    const turn = this.listenQueue.then(() => this.openListenStream());
+    const turn = this.listenQueue.then(() => runForNoOne(() => this.openListenStream()));
     this.listenQueue = turn.catch(() => {});
     return turn;
   }
@@ -1729,7 +1738,7 @@ export class McpSource implements ToolSource {
       return this.subscription !== null;
     }
     try {
-      await client.subscribeResource({ uri });
+      await runForNoOne(() => client.subscribeResource({ uri }));
     } catch (err) {
       log.debug(
         "mcp",
@@ -2051,7 +2060,7 @@ export class McpSource implements ToolSource {
     const client = this.client;
     if (!client?.getServerCapabilities()?.resources) return [];
     try {
-      const list = await readResourceTemplatePages(client);
+      const list = await runForNoOne(() => readResourceTemplatePages(client));
       if (this.client === client) {
         this.resourceTemplatesMemo = list;
         this.resourceTemplatesRetryAt = 0;
@@ -2201,7 +2210,8 @@ export class McpSource implements ToolSource {
     const client = this.client;
     const hidden = this.hiddenTools();
     const p = (async () => {
-      const response = await client.listTools();
+      // The listing is cached and shared by everyone in the workspace.
+      const response = await runForNoOne(() => client.listTools());
       return response.tools
         .filter((t) => !hidden.has(t.name))
         .map((t) => {
@@ -3048,7 +3058,10 @@ export class McpSource implements ToolSource {
   async listResources(): Promise<{ resources: unknown[]; ok: boolean }> {
     if (!this.client) return { resources: [], ok: false };
     try {
-      const { resources } = await this.client.listResources(undefined, { cacheMode: "bypass" });
+      const client = this.client;
+      const { resources } = await runForNoOne(() =>
+        client.listResources(undefined, { cacheMode: "bypass" }),
+      );
       return { resources, ok: true };
     } catch {
       return { resources: [], ok: false };
@@ -3123,7 +3136,8 @@ export class McpSource implements ToolSource {
    * and a misbehaving server must not restart-storm the source.
    */
   async listSkills(): Promise<{ entries: unknown[]; ok: boolean; truncated: boolean }> {
-    if (!this.client) return { entries: [], ok: false, truncated: false };
+    const client = this.client;
+    if (!client) return { entries: [], ok: false, truncated: false };
     const probing = this.skillsDiscovery() === "probe";
     const entries: unknown[] = [];
     let cursor: string | undefined;
@@ -3134,9 +3148,9 @@ export class McpSource implements ToolSource {
         // `skills/list`: SDK v2 strips `resultType` from a result before
         // validating it against a schema that requires it, so it rejects every
         // conforming `skills/list` result (modelcontextprotocol/typescript-sdk#2789).
-        const result = await this.client.request(
-          { method: SKILLS_LIST_METHOD, params: cursor ? { cursor } : {} },
-          SkillsListResultSchema,
+        const params = cursor ? { cursor } : {};
+        const result = await runForNoOne(() =>
+          client.request({ method: SKILLS_LIST_METHOD, params }, SkillsListResultSchema),
         );
         entries.push(...result.skills);
         cursor = result.nextCursor;
@@ -3867,6 +3881,13 @@ export class McpSource implements ToolSource {
         type: "connector.health",
         data: { source: this.name, event: "source.restarted" },
       });
+      // The connection is up whatever the observer does; its failure must not
+      // turn this restart into a `source.restart_failed`.
+      try {
+        if (this.mode.type === "remote") this.mode.onRestarted?.();
+      } catch (err) {
+        log.warn(`[mcp] ${this.name} restart observer threw: ${String(err)}`);
+      }
       return true;
     } catch (err) {
       if (this.stopGeneration !== ownStopGeneration) return false;
@@ -4008,7 +4029,12 @@ function isClientActionable(err: unknown): boolean {
  *   distinct from `transport-dead` — see `recover`'s `recoverUnknown`.
  */
 export function classifyConnectionFailure(err: unknown): ConnectionFailure {
-  if (err === null || typeof err !== "object" || err instanceof RemoteResponseTooLargeError) {
+  if (
+    err === null ||
+    typeof err !== "object" ||
+    err instanceof RemoteResponseTooLargeError ||
+    err instanceof RefusedBeforeSendError
+  ) {
     return "none";
   }
   const code = (err as { code?: unknown }).code;

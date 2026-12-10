@@ -926,6 +926,13 @@ function privateArgs(now: number): Record<string, Obj> {
         receivedAt: at(now),
       },
     },
+    record_delivery: {
+      runId: "run_absent",
+      index: 0,
+      tool: "mail__send_to_me",
+      status: "delivered",
+      attempts: 1,
+    },
     delete_runs: { endedBefore: at(now) },
     delete_workspace: {},
   };
@@ -1416,6 +1423,107 @@ async function definitionCases(c: FullCtx): Promise<void> {
       expectPublicError(await person.call("create", args), "invalid_input", what);
     }
   });
+}
+
+// ── Delivery ─────────────────────────────────────────────────────────────
+
+async function deliveryCases(c: FullCtx): Promise<void> {
+  const { h, audit } = c;
+  const { host, person } = scenario(c, "delivery");
+  const name = taskName(audit, "delivered");
+  const target = {
+    tool: "mail__send_to_me",
+    input: { subject: "{{task}}: {{headline}}", body: "{{output}}", link: "{{ link }}" },
+  };
+  let taskId = "";
+  await h.run(
+    "a save refuses a delivery target allowedTools do not reach, or an unknown placeholder",
+    async () => {
+      for (const [what, deliver, allowedTools] of [
+        ["a tool outside allowedTools", [target], ["files__*"]],
+        ["a glob", [{ tool: "mail__*" }], ["mail__*"]],
+        ["an unknown placeholder", [{ tool: target.tool, input: { s: "{{title}}" } }], ["mail__*"]],
+      ] as const) {
+        expectPublicError(
+          await person.call("create", {
+            manifest: { name: taskName(audit, "refused delivery"), allowedTools, deliver },
+            body: "x",
+          }),
+          "invalid_input",
+          what,
+        );
+      }
+    },
+  );
+  await h.run(
+    "begin_run answers deliver with {{task}} filled in, and a later claim hands an unrecorded delivery over",
+    async () => {
+      taskId = await createTask(
+        person,
+        { name, allowedTools: ["mail__*"], deliver: [target] },
+        "x",
+      );
+      const { occ, runId } = await requestRun(host, person, taskId, CLOCK_START);
+      const begun = await beginRun(host, occ, 1, CLOCK_START);
+      const work = obj(begun.work, "work");
+      eq(
+        work.deliver,
+        [{ tool: target.tool, input: { ...target.input, subject: `${name}: {{headline}}` } }],
+        "work.deliver",
+      );
+      expectCode(
+        await host.conn.call("record_delivery", {
+          runId,
+          index: 0,
+          tool: target.tool,
+          status: "delivered",
+          attempts: 1,
+        }),
+        "invalid_input",
+        "record_delivery before end_run",
+      );
+      await host.end(runId, 1, outcome({ start: CLOCK_START, output: "done" }));
+      const later = await host.begin(occ.ref, 2, CLOCK_START);
+      eq(
+        later.completed,
+        { runId, taskId: begun.taskId, ownerId: begun.ownerId, work, output: "done" },
+        "a later claim's completed, before any delivery is recorded",
+      );
+      const failed = {
+        runId,
+        index: 0,
+        tool: target.tool,
+        status: "failed",
+        attempts: 3,
+        error: "timeout",
+      };
+      const first = await okCall(host.conn, "record_delivery", failed);
+      assert(list(first.notices, "notices").length === 1, "a failed delivery raised no notice");
+      const repeat = await okCall(host.conn, "record_delivery", { ...failed, status: "delivered" });
+      eq(repeat.notices, first.notices, "a repeat's notices");
+      const recorded = await host.begin(occ.ref, 3, CLOCK_START);
+      assert(
+        !("completed" in recorded),
+        "a skip carried completed after every target was recorded",
+      );
+      expectCode(
+        await host.conn.call("record_delivery", { ...failed, index: 1 }),
+        "invalid_input",
+        "record_delivery for a target the work did not deliver",
+      );
+      expectCode(
+        await host.conn.call("record_delivery", { ...failed, runId: "run_absent" }),
+        "run_not_found",
+        "record_delivery for an unknown run",
+      );
+      const result = obj((await runResult(person, runId)).result, "result");
+      eq(
+        result.deliveries,
+        [{ tool: target.tool, status: "failed", attempts: 3, error: "timeout" }],
+        "result.deliveries",
+      );
+    },
+  );
 }
 
 // ── The clock rule and due ───────────────────────────────────────────────
@@ -3130,6 +3238,7 @@ const FLOW_GROUPS: Array<[string, (c: FullCtx) => Promise<void>]> = [
   ["paging", pagingCases],
   ["fencing", fencingCases],
   ["run flow", runFlowCases],
+  ["delivery", deliveryCases],
   ["cancel", cancelCases],
   ["assessment", assessmentCases],
   ["batches", batchCases],

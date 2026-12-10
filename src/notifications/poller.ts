@@ -7,6 +7,7 @@ import {
   notificationsTruncatedTotal,
 } from "../api/metrics.ts";
 import { log } from "../observability/log.ts";
+import { runForNoOne } from "../runtime/request-context.ts";
 import type { McpSource } from "../tools/mcp-source.ts";
 import type { WorkspaceStore } from "../workspace/workspace-store.ts";
 import { readNotificationsConfig, sourceMaxLevel } from "./config.ts";
@@ -481,7 +482,10 @@ export class NotificationPoller {
     const startedAt = this.#now();
     let body: string | undefined;
     try {
-      const data = await target.source.readResource(uri, { reconnect: true, logFailures: true });
+      // The outbox is the workspace's: its poll names no person.
+      const data = await runForNoOne(() =>
+        target.source.readResource(uri, { reconnect: true, logFailures: true }),
+      );
       body = data?.text;
     } catch (err) {
       log.warn(

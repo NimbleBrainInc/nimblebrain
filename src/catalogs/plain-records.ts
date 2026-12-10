@@ -62,7 +62,7 @@ export async function plainConnectorRecords(
       const claims = claimsOf(entries, serverName, recordedRegistry(ref));
       const claim = claims[0];
       if (claims.length !== 1 || !claim || claim.entry.type === SERVER_RECORD_TYPE) continue;
-      const contents = await contentsOf(claim.entry, deps);
+      const contents = await listedArtifactContents(claim.entry, deps);
       const server = contents?.servers.find((s) => servesAt(s, claim.name, ref));
       if (server) out.push({ address: claim.entry.address, detail: server.detail });
     }
@@ -73,7 +73,16 @@ export async function plainConnectorRecords(
   }
 }
 
-function contentsOf(entry: ListedEntry, deps: PlainRecordDeps): Promise<PluginContents | null> {
+/**
+ * A listed plugin entry's verified contents, or null when its artifact cannot
+ * be read: fetched once per digest (cached on disk as install caches it, and
+ * memoized in process), a failed read tried again after {@link RETRY_MS}.
+ * Never throws.
+ */
+export function listedArtifactContents(
+  entry: ListedEntry,
+  deps: Pick<PlainRecordDeps, "workDir" | "fetchImpl">,
+): Promise<PluginContents | null> {
   const key = `${entry.address} ${entry.digest ?? ""}`;
   const known = reads.get(key);
   if (known) return known.read.then((c) => (c || Date.now() - known.at < RETRY_MS ? c : retry()));

@@ -8,10 +8,23 @@ the token; servers only verify and enforce on it.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import pgbulkhead
 from pgbulkhead import context_from_claims
+
+
+@dataclass(frozen=True, slots=True)
+class VerifiedUser:
+    """The person a request acts for, as the verified token names them.
+
+    Present only on audiences the authorizer allows to carry a person; the token proves the
+    tenant's runtime asserted this person, not that the person may do any particular thing.
+    ``email`` is left out of ``repr`` so that logging a context never writes an address.
+    """
+
+    id: str
+    email: str = field(repr=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -25,11 +38,16 @@ class SecurityContext(pgbulkhead.SecurityContext):
       the active workspace. A read grant does NOT imply write (writes go to the
       active workspace only — enforced by the RLS ``WITH CHECK``).
     - ``scopes`` — capability scopes (e.g. ``crm:write``).
+    - ``user`` — the person the request acts for, when the verified token names one
+      (:class:`VerifiedUser`); ``None`` otherwise. A server that must act for a person reads
+      it with :func:`~nimblebrain_server_sdk.db.require_verified_user`. It is the one user
+      identity: ``security_context_from_edge_headers`` sets ``user_id`` to ``user.id``.
     """
 
     # Required here, unlike pgbulkhead's (where a single-key model has no workspace): every
     # NimbleBrain context names its active workspace.
     workspace_id: str
+    user: VerifiedUser | None = None
 
     @classmethod
     def from_claims(cls, claims: dict[str, object]) -> SecurityContext:

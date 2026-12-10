@@ -168,10 +168,11 @@ One ledger line per target, per notification.
 | `batching for the task` | no | An agent target whose task has not answered the offer yet | — |
 | `refused` | yes | A gate said no: the author may not use that tool, the route names no event-scheduled task of theirs, the item would pass the task's fire ceiling, or this runtime runs no tasks | no |
 | `skipped` | yes | The author has left the workspace, or the task is off or did not want the item | no |
-| `failed` | yes | A tool call did not complete and the retry budget is spent, or an offer to a task did not settle | no |
+| `failed` | yes | A tool call did not complete and the retry budget is spent, the tool reported an error it marks as not retryable, or an offer to a task did not settle | no |
 
 **Three attempts across about five minutes** — immediately, then after a minute,
-then after four more. Retry state lives on the item, so a restart mid-delivery
+then after four more. A tool error the tool marks as not retryable (`retryable: false`
+in its error, such as an argument it rejects) is `failed` at once. Retry state lives on the item, so a restart mid-delivery
 resumes rather than starting over, and nothing already delivered is sent again.
 
 A route the ceiling blocked writes **no line at all**.
