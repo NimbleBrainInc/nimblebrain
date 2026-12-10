@@ -90,7 +90,6 @@ export function createAgentRuntimes(
       throw new Error(`execution.default names "${id}", which is not a configured runtime`);
     return runtime;
   };
-
   select(config?.default);
   return { select };
 }

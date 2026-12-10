@@ -218,6 +218,23 @@ describe("a default runtime that brings its own model", () => {
     expect(nativeCalls).toEqual([]);
   });
 
+  test("rejects empty and whitespace model ids even when an own-model runtime has no model policy", async () => {
+    for (const bad of ["", "   "]) {
+      const err = await runtime
+        .chat({
+          message: "bad model",
+          workspaceId: TEST_WORKSPACE_ID,
+          identity: USER,
+          model: bad,
+        })
+        .then(
+          () => undefined,
+          (e: unknown) => e,
+        );
+      expect(err).toBeInstanceOf(ModelNotAllowedError);
+    }
+  });
+
   test("unpinned one-shot executeTask runs on the agent's own model without calling set_config_option", async () => {
     const before = agentLog.configCalls.length;
     const res = await runtime.executeTask({

@@ -99,6 +99,8 @@ const AVAILABLE = {
 let container: HTMLDivElement;
 let root: ReturnType<typeof ReactDOMClient.createRoot>;
 
+let lastSendModel: string | undefined = "__unset__";
+
 async function mountPanel(
   convId?: string,
   runsOn?: {
@@ -111,6 +113,7 @@ async function mountPanel(
     models?: { id: string; name: string }[];
   },
 ): Promise<void> {
+  lastSendModel = "__unset__";
   container = document.createElement("div");
   document.body.appendChild(container);
   root = ReactDOMClient.createRoot(container);
@@ -135,7 +138,9 @@ async function mountPanel(
               messages: [],
               isStreaming: false,
               error: null,
-              sendMessage: async () => {},
+              sendMessage: async (_text, _files, model) => {
+                lastSendModel = model;
+              },
               newConversation: () => {},
             }),
           }),
@@ -306,5 +311,45 @@ describe("ChatPanel model control on a runtime that brings its own model", () =>
     });
     expect(modelControl()?.textContent).toContain("Opus 5.5");
     expect(container.textContent).not.toContain("(Sonnet)");
+  });
+
+  test("matches a bare worker model id to its catalog entry and sends it when unpicked", async () => {
+    await mountPanel(undefined, {
+      ...CLAUDE,
+      model: "claude-opus-5-5",
+      models: [
+        { id: "anthropic:claude-opus-5-5", name: "Claude Opus 5.5" },
+        { id: "anthropic:claude-sonnet-5-5", name: "Claude Sonnet 5.5" },
+      ],
+    });
+    expect(modelControl()?.textContent).toContain("Opus 5.5");
+    expect(container.textContent).not.toContain("(claude-opus-5-5)");
+
+    const textarea = container.querySelector("textarea");
+    expect(textarea).not.toBeNull();
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set;
+      setter?.call(textarea, "hello");
+      textarea?.dispatchEvent(new window.Event("input", { bubbles: true }));
+    });
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('button[aria-label="Send message"]')?.click();
+    });
+    expect(lastSendModel).toBe("anthropic:claude-opus-5-5");
+  });
+
+  test("sends undefined when nothing is picked on a non-own-model runtime", async () => {
+    await mountPanel();
+    const textarea = container.querySelector("textarea");
+    expect(textarea).not.toBeNull();
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set;
+      setter?.call(textarea, "hello");
+      textarea?.dispatchEvent(new window.Event("input", { bubbles: true }));
+    });
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('button[aria-label="Send message"]')?.click();
+    });
+    expect(lastSendModel).toBeUndefined();
   });
 });

@@ -2043,7 +2043,6 @@ export class Runtime {
       // delegating to `chat()`, so without this a detached conversation would
       // reach `_chatInner` already existing and unpinned.
       model: this.resolveRequestModelString(request.model),
-      ...(request.model === undefined ? { useOwnModel: true } : {}),
       ...(request.newConversationId ? { id: request.newConversationId } : {}),
     });
 
@@ -2235,7 +2234,6 @@ export class Runtime {
       workspaceId: convWsId,
       // The conversation's model binding, fixed for its whole life.
       model: this.resolveRequestModelString(request.model),
-      ...(request.model === undefined ? { useOwnModel: true } : {}),
       ...(request.newConversationId ? { id: request.newConversationId } : {}),
     });
 
@@ -3538,7 +3536,8 @@ export class Runtime {
     const onOwnModel =
       this.agentRuntimes.select(this.config.execution?.default).capabilities.ownModel !== undefined;
     const allowed = onOwnModel
-      ? isModelInPolicy(requestModel, this.config.modelPolicy?.allowed)
+      ? isQualifiedModelId(requestModel) &&
+        isModelInPolicy(requestModel, this.config.modelPolicy?.allowed)
       : this.isModelPermitted(requestModel);
     if (!allowed) {
       throw new ModelNotAllowedError(requestModel, this.getConfiguredProviders());
