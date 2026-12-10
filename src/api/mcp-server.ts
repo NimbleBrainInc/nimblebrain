@@ -79,7 +79,11 @@ import {
 } from "../orchestrator/index.ts";
 import { assertToolAllowed } from "../permissions/assert-tool-allowed.ts";
 import { wrapContained } from "../prompt/containment.ts";
-import { type RequestContext, runWithRequestContext } from "../runtime/request-context.ts";
+import {
+  type RequestContext,
+  runForNoOne,
+  runWithRequestContext,
+} from "../runtime/request-context.ts";
 import type { Runtime } from "../runtime/runtime.ts";
 import {
   parseSkillEntry,
@@ -700,7 +704,8 @@ async function workspacePrompts(runtime: Runtime | null, wsId: string): Promise<
     const client = source.getServerCapabilities()?.prompts ? source.getClient() : null;
     if (!client) continue;
     try {
-      for (const prompt of (await client.listPrompts()).prompts) {
+      // A listing names no person, as every connector listing does.
+      for (const prompt of (await runForNoOne(() => client.listPrompts())).prompts) {
         prompts.push({ ...prompt, name: `${source.name}__${prompt.name}` });
       }
     } catch (err) {

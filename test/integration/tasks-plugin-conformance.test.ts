@@ -39,7 +39,7 @@ const HOST_META_KEY = "ai.nimblebrain/host";
 const PANEL_URI = "ui://tasks/panel";
 
 /** Every case of the full run: the runner's case list, all of which must pass. */
-const FULL_CASES = 116;
+const FULL_CASES = 118;
 /** Public-only mode against an implementation: it serves the private tools it implements. */
 const PUBLIC_ONLY_EXPECTED_FAILURE = "no private tool is listed";
 
@@ -295,7 +295,7 @@ describe("tasks plugin: transports and handshake", () => {
     try {
       const tools = (await client.listTools()).tools.map((t) => t.name).sort();
       expect(tools).toEqual([...PUBLIC_TOOLS, ...PRIVATE_TOOLS].sort());
-      expect(tools).toHaveLength(21);
+      expect(tools).toHaveLength(22);
       const now = "2031-03-01T00:00:00.000Z";
       const meta = (principal: "host" | "person") => ({
         "ai.nimblebrain/context": { workspaceId: WORKSPACE, ownerId: "usr_stdio", principal, now },

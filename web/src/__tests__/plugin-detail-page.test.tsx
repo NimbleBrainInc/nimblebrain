@@ -76,6 +76,11 @@ const signOutPersonalConnector = mock<typeof ApiClient.signOutPersonalConnector>
 const removePersonalConnector = mock<typeof ApiClient.removePersonalConnector>(
   async () => ({}) as Awaited<ReturnType<typeof ApiClient.removePersonalConnector>>,
 );
+const updatePlugin = mock<typeof ApiClient.updatePlugin>(async (address) => ({
+  ok: true,
+  address,
+  updated: true,
+}));
 
 mock.module("../api/client", () => ({
   ...realClient,
@@ -89,6 +94,7 @@ mock.module("../api/client", () => ({
   initiateComposioIdentityConnect,
   signOutPersonalConnector,
   removePersonalConnector,
+  updatePlugin,
   listConnectorToolsWithPermissions: async () => ({
     scope: "workspace",
     serverName: "github",
@@ -169,9 +175,11 @@ beforeEach(() => {
     initiateComposioIdentityConnect,
     signOutPersonalConnector,
     removePersonalConnector,
+    updatePlugin,
   ]) {
     m.mockClear();
   }
+  updatePlugin.mockImplementation(async (address) => ({ ok: true, address, updated: true }));
   listPersonalConnectors.mockImplementation(async () => ({ connectors: personal }));
   signOutPersonalConnector.mockImplementation(
     async () => ({}) as Awaited<ReturnType<typeof ApiClient.signOutPersonalConnector>>,
@@ -732,6 +740,71 @@ describe("PluginDetailPage — a grant changed elsewhere", () => {
     expect(listPlugins.mock.calls.length).toBe(listings + 1);
     expect(listPersonalConnectors.mock.calls.length).toBe(records + 1);
     expect(workspaceRows(mounted.container).map((r) => r.state)).toEqual(["On", "On", "Off"]);
+  });
+});
+
+describe("PluginDetailPage — a catalog update", () => {
+  const githubUpdate: Plugin = { ...GITHUB, address: "github@acme", updateAvailable: true };
+  const granolaUpdate: Plugin = {
+    ...granola(true),
+    address: "granola@acme",
+    updateAvailable: true,
+  };
+
+  test("a workspace admin updates a workspace plugin in this workspace, and the page reads it again", async () => {
+    plugins = [githubUpdate];
+    mounted = await mount(pagePath(GITHUB.id), "admin");
+    const listings = listPlugins.mock.calls.length;
+    const reads = getInstalledConnector.mock.calls.length;
+
+    plugins = [{ ...GITHUB, address: "github@acme", updateAvailable: false }];
+    await click(testId(mounted.container, "plugin-update"));
+
+    expect(updatePlugin).toHaveBeenCalledWith("github@acme", "workspace", WS_ID);
+    expect(document.body.textContent).toContain("GitHub is updated");
+    expect(listPlugins.mock.calls.length).toBeGreaterThan(listings);
+    expect(getInstalledConnector.mock.calls.length).toBeGreaterThan(reads);
+    expect(testId(mounted.container, "plugin-update")).toBeNull();
+  });
+
+  test("a member sees the update line without Update", async () => {
+    plugins = [githubUpdate];
+    mounted = await mount(pagePath(GITHUB.id), "member");
+    expect(testId(mounted.container, "plugin-catalog")?.textContent).toContain("has an update");
+    expect(testId(mounted.container, "plugin-update")).toBeNull();
+  });
+
+  test("a required plugin never offers Update", async () => {
+    plugins = [{ ...githubUpdate, required: true }];
+    mounted = await mount(pagePath(GITHUB.id), "admin");
+    expect(testId(mounted.container, "plugin-update")).toBeNull();
+  });
+
+  test("the owner updates a personal plugin on their identity", async () => {
+    plugins = [granolaUpdate];
+    personal = [granolaConnector([WS_ID])];
+    mounted = await mount(pagePath("person:granola"), "member");
+    const records = listPersonalConnectors.mock.calls.length;
+
+    await click(testId(mounted.container, "plugin-update"));
+
+    expect(updatePlugin).toHaveBeenCalledWith("granola@acme", "person", WS_ID);
+    expect(document.body.textContent).toContain("Granola is updated");
+    expect(listPersonalConnectors.mock.calls.length).toBeGreaterThan(records);
+  });
+
+  test("a failed update says why and leaves Update on the page", async () => {
+    updatePlugin.mockImplementation(async () => {
+      throw new Error("catalog unreachable");
+    });
+    plugins = [githubUpdate];
+    mounted = await mount(pagePath(GITHUB.id), "admin");
+
+    await click(testId(mounted.container, "plugin-update"));
+
+    expect(document.body.textContent).toContain("Couldn't update GitHub");
+    expect(document.body.textContent).toContain("catalog unreachable");
+    expect(testId(mounted.container, "plugin-update")?.textContent).toBe("Update");
   });
 });
 

@@ -76,6 +76,7 @@ The key words MUST, MUST NOT, SHOULD and MAY are as in RFC 2119.
 | `begin_run` | private | — | | — | A claimed occurrence: skip it, or the run to execute |
 | `end_run` | private | — | | — | Record how a run ended; answers the notices to deliver |
 | `offer_event` | private | — | | — | Offer a routed notification to a task |
+| `record_delivery` | private | — | | — | Record how one delivery target of an ended run ended; answers the notices to deliver |
 | `delete_runs` | private | — | | — | Remove the runs of a workspace that ended before an instant, a bounded batch per call |
 | `delete_workspace` | private | — | | — | Purge every owner's tasks, runs and batches in a workspace |
 
@@ -90,8 +91,8 @@ contract reads `principal`, `workspaceId`, `ownerId`, `now`, `unattended` and `c
 
 - **Public tools and `offer_event` are walled to one workspace and one owner.**
   A task belongs to the owner and workspace of the call that created it.
-- **`due`, `begin_run`, `end_run`, `delete_runs` and `delete_workspace` are walled to one
-  workspace** and carry no owner: they read or write every owner's records there.
+- **`due`, `begin_run`, `end_run`, `record_delivery`, `delete_runs` and `delete_workspace` are
+  walled to one workspace** and carry no owner: they read or write every owner's records there.
   `begin_run` names a run's owner, and the host acts as that owner only when it holds that
   owner's run consent for the run's task (§9).
 - **Out of scope is indistinguishable from absent.** Another owner's or another workspace's
@@ -160,6 +161,12 @@ The public tools' behaviour, where a schema cannot state it.
   notifications, §5.6), or left out (runs only when asked). A cron always names its IANA
   timezone. A read returns the schedule as one object holding the keys of the form it was
   written in. `enabled` gates the schedule and events; `run` runs a disabled task.
+- **`deliver`** names up to 5 tool calls the host makes as the task's owner after each run that
+  completes (§5.9). Each target is `{ tool, input? }`: `tool` one tool's exact name, which some
+  `allowedTools` entry matches by the host's glob grammar (host-context §6), and `input` its
+  arguments, at most 16 KiB in serialized size, whose strings may use `{{task}}`, `{{headline}}`,
+  `{{output}}` and `{{link}}` and no other `{{name}}`. A save that breaks any of these fails
+  `invalid_input`. `update` replaces the list; `null` clears it.
 - **A token budget** (`tokenBudget`) caps the tokens a task's runs spend per UTC calendar day,
   per UTC calendar month, or in total. The implementation enforces it through the run's spend
   accounts (§7), and disables the task when it is spent.
@@ -310,10 +317,10 @@ runs**, runs it, and enforces every limit. Nothing runs except through this flow
    to the workspace, judged at the context's `now` (§6). `token` is the claim's fencing token;
    it alone fences (item 8).
 7. **The implementation answers a skip or a run:**
-   - `{ decision: "skip", reason, interrupted?, notices? }` for an occurrence that is no longer
-     owed (the definition changed, was disabled or deleted, the run was cancelled while queued,
-     a budget is spent). It records what its own records need, and the skip settles the item.
-     `reason` is diagnostic.
+   - `{ decision: "skip", reason, interrupted?, notices?, completed? }` for an occurrence that
+     is no longer owed (the definition changed, was disabled or deleted, the run was cancelled
+     while queued, a budget is spent). It records what its own records need, and the skip
+     settles the item. `reason` is diagnostic; `completed` is §5.9's.
    - `{ decision: "run", runId, taskId, ownerId, work }`: the run's id, minted by the
      implementation; the id of the definition it runs; the owner the implementation stored for
      that definition (the caller that saved it); and the work spec (§7). The host looks up the
@@ -330,7 +337,8 @@ runs**, runs it, and enforces every limit. Nothing runs except through this flow
    cost its metering recorded for the run, which closes the record, its budget and its notices.
    The host that sends that `end_run` did not start the run, so the outcome's `startedAt` is
    not when it started: the implementation records the run's start as the context `now` of the
-   `begin_run` that answered it, and ignores the outcome's.
+   `begin_run` that answered it, and ignores the outcome's. A run that has already ended is
+   answered `skip` without `interrupted`, carrying `completed` while it owes deliveries (§5.9).
    A scheduled run that crashed after `begin_run` is recorded, never run again: running it
    again would repeat what it already sent or wrote.
 
@@ -408,8 +416,8 @@ How long ended runs are kept is the host's decision: the host computes a cutoff 
 implementation deletes.
 
 **`delete_runs({ endedBefore })`** is walled to one workspace, with no owner. It removes runs that
-ended before `endedBefore`, earliest first, with their inputs, results, fences and the idempotency
-keys that name them. It also removes skip fences and event-dedup entries recorded before it, except
+ended before `endedBefore`, earliest first, with their inputs, results, recorded deliveries,
+fences and the idempotency keys that name them. It also removes skip fences and event-dedup entries recorded before it, except
 a skip fence whose `interrupted` names a run still open, which stays until that run is removed; and
 one-offs last saved before it that have no run left. Removing a fence never makes an occurrence owed
 again: a later `begin_run` for a removed run's `ref` answers `skip`.
@@ -430,6 +438,53 @@ again: a later `begin_run` for a removed run's `ref` answers `skip`.
   repeat, and an `end_run` repeated for a removed run fails `run_not_found`.
 - **An implementation MUST NOT remove this data by age on its own.** A storage limit answers
   `quota_exceeded`.
+
+### 5.9 Delivery
+
+A definition's `deliver` (§4) makes a completed run deliver its result itself: an email to its
+owner, a chat message, any tool call. The implementation answers the targets in the work spec;
+the host makes the calls and reports each one's end. Nothing here names a channel.
+
+- **The work spec carries the targets** (§7), each `input` with `{{task}}` replaced by the
+  task's name: that is the definition's fact, so the implementation fills it in. A batch's runs
+  carry none. Placeholders are rendered in every string of `input`, keys included, as text,
+  with no escaping; `{{ name }}` is spaced freely.
+- **Only a run that ends `complete` delivers.** After its `end_run` is acknowledged, the host
+  renders the run's own placeholders in each target's input: `{{headline}}` (the first sentence
+  of the output's first non-blank line, a Markdown heading's `#` marks dropped, at most 100
+  characters, cut at a word boundary with `…` when longer), `{{output}}`
+  (the whole output) and `{{link}}` (where a person reads the run; empty when the host cannot
+  build one). A run that ends any other way delivers nothing: it already raises its own notice
+  (§11), and its partial output is not a result to send.
+- **A later claim of the run's `ref` hands the deliveries over again.** While the run ended
+  `complete` and a target of its work has no record, the skip answering it (§5.2 item 9) carries
+  `completed: { runId, taskId, ownerId, work, output }`: the work spec the run was answered and
+  its output. The host enqueues those deliveries as after an acknowledged `end_run`, so a lost
+  acknowledgement, or a host that stopped before enqueueing, loses none.
+- **Each target is a tool call as `ownerId`, made through the host's unattended dispatch**, so it
+  passes the gates a run's own calls do: the owner is a member now (else `skipped`), the tool is
+  not one the host refuses to unattended calls, and the workspace wall and the owner's
+  permissions hold. **A delivery never reaches a tool its run could not**: the host calls the
+  tool only when it matches a glob in the owner's run consent for the task (§9) and one in the
+  work's `allowedTools`, read again at each attempt, else the target ends `denied`.
+- **Delivery is at least once.** A call that does not complete (an error, a timeout, a lost
+  claim) is tried again, at most three times in all: at once, a minute later, four minutes after
+  that. A call that timed out may have run, so a target can be called twice. A refusal is not
+  tried again, nor is a tool error the tool marks not retryable.
+- **`record_delivery({ runId, index, tool, status, attempts, error? })`** reports how one
+  target ended: `delivered`, `failed` (every attempt failed), `denied` (a gate refused it: only a
+  person changes that) or `skipped` (the owner is not a member now); `index` its position in
+  the work spec's `deliver`; `error`, unless delivered, the host's class for why, never the
+  tool's text. Walled to the workspace with no owner. The first record for a run and `index`
+  stands: a repeat records nothing and answers the first's notices. A run whose `end_run` has
+  not landed, or an `index` its work did not deliver, fails `invalid_input`; a run `begin_run`
+  never answered, or one `delete_runs` removed, `run_not_found`.
+- **A `failed` or `denied` target raises a notice** (§11): content-free, naming the run and the
+  owner by id.
+- **The recorded targets are on the run's result**, as `run_result`'s `result.deliveries`, in
+  the definition's order; one still being tried is absent. They are removed with the run (§5.8).
+- **The implementation never calls a tool**, and never renders `{{headline}}`, `{{output}}` or
+  `{{link}}`: those are the run's, and only the host has them.
 
 ## 6. The clock rule
 
@@ -483,6 +538,7 @@ agent run through the host's door. Every level is closed.
 | `spendAccounts` | no | Up to 8 of `{ id, unit, remaining, sharedBy? }` (below) |
 | `exclusiveKey` | no | At most one run per key in flight in the workspace (§5.5) |
 | `trigger` | no | `scheduled`, `manual` or `event`: telemetry only |
+| `deliver` | no | Up to 5 of `{ tool, input? }`: the definition's targets, `{{task}}` filled in, which the host calls after the run completes (§5.9) |
 
 - **Containment and the output-schema instruction are the host's.** The implementation passes
   data and a schema; it never writes prompt text that wraps them.
@@ -600,7 +656,8 @@ this contract. For this contract:
   person who stated consent while present, in this workspace and under this contract, and
   reaches only tools in both that person's stated tools and the work: no person, agent or
   implementation can make a run act for someone who never consented, in another workspace or
-  under another contract, or widen what it may call. No unattended run ever records consent,
+  under another contract, or widen what it may call; a delivery (§5.9) is held to the same two
+  lists. No unattended run ever records consent,
   so a run cannot set up more work under anyone's authority. The implementation chooses which
   recorded owner and task a run is (the `ownerId` and `taskId` it answers `begin_run` with),
   and reaches only the (owner, task) pairs someone recorded while present. Consent does not
@@ -627,8 +684,8 @@ this contract. For this contract:
 
 Notices are how the implementation tells a workspace that something about a task needs
 attention (a run failed, a task was disabled, a batch paused, a deliverable failed its schema).
-They come back on `end_run`, on a `begin_run` skip, and on `offer_event`; the implementation
-keeps no outbox. A notice is `{ id, title, body, level }`, `level` one of `info`, `attention`,
+They come back on `end_run`, on a `begin_run` skip, on `offer_event` and on
+`record_delivery`; the implementation keeps no outbox. A notice is `{ id, title, body, level }`, `level` one of `info`, `attention`,
 `urgent`.
 
 - **The host delivers each notice to the workspace's inbox once.** Notice ids are unique and
@@ -732,6 +789,11 @@ the runner checks at least:
 - `runs`: filtered on `execution` and `verdict`, and `invalid_input` for a cursor it did not
   give;
 - `delete`: the task's open runs cancelled, a begun one listed in `due`'s `cancel`;
+- delivery: a save refusing a target `allowedTools` do not reach, a glob and an unknown
+  placeholder; `begin_run` answering `deliver` with `{{task}}` filled in and the host's
+  placeholders kept; `record_delivery` refused before `end_run` and for an index the work did
+  not deliver, `run_not_found` for an unknown run, first-wins with the same notices on a repeat,
+  a notice for a failed target, and the record on `run_result`;
 - an owner id that is an object key of the language (`__proto__`) walled like any other;
 - cancel: a cancelled run that `begin_run` answered appears in `due`'s `cancel` on every call
   until its `end_run`, and no id outside those runs ever does;

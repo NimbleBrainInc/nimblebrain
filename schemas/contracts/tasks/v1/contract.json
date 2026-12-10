@@ -265,6 +265,15 @@
         "$ref": "#/$defs/offer_event_output"
       }
     },
+    "record_delivery": {
+      "visibility": "private",
+      "input": {
+        "$ref": "#/$defs/record_delivery_input"
+      },
+      "output": {
+        "$ref": "#/$defs/record_delivery_output"
+      }
+    },
     "delete_runs": {
       "visibility": "private",
       "input": {
@@ -334,7 +343,7 @@
       },
       {
         "code": "invalid_input",
-        "meaning": "The arguments do not match the tool's input schema, or a rule of this contract the schema cannot state (such as a cursor this implementation did not give, or delete_runs' endedBefore after the call's now). Nothing was written."
+        "meaning": "The arguments do not match the tool's input schema, or a rule of this contract the schema cannot state (such as a cursor this implementation did not give, delete_runs' endedBefore after the call's now, or record_delivery for a run not yet ended or an index its work spec did not deliver). Nothing was written."
       },
       {
         "code": "scope_missing",
@@ -346,7 +355,7 @@
       },
       {
         "code": "run_not_found",
-        "meaning": "end_run named a run that begin_run never answered with a work spec in scope, or that delete_runs removed."
+        "meaning": "end_run or record_delivery named a run that begin_run never answered with a work spec in scope, or that delete_runs removed."
       },
       {
         "code": "task_not_found",
@@ -583,6 +592,31 @@
               "properties": {},
               "additionalProperties": true,
               "description": "JSON Schema the deliverable must match, at most 65536 bytes of compact UTF-8 JSON (serialized size, CONTRACT.md §4)."
+            },
+            "deliver": {
+              "minItems": 1,
+              "maxItems": 5,
+              "description": "Tool calls made as you after each run that completes, in order, to deliver its result (an email to yourself, a chat message). Each is retried on failure; its outcome is on the run's result.",
+              "type": "array",
+              "items": {
+                "additionalProperties": false,
+                "type": "object",
+                "required": [
+                  "tool"
+                ],
+                "properties": {
+                  "tool": {
+                    "minLength": 1,
+                    "maxLength": 256,
+                    "description": "The tool to call, by its exact name (not a glob). It must match an allowedTools entry: a delivery reaches only what the task's runs may reach.",
+                    "type": "string"
+                  },
+                  "input": {
+                    "type": "object",
+                    "description": "The tool's arguments, at most 16384 bytes of compact UTF-8 JSON. Each string in it (keys included) may use {{task}} (the task's name), {{headline}} (the output's first line), {{output}} (the whole output) and {{link}} (where the run can be read); no other {{name}}."
+                  }
+                }
+              }
             }
           }
         },
@@ -711,6 +745,27 @@
               "type": "object",
               "patternProperties": {
                 "^(.*)$": {}
+              }
+            },
+            "deliver": {
+              "description": "The tool calls each completed run delivers its result through.",
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "tool"
+                ],
+                "properties": {
+                  "tool": {
+                    "type": "string"
+                  },
+                  "input": {
+                    "type": "object",
+                    "patternProperties": {
+                      "^(.*)$": {}
+                    }
+                  }
+                }
               }
             },
             "maxIterations": {
@@ -1126,6 +1181,39 @@
                   "type": "null"
                 }
               ]
+            },
+            "deliver": {
+              "description": "Replaces the list; null: no delivery.",
+              "anyOf": [
+                {
+                  "minItems": 1,
+                  "maxItems": 5,
+                  "description": "Tool calls made as you after each run that completes, in order, to deliver its result (an email to yourself, a chat message). Each is retried on failure; its outcome is on the run's result.",
+                  "type": "array",
+                  "items": {
+                    "additionalProperties": false,
+                    "type": "object",
+                    "required": [
+                      "tool"
+                    ],
+                    "properties": {
+                      "tool": {
+                        "minLength": 1,
+                        "maxLength": 256,
+                        "description": "The tool to call, by its exact name (not a glob). It must match an allowedTools entry: a delivery reaches only what the task's runs may reach.",
+                        "type": "string"
+                      },
+                      "input": {
+                        "type": "object",
+                        "description": "The tool's arguments, at most 16384 bytes of compact UTF-8 JSON. Each string in it (keys included) may use {{task}} (the task's name), {{headline}} (the output's first line), {{output}} (the whole output) and {{link}} (where the run can be read); no other {{name}}."
+                      }
+                    }
+                  }
+                },
+                {
+                  "type": "null"
+                }
+              ]
             }
           }
         },
@@ -1254,6 +1342,27 @@
               "type": "object",
               "patternProperties": {
                 "^(.*)$": {}
+              }
+            },
+            "deliver": {
+              "description": "The tool calls each completed run delivers its result through.",
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "tool"
+                ],
+                "properties": {
+                  "tool": {
+                    "type": "string"
+                  },
+                  "input": {
+                    "type": "object",
+                    "patternProperties": {
+                      "^(.*)$": {}
+                    }
+                  }
+                }
               }
             },
             "maxIterations": {
@@ -1700,6 +1809,27 @@
                 "^(.*)$": {}
               }
             },
+            "deliver": {
+              "description": "The tool calls each completed run delivers its result through.",
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "tool"
+                ],
+                "properties": {
+                  "tool": {
+                    "type": "string"
+                  },
+                  "input": {
+                    "type": "object",
+                    "patternProperties": {
+                      "^(.*)$": {}
+                    }
+                  }
+                }
+              }
+            },
             "maxIterations": {
               "type": "number"
             },
@@ -2108,6 +2238,31 @@
                   "additionalProperties": true,
                   "description": "JSON Schema the deliverable must match, at most 65536 bytes of compact UTF-8 JSON (serialized size, CONTRACT.md §4)."
                 },
+                "deliver": {
+                  "minItems": 1,
+                  "maxItems": 5,
+                  "description": "Tool calls made as you after each run that completes, in order, to deliver its result (an email to yourself, a chat message). Each is retried on failure; its outcome is on the run's result.",
+                  "type": "array",
+                  "items": {
+                    "additionalProperties": false,
+                    "type": "object",
+                    "required": [
+                      "tool"
+                    ],
+                    "properties": {
+                      "tool": {
+                        "minLength": 1,
+                        "maxLength": 256,
+                        "description": "The tool to call, by its exact name (not a glob). It must match an allowedTools entry: a delivery reaches only what the task's runs may reach.",
+                        "type": "string"
+                      },
+                      "input": {
+                        "type": "object",
+                        "description": "The tool's arguments, at most 16384 bytes of compact UTF-8 JSON. Each string in it (keys included) may use {{task}} (the task's name), {{headline}} (the output's first line), {{output}} (the whole output) and {{link}} (where the run can be read); no other {{name}}."
+                      }
+                    }
+                  }
+                },
                 "name": {
                   "minLength": 1,
                   "maxLength": 200,
@@ -2456,6 +2611,36 @@
             },
             "stopReason": {
               "type": "string"
+            },
+            "deliveries": {
+              "description": "Each delivery target that has finished, in the definition's order. A target still being tried is absent.",
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "tool",
+                  "status",
+                  "attempts"
+                ],
+                "properties": {
+                  "tool": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "description": "Known values: delivered, failed, denied, skipped. Any other is unknown (CONTRACT.md §4).",
+                    "type": "string"
+                  },
+                  "attempts": {
+                    "minimum": 1,
+                    "description": "How many times the tool was called.",
+                    "type": "integer"
+                  },
+                  "error": {
+                    "description": "Why it did not deliver: a class, not the tool's text.",
+                    "type": "string"
+                  }
+                }
+              }
             },
             "skillsDelivered": {
               "type": "array",
@@ -3250,6 +3435,31 @@
                   "properties": {},
                   "additionalProperties": true,
                   "description": "JSON Schema the deliverable must match, at most 65536 bytes of compact UTF-8 JSON (serialized size, CONTRACT.md §4)."
+                },
+                "deliver": {
+                  "minItems": 1,
+                  "maxItems": 5,
+                  "description": "Tool calls made as you after each run that completes, in order, to deliver its result (an email to yourself, a chat message). Each is retried on failure; its outcome is on the run's result.",
+                  "type": "array",
+                  "items": {
+                    "additionalProperties": false,
+                    "type": "object",
+                    "required": [
+                      "tool"
+                    ],
+                    "properties": {
+                      "tool": {
+                        "minLength": 1,
+                        "maxLength": 256,
+                        "description": "The tool to call, by its exact name (not a glob). It must match an allowedTools entry: a delivery reaches only what the task's runs may reach.",
+                        "type": "string"
+                      },
+                      "input": {
+                        "type": "object",
+                        "description": "The tool's arguments, at most 16384 bytes of compact UTF-8 JSON. Each string in it (keys included) may use {{task}} (the task's name), {{headline}} (the output's first line), {{output}} (the whole output) and {{link}} (where the run can be read); no other {{name}}."
+                      }
+                    }
+                  }
                 },
                 "name": {
                   "minLength": 1,
@@ -4309,6 +4519,41 @@
               "items": {
                 "$ref": "#/$defs/notice"
               }
+            },
+            "completed": {
+              "additionalProperties": false,
+              "description": "An earlier claim's run that ended complete while a target of its work's deliver has no record: its runId, taskId and ownerId, the work spec it was answered and its output. The host enqueues its deliveries as after an acknowledged end_run (§5.9).",
+              "type": "object",
+              "required": [
+                "runId",
+                "taskId",
+                "ownerId",
+                "work",
+                "output"
+              ],
+              "properties": {
+                "runId": {
+                  "minLength": 1,
+                  "maxLength": 128,
+                  "description": "The run's id, minted by the implementation.",
+                  "type": "string"
+                },
+                "taskId": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "ownerId": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "work": {
+                  "$ref": "#/$defs/work_spec"
+                },
+                "output": {
+                  "description": "The run's output, as its end_run gave it.",
+                  "type": "string"
+                }
+              }
             }
           }
         },
@@ -4521,6 +4766,72 @@
           }
         }
       ]
+    },
+    "record_delivery_input": {
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "runId",
+        "index",
+        "tool",
+        "status",
+        "attempts"
+      ],
+      "properties": {
+        "runId": {
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "The run's id, minted by the implementation.",
+          "type": "string"
+        },
+        "index": {
+          "minimum": 0,
+          "maximum": 4,
+          "description": "The target's position in the run's work spec `deliver`.",
+          "type": "integer"
+        },
+        "tool": {
+          "minLength": 1,
+          "maxLength": 256,
+          "type": "string"
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "delivered",
+            "failed",
+            "denied",
+            "skipped"
+          ],
+          "description": "delivered: the call succeeded. failed: every attempt failed. denied: a gate refused it (policy, consent, permission); only a person changes that. skipped: the owner is not a member of the workspace now."
+        },
+        "attempts": {
+          "minimum": 1,
+          "description": "How many times the host called the tool, or tried to.",
+          "type": "integer"
+        },
+        "error": {
+          "minLength": 1,
+          "maxLength": 64,
+          "description": "Unless delivered: the host's class for why, never the tool's text. Diagnostic.",
+          "type": "string"
+        }
+      }
+    },
+    "record_delivery_output": {
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "notices"
+      ],
+      "properties": {
+        "notices": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/notice"
+          }
+        }
+      }
     },
     "delete_runs_input": {
       "additionalProperties": false,
@@ -4782,6 +5093,30 @@
                 "event"
               ],
               "description": "What woke the run, for the host's telemetry. Decides nothing."
+            },
+            "deliver": {
+              "minItems": 1,
+              "maxItems": 5,
+              "description": "The tool calls the host makes as ownerId after the run ends complete, in order, through its unattended dispatch, each reaching only a tool the run itself could reach (CONTRACT.md §5.9).",
+              "type": "array",
+              "items": {
+                "additionalProperties": false,
+                "type": "object",
+                "required": [
+                  "tool"
+                ],
+                "properties": {
+                  "tool": {
+                    "minLength": 1,
+                    "maxLength": 256,
+                    "type": "string"
+                  },
+                  "input": {
+                    "type": "object",
+                    "description": "The tool's arguments, with {{task}} already the task's name. The host renders {{headline}}, {{output}} and {{link}}."
+                  }
+                }
+              }
             }
           }
         }

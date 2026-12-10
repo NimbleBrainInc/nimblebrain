@@ -259,8 +259,8 @@ describe("startWorkspaceConnectors — unreachable URL connector at boot", () =>
     const retained = registry?.getSource("still-down");
     expect(retained).toBeDefined();
 
-    // What recovery does: re-run the start against the same registry, with the
-    // retention flag set. The endpoint is still unreachable, so it fails.
+    // What recovery does: re-run the start against the same registry. The
+    // endpoint is still unreachable, so it fails.
     await Promise.allSettled([
       startConnectorSource(
         { url: "http://127.0.0.1:1/mcp", serverName: "still-down" },
@@ -270,7 +270,6 @@ describe("startWorkspaceConnectors — unreachable URL connector at boot", () =>
           readCatalog: NO_CATALOG,
           allowInsecureRemotes: true,
           workspaceContext: new WorkspaceContext({ wsId: ws.id, workDir }),
-          keepRegisteredOnStartFailure: true,
         },
       ),
     ]);

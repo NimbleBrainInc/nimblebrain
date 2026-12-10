@@ -1,4 +1,5 @@
 import { log } from "../observability/log.ts";
+import { runForNoOne } from "../runtime/request-context.ts";
 import type { WorkspaceStore } from "../workspace/workspace-store.ts";
 import { readCursor, writeCursor } from "./cursors.ts";
 import { NOTIFICATION_REPLAY_MAX_AGE_MS, outboxReadUri } from "./outbox-uri.ts";
@@ -44,7 +45,10 @@ export async function positionOutbox(
       maxEvents,
       maxAgeMs: NOTIFICATION_REPLAY_MAX_AGE_MS,
     });
-    const data = await target.source.readResource(uri, { reconnect: true, logFailures: true });
+    // The outbox is the workspace's, read for no person even inside an install request.
+    const data = await runForNoOne(() =>
+      target.source.readResource(uri, { reconnect: true, logFailures: true }),
+    );
     // A bootstrap answers no events by contract. Any it did carry are history
     // by the same contract, which is what a position past them says.
     const cursor = parseOutboxPollBody(data?.text)?.cursor;

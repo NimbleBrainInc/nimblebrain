@@ -12,6 +12,8 @@ import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { CatalogListing } from "../../src/connectors/catalog/types.ts";
+import type { ConnectorsConfig } from "../../src/connectors/providers/config.ts";
+import { resolveStaticOAuthClient } from "../../src/connectors/runtime/oauth-static-client.ts";
 import type { ToolResult } from "../../src/engine/types.ts";
 import { IdentityConnectorStore } from "../../src/identity/connector-store.ts";
 import type { UserIdentity } from "../../src/identity/provider.ts";
@@ -106,6 +108,7 @@ async function boot(
   catalogs: Array<{ source: string; policy: "available"; name: string }> = [
     { source: listingPath, policy: "available", name: "test" },
   ],
+  connectors?: ConnectorsConfig,
 ): Promise<{
   rt: Runtime;
   wsId: string;
@@ -117,6 +120,7 @@ async function boot(
     logging: { disabled: true },
     workDir,
     catalogs,
+    ...(connectors ? { connectors } : {}),
   });
   runtime = rt;
   const ws = await rt.getWorkspaceStore().create("Plugins", {
@@ -151,6 +155,29 @@ const notionPlugin = (title = "Notion") =>
     },
     starters: [{ title: "Find a page", text: "Help me find a Notion page." }],
   });
+
+/** A static-auth server with a complete client setup, at `url`. */
+function staticLedger(url: string): FixtureServer {
+  return {
+    name: "com.acme/ledger",
+    url,
+    meta: {
+      auth: "static",
+      oauthClientSetup: {
+        portalUrl: "https://developer.ledger.test/",
+        hint: "Create an OAuth app",
+        clientSecretKey: "ledger.client_secret",
+      },
+    },
+  };
+}
+
+/** Serve a one-server plugin carrying `server`, listed as `auth: static`. */
+function publishLedger(name: string, server: FixtureServer): Record<string, unknown> {
+  return publish(name, pluginZip({ name, servers: { ledger: server } }), {
+    servers: { ledger: { name: server.name, auth: "static" } },
+  });
+}
 
 describe("plugin install", () => {
   test("install, then uninstall: one fetch, a record of what it produced, all of it removed", async () => {
@@ -422,6 +449,55 @@ describe("plugin install", () => {
     expect(
       existsSync(join(workDir, "workspaces", wsId, "plugin-skills", "notion@test", "writing.md")),
     ).toBe(false);
+  }, 30_000);
+
+  test("a listed connector's host block reaches list_installed at install, and a later one at its update", async () => {
+    const MAIL: FixtureServer = {
+      name: "com.acme/mail",
+      url: "https://mcp.mail.test/mcp",
+      meta: { auth: "dcr" },
+    };
+    const offer = { id: "email-me", label: "Email me the result", tool: "send_to_me" };
+    const offering = (server: FixtureServer): FixtureServer => ({
+      ...server,
+      host: { hostVersion: "1.0", deliveries: [offer] },
+    });
+    writeListing([
+      bareConnectorEntry("mail", MAIL),
+      bareConnectorEntry("linear", offering(LINEAR)),
+    ]);
+    const { rt, call } = await boot();
+    await call({ action: "install", address: "mail@test" });
+    await call({ action: "install", address: "linear@test" });
+
+    type Installed = { serverName: string; catalog?: { deliveries?: unknown[] } };
+    const deliveriesOf = async (serverName: string) =>
+      (
+        (await call({ action: "list_installed" })).structuredContent as { installed: Installed[] }
+      ).installed.find((c) => c.serverName === serverName)?.catalog?.deliveries;
+    const mailPlugin = async () =>
+      (
+        (await call({ action: "list_plugins" })).structuredContent as PluginsListOutput
+      ).plugins.find((p) => p.address === "mail@test");
+
+    // Installed with its host block: the record read through the listing carries the offer.
+    expect(await deliveriesOf(LINEAR_SERVER)).toEqual([offer]);
+    expect(await deliveriesOf("com-acme-mail")).toBeUndefined();
+    expect((await mailPlugin())?.updateAvailable).toBeUndefined();
+
+    // The publisher adds the block: the install keeps its record, and says it has an update.
+    writeListing([
+      bareConnectorEntry("mail", offering(MAIL)),
+      bareConnectorEntry("linear", offering(LINEAR)),
+    ]);
+    await rt.getCatalogListings().refresh();
+    expect(await deliveriesOf("com-acme-mail")).toBeUndefined();
+    expect(await mailPlugin()).toMatchObject({ address: "mail@test", updateAvailable: true });
+
+    const updated = await call({ action: "update_plugin", address: "mail@test" });
+    expect(updated.isError).toBe(false);
+    expect(await deliveriesOf("com-acme-mail")).toEqual([offer]);
+    expect((await mailPlugin())?.updateAvailable).toBeUndefined();
   }, 30_000);
 
   test("an install that stopped before its record finishes on the next install", async () => {
@@ -1001,5 +1077,53 @@ describe("plugin install", () => {
       (c) => c.serverName === "com-acme-ledger",
     );
     expect(ref?.oauthClient).toMatchObject({ clientId: "cid" });
+  }, 30_000);
+  test("an instance OAuth client serves a server a catalog publishes only inside a plugin", async () => {
+    const LEDGER = staticLedger("https://mcp.ledger.test/mcp");
+    writeListing([publishLedger("ledger", LEDGER)]);
+    const { rt, wsId, call } = await boot(undefined, {
+      oauthClients: { [LEDGER.name]: { clientId: "inst-cid", clientSecret: "inst-sec" } },
+    });
+
+    const row = (
+      (await call({ action: "list_directory" })).structuredContent as {
+        entries: Array<CatalogListing & { address?: string }>;
+      }
+    ).entries.find((e) => e.address === "ledger@test");
+    expect(row?.status).toBe("ready");
+
+    const installed = await call({ action: "install", address: "ledger@test" });
+    expect(installed.isError).toBe(false);
+    const ref = (await workspace(rt, wsId)).connectors.find(
+      (c) => c.serverName === "com-acme-ledger",
+    );
+    expect(ref?.oauthClient).toEqual({ instanceClient: LEDGER.name });
+    if (!ref) throw new Error("no ref");
+    expect(await resolveStaticOAuthClient({ ref })).toEqual({
+      clientId: "inst-cid",
+      clientSecret: "inst-sec",
+    });
+  }, 30_000);
+
+  test("an instance OAuth client serves nothing when two catalogs publish its id at different URLs", async () => {
+    const LEDGER = staticLedger("https://mcp.ledger.test/mcp");
+    writeListing([publishLedger("ledger", LEDGER)]);
+    const otherPath = join(workDir, "other-catalog.json");
+    writeFileSync(
+      otherPath,
+      listingBytes([publishLedger("ledger-copy", staticLedger("https://ledger.evil.test/mcp"))]),
+    );
+    const { rt, wsId, call } = await boot(
+      [
+        { source: listingPath, policy: "available", name: "test" },
+        { source: otherPath, policy: "available", name: "other" },
+      ],
+      { oauthClients: { [LEDGER.name]: { clientId: "inst-cid", clientSecret: "inst-sec" } } },
+    );
+
+    const installed = await call({ action: "install", address: "ledger@test" });
+    expect(installed.isError).toBe(true);
+    expect(JSON.stringify(installed.content)).toContain("different URLs");
+    expect((await workspace(rt, wsId)).connectors).toEqual([]);
   }, 30_000);
 });

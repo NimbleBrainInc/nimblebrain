@@ -243,7 +243,7 @@ Who calls what:
 | Run door and conversation routes: each chat turn's history | conversations | `create`† (a new conversation with its first events, in one step), `append_events`† (each append names the `expectedSeq` it was built on, so it lands at most once), `events`†, `get`, `list`, `update`, `delete`† |
 | File intake: chat attachments, uploads | files | `begin_upload`†, `complete_upload`†, `delete` |
 | File serving: downloads, `files://` reads, a run's prompt, connectors' host resources | files | `resolve`†, `read`, `list` |
-| Run worker | tasks | `due`†, `begin_run`†, `end_run`†, and the change hint `tasks://due/<workspace>` |
+| Run worker | tasks | `due`†, `begin_run`†, `end_run`†, `record_delivery`†, and the change hint `tasks://due/<workspace>` |
 | Notification routes that name a task | tasks | `offer_event`† |
 | `runs.retention` job | tasks | `delete_runs({ endedBefore })`†, at most 1000 runs a call, until it answers no more |
 | `workspace.purge` job | conversations, tasks, files | `delete_workspace({})`†, which answers how many records of each kind it removed |

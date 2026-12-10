@@ -24,6 +24,10 @@ describe("catalogLine", () => {
     expect(catalogLine(plugin({ noLongerOffered: true }))).toContain("No longer offered");
   });
 
+  test("a plugin whose catalog has an update says it runs as installed until updated", () => {
+    expect(catalogLine(plugin({ updateAvailable: true }))).toContain("has an update");
+  });
+
   test("an ordinary plugin has no line", () => {
     expect(catalogLine(plugin())).toBeNull();
   });

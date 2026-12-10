@@ -172,6 +172,25 @@ describe.each(Object.entries(DOCUMENTS))("the %s contract document", (_name, doc
       expect(Object.keys(error).sort()).toEqual(["code", "meaning"]);
     }
   });
+
+  test("writes every regex pattern without \\u escapes, so Go's RE2 compiles it", () => {
+    const bad = (node: unknown, at: string): string[] => {
+      if (Array.isArray(node)) return node.flatMap((n, i) => bad(n, `${at}/${i}`));
+      if (node === null || typeof node !== "object") return [];
+      const obj = node as Record<string, unknown>;
+      const here: string[] = [];
+      if (typeof obj.pattern === "string" && obj.pattern.includes("\\u")) {
+        here.push(`${at}/pattern: ${obj.pattern}`);
+      }
+      if (obj.patternProperties !== null && typeof obj.patternProperties === "object") {
+        for (const key of Object.keys(obj.patternProperties)) {
+          if (key.includes("\\u")) here.push(`${at}/patternProperties/${key}`);
+        }
+      }
+      return [...here, ...Object.entries(obj).flatMap(([k, v]) => bad(v, `${at}/${k}`))];
+    };
+    expect(bad(doc, ""), "use \\xHH escapes instead of \\u (Go's RE2 rejects \\u)").toEqual([]);
+  });
 });
 
 describe("the conversations contract document", () => {
@@ -374,6 +393,7 @@ describe("the tasks contract document", () => {
       "due",
       "end_run",
       "offer_event",
+      "record_delivery",
     ]);
   });
 

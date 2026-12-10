@@ -95,7 +95,16 @@ and nothing here removes a run by age.
   presentation, packed into at most 8 notes), the output schema, `allowedTools`, `skills`, the
   definition's limits, model, thinking effort, spend accounts (`task-budget:<uid>@<window>:<unit>`
   per token cap, `task-batch:<batch id>` in USD), `exclusiveKey: task:<uid>` (none for a batch
-  run) and the trigger. No prompt text wraps any of it.
+  run), the trigger, and the definition's `deliver` with `{{task}}` filled in (none for a batch
+  run). No prompt text wraps any of it.
+- **Delivery** (`src/deliver.ts`, CONTRACT.md §5.9): a save checks each target (one tool, not
+  a glob, matched by an `allowedTools` entry; only the four placeholders; at most 16 KiB).
+  `record_delivery` writes the target's outcome once, as the blob `delivery-<run>-<index>`, for
+  an ended run whose work named that index; a repeat answers the first's notice. A `failed` or
+  `denied` target answers a content-free notice. `run_result` reads the blobs into
+  `result.deliveries`. A skip fence naming an ended run keeps its id (`endedRunId`), so every
+  later claim of the ref is answered `completed` (`owedDelivery`) while the run ended
+  `complete` and a target has no blob. This plugin calls no tool and renders only `{{task}}`.
 - **`end_run`** derives the record from the outcome (`src/runs.ts`): its start (the outcome's,
   except an `interrupted` close keeps the `begin_run`'s context `now`, since that host never saw the run), status, execution,
   unrecovered tool failures, the output-schema verdict; then the task's state: run count,
@@ -128,7 +137,7 @@ and nothing here removes a run by age.
   and committed lengths), `runs-<n>.jsonl` (ended runs, one record per line, at most
   `LOG_FILE_RUNS` a file),
   `blobs/<name>.json` (write-once: a run's input, the answer `begin_run` gave, a run's result,
-  a batch's inputs).
+  each delivery target's outcome, a batch's inputs).
 - **`state.json` is the only commit point.** A call changes the workspace in memory; then its
   blobs are written, its ended runs appended to the log, and `state.json` replaced atomically
   (fsynced, renamed) with the log's new length. An append is committed by that replace and by
@@ -150,7 +159,7 @@ and nothing here removes a run by age.
   replace naming them commits it. Never rewrite the whole log per call: every transaction is
   synchronous, so it blocks every other workspace's calls.
 - **Blobs are unlinked after the commit, in slices** (`Store.sweep`), before the call answers:
-  a batch of 1000 runs drops up to 3000 files, and unlinking them in one go blocks the loop for
+  a batch of 1000 runs drops up to 8000 file names, most of them absent, and unlinking them in one go blocks the loop for
   hundreds of milliseconds. A crash part way leaves files no record names.
 - **One process owns a data directory.** All I/O is synchronous, so one process's calls never
   interleave; two processes on one directory are not serialized. The workspace id is the only
@@ -167,6 +176,13 @@ and nothing here removes a run by age.
 is its own package, installed, built, tested and typechecked with the platform app UIs, and
 built in the image (the Dockerfile). The handshake carries `_meta["ai.nimblebrain/host"]` with
 the sidebar placement (`HOST_META`), through the server SDK's `declareHostMeta`.
+
+- **A task's Delivery section** (`ui/src/components/Deliveries.tsx`, `ui/src/lib/deliveries.ts`)
+  reads the offers the host sends as the `deliveries` host-context key, never a connector or
+  tool it knows itself. An offer's switch is on when `deliver` holds its exact call (tool and
+  input); turning it on states `allowedTools` (its tool added when no entry covers it), so the
+  person's save records run consent; turning it off removes that call only, and the last one
+  removed sends `deliver: null`. Any other target is shown read-only and can be removed.
 
 ## Behaviour worth knowing
 

@@ -103,6 +103,7 @@ describe("loadContracts", () => {
         "due",
         "end_run",
         "offer_event",
+        "record_delivery",
         "run",
         "run_batch",
         "update",

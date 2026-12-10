@@ -11,6 +11,7 @@ import type { ConversationStreamEvents, TurnFrame } from "../api/schemas/events.
 import { loadBrand } from "../brand/index.ts";
 import { listedServerRecords } from "../catalogs/listed-records.ts";
 import { plainConnectorRecords } from "../catalogs/plain-records.ts";
+import { publishedServerRecords } from "../catalogs/published-records.ts";
 import {
   type CatalogListings,
   createCatalogListings,
@@ -44,14 +45,17 @@ import {
 import { sanitizePlacements } from "../connectors/runtime/defaults.ts";
 import { resolveHostLoopback, setHostLoopbackAlias } from "../connectors/runtime/host-loopback.ts";
 import { setInBandAuthErrorsCatalog } from "../connectors/runtime/in-band-auth-errors.ts";
-import { bindInstanceOAuthClients } from "../connectors/runtime/instance-oauth-clients.ts";
+import { declareInstanceOAuthClients } from "../connectors/runtime/instance-oauth-clients.ts";
 import { ConnectorLifecycleManager } from "../connectors/runtime/lifecycle.ts";
 import {
   assertRuntimeSourceNamesReserved,
   serverNameFromRef,
   slugifyServerName,
 } from "../connectors/runtime/paths.ts";
-import { setConnectionRunningHandler } from "../connectors/runtime/pending-auth-buffer.ts";
+import {
+  setConnectionRunningHandler,
+  setSourceRecoveredHandler,
+} from "../connectors/runtime/pending-auth-buffer.ts";
 import type { ConnectorMcpDeps } from "../connectors/runtime/startup.ts";
 import type { ConnectorInstance, PlacementDeclaration } from "../connectors/runtime/types.ts";
 import {
@@ -339,7 +343,11 @@ import {
   READ_RESOURCE_TOOL,
   RECORD_READ_MAX_CHARS,
 } from "../tools/system-tools.ts";
-import { runToolFilter, unmatchedAllowedTools } from "../tools/tool-pattern.ts";
+import {
+  runToolFilter,
+  toolNameMatchesPattern,
+  unmatchedAllowedTools,
+} from "../tools/tool-pattern.ts";
 import type { ResourceData, Tool, ToolSource } from "../tools/types.ts";
 import { toToolSchema } from "../tools/types.ts";
 import { ledgerUsageByRun } from "../usage/aggregate.ts";
@@ -356,7 +364,9 @@ import {
   WorkspaceStore,
   type WorkspaceTombstone,
 } from "../workspace/workspace-store.ts";
+import { taskRunUrl } from "../workspace/workspace-url.ts";
 import { createRunAdmission, type RunAdmission } from "./admission.ts";
+import { createCallingUserResolver } from "./calling-user.ts";
 import { chatResponseBody } from "./chat-response.ts";
 import {
   type ConversationCarry,
@@ -383,6 +393,7 @@ import {
   callMayUseTool,
   getRequestContext,
   type RequestContext,
+  runForNoOne,
   runWithRequestContext,
 } from "./request-context.ts";
 import { type BufferedRunEvent, RunBus } from "./run-bus.ts";
@@ -1132,12 +1143,6 @@ export class Runtime {
     // reader below shares, so the composition root installs it too.
     loadBrand(config);
 
-    // Register built-in transport credential providers (e.g. `minted`) at the
-    // ONE composition root every entry point (`serve`, tests, embedders) reaches
-    // before startWorkspaceConnectors. Idempotent (last-writer-wins); doing it
-    // here instead of per-entry-point avoids a provider-auth source failing to boot under any
-    // path that forgot to register.
-    registerBuiltinCredentialProviders();
     // Composio's transport credential, registered here for the same reason: a
     // connected Composio connector starts inside `startWorkspaceConnectors` below,
     // and an unregistered credential name fails its source start.
@@ -1165,15 +1170,12 @@ export class Runtime {
       cacheDir: join(workDir, "cache", "catalogs"),
     });
 
-    // Instance OAuth clients, bound to the URL the catalog publishes for each id
-    // before any connector starts: every connect resolves its client through this
-    // bind, and it is what keeps the operator's secret on the catalog's server.
-    // A listing's bare connector is read first, as every connector-list read is.
-    // Throws on a declared client with no client id or secret.
-    await bindInstanceOAuthClients(() =>
-      new ConnectorCatalog(async () =>
-        listedServerRecords(await catalogListings.snapshots()),
-      ).catalogByIdMap(),
+    // Instance OAuth clients: each declared client's id and secret, resolved now
+    // (throws on a missing one), and the reader that decides at every connect and
+    // install which URL a client serves: the one every configured catalog
+    // publishes its id at, inline or inside a plugin's verified artifact.
+    declareInstanceOAuthClients(async (catalogId) =>
+      publishedServerRecords(await catalogListings.snapshots(), catalogId, { workDir }),
     );
     // Each remote connection reads its entry's in-band auth errors from the
     // catalog when its source is built: a fresh read, so an edit reaches the
@@ -1236,6 +1238,13 @@ export class Runtime {
     setHostLoopbackAlias(hostLoopback);
     const allowInsecureRemotes = config.allowInsecureRemotes === true || hostLoopback !== null;
     const userStore = new UserStore(workDir);
+    // Register built-in transport credential providers (e.g. `minted`) at the
+    // ONE composition root every entry point (`serve`, tests, embedders) reaches
+    // before startWorkspaceConnectors. Idempotent (last-writer-wins); doing it
+    // here instead of per-entry-point avoids a provider-auth source failing to boot under any
+    // path that forgot to register. Registered once the user store exists: a
+    // minted token names an unattended run's owner by the email stored there.
+    registerBuiltinCredentialProviders({ callingUser: createCallingUserResolver(userStore) });
     const workspaceStore = new WorkspaceStore(workDir);
     telemetryManager.setPersonSource(async (userId) => {
       const user = await userStore.get(userId);
@@ -1340,6 +1349,9 @@ export class Runtime {
     // emit the `connection.state_changed` SSE event for the UI.
     setConnectionRunningHandler((wsId, serverName) => {
       lifecycle.recordConnectionStateChange(serverName, wsId, "_workspace", "running");
+    });
+    setSourceRecoveredHandler((wsId, serverName) => {
+      lifecycle.recordSourceRecovered(serverName, wsId);
     });
 
     const gate = config.confirmationGate ?? new NoopConfirmationGate();
@@ -1466,7 +1478,7 @@ export class Runtime {
       // The `credential` transport credential resolves a secret from the
       // connection's workspace, so it can only be registered once the store is
       // installed — which is why it is not in `registerBuiltinCredentialProviders`
-      // with `minted` at the top of `start`. Still ahead of
+      // with `minted` once the user store exists. Still ahead of
       // `startWorkspaceConnectors`, which is the ordering that matters: an
       // unregistered provider name fails a boot-started source outright.
       registerCredentialTransportCredentialProvider();
@@ -1801,8 +1813,25 @@ export class Runtime {
         if (name) this.announceIdentitySourceChange(name, ownerId);
         captureUnattendedRunEnded(this, wsId, ownerId, run);
       },
+      deliveryRecorded: (_wsId, ownerId) => {
+        const name = CONTRACT_SOURCE_NAMES.get(TASKS_CONTRACT);
+        if (name) this.announceIdentitySourceChange(name, ownerId);
+      },
       metered: (wsId, runId, range) =>
         ledgerUsageByRun(this.getWorkDir(), new Set([runId]), range, wsId).get(runId),
+      dispatch: (opts) => this.dispatchUnattended(opts),
+      matchesTool: (tool, globs) => globs.some((glob) => toolNameMatchesPattern(tool, glob)),
+      runLink: (wsId, runId) => {
+        try {
+          return taskRunUrl(wsId, runId);
+        } catch (err) {
+          // A misconfigured public origin: the rest of the delivery is still worth sending.
+          log.warn("[run-worker] could not build a run link for a delivery", {
+            error: err instanceof Error ? err.message : String(err),
+          });
+          return "";
+        }
+      },
     });
   }
 
@@ -4245,8 +4274,8 @@ export class Runtime {
       .find((s) => s.name === serverName);
     const unwrapped = source instanceof SharedSourceRef ? source.unwrap() : source;
     if (!(unwrapped instanceof McpSource)) return { ok: false, reason: "unreachable" };
-    const text = await unwrapped
-      .readResource(entry.uri)
+    // A skill body is cached for the whole workspace, so its read names no person.
+    const text = await runForNoOne(() => unwrapped.readResource(entry.uri))
       .then((data) => data?.text)
       .catch(() => undefined);
     if (!text) {
@@ -4343,7 +4372,8 @@ export class Runtime {
   /** Check if an MCP source exposes a specific resource URI. */
   private async hasResource(source: McpSource, uri: string): Promise<boolean> {
     try {
-      const data = await source.readResource(uri);
+      // Part of skill discovery, which is shared by the workspace: names no person.
+      const data = await runForNoOne(() => source.readResource(uri));
       return data !== null;
     } catch {
       return false;
@@ -6449,12 +6479,16 @@ export class Runtime {
       if (value === null) delete models[slot];
       else if (value !== undefined) models[slot] = value;
     }
-    // A slot left unset gets the configured providers' default model, so an
+    // A slot left unset gets the reachable providers' default model, so an
     // install keyed for any one provider works without naming a model. Behind a
-    // model gateway, which reaches every provider, it stays the fallback.
+    // model gateway those are the providers it says it serves; until it has
+    // answered, every provider counts as served and the slot is the fallback.
+    const policy = this.config.modelPolicy?.allowed;
     const fallback = this.config.execution?.modelGateway
-      ? FALLBACK_DEFAULT_MODEL
-      : defaultModelFor(this.config.providers ?? {}, this.config.modelPolicy?.allowed);
+      ? this._gatewayProviders?.served()
+        ? defaultModelFor(this.getProviderConfigs(), policy)
+        : FALLBACK_DEFAULT_MODEL
+      : defaultModelFor(this.config.providers ?? {}, policy);
     return {
       default: models.default ?? fallback,
       fast: models.fast ?? fallback,

@@ -1,4 +1,8 @@
 import { afterEach, describe, expect, it, jest } from "bun:test";
+import type {
+  UnattendedDispatchOptions,
+  UnattendedDispatchResult,
+} from "../../../src/orchestrator/unattended-dispatch.ts";
 import { contractSchemas } from "../../../src/plugins/contract-answers.ts";
 import { loadContracts } from "../../../src/plugins/contracts.ts";
 import type {
@@ -60,6 +64,7 @@ function memoryConsents(): RunConsents {
 function fakeQueue() {
   interface Item {
     id: string;
+    kind: string;
     payload: unknown;
     token: number;
     attempt: number;
@@ -73,18 +78,25 @@ function fakeQueue() {
     multiProcess: false,
     async enqueue(item: EnqueueRequest) {
       const id = `item-${++next}`;
-      items.push({ id, payload: item.payload, token: 0, attempt: 0, state: "pending" });
+      items.push({
+        id,
+        kind: item.kind,
+        payload: item.payload,
+        token: 0,
+        attempt: 0,
+        state: "pending",
+      });
       return { id, created: true };
     },
-    async claim() {
-      const item = items.find((i) => i.state === "pending");
+    async claim(request) {
+      const item = items.find((i) => i.state === "pending" && request.kinds.includes(i.kind));
       if (!item) return null;
       item.state = "claimed";
       item.attempt++;
       item.token++;
       return {
         id: item.id,
-        kind: RUN_ITEM_KIND,
+        kind: item.kind,
         payload: item.payload,
         attempt: item.attempt,
         token: item.token,
@@ -113,7 +125,7 @@ function fakeQueue() {
       payload: { workspaceId: WS, ref },
       idempotencyKey: ref,
     });
-  return { queue, completed, failed, add };
+  return { queue, items, completed, failed, add };
 }
 
 function taskResult(runId: string): TaskResult {
@@ -135,7 +147,7 @@ type Handler = (args: Record<string, unknown>) => Promise<Record<string, unknown
 
 /** A worker over a fake tasks server whose private calls the test answers. */
 function harness(
-  handlers: { begin_run: Handler; end_run?: Handler },
+  handlers: { begin_run: Handler; end_run?: Handler; record_delivery?: Handler },
   opts: {
     isMember?: () => Promise<boolean>;
     consent?: (
@@ -155,11 +167,18 @@ function harness(
       args: Record<string, unknown>,
     ) => Record<string, unknown> | Promise<Record<string, unknown>>;
     queue?: WorkQueue;
+    dispatch?: (opts: UnattendedDispatchOptions) => Promise<UnattendedDispatchResult>;
   } = {},
 ) {
   const spend = createSpendBalances();
   const q = fakeQueue();
   const ends: Array<{ runId: string; outcome: RunOutcome }> = [];
+  /** Each `record_delivery` the worker made, and each delivery it dispatched, in order. */
+  const records: Array<Record<string, unknown>> = [];
+  const dispatched: UnattendedDispatchOptions[] = [];
+  const delivered: Array<{ workspaceId: string; notices: unknown[] }> = [];
+  /** Each owner told a delivery's outcome was recorded, with its workspace. */
+  const recorded: Array<{ workspaceId: string; ownerId: string }> = [];
   /** The workspace of each `due` call and each hint watch opened, in order. */
   const dues: string[] = [];
   const watches: string[] = [];
@@ -177,6 +196,10 @@ function harness(
     if (tool === "end_run") {
       ends.push({ runId: args.runId as string, outcome: args.outcome as RunOutcome });
       return handlers.end_run ? handlers.end_run(args) : { notices: [] };
+    }
+    if (tool === "record_delivery") {
+      records.push(args);
+      return handlers.record_delivery ? handlers.record_delivery(args) : { notices: [] };
     }
     throw new Error(`unexpected call ${tool}`);
   };
@@ -228,9 +251,19 @@ function harness(
     isMember: opts.isMember ?? (async () => true),
     workspaceIds: opts.workspaceIds ?? (async () => [WS]),
     onWorkspaceCreated: opts.onWorkspaceCreated ?? (() => () => {}),
-    deliver: () => {},
+    deliver: (workspaceId, notices) => delivered.push({ workspaceId, notices: [...notices] }),
     ended: () => {},
+    deliveryRecorded: (workspaceId, ownerId) => recorded.push({ workspaceId, ownerId }),
     metered: () => undefined,
+    dispatch: async (opts_) => {
+      dispatched.push(opts_);
+      return opts.dispatch ? opts.dispatch(opts_) : { outcome: "ok" };
+    },
+    matchesTool: (tool, globs) =>
+      globs.some(
+        (g) => g === "*" || g === tool || (g.endsWith("*") && tool.startsWith(g.slice(0, -1))),
+      ),
+    runLink: (workspaceId, runId) => `https://shell.example/w/${workspaceId}/tasks#${runId}`,
     workerId: "worker-test",
   });
   /** The server restarted: a new connection, announced to the worker. */
@@ -242,7 +275,22 @@ function harness(
   const hint = (workspaceId: string) => {
     for (const listener of hintListeners) listener(`tasks://due/${workspaceId}`);
   };
-  return { worker, scheduler, spend, ends, dues, watches, callOpts, reconnect, hint, ...q };
+  return {
+    worker,
+    scheduler,
+    spend,
+    ends,
+    records,
+    dispatched,
+    delivered,
+    recorded,
+    dues,
+    watches,
+    callOpts,
+    reconnect,
+    hint,
+    ...q,
+  };
 }
 
 /** Let every pending microtask (and the fake queue's promises) run. */
@@ -781,6 +829,7 @@ function timedQueue(clock: FakeClock) {
   interface Item {
     id: string;
     key: string;
+    kind: string;
     payload: unknown;
     notBefore: number;
     token: number;
@@ -799,6 +848,7 @@ function timedQueue(clock: FakeClock) {
       items.push({
         id,
         key: item.idempotencyKey ?? id,
+        kind: item.kind,
         payload: item.payload,
         notBefore,
         token: 0,
@@ -806,15 +856,18 @@ function timedQueue(clock: FakeClock) {
       });
       return { id, created: true };
     },
-    async claim() {
-      const item = items.find((i) => i.state === "pending" && i.notBefore <= clock.now());
+    async claim(request) {
+      const item = items.find(
+        (i) =>
+          i.state === "pending" && i.notBefore <= clock.now() && request.kinds.includes(i.kind),
+      );
       if (!item) return null;
       item.state = "claimed";
       item.token++;
       claims.push({ key: item.key, at: clock.now() });
       return {
         id: item.id,
-        kind: RUN_ITEM_KIND,
+        kind: item.kind,
         payload: item.payload,
         attempt: item.token,
         token: item.token,
@@ -1262,5 +1315,233 @@ describe("run worker — due sleeps until nextAt", () => {
     down = false;
     await clock.advance(DUE_RETRY_MS);
     expect(times).toEqual([0, DUE_RETRY_MS, 2 * DUE_RETRY_MS]);
+  });
+});
+
+describe("run worker — deliveries", () => {
+  const work = (extra: Record<string, unknown> = {}) => ({
+    kind: "agent",
+    prompt: "go",
+    allowedTools: ["mail__*", "files__*"],
+    deliver: [
+      {
+        tool: "mail__send_to_me",
+        input: {
+          subject: "Brief: {{headline}}",
+          markdown_body: "{{output}}",
+          link: "{{link}}",
+        },
+      },
+    ],
+    ...extra,
+  });
+  const answer = (extra: Record<string, unknown> = {}) => ({
+    decision: "run",
+    runId: "run-a",
+    taskId: TASK,
+    ownerId: OWNER,
+    work: work(extra),
+  });
+  const output = "# Today in brief\n\nThree things happened.";
+  const execute = async (request: TaskRequest) => ({
+    ...taskResult(request.runId ?? "run"),
+    output,
+  });
+
+  async function deliver(
+    opts: Parameters<typeof harness>[1] = {},
+    handlers: { record_delivery?: Handler } = {},
+    begin: Record<string, unknown> = answer(),
+  ) {
+    useFakeTimers();
+    const h = harness({ begin_run: async () => begin, ...handlers }, { execute, ...opts });
+    current = h.worker;
+    await h.add("r:a");
+    await h.worker.start();
+    // The run's end wakes the claim job, which runs again after the scheduler's floor.
+    await advance(3_000);
+    return h;
+  }
+
+  it("calls each target as the owner after a complete run, rendered, and records it delivered", async () => {
+    const h = await deliver();
+    expect(h.dispatched).toEqual([
+      {
+        principalId: OWNER,
+        workspaceId: WS,
+        tool: "mail__send_to_me",
+        input: {
+          subject: "Brief: Today in brief",
+          markdown_body: output,
+          link: `https://shell.example/w/${WS}/tasks#run-a`,
+        },
+        reason: "task-run:run-a",
+      },
+    ]);
+    expect(h.records).toEqual([
+      { runId: "run-a", index: 0, tool: "mail__send_to_me", status: "delivered", attempts: 1 },
+    ]);
+    // The owner's views re-read, so a page already open shows the outcome.
+    expect(h.recorded).toEqual([{ workspaceId: WS, ownerId: OWNER }]);
+  });
+
+  it("delivers nothing after a run that did not complete", async () => {
+    const h = await deliver({
+      execute: async (request) => ({ ...taskResult(request.runId ?? "run"), stopReason: "error" }),
+    });
+    expect(h.dispatched).toEqual([]);
+    expect(h.records).toEqual([]);
+  });
+
+  it("refuses a tool the run consent does not cover, without calling it", async () => {
+    const h = await deliver({ consent: async () => ({ tools: ["files__*"] }) });
+    expect(h.dispatched).toEqual([]);
+    expect(h.records[0]).toMatchObject({ status: "denied", error: "tool_not_consented" });
+  });
+
+  it("refuses a tool the work's allowedTools do not cover", async () => {
+    const h = await deliver({}, {}, answer({ allowedTools: ["files__*"] }));
+    expect(h.dispatched).toEqual([]);
+    expect(h.records[0]).toMatchObject({ status: "denied", error: "tool_not_consented" });
+  });
+
+  it("records the door's skip for an owner who is no longer a member", async () => {
+    const h = await deliver({
+      dispatch: async () => ({
+        outcome: "skipped",
+        classification: "owner_not_member",
+        error: "not a member",
+      }),
+    });
+    expect(h.records[0]).toMatchObject({ status: "skipped", error: "owner_not_member" });
+  });
+
+  it("retries a call that did not complete on the ladder, then records it failed and delivers its notice", async () => {
+    const notice = { id: "delivery-failed:run-a:0", title: "t", body: "b", level: "attention" };
+    const clock = createFakeClock();
+    const timed = timedQueue(clock);
+    const calls: number[] = [];
+    const h = harness(
+      {
+        begin_run: async () => answer(),
+        record_delivery: async () => ({ notices: [notice] }),
+      },
+      {
+        clock,
+        queue: timed.queue,
+        execute,
+        dispatch: async () => {
+          calls.push(clock.now());
+          return { outcome: "error", classification: "timeout", error: "slow" };
+        },
+      },
+    );
+    current = h.worker;
+    await timed.queue.enqueue({
+      scope: WS,
+      kind: RUN_ITEM_KIND,
+      payload: { workspaceId: WS, ref: "r:a" },
+      idempotencyKey: "r:a",
+    });
+    const start = clock.now();
+    await h.worker.start();
+    await clock.advance(10 * 60_000);
+    // Three calls: at once, a minute later, four minutes after that.
+    expect(calls.map((t) => Math.round((t - start) / 60_000))).toEqual([0, 1, 5]);
+    expect(h.records).toEqual([
+      {
+        runId: "run-a",
+        index: 0,
+        tool: "mail__send_to_me",
+        status: "failed",
+        attempts: 3,
+        error: "timeout",
+      },
+    ]);
+    expect(h.delivered.at(-1)).toEqual({ workspaceId: WS, notices: [notice] });
+  });
+
+  it("records a tool error marked not retryable failed on its first attempt", async () => {
+    const calls: number[] = [];
+    const h = await deliver({
+      dispatch: async () => {
+        calls.push(1);
+        return {
+          outcome: "error",
+          classification: "tool_error",
+          error: "subject too long",
+          result: {
+            content: [{ type: "text", text: "subject too long" }],
+            isError: true,
+            structuredContent: { error: { code: "bad_input", retryable: false } },
+          },
+        };
+      },
+    });
+    await advance(10 * 60_000);
+    expect(calls).toHaveLength(1);
+    expect(h.records).toEqual([
+      {
+        runId: "run-a",
+        index: 0,
+        tool: "mail__send_to_me",
+        status: "failed",
+        attempts: 1,
+        error: "tool_error",
+      },
+    ]);
+  });
+
+  it("delivers from a later claim's skip when the completed run's end was never acknowledged, and frees its key", async () => {
+    let begun = false;
+    const skip = {
+      decision: "skip",
+      reason: "an earlier claim received this run, and it has ended",
+      completed: {
+        runId: "run-a",
+        taskId: TASK,
+        ownerId: OWNER,
+        work: work({ exclusiveKey: "k" }),
+        output,
+      },
+    };
+    useFakeTimers();
+    const h = harness(
+      {
+        begin_run: async (args) => {
+          if (args.ref === "r:b") {
+            const { deliver: _, ...plain } = work({ exclusiveKey: "k" });
+            return { ...answer(), runId: "run-b", work: plain };
+          }
+          if (begun) return skip;
+          begun = true;
+          return answer({ exclusiveKey: "k" });
+        },
+        // run-a's end lands, and every acknowledgement of it is lost.
+        end_run: async (args) => {
+          if (args.runId === "run-a") throw new Error("connection reset");
+          return { notices: [] };
+        },
+      },
+      { execute },
+    );
+    current = h.worker;
+    await h.add("r:a");
+    await h.worker.start();
+    await advance(30_000);
+    // A later run of the same key runs: the recovered run's hold is released.
+    await h.add("r:b");
+    await advance(30_000);
+    expect(h.ends.find((e) => e.runId === "run-b")?.outcome.stopReason).toBe("complete");
+    expect(h.dispatched.map((d) => d.input)).toEqual([
+      {
+        subject: "Brief: Today in brief",
+        markdown_body: output,
+        link: `https://shell.example/w/${WS}/tasks#run-a`,
+      },
+    ]);
+    expect(h.records).toEqual([
+      { runId: "run-a", index: 0, tool: "mail__send_to_me", status: "delivered", attempts: 1 },
+    ]);
   });
 });

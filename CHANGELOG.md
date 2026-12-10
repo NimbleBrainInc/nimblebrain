@@ -2,6 +2,28 @@
 
 ## [Unreleased]
 
+### Added
+
+- A scheduled task can deliver its result after each completed run: `deliver` names tool calls (an email to yourself, a chat post) made as the task's owner, with `{{task}}`, `{{headline}}`, `{{output}}` and `{{link}}` placeholders, retried on failure, each outcome on the run's result ([docs](https://docs.nimblebrain.ai/using/tasks/#delivering-the-result)).
+- A task's page on the Scheduled page shows where its result goes and how each run's deliveries ended, with a switch for each delivery an installed connector offers and **Remove** for the rest ([docs](https://docs.nimblebrain.ai/using/tasks/#on-the-tasks-page)).
+- A connector can offer deliveries in its host metadata (`ai.nimblebrain/host` `deliveries`), additive in `host/v1` ([docs](https://docs.nimblebrain.ai/host/deliveries/)).
+
+### Fixed
+
+- An instance OAuth client (`connectors.oauthClients`) now applies to a server a catalog publishes only inside a plugin, so it installs without **Set up**. The client serves only the one URL every configured catalog publishes for its id, and serves nothing when catalogs disagree or one cannot be read ([docs](https://docs.nimblebrain.ai/config/connectors-catalog/#an-oauth-client-for-the-whole-instance)).
+- A notification route's tool target no longer retries a tool error the tool marks `retryable: false`; it is recorded failed at once ([docs](https://docs.nimblebrain.ai/using/notification-reference/)).
+
+## [0.93.0] - 2026-12-08
+
+### Added
+
+- A `minted` connector's token names the person a call acts for (the chat user, or a run's owner) beside the workspace; the authorizer decides which audiences receive the person, and shared work such as listings names no one ([docs](https://docs.nimblebrain.ai/config/connectors-catalog/#the-person-a-minted-token-names)).
+- Gemini 4 Carbon, Neon and Hydrogen in the model catalog, with their rates and thinking levels ([docs](https://docs.nimblebrain.ai/config/nimblebrain-json/#models)).
+
+### Changed
+
+- Google's default model changes from Gemini 4 Argon to `google:gemini-4-neon` ([model selection](https://docs.nimblebrain.ai/config/nimblebrain-json/#models)). Google is retiring Argon on 2026-12-15, and keys in newly created Google projects already cannot call it.
+
 ## [0.92.0] - 2026-12-05
 
 ### Breaking
