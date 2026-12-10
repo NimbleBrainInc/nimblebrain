@@ -2677,6 +2677,7 @@ async function startDirectSource(
       workspace_id: wsId,
       reason,
     });
+    ctx.runtime.getLifecycle().recordInstallStartFailure(ref.serverName, wsId, reason);
     return reason;
   }
 }
@@ -3466,6 +3467,7 @@ async function eagerStartRemoteSource(
       `[connector-tools] ${action.auth} eager-start failed for ${entry.name} in ${wsId} ` +
         `(install succeeded; click Connect to retry): ${startWarning}`,
     );
+    ctx.runtime.getLifecycle().recordInstallStartFailure(ref.serverName, wsId, startWarning);
     return startWarning;
   }
 }
