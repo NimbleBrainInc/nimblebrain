@@ -2569,7 +2569,9 @@ async function handleInstallDirectUrl(
 
   const parts = [`Added "${display?.title ?? serverName}" (${install.url}) to this workspace.`];
   if (startWarning) {
-    parts.push(`It did not connect (${startWarning}); start the server, then Reconnect.`);
+    parts.push(
+      `It did not connect (${startWarning}); it retries on its own once the server answers, and Reconnect retries now.`,
+    );
   }
   if (contractWarning) parts.push(contractWarning);
   if (ready.notice) parts.push(ready.notice);
@@ -2649,7 +2651,8 @@ async function refuseDirectServerName(
 /**
  * Start a freshly-added URL connector. Returns a warning when it does not
  * connect (the server is not running yet): the row is written and the
- * instance seeded, so the install has succeeded and Reconnect retries.
+ * instance seeded, so the install has succeeded, and the source stays
+ * registered for `HealthMonitor` to reconnect (`startConnectorSource`).
  */
 async function startDirectSource(
   ctx: ManageConnectorsContext,
@@ -3442,8 +3445,8 @@ async function resolveInstallWiring(
  * Eager-start a freshly-installed static-credential source (brokered / provider)
  * so the tool list is available immediately, rather than waiting for the next
  * platform boot. Returns a warning string on failure — the install itself has
- * still succeeded (ConnectorRef persisted, seedInstance run), and the next Connect
- * click runs the same start path.
+ * still succeeded (ConnectorRef persisted, seedInstance run), and the source
+ * stays registered for `HealthMonitor` to reconnect (`startConnectorSource`).
  */
 async function eagerStartRemoteSource(
   ctx: ManageConnectorsContext,
@@ -3465,7 +3468,7 @@ async function eagerStartRemoteSource(
     const startWarning = err instanceof Error ? err.message : String(err);
     log.warn(
       `[connector-tools] ${action.auth} eager-start failed for ${entry.name} in ${wsId} ` +
-        `(install succeeded; click Connect to retry): ${startWarning}`,
+        `(install succeeded; the source retries on its own): ${startWarning}`,
     );
     ctx.runtime.getLifecycle().recordInstallStartFailure(ref.serverName, wsId, startWarning);
     return startWarning;
@@ -3491,7 +3494,7 @@ interface RemoteInstallMessageParts {
  *
  * **All three parts belong in this sentence, and they are separate because they
  * mean different things.** A contract violation folded into the eager-start
- * clause would render as "Source eager-start failed" for a connector whose source
+ * clause would render as "Source did not start" for a connector whose source
  * is up, sending the operator to click Connect on a live connection. Dropping the
  * contract warning from here would make it invisible, which is worse: the engine
  * feeds the model a tool result's `content` and never its `structuredContent`,
@@ -3507,7 +3510,9 @@ function remoteInstallMessage(
 ): string {
   const parts = [`Installed "${entryName}" in this workspace.`];
   if (startWarning) {
-    parts.push(`Source eager-start failed (${startWarning}) — click Connect to retry.`);
+    parts.push(
+      `Source did not start (${startWarning}); it retries on its own, and Connect retries now.`,
+    );
   }
   if (contractWarning) parts.push(contractWarning);
   // Last, because it is the one sentence about what happens next rather than

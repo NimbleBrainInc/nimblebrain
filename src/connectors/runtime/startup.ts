@@ -25,7 +25,7 @@ import { connectorHasStaticAuth } from "./connector-auth.ts";
 import { catalogTransportOptions } from "./in-band-auth-errors.ts";
 import { resolveStaticOAuthClient } from "./oauth-static-client.ts";
 import { validateServerName } from "./paths.ts";
-import { notifyConnectionRunning } from "./pending-auth-buffer.ts";
+import { notifyConnectionRunning, notifySourceRecovered } from "./pending-auth-buffer.ts";
 import type { ConnectorRef, RemoteTransportConfig, StartConnectorResult } from "./types.ts";
 import { validateConnectorUrl } from "./url-validator.ts";
 
@@ -77,40 +77,6 @@ interface StartConnectorOpts {
    * omission: a caller that starts no minted connector passes `NO_CATALOG`.
    */
   readCatalog: CatalogEntriesReader;
-  /**
-   * Keep a URL source REGISTERED (unstarted, `down`) when `start()` fails,
-   * instead of leaving the registry without it. Off by default: a deliberate
-   * reconnect / install flow wants `hasSource()` to answer "no" after a failed
-   * start, because the caller is about to report that failure to a user who is
-   * watching.
-   *
-   * The boot loop is the opposite case and opts in. An installed connector whose
-   * endpoint merely happened to be unreachable during startup is not gone, and
-   * an absent source is invisible to every surface that enumerates the registry
-   * — the agent's tool list, `nb__status`, `HealthMonitor`, and the
-   * `nb_connector_unhealthy` gauge. That combination is a trap: the one path that
-   * revives it (`tryRecoverSource`) is reached from a tool-call source-miss, and
-   * the model cannot call a tool that was never listed. Registered-and-down is
-   * strictly better — the connector is visible, reports honestly, alerts, and
-   * HealthMonitor reconnects it on its own schedule.
-   *
-   * Safe because a failed `start()` runs `cleanupOnStartFailure`, which sets
-   * `stopping` but deliberately NOT `stopped` — a failed start is retryable, a
-   * teardown is not. Removing the source is what made it terminal, since
-   * `removeSource` calls `stop()`. This mirrors the pending-auth branch below,
-   * which already registers an unstarted source for the same reason.
-   *
-   * Applies to EVERY boot failure mode, not only an unreachable endpoint — a
-   * rejected credential is retained too. Removing the source would set
-   * `stopped`, which is what makes `HealthMonitor` treat a source as terminal.
-   * A retained source gets its exponential-backoff bursts followed by the slow
-   * re-probe cooldown, unless its connection is `reauth_required`, which the
-   * monitor leaves to the user's Reconnect. That brake is the lifecycle's
-   * connection state, not a classification here: a 401 arrives as a
-   * `ServerError`, not `UnauthorizedError`, so a gate on the error would miss
-   * the common shape while implying a protection it does not provide.
-   */
-  keepRegisteredOnStartFailure?: boolean;
   /**
    * AbortSignal threaded into the OAuth provider's outbound fetches (the
    * redirect-probe / discovery / DCR chain). A give-up path — a `startAuth`
@@ -458,6 +424,31 @@ export async function resolveRefTransport(
  *
  * Validates the ref, wires OAuth, races `start()` against an interactive-auth
  * early return, and registers the source on success or pending-auth.
+ *
+ * **A workspace source whose start fails stays registered, down and unstopped.**
+ * Whatever started it (boot, an install, a recovery), the connector is installed
+ * and its endpoint is unreachable now, which says nothing about a minute from
+ * now. A workspace registry is what `HealthMonitor` heals, so a source kept
+ * there is retried with backoff and reconnects on its own once the endpoint
+ * answers. Absent, it would be invisible to every surface that enumerates the
+ * registry (the agent's tool list, `nb__status`, `HealthMonitor`, the
+ * `nb_connector_unhealthy` gauge), and the one path that revives it
+ * (`tryRecoverSource`) needs a tool call against a tool the agent never saw.
+ * The caller still gets the rejection, to report the failure. A failure that
+ * no retry fixes throws before a source exists (an invalid URL, a fleet
+ * connector the catalog no longer offers), so nothing is kept for it; an OAuth
+ * credential rejection moves the connection to `reauth_required`, which
+ * `HealthMonitor` leaves to the user's Reconnect.
+ *
+ * Kept registered is safe because a failed `start()` runs
+ * `cleanupOnStartFailure`, which sets `stopping` but not `stopped`: a failed
+ * start is retryable, a teardown is not. `removeSource` calls `stop()`, which is
+ * what would make it terminal.
+ *
+ * A personal connector's failed source is dropped instead. Its user registry is
+ * not one `HealthMonitor` heals; its retry is the lazy start on the next
+ * dispatch (`getIdentityConnectorSource`), which runs only while the registry
+ * has no source under that name.
  */
 export async function startConnectorSource(
   ref: ConnectorRef,
@@ -543,6 +534,13 @@ export async function startConnectorSource(
       allowInsecure: opts?.allowInsecureRemotes === true,
       authProvider,
       ...(authProvider ? await catalogTransportOptions(ref, owner) : {}),
+      // A restart that reconnects tells the lifecycle, so a connection recorded
+      // `dead` by a failed start reads `running` once `HealthMonitor` (or an
+      // inline recovery) heals it. The first successful start notifies from
+      // `finalizeUrlSourceStart` instead.
+      ...(wsContext
+        ? { onRestarted: () => notifySourceRecovered(wsContext.workspaceId, sourceName) }
+        : {}),
     },
     eventSink,
     composeConnectorMcpContext(opts?.connectorMcp, sourceName),
@@ -558,12 +556,8 @@ export async function startConnectorSource(
   // is the full `StartConnectorResult` for the success path; on failure it
   // logs and rethrows so the lifecycle can record the connection as
   // dead. We register the source with the registry from inside the
-  // success branch; on failure (transport error, auth never completes)
-  // the source is dropped from the registry so callers asserting
-  // `registry.hasSource()` after a failed startup see the right shape —
-  // unless the caller opted into `keepRegisteredOnStartFailure` (the
-  // boot loop; see that option's doc for why the two want opposite
-  // answers).
+  // success branch; on failure the source stays registered for a workspace
+  // start and is dropped for a personal one (see the function doc).
   //
   // Pending-auth registration happens later (below): if the early-
   // return signal fires, we register the source so the registry
@@ -574,27 +568,23 @@ export async function startConnectorSource(
     .then(() => finalizeUrlSourceStart(source, registry, sourceName, wsContext, ref))
     .catch((err) => {
       log.error(`[connectors] ${sourceName} start failed: ${err}`);
-      if (opts?.keepRegisteredOnStartFailure) {
-        // Leave it visible and self-healing. Deliberately NOT `removeSource` —
-        // that calls `stop()`, which sets the durable `stopped` marker and makes
-        // the source terminal to HealthMonitor, so removing it is what would
-        // strand a connector whose endpoint is merely down right now.
+      if (!opts?.identityOwner) {
+        // Leave it visible and self-healing; see the function doc.
         //
         // `isStopped()` guards the race where a teardown (Connect / Disconnect /
         // uninstall) lands while this start is still in flight. Re-adding a
         // deliberately stopped instance would be worse than dropping it: the
         // fresh source's own registration guard skips a taken name, so the
-        // stopped orphan would hold the name until the pod restarts. The old
-        // `removeSource` converged to absent; `addSource` can diverge, so the
-        // PR's own invariant has to be checked rather than assumed —
-        // stopped is terminal, stopping is retryable.
+        // stopped orphan would hold the name until the pod restarts. Stopped
+        // is terminal, stopping is retryable.
         if (!source.isStopped() && !registry.hasSource(sourceName)) {
           registry.addSource(source);
         }
       } else {
-        // Make sure the source isn't left in the registry if start
-        // ultimately failed (background pending-auth path could have
-        // added it). Best-effort — removeSource is idempotent.
+        // A personal connector: make sure the source isn't left in the
+        // registry (the background pending-auth path could have added it), so
+        // the next dispatch starts it again. Best-effort — removeSource is
+        // idempotent.
         void registry.removeSource(sourceName).catch(() => {});
       }
       throw err;

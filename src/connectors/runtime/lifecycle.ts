@@ -786,6 +786,24 @@ export class ConnectorLifecycleManager {
   }
 
   /**
+   * A workspace source that a failed start left registered has reconnected on
+   * a restart (`HealthMonitor`, or an inline recovery). Promote its connection
+   * from `dead` to `running`, and leave every other state alone: `running`
+   * already says so, and `reauth_required`, `not_authenticated`,
+   * `pending_auth` and `stopped` each wait on the user, whom a reconnected
+   * transport does not replace. A brokered connection keeps a working
+   * transport while its vendor credential is gone, so promoting from
+   * `reauth_required` here would undo the revalidator's verdict.
+   */
+  recordSourceRecovered(serverName: string, wsId: string): void {
+    const connection = this.instances
+      .get(`${serverName}|${wsId}`)
+      ?.connections?.get(WORKSPACE_PRINCIPAL_ID);
+    if (connection?.state !== "dead") return;
+    this.recordConnectionStateChange(serverName, wsId, WORKSPACE_PRINCIPAL_ID, "running");
+  }
+
+  /**
    * Keep a brokered connection's `reauth_required` across a restart. The
    * revalidator's flip is the only record of a broker's lost credential, and the
    * boot seed otherwise reads the broker's local account as connected and seeds
@@ -1760,11 +1778,6 @@ export class ConnectorLifecycleManager {
     await startConnectorSource(ref, wsRegistry, this.eventSink, {
       allowInsecureRemotes: this.allowInsecureRemotes,
       readCatalog: this.catalogReader(),
-      // A recovery that fails must not be destructive. With this set, the catch
-      // sees the retained entry still holding the name and leaves it alone, so a
-      // failed attempt is a no-op rather than a downgrade — the source stays
-      // registered and unstopped, and HealthMonitor keeps working on it.
-      keepRegisteredOnStartFailure: true,
       workspaceContext: new WorkspaceContext({ wsId, workDir }),
       // Same as every other path that builds a workspace source: a credential
       // rejected on this source must reach the connection record.
