@@ -451,6 +451,55 @@ describe("plugin install", () => {
     ).toBe(false);
   }, 30_000);
 
+  test("a listed connector's host block reaches list_installed at install, and a later one at its update", async () => {
+    const MAIL: FixtureServer = {
+      name: "com.acme/mail",
+      url: "https://mcp.mail.test/mcp",
+      meta: { auth: "dcr" },
+    };
+    const offer = { id: "email-me", label: "Email me the result", tool: "send_to_me" };
+    const offering = (server: FixtureServer): FixtureServer => ({
+      ...server,
+      host: { hostVersion: "1.0", deliveries: [offer] },
+    });
+    writeListing([
+      bareConnectorEntry("mail", MAIL),
+      bareConnectorEntry("linear", offering(LINEAR)),
+    ]);
+    const { rt, call } = await boot();
+    await call({ action: "install", address: "mail@test" });
+    await call({ action: "install", address: "linear@test" });
+
+    type Installed = { serverName: string; catalog?: { deliveries?: unknown[] } };
+    const deliveriesOf = async (serverName: string) =>
+      (
+        (await call({ action: "list_installed" })).structuredContent as { installed: Installed[] }
+      ).installed.find((c) => c.serverName === serverName)?.catalog?.deliveries;
+    const mailPlugin = async () =>
+      (
+        (await call({ action: "list_plugins" })).structuredContent as PluginsListOutput
+      ).plugins.find((p) => p.address === "mail@test");
+
+    // Installed with its host block: the record read through the listing carries the offer.
+    expect(await deliveriesOf(LINEAR_SERVER)).toEqual([offer]);
+    expect(await deliveriesOf("com-acme-mail")).toBeUndefined();
+    expect((await mailPlugin())?.updateAvailable).toBeUndefined();
+
+    // The publisher adds the block: the install keeps its record, and says it has an update.
+    writeListing([
+      bareConnectorEntry("mail", offering(MAIL)),
+      bareConnectorEntry("linear", offering(LINEAR)),
+    ]);
+    await rt.getCatalogListings().refresh();
+    expect(await deliveriesOf("com-acme-mail")).toBeUndefined();
+    expect(await mailPlugin()).toMatchObject({ address: "mail@test", updateAvailable: true });
+
+    const updated = await call({ action: "update_plugin", address: "mail@test" });
+    expect(updated.isError).toBe(false);
+    expect(await deliveriesOf("com-acme-mail")).toEqual([offer]);
+    expect((await mailPlugin())?.updateAvailable).toBeUndefined();
+  }, 30_000);
+
   test("an install that stopped before its record finishes on the next install", async () => {
     writeListing([publish("notion", notionPlugin())]);
     const { rt, wsId, call } = await boot();

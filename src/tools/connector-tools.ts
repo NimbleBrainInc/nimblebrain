@@ -810,27 +810,53 @@ async function handleListPlugins(
 
 /**
  * How the catalogs' listings show each installed plugin, by address: the
- * entries' display fields, never an artifact. And which ones their catalog no
+ * entries' display fields, never an artifact. Which ones their catalog no
  * longer offers: its listing was read and lists no such entry, or the catalog
  * is no longer configured (ADR-0077: an `available` item stays installed and
  * shows as no longer offered). A catalog that cannot be read says neither,
  * nor does one whose listing dropped an entry as invalid, since that entry may
- * be one it still lists: that item shows as installed, without the flag.
+ * be one it still lists: that item shows as installed, without the flag. And
+ * the digest each one's entry lists now, which says whether it has an update.
  * Only read when some record is installed.
  */
 async function pluginListingFacts(
   ctx: ManageConnectorsContext,
   records: readonly InstalledPluginRecord[],
-): Promise<{ displays: Map<string, PluginDisplay>; notOffered: Set<string> }> {
-  if (records.length === 0) return { displays: new Map(), notOffered: new Set() };
+): Promise<{
+  displays: Map<string, PluginDisplay>;
+  notOffered: Set<string>;
+  listedDigests: Map<string, string>;
+}> {
+  const none = { displays: new Map(), notOffered: new Set<string>(), listedDigests: new Map() };
+  if (records.length === 0) return none;
   const wanted = new Set(records.map((r) => r.address));
   try {
     const snapshots = await ctx.runtime.getCatalogListings().snapshots();
-    return { displays: displaysOf(snapshots, wanted), notOffered: notOfferedOf(snapshots, wanted) };
+    return {
+      displays: displaysOf(snapshots, wanted),
+      notOffered: notOfferedOf(snapshots, wanted),
+      listedDigests: listedDigestsOf(snapshots, wanted),
+    };
   } catch (err) {
     log.warn(`[plugins] listings cannot be read for the plugin list: ${String(err)}`);
-    return { displays: new Map(), notOffered: new Set() };
+    return none;
   }
+}
+
+/**
+ * The digest each wanted address's entry names, from the first catalog that
+ * lists it, as `update_plugin` finds it (`findListedEntry`).
+ */
+function listedDigestsOf(
+  snapshots: readonly CatalogSnapshot[],
+  wanted: ReadonlySet<string>,
+): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const e of snapshots.flatMap((s) => s.entries)) {
+    if (!wanted.has(e.address) || out.has(e.address) || e.digest === undefined) continue;
+    out.set(e.address, e.digest);
+  }
+  return out;
 }
 
 /** The listing entries' display fields for each wanted address, first catalog first. */
