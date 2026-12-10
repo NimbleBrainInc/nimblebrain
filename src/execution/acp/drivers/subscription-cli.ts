@@ -42,14 +42,7 @@ const SUBSCRIPTION_CLIS: Record<
   codex: { title: "Codex" },
 };
 
-export type SubscriptionCli = keyof typeof SUBSCRIPTION_CLIS;
-
-/** The `ownModel` prefix for a subscription CLI (`claude-code-subscription`). */
-export function subscriptionOwnModel(cli: SubscriptionCli): string {
-  return `${cli}-subscription`;
-}
-
-export function createSubscriptionCliDriver(cli: SubscriptionCli): AcpDriver {
+export function createSubscriptionCliDriver(cli: "claude-code" | "codex"): AcpDriver {
   const info = SUBSCRIPTION_CLIS[cli];
   return {
     title: info.title,
@@ -64,7 +57,7 @@ export function createSubscriptionCliDriver(cli: SubscriptionCli): AcpDriver {
       }
       return isConversation ? "Start a new conversation." : "Update the run's model.";
     },
-    capabilities: { spendGate: false, ownModel: subscriptionOwnModel(cli) },
+    capabilities: { spendGate: false, ownModel: `${cli}-subscription` },
     toolSurface: cli === "claude-code" ? "projection" : "mixed",
     outcome: subscriptionOutcome,
     describe: subscriptionDescription,

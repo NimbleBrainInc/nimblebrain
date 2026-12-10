@@ -2065,13 +2065,14 @@ export class Runtime {
     // model outside the allowlist, and on a resume its result is discarded in
     // favour of the pin. Evaluating eagerly would refuse a request over a value
     // the turn never uses.
-    const makeCreateOpts = async (): Promise<CreateConversationOptions> => ({
+    const makeCreateOpts = (): CreateConversationOptions => ({
       ownerId,
       workspaceId: wsId,
       // Bind here too: the detached-turn path creates the conversation before
       // delegating to `chat()`, so without this a detached conversation would
       // reach `_chatInner` already existing and unpinned.
-      model: await this.resolveNewConversationModel(request.model),
+      model: this.resolveRequestModelString(request.model),
+      ...(request.model === undefined ? { useOwnModel: true } : {}),
       ...(request.newConversationId ? { id: request.newConversationId } : {}),
     });
 
@@ -2116,9 +2117,8 @@ export class Runtime {
       conversationId = existing.id;
       signal = this.beginTurn(conversationKey(scope, conversationId), conversationId);
     } else {
-      conversationId = (
-        await runWithRequestContext(turnCtx, async () => store.create(await makeCreateOpts()))
-      ).id;
+      conversationId = (await runWithRequestContext(turnCtx, () => store.create(makeCreateOpts())))
+        .id;
       signal = this.beginTurn(conversationKey(scope, conversationId), conversationId);
     }
     const turnKey = conversationKey(scope, conversationId);
@@ -2255,7 +2255,7 @@ export class Runtime {
     // the allowlist, and a resume discards its result in favour of the pin.
     // Evaluated eagerly it would refuse a resume over a model that turn never
     // uses, so it runs only where a conversation is actually created.
-    const makeCreateOpts = async (): Promise<CreateConversationOptions> => ({
+    const makeCreateOpts = (): CreateConversationOptions => ({
       ownerId,
       // The conversation's workspace binding — the workspace it's born in.
       // Authoritative: the conversation is stored
@@ -2263,7 +2263,8 @@ export class Runtime {
       // fixed for its whole life (no mid-chat workspace switching).
       workspaceId: convWsId,
       // The conversation's model binding, fixed for its whole life.
-      model: await this.resolveNewConversationModel(request.model),
+      model: this.resolveRequestModelString(request.model),
+      ...(request.model === undefined ? { useOwnModel: true } : {}),
       ...(request.newConversationId ? { id: request.newConversationId } : {}),
     });
 
@@ -2307,6 +2308,7 @@ export class Runtime {
         ...(request.maxIterations !== undefined ? { maxIterations: request.maxIterations } : {}),
       },
       model: resolvedModelString,
+      ...(conversation.useOwnModel ? { useOwnModel: true } : {}),
       ...(request.signal ? { signal: request.signal } : {}),
       ...(requestSink ? { sink: requestSink } : {}),
       // An aborted chat turn has already persisted everything it did to the
@@ -3576,19 +3578,6 @@ export class Runtime {
   }
 
   /**
-   * The model a new conversation pins. An explicit caller pick goes through
-   * `resolveRequestModelString`; an omitted model on an own-model runtime pins
-   * the worker's first policy-allowed offered catalog model (its own start
-   * model when allowed), falling back to the configured default slot when the
-   * agent offers no list (Codex) or is unreachable.
-   */
-  private async resolveNewConversationModel(requestModel: string | undefined): Promise<string> {
-    if (requestModel !== undefined) return this.resolveRequestModelString(requestModel);
-    const described = await this.describeRuntimeWithOwnModel();
-    return described?.models?.[0]?.id ?? this.getDefaultModel();
-  }
-
-  /**
    * Resolve (owning) or create the conversation for a chat turn.
    *
    * Enforces the ownerId privacy gate. The disambiguation between "doesn't exist" (→ create)
@@ -3602,7 +3591,7 @@ export class Runtime {
   private async loadOrCreateConversation(
     request: ChatRequest,
     store: ConversationEventStore,
-    makeCreateOpts: () => CreateConversationOptions | Promise<CreateConversationOptions>,
+    makeCreateOpts: () => CreateConversationOptions,
     ownerId: string,
     convWsId: string,
   ): Promise<{ conversation: Conversation; resumed: boolean }> {
@@ -3621,7 +3610,7 @@ export class Runtime {
       resumed = true;
       conversation = existing;
     } else {
-      conversation = await store.create(await makeCreateOpts());
+      conversation = await store.create(makeCreateOpts());
     }
     return { conversation, resumed };
   }
@@ -8655,7 +8644,7 @@ function syncCoreSkills(workDir: string): void {
   }
 }
 
-/** True when an unpinned one-shot run should keep an own-model runtime's start model. */
+/** True when an unpinned run (chat or task) should keep an own-model runtime's start model. */
 function runUsesOwnModel(spec: RunSpec, runtime: AgentRuntime): boolean {
   return Boolean(spec.useOwnModel && runtime.capabilities.ownModel);
 }

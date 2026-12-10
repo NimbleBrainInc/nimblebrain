@@ -42,15 +42,22 @@ export function createClaudeBackend(
   opts: { bin?: string; model?: string; log?: string; noteMs?: number } = {},
 ): Backend {
   const bin = opts.bin ?? "claude";
+  const models = opts.model ? claudeModels(opts.model) : undefined;
   return {
     id: "claude-code",
     label: "Claude Code",
-    ...(opts.model ? { modelLabel: modelLabel(opts.model), models: claudeModels(opts.model) } : {}),
+    ...(opts.model && models ? { modelLabel: modelLabel(opts.model), models } : {}),
     takesSystemPrompt: true,
     toolsAreNimbleBrainOnly: true,
     preflight: () => claudePreflight(bin),
     run: (input) =>
-      runClaude(bin, claudeCliModel(input.model ?? opts.model), input, opts.log, opts.noteMs),
+      runClaude(
+        bin,
+        claudeCliModel(input.model ?? models?.[0]?.id ?? opts.model),
+        input,
+        opts.log,
+        opts.noteMs,
+      ),
   };
 }
 

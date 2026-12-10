@@ -144,7 +144,7 @@ describe("the Claude Code backend", () => {
     const fake = fakeBin(CLAUDE_TURN);
     await createClaudeBackend({ bin: fake.bin, model: "sonnet" }).run(turn().input);
     const args = fake.args();
-    expect(args[args.indexOf("--model") + 1]).toBe("sonnet");
+    expect(args[args.indexOf("--model") + 1]).toBe("claude-sonnet-5-5");
     expect(args[args.indexOf("--allowedTools") + 1]).toBe("mcp__nimblebrain");
   });
 

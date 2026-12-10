@@ -735,13 +735,14 @@ describe("a subscription runtime's agent, described and failing", () => {
     }
   }, 20_000);
 
-  test("unpicked conversations behind a non-Anthropic gateway pin the worker's offered catalog model", async () => {
+  test("unpicked conversations behind a non-Anthropic gateway keep the slot default with useOwnModel and resume on native api", async () => {
     const RUN_KEY_ENV = "NB_TEST_OWN_MODEL_GW_RUN_KEY";
     const gateway = startFakeAnthropic({ toolInput: "{}", providers: ["google"] });
     const dir = join(tmpdir(), `nimblebrain-own-google-gw-${Date.now()}`);
     mkdirSync(dir, { recursive: true });
     process.env[RUN_KEY_ENV] = runKeyRingValue(runKeyJwk("run-1"));
     const WORKER_DEFAULT = "anthropic:claude-opus-5-5";
+    const EXPECTED_SLOT = `google:${PROVIDER_DEFAULT_MODEL.google}`;
     const rt = await Runtime.start({
       identityProvider: devProvider,
       logging: { disabled: true },
@@ -769,27 +770,30 @@ describe("a subscription runtime's agent, described and failing", () => {
         ),
       ],
     });
+    let chatConvId = "";
     try {
       const deadline = Date.now() + 5_000;
       while (rt.getGatewayProviders()?.served() === undefined && Date.now() < deadline) {
         await Bun.sleep(10);
       }
-      expect(rt.getDefaultModel()).toBe(`google:${PROVIDER_DEFAULT_MODEL.google}`);
+      expect(rt.getDefaultModel()).toBe(EXPECTED_SLOT);
 
       await provisionTestWorkspace(rt);
       await rt.getWorkspaceStore().addMember(TEST_WORKSPACE_ID, USER.id, "member");
 
-      // Unpicked chat + resumed turn 2 both succeed and pin the worker's catalog model.
+      // Unpicked chat + resumed turn 2 run on Claude Code's own model while keeping the slot default.
       const first = await rt.chat({
         message: "unpicked chat",
         workspaceId: TEST_WORKSPACE_ID,
         identity: USER,
       });
+      chatConvId = first.conversationId;
       expect(first.response).toBe("from claude behind google gateway");
       const conv = await rt.findConversation(TEST_WORKSPACE_ID, first.conversationId, {
         userId: USER.id,
       });
-      expect(conv?.model).toBe(WORKER_DEFAULT);
+      expect(conv?.model).toBe(EXPECTED_SLOT);
+      expect(conv?.useOwnModel).toBe(true);
 
       const second = await rt.chat({
         conversationId: first.conversationId,
@@ -799,7 +803,7 @@ describe("a subscription runtime's agent, described and failing", () => {
       });
       expect(second.response).toBe("from claude behind google gateway");
 
-      // Unpicked detached startTurn pins the worker's catalog model too.
+      // Unpicked detached startTurn keeps the slot default + useOwnModel too.
       const detached = await rt.startTurn({
         message: "unpicked detached",
         workspaceId: TEST_WORKSPACE_ID,
@@ -810,7 +814,8 @@ describe("a subscription runtime's agent, described and failing", () => {
       const detachedConv = await rt.findConversation(TEST_WORKSPACE_ID, detached.conversationId, {
         userId: USER.id,
       });
-      expect(detachedConv?.model).toBe(WORKER_DEFAULT);
+      expect(detachedConv?.model).toBe(EXPECTED_SLOT);
+      expect(detachedConv?.useOwnModel).toBe(true);
 
       // Unpicked one-shot executeTask also runs on the worker's own model.
       const task = await rt.executeTask({
@@ -821,8 +826,101 @@ describe("a subscription runtime's agent, described and failing", () => {
       expect(task.output).toBe("from claude behind google gateway");
     } finally {
       await rt.shutdown();
+    }
+
+    // Switching to native API with only a Google provider resumes on the bound slot default (not anthropic:*).
+    const apiRt = await Runtime.start({
+      identityProvider: devProvider,
+      languageModel: createEchoModel(),
+      providers: { google: { apiKey: "probe-not-a-key" } },
+      logging: { disabled: true },
+      workDir: dir,
+    });
+    try {
+      const resumed = await apiRt.chat({
+        conversationId: chatConvId,
+        message: "resume on google-only api",
+        workspaceId: TEST_WORKSPACE_ID,
+        identity: USER,
+      });
+      expect(resumed.usage.model).toBe(EXPECTED_SLOT);
+    } finally {
+      await apiRt.shutdown();
       await gateway.close();
       delete process.env[RUN_KEY_ENV];
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 20_000);
+
+  test("an explicit catalog pin on Claude Code fails with agent_model_unavailable when resumed on optionless Codex", async () => {
+    const dir = join(tmpdir(), `nimblebrain-own-pin-to-codex-${Date.now()}`);
+    mkdirSync(dir, { recursive: true });
+    const PINNED = "anthropic:claude-opus-5-5";
+    let convId = "";
+    try {
+      const claudeRt = await Runtime.start({
+        ...config,
+        workDir: dir,
+        execution: { default: "claude-code" },
+        agentRuntimes: [
+          createAcpRuntime(
+            "claude-code",
+            createSubscriptionCliDriver("claude-code"),
+            scriptedConnection({
+              script: (p) =>
+                p.includes("Generate a 3-6 word title")
+                  ? [{ text: TITLE }]
+                  : [{ text: "from claude" }],
+              modelOption: ["anthropic:claude-sonnet-5-5", PINNED],
+            }),
+          ),
+        ],
+      });
+      try {
+        await provisionTestWorkspace(claudeRt);
+        await claudeRt.getWorkspaceStore().addMember(TEST_WORKSPACE_ID, USER.id, "member");
+        const first = await claudeRt.chat({
+          message: "pinned",
+          workspaceId: TEST_WORKSPACE_ID,
+          identity: USER,
+          model: PINNED,
+        });
+        expect(first.response).toBe("from claude");
+        convId = first.conversationId;
+      } finally {
+        await claudeRt.shutdown();
+      }
+
+      const codexRt = await Runtime.start({
+        ...config,
+        workDir: dir,
+        execution: { default: "codex" },
+        agentRuntimes: [
+          createAcpRuntime(
+            "codex",
+            createSubscriptionCliDriver("codex"),
+            scriptedConnection({ script: () => [{ text: "from codex" }] }),
+          ),
+        ],
+      });
+      try {
+        let caught: unknown;
+        try {
+          await codexRt.chat({
+            conversationId: convId,
+            message: "resume on codex",
+            workspaceId: TEST_WORKSPACE_ID,
+            identity: USER,
+          });
+        } catch (err) {
+          caught = err;
+        }
+        expect(caught).toBeInstanceOf(AgentRuntimeError);
+        expect((caught as AgentRuntimeError).code).toBe("agent_model_unavailable");
+      } finally {
+        await codexRt.shutdown();
+      }
+    } finally {
       rmSync(dir, { recursive: true, force: true });
     }
   }, 20_000);

@@ -106,14 +106,14 @@ export interface ChooseModelContext {
 /**
  * Run the session on the run's pinned model via ACP's `model` session config
  * option (`category: "model"`, a select). When `run.internal` or
- * `run.useOwnModel` is set, or when the agent advertises no `model` select
- * option (such as Codex or an older worker), the agent keeps its own model and
- * this is a no-op. When `ctx.required` is false and the agent does not list
- * the run's model, the agent keeps its own model and this returns `false`.
- * Otherwise the pinned model must be current or listed and accepted by
- * `session/set_config_option`, or the run fails with `AgentRuntimeError`
- * (`agent_model_unavailable`) rather than silently running on another model.
- * Resolves whether it changed the option.
+ * `run.useOwnModel` is set, the agent keeps its own model and this is a no-op.
+ * When `ctx.required` is false and the agent offers no `model` select option
+ * or does not list the run's model, the agent keeps its own model and this
+ * returns `false`. Otherwise the agent must offer a `model` select option
+ * whose values include the pinned model and accept `session/set_config_option`,
+ * or the run fails with `AgentRuntimeError` (`agent_model_unavailable`) rather
+ * than silently running on another model. Resolves whether it changed the
+ * option.
  */
 export async function chooseModel(
   agent: Pick<acp.ClientContext, "request">,
@@ -124,7 +124,14 @@ export async function chooseModel(
 ): Promise<boolean> {
   if (run.internal || run.useOwnModel) return false;
   const option = configOptions?.find((o) => o.category === "model" && o.type === "select");
-  if (option?.type !== "select") return false;
+  if (option?.type !== "select") {
+    if (!ctx.required) return false;
+    throw modelUnavailableError(
+      ctx,
+      run,
+      `${ctx.agentName} does not let a session choose its model.`,
+    );
+  }
   if (option.currentValue === run.config.model) return false;
   const values = option.options.flatMap((o) =>
     "value" in o ? [o.value] : o.options.map((v) => v.value),
