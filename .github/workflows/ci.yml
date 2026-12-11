@@ -265,13 +265,15 @@ jobs:
           SHARDS: ${{ strategy.job-total }}
         run: >-
           bun run test:integration --shard="$SHARD/$SHARDS"
-          --reporter=junit --reporter-outfile="junit/shard-$SHARD.xml"
+          --reporter=junit --reporter-outfile="integration-junit-$SHARD.xml"
       - name: Upload the shard's JUnit report
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v7
         with:
           name: integration-junit-${{ matrix.shard }}
-          path: junit/shard-${{ matrix.shard }}.xml
+          path: integration-junit-${{ matrix.shard }}.xml
+          # Bun reports a failed report write but still exits 0 on passing tests.
+          if-no-files-found: error
           retention-days: 7
 
   test-integration:
