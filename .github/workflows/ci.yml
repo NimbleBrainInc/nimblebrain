@@ -83,7 +83,7 @@ env:
 # `test-unit-bare-deps` — its isolation is about which packages get LINKED, and
 # widening `path:` to cover a `node_modules` tree would be what breaks it.
 jobs:
-  # On a push to main, the four check jobs below skip when main advanced to the exact
+  # On a push to main, the check jobs below skip when main advanced to the exact
   # commit the merge queue tested: the latest merge_group run of this workflow on this
   # SHA succeeded. Otherwise, including on an API error, they run. A pull_request run
   # is no proof, since it tested the PR's head, not main with it merged.
@@ -221,18 +221,36 @@ jobs:
       - name: Unit tests must pass on root deps alone
         run: bun run test:unit
 
-  test-integration:
-    name: Integration Tests
+  # The integration suite runs as parallel jobs, `bun test --shard=K/N` over the files
+  # `bun test` discovers. `--timings` balances the shards by the per-file durations in
+  # test/integration/shard-timings.json, so a file's shard depends only on the file list
+  # and that committed file. A stale or incomplete timings file costs balance, never
+  # coverage. Each shard writes a JUnit report.
+  #
+  # `Integration Tests` below is the one status the main ruleset requires and release.yml
+  # reads, so the shard count can change without touching either. It fails unless every
+  # shard passed and the shards' reports together name every integration test file exactly
+  # once (scripts/integration-shard-coverage.ts). A file that registers no tests fails it
+  # too: it ran nothing.
+  test-integration-shard:
+    name: Integration Tests (shard ${{ matrix.shard }}/${{ strategy.job-total }})
     needs: verified-on-pr
     if: ${{ !cancelled() && needs.verified-on-pr.outputs.verified != 'true' && !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
+    strategy:
+      # Every shard runs to the end, so one red run reports every failing file.
+      fail-fast: false
+      matrix:
+        # The shard count is this list's length (strategy.job-total); add a number to add a shard.
+        shard: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@v7
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: ${{ env.BUN_VERSION }}
       # Why the key is per-job, and why `path:` must never grow to cover a
-      # node_modules tree: see the cache note above `jobs:`.
+      # node_modules tree: see the cache note above `jobs:`. The shards install the
+      # same set, so they share one entry; the first to finish saves it.
       - name: Cache bun dependencies
         uses: actions/cache@v6
         with:
@@ -244,7 +262,59 @@ jobs:
       - name: Install dependencies
         run: bun install --frozen-lockfile
       - name: Integration tests
-        run: bun run test:integration
+        env:
+          SHARD: ${{ matrix.shard }}
+          SHARDS: ${{ strategy.job-total }}
+        run: >-
+          bun run test:integration --shard="$SHARD/$SHARDS"
+          --timings=test/integration/shard-timings.json
+          --reporter=junit --reporter-outfile="integration-junit-$SHARD.xml"
+      - name: Upload the shard's JUnit report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: integration-junit-${{ matrix.shard }}
+          path: integration-junit-${{ matrix.shard }}.xml
+          # Bun reports a failed report write but still exits 0 on passing tests.
+          if-no-files-found: error
+          retention-days: 7
+
+  test-integration:
+    name: Integration Tests
+    needs: [verified-on-pr, test-integration-shard]
+    # The shards' condition, so this skips exactly when they do (a draft, or a main
+    # push the merge queue already verified) and runs when one of them fails.
+    if: ${{ !cancelled() && needs.verified-on-pr.outputs.verified != 'true' && !github.event.pull_request.draft }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Every shard passed
+        if: needs.test-integration-shard.result != 'success'
+        env:
+          RESULT: ${{ needs.test-integration-shard.result }}
+        run: |
+          echo "::error::An integration shard did not pass ($RESULT); see the Integration Tests (shard K/N) jobs."
+          exit 1
+      - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+      - name: Download the shards' JUnit reports
+        uses: actions/download-artifact@v8
+        with:
+          pattern: integration-junit-*
+          path: junit
+          merge-multiple: true
+      - name: Every integration test file ran in exactly one shard
+        run: bun --no-env-file scripts/integration-shard-coverage.ts junit shard-timings.json
+      # This run's per-file durations. To rebalance the shards, download it from a recent
+      # main run (`gh run download <run-id> -n integration-shard-timings`) and commit it
+      # over test/integration/shard-timings.json.
+      - name: Upload the measured timings
+        uses: actions/upload-artifact@v7
+        with:
+          name: integration-shard-timings
+          path: shard-timings.json
+          retention-days: 30
 
   # Does this push change anything that ships in an image? Gates only the edge
   # bump (roll-staging-edge) — NOT build-and-push, which still publishes a
@@ -345,7 +415,7 @@ jobs:
   # main commits get published.
   build-image:
     name: Build image (${{ matrix.arch }})
-    needs: [lint-and-check, test-unit, test-unit-bare-deps, test-integration]
+    needs: [lint-and-check, test-unit, test-unit-bare-deps, test-integration-shard, test-integration]
     # `!failure() && !cancelled()` rather than the default success(): the checks
     # are skipped, not failed, when verified-on-pr found this tree already passed,
     # and a skipped need would otherwise skip this job too.
