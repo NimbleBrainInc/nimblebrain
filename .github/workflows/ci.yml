@@ -260,9 +260,12 @@ jobs:
       - name: Install dependencies
         run: bun install --frozen-lockfile
       - name: Integration tests
+        env:
+          SHARD: ${{ matrix.shard }}
+          SHARDS: ${{ strategy.job-total }}
         run: >-
-          bun run test:integration --shard=${{ matrix.shard }}/${{ strategy.job-total }}
-          --reporter=junit --reporter-outfile=junit/shard-${{ matrix.shard }}.xml
+          bun run test:integration --shard="$SHARD/$SHARDS"
+          --reporter=junit --reporter-outfile="junit/shard-$SHARD.xml"
       - name: Upload the shard's JUnit report
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v7
