@@ -16,8 +16,14 @@
 - A task's page on the Scheduled page shows where its result goes and how each run's deliveries ended, with a switch for each delivery an installed connector offers and **Remove** for the rest ([docs](https://docs.nimblebrain.ai/using/tasks/#on-the-tasks-page)).
 - A connector can offer deliveries in its host metadata (`ai.nimblebrain/host` `deliveries`), additive in `host/v1` ([docs](https://docs.nimblebrain.ai/host/deliveries/)).
 
+### Changed
+
+- Behind a model gateway, an unset model slot takes the default model of a provider the gateway serves, within `modelPolicy.allowed`, rather than a Claude model the gateway may not serve ([docs](https://docs.nimblebrain.ai/config/nimblebrain-json/#models)).
+
 ### Fixed
 
+- A connector whose start fails at install shows **Failed** with the reason and a **Reconnect** action, not **Connected** ([#2428](https://github.com/NimbleBrainInc/nimblebrain/pull/2428)).
+- A remote connector whose first start fails is retried with backoff and shows as connected once it heals, instead of waiting for a manual reconnect ([docs](https://docs.nimblebrain.ai/gateways/composio/#troubleshooting)).
 - An instance OAuth client (`connectors.oauthClients`) now applies to a server a catalog publishes only inside a plugin, so it installs without **Set up**. The client serves only the one URL every configured catalog publishes for its id, and serves nothing when catalogs disagree or one cannot be read ([docs](https://docs.nimblebrain.ai/config/connectors-catalog/#an-oauth-client-for-the-whole-instance)).
 - A notification route's tool target no longer retries a tool error the tool marks `retryable: false`; it is recorded failed at once ([docs](https://docs.nimblebrain.ai/using/notification-reference/)).
 
