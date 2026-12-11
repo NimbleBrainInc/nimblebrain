@@ -229,7 +229,7 @@ A slot left unset resolves to the default model of a configured [provider](#prov
 | `xai` | `xai:grok-4.7` |
 | `nebius` | `nebius:zai-org/GLM-5.3` |
 | `greenpt` | `greenpt:glm-5.3` |
-| `cloudflare` | `cloudflare:@cf/zai-org/glm-5.3` |
+| `cloudflare` | `cloudflare:@cf/openai/gpt-oss-120b` |
 
 The default stays inside each provider's `models` allowlist and [`modelPolicy.allowed`](#modelpolicy): a provider whose default model they leave out supplies the first model on its allowlist, then the first policy entry for it, and a provider with no permitted model is passed over. Behind a [model gateway](#through-a-model-gateway), the configured providers are the ones the gateway says it serves; until it has answered, and with no provider configured, an unset slot is `anthropic:claude-sonnet-5-5`.
 
@@ -415,7 +415,8 @@ The exact model lineup is account- and tier-specific and changes over time. The 
 
 - `apiKey` is a Cloudflare API token with the Workers AI permission. It falls back to `CLOUDFLARE_API_KEY`, and like `nebius` it is **required when `cloudflare` is configured**: the runtime fails to start without one.
 - `accountId` is the Cloudflare account the models run under. Workers AI carries it in the endpoint's path (`https://api.cloudflare.com/client/v4/accounts/<accountId>/ai/v1`), so the runtime fails to start without it, unless `baseURL` names the endpoint whole. It falls back to `CLOUDFLARE_ACCOUNT_ID`.
-- The catalog lists Workers AI's chat models as published on [models.dev](https://models.dev), with their prices. Any other Workers AI model id still routes as free text. The larger models need a paid Workers plan.
+- The catalog lists Workers AI's chat models as published on [models.dev](https://models.dev), with their prices. Any other Workers AI model id still routes as free text.
+- On the Workers Free plan, Cloudflare refuses `@cf/zai-org/glm-5.3`, `@cf/deepseek-ai/deepseek-v4.1-flash-1017` and `@cf/thinkingmachines/inkling-2-small`; they need Workers Paid. The default, `@cf/openai/gpt-oss-120b`, answers on either plan.
 - Calls use Chat Completions. No reasoning effort is sent yet, so a reasoning model runs at its own default whatever `thinkingEffort` says, until each model's accepted tiers are measured.
 
 ### A local model server

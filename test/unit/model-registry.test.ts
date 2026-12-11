@@ -302,6 +302,8 @@ describe("cloudflare", () => {
       expect(authorization).toBe("Bearer cf-key");
       expect(body.model).toBe("@cf/zai-org/glm-5.3");
       expect(body.stream_options).toEqual({ include_usage: true });
+      // The body goes through cloudflareRequestBody: a one-part user message is a string.
+      expect((body.messages as Array<{ content: unknown }>)[0]?.content).toBe("x");
     }),
   );
 });

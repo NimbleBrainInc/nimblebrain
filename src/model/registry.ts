@@ -10,6 +10,7 @@ import {
   type Provider,
   wrapLanguageModel,
 } from "ai";
+import { cloudflareRequestBody } from "./cloudflare-request-body.ts";
 import { wrapFetchWithLiveness } from "./fetch-liveness.ts";
 import { googleStreamErrorMiddleware } from "./google-stream-error.ts";
 import {
@@ -414,12 +415,15 @@ function cloudflareProvider(
   // may meter at zero. `supportsStructuredOutputs` is left off until a schema
   // response format is measured against the live API; off, a schema-bearing
   // `responseFormat` is sent as `json_object`.
+  // `transformRequestBody` reshapes two message forms gpt-oss refuses
+  // (cloudflare-request-body.ts).
   return createOpenAICompatible({
     name: "cloudflare",
     apiKey: cloudflareApiKey,
     baseURL: url,
     ...(via ? { fetch: via.fetch } : {}),
     includeUsage: true,
+    transformRequestBody: cloudflareRequestBody,
   });
 }
 
