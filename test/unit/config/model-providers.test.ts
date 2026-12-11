@@ -14,6 +14,13 @@ describe("providersFromEnv", () => {
     ).toEqual({ anthropic: {}, google: {} });
   });
 
+  it("configures Cloudflare only with its account id beside the key", () => {
+    expect(providersFromEnv({}, { CLOUDFLARE_API_KEY: "cf" })).toEqual({});
+    expect(
+      providersFromEnv({}, { CLOUDFLARE_API_KEY: "cf", CLOUDFLARE_ACCOUNT_ID: "acct" }),
+    ).toEqual({ cloudflare: {} });
+  });
+
   it("ignores an empty key, as Compose passes an unset variable through", () => {
     expect(providersFromEnv({}, { ANTHROPIC_API_KEY: "", XAI_API_KEY: "  " })).toEqual({});
   });

@@ -3,7 +3,8 @@
  * Sync model catalog from models.dev.
  *
  * Fetches the full API, filters to supported providers (anthropic, openai,
- * google, xai, greenpt), normalizes the data, and writes catalog-data.json.
+ * google, xai, greenpt, cloudflare), normalizes the data, and writes
+ * catalog-data.json.
  *
  * Run: bun run sync-models
  */
@@ -14,7 +15,9 @@ import { fileURLToPath } from "node:url";
 import { DEFAULT_MAX_OUTPUT_TOKENS } from "../limits.ts";
 
 const API_URL = "https://models.dev/api.json";
-const SUPPORTED_PROVIDERS = ["anthropic", "openai", "google", "xai", "greenpt"];
+const SUPPORTED_PROVIDERS = ["anthropic", "openai", "google", "xai", "greenpt", "cloudflare"];
+// A provider models.dev files under another id than the runtime's provider name.
+const UPSTREAM_ID: Record<string, string> = { cloudflare: "cloudflare-workers-ai" };
 const OUTPUT_PATH = join(dirname(fileURLToPath(import.meta.url)), "catalog-data.json");
 
 // Models present upstream that the platform deliberately does not surface —
@@ -58,6 +61,8 @@ const MANUAL_EXCLUSIONS = new Set<string>([
   "greenpt:pixtral-12b-2409",
   "greenpt:qwen3-coder-30b-a3b-instruct",
   "greenpt:voxtral-small-24b-2507",
+  // A safety classifier that labels a conversation, not a chat model.
+  "cloudflare:@cf/meta/llama-guard-3-8b",
 ]);
 
 // Upstream reports each model's maximum limits, but some maxima are only
@@ -330,7 +335,7 @@ async function main() {
   let totalModels = 0;
 
   for (const providerId of SUPPORTED_PROVIDERS) {
-    const provider = data[providerId];
+    const provider = data[UPSTREAM_ID[providerId] ?? providerId];
     if (!provider) {
       console.warn(`  Provider "${providerId}" not found in api.json, skipping`);
       continue;

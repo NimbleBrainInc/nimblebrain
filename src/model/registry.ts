@@ -32,6 +32,7 @@ export interface ProvidersConfig {
     greenpt?: { apiKey?: string; baseURL?: string; models?: string[] };
     nebius?: { apiKey?: string; baseURL?: string; models?: string[] };
     xai?: { apiKey?: string; baseURL?: string; models?: string[] };
+    cloudflare?: { apiKey?: string; accountId?: string; baseURL?: string; models?: string[] };
     local?: LocalProviderConfig;
   };
 }
@@ -78,6 +79,7 @@ export const MODEL_PROVIDERS = [
   "xai",
   "nebius",
   "greenpt",
+  "cloudflare",
 ] as const;
 
 /**
@@ -93,6 +95,18 @@ export const MODEL_PROVIDER_KEY_ENV: Record<(typeof MODEL_PROVIDERS)[number], st
   xai: "XAI_API_KEY",
   nebius: "NEBIUS_API_KEY",
   greenpt: "GREENPT_API_KEY",
+  cloudflare: "CLOUDFLARE_API_KEY",
+};
+
+/**
+ * What else a provider needs from the environment before its key alone
+ * configures it: Cloudflare's endpoint carries the account in its path. A key
+ * without these configures nothing, rather than a provider that refuses the boot.
+ */
+export const MODEL_PROVIDER_ENV_ALSO: Partial<
+  Record<(typeof MODEL_PROVIDERS)[number], readonly string[]>
+> = {
+  cloudflare: ["CLOUDFLARE_ACCOUNT_ID"],
 };
 
 /**
@@ -124,6 +138,14 @@ function gatewayClient(
 /** GreenPT's OpenAI-compatible inference endpoint. */
 const GREENPT_DEFAULT_BASE_URL = "https://api.greenpt.ai/v1";
 
+/**
+ * Cloudflare Workers AI's OpenAI-compatible endpoint, which carries the account
+ * in its path, so it is built from the account id rather than fixed.
+ */
+function cloudflareBaseURL(accountId: string): string {
+  return `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(accountId)}/ai/v1`;
+}
+
 /** Nebius Token Factory's OpenAI-compatible inference endpoint. */
 const NEBIUS_DEFAULT_BASE_URL = "https://api.tokenfactory.nebius.com/v1";
 
@@ -136,6 +158,7 @@ const NEBIUS_DEFAULT_BASE_URL = "https://api.tokenfactory.nebius.com/v1";
 const GATEWAY_REFUSED_FIELDS = {
   apiKey: "the gateway holds the provider's key",
   baseURL: "the gateway decides where the provider is",
+  accountId: "the gateway decides where the provider is",
   models: "narrow models with modelPolicy.allowed",
 } as const;
 
@@ -180,6 +203,8 @@ export function buildRegistry(config: ProvidersConfig, gateway?: ModelGatewayAcc
   if (providersCfg.greenpt) providers.greenpt = greenptProvider(providersCfg.greenpt, gateway);
   if (providersCfg.nebius) providers.nebius = nebiusProvider(providersCfg.nebius, gateway);
   if (providersCfg.xai) providers.xai = xaiProvider(providersCfg.xai, gateway);
+  if (providersCfg.cloudflare)
+    providers.cloudflare = cloudflareProvider(providersCfg.cloudflare, gateway);
   if (!gateway && config.providers?.local) providers.local = localProvider(config.providers.local);
 
   if (!gateway) failKeyErrorsAsModelAuth(providers);
@@ -355,6 +380,46 @@ function nebiusProvider(
     ...(via ? { fetch: via.fetch } : {}),
     includeUsage: true,
     supportsStructuredOutputs: true,
+  });
+}
+
+function cloudflareProvider(
+  cfg: ProviderConfig<"cloudflare">,
+  gateway: ModelGatewayAccess | undefined,
+): ProviderV4 {
+  const { apiKey, accountId, baseURL } = cfg;
+  const via = gatewayClient("cloudflare", gateway);
+  // Built like nebius (the reasoning is stated there): an OpenAI-compatible
+  // API through `createOpenAICompatible`, Chat Completions only (Workers AI
+  // serves Responses for gpt-oss alone, and only unstreamed), and a key guard
+  // that fails closed. The account id fails closed too: without it there is
+  // no URL to call. Behind the gateway neither is needed, since the gateway
+  // holds the key and puts the account in the path.
+  const cloudflareApiKey = via?.apiKey ?? apiKey ?? process.env.CLOUDFLARE_API_KEY;
+  if (!cloudflareApiKey) {
+    throw new Error(
+      "Provider 'cloudflare' is configured but no API key is set. " +
+        "Set providers.cloudflare.apiKey or the CLOUDFLARE_API_KEY environment variable.",
+    );
+  }
+  const account = accountId ?? process.env.CLOUDFLARE_ACCOUNT_ID;
+  const url = via?.baseURL ?? baseURL ?? (account ? cloudflareBaseURL(account) : undefined);
+  if (!url) {
+    throw new Error(
+      "Provider 'cloudflare' is configured but no account id is set. " +
+        "Set providers.cloudflare.accountId or the CLOUDFLARE_ACCOUNT_ID environment variable.",
+    );
+  }
+  // `includeUsage` for the same reason as nebius: without it a streamed turn
+  // may meter at zero. `supportsStructuredOutputs` is left off until a schema
+  // response format is measured against the live API; off, a schema-bearing
+  // `responseFormat` is sent as `json_object`.
+  return createOpenAICompatible({
+    name: "cloudflare",
+    apiKey: cloudflareApiKey,
+    baseURL: url,
+    ...(via ? { fetch: via.fetch } : {}),
+    includeUsage: true,
   });
 }
 

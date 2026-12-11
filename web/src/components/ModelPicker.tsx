@@ -116,6 +116,7 @@ const PROVIDER_LABELS: Record<string, string> = {
   xai: "xAI",
   nebius: "Nebius",
   greenpt: "GreenPT",
+  cloudflare: "Cloudflare",
 };
 
 /** Capitalised fallback, so a provider nobody listed still reads as a name. */

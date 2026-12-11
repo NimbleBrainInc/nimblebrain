@@ -140,6 +140,7 @@ and the runtime translates.
 | OpenAI, and Nebius-hosted open-weight models (Qwen, DeepSeek, Kimi, GLM, Nemotron, gpt-oss) | `reasoningEffort`. Its usable range stops at `high`, so `xhigh` and `max` both land there. On OpenAI, acceptance is also per model — see below |
 | xAI (Grok) | `reasoningEffort`, tops out at `high`. Acceptance is per model and some Grok models take no effort parameter at all — see below |
 | GreenPT | `reasoningEffort`, tops out at `high`. Acceptance is per model — see [GreenPT](#greenpt) |
+| Cloudflare Workers AI | nothing yet: each model runs at its own default — see [Cloudflare Workers AI](#cloudflare-workers-ai) |
 | Google Gemini 3 | `thinkingConfig.thinkingLevel`, tops out at `high` |
 | Google Gemini 2.5 | `thinkingConfig.thinkingBudget`, sized from the tier and held inside the model's documented range |
 
@@ -228,6 +229,7 @@ A slot left unset resolves to the default model of a configured [provider](#prov
 | `xai` | `xai:grok-4.7` |
 | `nebius` | `nebius:zai-org/GLM-5.3` |
 | `greenpt` | `greenpt:glm-5.3` |
+| `cloudflare` | `cloudflare:@cf/zai-org/glm-5.3` |
 
 The default stays inside each provider's `models` allowlist and [`modelPolicy.allowed`](#modelpolicy): a provider whose default model they leave out supplies the first model on its allowlist, then the first policy entry for it, and a provider with no permitted model is passed over. Behind a [model gateway](#through-a-model-gateway), the configured providers are the ones the gateway says it serves; until it has answered, and with no provider configured, an unset slot is `anthropic:claude-sonnet-5-5`.
 
@@ -308,7 +310,7 @@ list falls back to the configured default on their next turn.
 
 The model providers the runtime builds. A `providers` block is the whole set: the runtime calls no provider it does not name, whatever keys the environment holds.
 
-With no `providers` block, each provider whose key variable is set (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GOOGLE_GENERATIVE_AI_API_KEY`, `GREENPT_API_KEY`, `NEBIUS_API_KEY`, `XAI_API_KEY`) is configured from the environment; this is how an install made with `npx nimblebrain` is configured. When neither names a provider, none is assumed: the runtime starts, logs that no model provider is configured, and each chat fails with a message saying how to configure one.
+With no `providers` block, each provider whose key variable is set (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GOOGLE_GENERATIVE_AI_API_KEY`, `GREENPT_API_KEY`, `NEBIUS_API_KEY`, `XAI_API_KEY`, `CLOUDFLARE_API_KEY`) is configured from the environment; this is how an install made with `npx nimblebrain` is configured. When neither names a provider, none is assumed: the runtime starts, logs that no model provider is configured, and each chat fails with a message saying how to configure one.
 
 ```json
 {
@@ -320,7 +322,7 @@ With no `providers` block, each provider whose key variable is set (`ANTHROPIC_A
 }
 ```
 
-Each provider key is optional. If a provider's `apiKey` is omitted, the runtime falls back to that provider's standard env var (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GOOGLE_GENERATIVE_AI_API_KEY`, `GREENPT_API_KEY`, `NEBIUS_API_KEY`, `XAI_API_KEY`).
+Each provider key is optional. If a provider's `apiKey` is omitted, the runtime falls back to that provider's standard env var (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GOOGLE_GENERATIVE_AI_API_KEY`, `GREENPT_API_KEY`, `NEBIUS_API_KEY`, `XAI_API_KEY`, `CLOUDFLARE_API_KEY`).
 
 <Aside type="caution">
   Prefer environment variables for API keys in production. Config files end up in version control and backup snapshots by accident.
@@ -340,7 +342,7 @@ With [`execution.modelGateway`](#execution) set, every provider's calls go throu
 - **A credential per call.** Each call presents a model credential the runtime mints from its [run key](/config/secrets/) for that call alone, naming the run it belongs to, so the gateway attributes and budgets per run. Work a run forks, such as a conversation's title, carries that run's subject; a call outside any run gets a single-use subject of its own. When the gateway refuses a call because the run's budget is spent (429 with the body `rate limit exceeded`), the run ends at once with stop reason [`spend_limit`](/concepts/), not retried; a provider's own 429 passed through the gateway is retried as before.
 - **The gateway says which providers it serves.** The runtime asks `GET <modelGateway>/providers` at startup and again every minute, and offers only those providers' models, so a redeployed gateway is picked up without restarting the runtime. Until the gateway answers it offers every provider, and keeps asking, waiting longer each time; `nb_model_gateway_providers_unknown` is 1 meanwhile.
 - **A gateway that doesn't answer is named.** A call the gateway never answers, because the connection fails or no response arrives before the model stream's first-output deadline (90 seconds), is retried as before and then ends the run with the error `The model gateway didn't respond: <cause>` (type `ModelGatewayNoResponseError`), not as a model stream stall. A stall after the gateway answered is still the model's.
-- **No provider config in the runtime.** `providers.<id>.apiKey`, `baseURL` or `models` beside a gateway refuses to start: the gateway holds the keys and decides where each provider is, and `modelPolicy` narrows models. A gateway also needs the run key.
+- **No provider config in the runtime.** `providers.<id>.apiKey`, `baseURL`, `accountId` or `models` beside a gateway refuses to start: the gateway holds the keys and decides where each provider is, and `modelPolicy` narrows models. A gateway also needs the run key.
 - **Policy stays here.** Which models a workspace may use (`modelPolicy`, slots, the model picker) and the spend checks before each call are the runtime's, whichever path a call takes.
 
 ### GreenPT
@@ -394,6 +396,27 @@ The key falls back to `NEBIUS_API_KEY`. Unlike the other providers, this key is 
 Reasoning models hosted here stream their thinking back and it is shown in the chat. Those blocks carry no provider signature, so a Nebius turn that hits the output limit mid-answer stops there and reports why, instead of automatically continuing the way an Anthropic turn does.
 
 The exact model lineup is account- and tier-specific and changes over time. The authoritative list for your key is `GET https://api.tokenfactory.nebius.com/v1/models`; use those ids verbatim (they're case-sensitive, e.g. `Qwen/Qwen3-235B-A22B-Instruct-2507`).
+
+### Cloudflare Workers AI
+
+`cloudflare` reaches the open-weight models Cloudflare serves on its own network (GLM, gpt-oss, Gemma, Qwen, DeepSeek, Llama, Inkling) through Workers AI's OpenAI-compatible API. Reference models with the `cloudflare:` prefix and Workers AI's own id, `@cf/` included:
+
+```json
+{
+  "providers": {
+    "cloudflare": { "apiKey": "...", "accountId": "..." }
+  },
+  "models": {
+    "default": "cloudflare:@cf/zai-org/glm-5.3",
+    "fast": "cloudflare:@cf/openai/gpt-oss-120b"
+  }
+}
+```
+
+- `apiKey` is a Cloudflare API token with the Workers AI permission. It falls back to `CLOUDFLARE_API_KEY`, and like `nebius` it is **required when `cloudflare` is configured**: the runtime fails to start without one.
+- `accountId` is the Cloudflare account the models run under. Workers AI carries it in the endpoint's path (`https://api.cloudflare.com/client/v4/accounts/<accountId>/ai/v1`), so the runtime fails to start without it, unless `baseURL` names the endpoint whole. It falls back to `CLOUDFLARE_ACCOUNT_ID`.
+- The catalog lists Workers AI's chat models as published on [models.dev](https://models.dev), with their prices. Any other Workers AI model id still routes as free text. The larger models need a paid Workers plan.
+- Calls use Chat Completions. No reasoning effort is sent yet, so a reasoning model runs at its own default whatever `thinkingEffort` says, until each model's accepted tiers are measured.
 
 ### A local model server
 

@@ -23,6 +23,7 @@ export const PROVIDER_DEFAULT_MODEL: Record<HostedProvider, string> = {
   xai: "grok-4.7",
   nebius: "zai-org/GLM-5.3",
   greenpt: "glm-5.3",
+  cloudflare: "@cf/zai-org/glm-5.3",
 };
 
 /**

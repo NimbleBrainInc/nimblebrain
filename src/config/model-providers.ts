@@ -7,10 +7,16 @@
  * providers, each provider whose key variable is set (`MODEL_PROVIDER_KEY_ENV`)
  * is configured from the environment. A `providers` block in the file is the
  * whole set: a key in the environment for a provider it does not name
- * configures nothing, which is what keeps a local-only install local.
+ * configures nothing, which is what keeps a local-only install local. A
+ * provider that needs more than a key (`MODEL_PROVIDER_ENV_ALSO`) is configured
+ * only when the environment holds all of it.
  */
 
-import { MODEL_PROVIDER_KEY_ENV } from "../model/registry.ts";
+import {
+  MODEL_PROVIDER_ENV_ALSO,
+  MODEL_PROVIDER_KEY_ENV,
+  MODEL_PROVIDERS,
+} from "../model/registry.ts";
 
 interface ProvidersSource {
   providers?: Record<string, unknown>;
@@ -28,8 +34,9 @@ export function providersFromEnv(
 ): Record<string, Record<string, never>> | undefined {
   if (config.providers || config.execution?.modelGateway) return undefined;
   const providers: Record<string, Record<string, never>> = {};
-  for (const [id, variable] of Object.entries(MODEL_PROVIDER_KEY_ENV)) {
-    if (env[variable]?.trim()) providers[id] = {};
+  for (const id of MODEL_PROVIDERS) {
+    const needed = [MODEL_PROVIDER_KEY_ENV[id], ...(MODEL_PROVIDER_ENV_ALSO[id] ?? [])];
+    if (needed.every((v) => env[v]?.trim())) providers[id] = {};
   }
   return providers;
 }

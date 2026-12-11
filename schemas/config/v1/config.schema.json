@@ -157,6 +157,30 @@
             }
           },
           "additionalProperties": false
+        },
+        "cloudflare": {
+          "type": "object",
+          "description": "Cloudflare Workers AI — open-weight models served on Cloudflare's network, over its OpenAI-compatible API. Reference models as cloudflare:<model-id>, e.g. cloudflare:@cf/zai-org/glm-5.3.",
+          "properties": {
+            "apiKey": {
+              "oneOf": [{ "type": "string" }, { "$ref": "#/$defs/credentialRef" }],
+              "description": "Cloudflare API token with Workers AI permission. Falls back to CLOUDFLARE_API_KEY env var. May instead be a credential reference — { \"ref\": \"credential\", \"key\": \"<key>\" } — resolved from the instance scope of the credential store at startup, so the value never sits in this file. See /config/secrets/."
+            },
+            "accountId": {
+              "type": "string",
+              "description": "The Cloudflare account the models run under, which the endpoint carries in its path. Falls back to CLOUDFLARE_ACCOUNT_ID env var. Not needed when baseURL is set."
+            },
+            "baseURL": {
+              "type": "string",
+              "description": "Override the inference endpoint. Default: https://api.cloudflare.com/client/v4/accounts/<accountId>/ai/v1"
+            },
+            "models": {
+              "type": "array",
+              "items": { "type": "string" },
+              "description": "Allowlist of model IDs. Omit to allow all."
+            }
+          },
+          "additionalProperties": false
         }
       },
       "additionalProperties": false

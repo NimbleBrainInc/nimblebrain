@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- Cloudflare Workers AI is a model provider: `cloudflare:<model-id>` (e.g. `cloudflare:@cf/zai-org/glm-5.3`) with an API token and account id, directly or through a model gateway ([docs](https://docs.nimblebrain.ai/config/nimblebrain-json/#cloudflare-workers-ai)).
+
 ## [0.94.1] - 2026-12-10
 
 ### Added

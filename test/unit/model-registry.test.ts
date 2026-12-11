@@ -235,6 +235,77 @@ describe("greenpt request shape", () => {
   });
 });
 
+describe("cloudflare", () => {
+  /** Run `fn` with the Cloudflare variables unset, so only the config speaks. */
+  function withoutCloudflareEnv(fn: () => void | Promise<void>) {
+    return async () => {
+      const prev = {
+        key: process.env.CLOUDFLARE_API_KEY,
+        account: process.env.CLOUDFLARE_ACCOUNT_ID,
+      };
+      delete process.env.CLOUDFLARE_API_KEY;
+      delete process.env.CLOUDFLARE_ACCOUNT_ID;
+      try {
+        await fn();
+      } finally {
+        if (prev.key !== undefined) process.env.CLOUDFLARE_API_KEY = prev.key;
+        if (prev.account !== undefined) process.env.CLOUDFLARE_ACCOUNT_ID = prev.account;
+      }
+    };
+  }
+
+  it(
+    "fails closed without a key, and without an account id or a base URL",
+    withoutCloudflareEnv(() => {
+      expect(() => buildRegistry({ providers: { cloudflare: { accountId: "acct" } } })).toThrow(
+        /cloudflare.*no API key/i,
+      );
+      expect(() => buildRegistry({ providers: { cloudflare: { apiKey: "cf-key" } } })).toThrow(
+        /cloudflare.*no account id/i,
+      );
+      expect(() =>
+        buildRegistry({
+          providers: { cloudflare: { apiKey: "cf-key", baseURL: "https://example.invalid/v1" } },
+        }),
+      ).not.toThrow();
+    }),
+  );
+
+  it(
+    "calls Workers AI's endpoint under the account, with the bearer key and the @cf model id",
+    withoutCloudflareEnv(async () => {
+      const realFetch = globalThis.fetch;
+      let url = "";
+      let authorization: string | null = null;
+      let body: Record<string, unknown> = {};
+      globalThis.fetch = fakeFetch(async (input, init) => {
+        url = String(input);
+        authorization = new Headers(init?.headers).get("authorization");
+        body = JSON.parse(String(init?.body));
+        return new Response(
+          'data: {"id":"1","object":"chat.completion.chunk","created":0,"model":"m","choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
+          { status: 200, headers: { "content-type": "text/event-stream" } },
+        );
+      });
+      try {
+        await buildModelResolver({
+          providers: { cloudflare: { apiKey: "cf-key", accountId: "acct123" } },
+        })("cloudflare:@cf/zai-org/glm-5.3").doStream({
+          prompt: [{ role: "user", content: [{ type: "text", text: "x" }] }],
+        });
+      } finally {
+        globalThis.fetch = realFetch;
+      }
+      expect(url).toBe(
+        "https://api.cloudflare.com/client/v4/accounts/acct123/ai/v1/chat/completions",
+      );
+      expect(authorization).toBe("Bearer cf-key");
+      expect(body.model).toBe("@cf/zai-org/glm-5.3");
+      expect(body.stream_options).toEqual({ include_usage: true });
+    }),
+  );
+});
+
 describe("nebius request shape", () => {
   /**
    * An adapter swap's blast radius is the request body, so assert the body —
@@ -368,7 +439,7 @@ describe("providers through the model gateway", () => {
 
   /** Resolve `model` with the installation's gateway and no provider config, and return where its call went. */
   async function gatewayCall(
-    id: "anthropic" | "openai" | "google" | "xai" | "nebius" | "greenpt",
+    id: "anthropic" | "openai" | "google" | "xai" | "nebius" | "greenpt" | "cloudflare",
     model: string,
   ): Promise<{ url: string; usedGatewayFetch: boolean }> {
     let url = "";
@@ -401,6 +472,7 @@ describe("providers through the model gateway", () => {
       ["xai", "grok-4", `${GATEWAY}/xai/v1/chat/completions`],
       ["nebius", "Qwen/Qwen3-235B-A22B-Instruct-2507", `${GATEWAY}/nebius/v1/chat/completions`],
       ["greenpt", "gpt-oss-120b", `${GATEWAY}/greenpt/v1/chat/completions`],
+      ["cloudflare", "@cf/zai-org/glm-5.3", `${GATEWAY}/cloudflare/v1/chat/completions`],
     ] as const;
     for (const [id, model, expected] of cases) {
       const call = await gatewayCall(id, model);
@@ -417,6 +489,9 @@ describe("providers through the model gateway", () => {
     expect(() =>
       buildRegistry({ providers: { nebius: { baseURL: "https://example.invalid/v1" } } }, via),
     ).toThrow(/providers.nebius.baseURL is set/);
+    expect(() => buildRegistry({ providers: { cloudflare: { accountId: "acct" } } }, via)).toThrow(
+      /providers.cloudflare.accountId is set/,
+    );
     expect(() => buildRegistry({ providers: { openai: { models: ["gpt-5"] } } }, via)).toThrow(
       /providers.openai.models is set.*modelPolicy.allowed/,
     );
