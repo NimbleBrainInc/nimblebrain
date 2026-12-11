@@ -1,0 +1,2586 @@
+[
+ {
+  "name": "draft_email",
+  "description": "Store the agent's finished email as a draft for human review.\n\nThe agent supplies the unique subject + body it wrote; PO stores it as a\n``status=draft`` message exactly as written. The agent NEVER sends: a person approves it\nin the review UI, which is the only caller ``approve_draft`` is published to, unless a\nworkspace admin set the campaign's review to auto there (below).\n\n**A campaign whose review is auto approves a draft as it is written, marks included.** The\nenrollment is approved in this call, through every gate a person's approval passes; in a\nlive campaign it is also released to the send service. An account is scored as in any other\ncampaign, from the fields this call names. A draft a gate refuses stays a draft for a person in Review,\nand ``review_hold`` says why. Only a person sets the mode, in the review UI; never ask to\nhave a draft approved some other way.\n\n**A message belongs to a campaign.** ``campaign_id`` is required: every surface that shows\na message — the roster, the campaign detail, the recipients table, the activity stream —\nis reached through a campaign, so a message drafted outside one is not in a smaller scope,\nit is outside the product. Nothing here creates a campaign implicitly; if the work has no\ncampaign yet, ``create_campaign`` makes one and spends nothing. An archived campaign\nrefuses every draft (``conflict``, ``reason: campaign_archived``) until it is brought back.\n\n**The draft enrolls the person in the campaign's sequence.** One call stores every step\nfor them.\nStep 1 is the subject and body passed here, held to everything below. Each later step is\nrendered by this call, from the campaign's templates and ``merge_fields``, and stored as\na row of its own; those bytes are what is sent, and a later template edit does not change\nthem.\nThe result names the enrollment and every step.\nThe call is refused, and nothing is stored, when:\n\n  * a template names a merge field ``merge_fields`` does not supply, or a value is blank\n    or is not text. The refusal names the step and the field;\n  * a step's subject or body is longer than the send provider is known to store exactly.\n\nEnrolling the same address twice is not refused here: one person holds one sequence at a\ntime in a workspace, and that is decided when an enrollment is approved. A person\napproves an enrollment through its opener, which writes every step for them at the send\nprovider and sends nothing; the steps go out once the campaign is live.\n\n**A campaign whose opener has variants names the one written to.** PO gives each person one\nof step 1's variants; read which with ``get_campaign_copy(campaign_id, to_email)`` before\nwriting, write to its ``brief`` with the ``fixed_lines`` that read gives, and pass its label\nas ``variant``. A label that is not\nthe person's, or none, is refused (``conflict``, reason ``variant_not_assigned``, the\nassigned label in ``detail.assigned``) and nothing is stored. A campaign whose opener has no\nvariants refuses a label (``validation``, reason ``no_opener_variants``).\n\n**The campaign's signature is appended.** When the campaign has one\n(``set_campaign_signature``), it is added after a blank line, so write the body WITHOUT a\nsign-off. A body that already ends with it exactly is left as is. It is appended to the\nbody passed here and to nothing else: a template follow-up is sent as its template\nrenders, so write the sign-off into the template.\n\n**An email you reply to or forward goes in ``quoted``, never in the body.** It is appended\nbelow the signature under the line ``---------- Original message ----------``, and the\noutcome and claim marks (steps 4 and 5) do not scan it: its figures and dates are its\nsender's. It is held to the same wire-safety rules as the body, except that a ``{a|b}`` in\nit is not a choice and is refused. Only the opener carries it; template follow-ups never\ndo.\n\nLow-volume phase: PO injects NO footer and NO unsubscribe. A genuine 1:1 email ships\nas written. The CAN-SPAM footer + RFC 8058 one-click unsubscribe are a scale-up\nconcern, deliberately deferred at 1:1 volume.\n\n  1. **Resolve the campaign.** ``campaign_id`` is required and must name a campaign\n     visible in this workspace; an unknown one is refused before anything is stored.\n     **Then the people market** (``recipient_countries`` on the campaign): a campaign\n     restricted to some countries refuses a recipient whose ``recipient.country`` is\n     another, ``policy_denied`` reason ``recipient_outside_market``, and one with no\n     country, ``validation`` reason ``recipient_country_required``. Where the person is,\n     not their company: never draft someone outside the market.\n     **Then the account score**, when the call passes ``account_uri`` and\n     ``score_field``. In a workspace that requires it (``require_account_score`` in\n     ``workspace_status``) both are required, and a call without them is refused as\n     ``validation``, reason ``account_uri_required`` or ``score_field_required``.\n     The host reads the account's record and hands it to the call, and the score in\n     ``score_field`` decides: **1 or 2** is refused with ``policy_denied``, reason\n     ``account_score``, and the record's reason: never draft anyone at that account.\n     **Not scored or held** (no score yet, a hold such as an unknown size, or a record\n     that could not be read) is refused as ``not_ready``, reason ``account_not_scored``,\n     ``account_held`` or ``account_unreadable``: draft them again once the account is\n     scored. **3** is drafted, and shown for review where a person approves it; **4 or 5**\n     is drafted. The score, and the field it was read from, are stored on the enrollment\n     and shown in the review queue.\n  2. **Suppression and exclusion PRE-checks.** If ``to_email`` or its domain is\n     suppressed (an opt-out or bounce, anywhere in the account), or is on this\n     workspace's exclusion list (the client's own blocklist: its domains, customers and\n     CRM contacts), or a person has replied to any message this workspace sent to it,\n     reject with ``policy_denied`` — no draft is stored. ``detail.reason`` is\n     ``suppressed``, ``excluded`` or ``replied``. A reply holds the address because PO\n     sends no unsubscribe link and never reads what a reply says: read it, and if they\n     asked not to be contacted, ``suppress`` them. An out-of-office the send provider\n     marks as automated does not hold it. A person withdrawn from this campaign, or\n     recorded completed in it, after its send provider held them is refused as\n     ``conflict``, reason ``left_container``: draft them into another campaign.\n     **Gateway exclusion**, for a\n     campaign that excludes recipients behind a secure email gateway\n     (``exclude_gateway_recipients``, on unless a person turned it off with\n     ``update_campaign``): the recipient's domain's mail\n     records are read, and a domain whose mail goes through a known gateway (Proofpoint,\n     Mimecast, Barracuda and the like) is refused with ``policy_denied``, reason\n     ``email_gateway``, naming the gateway. If the records cannot be read in time the call\n     is refused as ``not_ready``, reason ``gateway_unconfirmed``; draft the person again\n     shortly. A campaign without the exclusion is not checked. ``check_recipient_domain``\n     answers the same question before research is spent on the person.\n     **Then the address's deliverability verdict** (``deliverability``), the answer the\n     workspace's email validation gave for ``to_email``, after the lists. Only a recent ``deliverable`` is\n     drafted on its own. No verdict is refused as ``not_ready``, reason\n     ``recipient_verdict_missing``; ``unknown`` as ``not_ready``, reason\n     ``recipient_unverified``; one checked longer ago than the workspace's\n     ``verdict_max_age_days`` (30 by default) as ``not_ready``, reason\n     ``recipient_verdict_stale``; ``undeliverable`` as ``policy_denied``, reason\n     ``recipient_undeliverable``: never draft that address. ``risky`` is drafted for a\n     person to decide on, and an auto campaign leaves it for one; a workspace that sets\n     ``verdict_risky_refused`` refuses it as ``policy_denied``, reason ``recipient_risky``.\n     The verdict is stored on the enrollment, shown in the review queue, and judged again\n     at approval.\n  3. **Choices, then the wire-safety gate.** A ``{a|b}`` choice in the subject or body is\n     resolved for this recipient first (the same pick on every retry), so a fixed line can\n     vary across the campaign the way a template follow-up's does; nothing with a brace is\n     stored. The send provider's renderer is not the\n     identity function: curly braces are its randomizer syntax — a message containing\n     them can be ACCEPTED AND NEVER SENT, with the vendor answering success — and\n     angle-bracket sequences are read as markup and stripped. Either is refused with a\n     named reason. Per-line edge whitespace, which the renderer trims, is normalized\n     here instead, so the bytes stored are the bytes that will send. It runs on the body\n     with the campaign's signature appended. **Then the greeting**: a name in it (or at the\n     head of the subject) written as no person writes one, in capitals, in lowercase, with\n     an emoji, symbol, quotes, a title or a stray dash, or other than\n     ``recipient.first_name`` when that is given, is refused with ``validation``, a\n     ``name_*`` reason and the name as ``detail.excerpt``. So is a ``first_name`` merge value\n     a template uses. Greet the person by the first name they go by.\n  4. **Evidence linkage + the unverified-proof mark.** The refs are\n     recorded as written; the BODY is then scanned for outcome-shaped figures, and one\n     found sets ``unverified_proof``. Citing a proof ref does not clear it — a ref here\n     is a string nothing resolves, so it records where to look and verifies nothing.\n     The scan skips two texts: the ``quoted`` email, and the campaign's signature while a\n     person has attested it in the review UI and the body ends with it exactly.\n     The mark NEVER blocks storage and never gates approval: it is what the reviewer\n     reads, and a person approving a marked draft records ``attested_at``.\n  5. **Claim marks**. The subject and body are scanned for an\n     incident (a breach, an attack, a lawsuit, layoffs) and for a job posting used as a\n     hook; each found adds a reason to ``claim_marks``. An incident is marked whatever\n     the source says, and a posting is marked because it may have closed since it was\n     researched. Like the outcome mark, these never block storage and are shown to the\n     reviewer without gating approval. A draft\n     citing signals is also held to their quotes: a figure, a month, a funding round or a\n     hire stated as done that no ``signal_quotes`` entry supports adds\n     ``unsupported_specific``. The ``quoted`` email is not\n     scanned for any of them.\n  6. **Store the draft** verbatim (no injected compliance render).\n\nIdempotent on ``(tenant, workspace, idempotency_key)``: a repeat in the same workspace\nreturns the existing draft. Returns ``{draft_id, uri, status, campaign_id,\nunverified_proof, claim_marks, signal_refs, proof_refs, has_quote, normalized,\nsignature_appended, idempotent, next_step}`` —\n``uri`` is the draft's address, for citing it or opening it in the review view, and\n``get_message`` reads it whole: the result does not repeat the body and quotes you just\npassed. ``normalized`` and ``signature_appended`` say whether the stored body differs from\nyours. ``campaign_id`` is the STORED one, so an idempotent repeat naming a different\ncampaign is visible as such.\n\nThose keys describe step 1, and the result also carries\n``enrollment_id``, ``enrollment_status`` and ``steps``: one entry per step in order, each\n``{step_order, draft_id, uri, status, subject, body_preview, template_revision,\nunverified_proof, claim_marks}``. ``body_preview`` is the step's opening characters,\nending in ``…`` when cut; ``get_message`` reads a step whole. A thread-reply step has a\nnull ``subject``; ``template_revision`` is null on step 1. A repeat with the same\n``idempotency_key`` returns the same enrollment and steps and writes nothing.\n``account_score`` is ``{score, reason, needs_review, field}`` when the draft was scored, else\nnull; ``field`` is the ``score_field`` the score was read from. ``review_mode`` is the\ncampaign's (``manual`` or ``auto``; null on a repeat), ``approved_by_review_mode`` whether\nthe mode approved the enrollment, and ``review_hold`` each ``{reason, said}`` the mode left\nthe draft for a person for (empty when it approved it, or the campaign is manual).",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "to_email": {
+     "type": "string",
+     "description": "The recipient's work email address (required). An address on a personal\nemail domain (gmail.com, outlook.com and the like) is refused before anything is\nstored, because the send provider does not accept one."
+    },
+    "subject": {
+     "type": "string",
+     "description": "The agent-written subject (required)."
+    },
+    "body": {
+     "type": "string",
+     "description": "The agent-written body — PLAIN TEXT, no markdown, no HTML (required). It ships\nas a single text/plain part exactly as written; any markdown (``**bold**``,\n``[link](url)``) would reach the recipient as LITERAL characters, not formatting.\nCurly braces and angle-bracket sequences are REFUSED outright (see step 3), and\nleading/trailing spaces on each line are removed. Write the email the way it\nshould read on the wire."
+    },
+    "idempotency_key": {
+     "type": "string",
+     "description": "A stable key (e.g. campaign+contact) — the no-double-send key."
+    },
+    "campaign_id": {
+     "type": "string",
+     "description": "The campaign this message belongs to (required, in scope). Call\n``create_campaign`` first if there is none — it proposes a plan and spends nothing."
+    },
+    "recipient": {
+     "anyOf": [
+      {
+       "description": "Who the recipient is, as read from the record the writer drafted from. Every field is\noptional, and ``null`` is taken as not given, so a record copied field for field drafts.",
+       "properties": {
+        "first_name": {
+         "anyOf": [
+          {
+           "type": "string"
+          },
+          {
+           "type": "null"
+          }
+         ]
+        },
+        "last_name": {
+         "anyOf": [
+          {
+           "type": "string"
+          },
+          {
+           "type": "null"
+          }
+         ]
+        },
+        "company": {
+         "anyOf": [
+          {
+           "type": "string"
+          },
+          {
+           "type": "null"
+          }
+         ]
+        },
+        "company_domain": {
+         "anyOf": [
+          {
+           "type": "string"
+          },
+          {
+           "type": "null"
+          }
+         ]
+        },
+        "title": {
+         "anyOf": [
+          {
+           "type": "string"
+          },
+          {
+           "type": "null"
+          }
+         ]
+        },
+        "linkedin_url": {
+         "anyOf": [
+          {
+           "type": "string"
+          },
+          {
+           "type": "null"
+          }
+         ]
+        },
+        "uri": {
+         "anyOf": [
+          {
+           "type": "string"
+          },
+          {
+           "type": "null"
+          }
+         ]
+        },
+        "country": {
+         "anyOf": [
+          {
+           "type": "string"
+          },
+          {
+           "type": "null"
+          }
+         ]
+        }
+       },
+       "type": "object"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Who the recipient is, as you read them from the record you drafted from:\n``{\"first_name\": \"Dana\", \"last_name\": \"Reyes\", \"company\": \"Acme\", \"company_domain\":\n\"acme.com\", \"title\": \"VP Operations\", \"linkedin_url\": \"https://…\", \"uri\":\n\"crm://contacts/123\", \"country\": \"US\"}``, each field\noptional. ``first_name`` is the name they go by. ``country`` is the ISO 3166-1\nalpha-2 code of the country the PERSON is in, from their own location and never\ntheir company's; a campaign with a people market requires it. ``uri`` is the address of the\nrecord you read them from, such as the ``uri`` a contact row carries; it is written\non the send provider's lead so a system reading that lead can find the record\nagain. Stored on the message beside the address: the campaign's recipients list\nshows and is searched by the name and company, and the send provider's lead is\nwritten from it. A record of who the email was written to, so a later change to the\nrecord does not reach it. A recipient drafted without it is listed by address\nalone."
+    },
+    "signal_refs": {
+     "anyOf": [
+      {
+       "items": {
+        "type": "string"
+       },
+       "type": "array"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "The signal records this email's hook rests on — the dated, source-cited\nfacts about the recipient's world — each by its ``uri``, the address the record\nin your CRM carries. Recorded as written and never resolved here, so expect\nnobody downstream to have opened it. Each one needs its quote in\n``signal_quotes`` and its event date in ``signal_dates``."
+    },
+    "proof_refs": {
+     "anyOf": [
+      {
+       "items": {
+        "type": "string"
+       },
+       "type": "array"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "The proof-point records, by ``uri``, behind any number this email\nclaims about our own work. Recorded, not resolved: citing one tells the reviewer\nwhere to check the number, and does NOT clear the unverified-proof mark. A body\nstating an outcome claim is marked either way, and the reviewer is shown the mark."
+    },
+    "signal_quotes": {
+     "anyOf": [
+      {
+       "additionalProperties": {
+        "type": "string"
+       },
+       "type": "object"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Each cited signal's source quote, verbatim as you read it from the\nCRM, keyed by the uri you cite it by: ``{\"<signal uri>\": \"<quote>\"}``. Required\nwhenever ``signal_refs`` is given: every cited ref needs a quote, and every key\nmust be a cited ref, or the call is refused and nothing is stored. The subject and\nbody are checked against them, and a figure, month, funding round or hire stated\nas done that no quote contains marks the draft ``unsupported_specific``. The\nreviewer reads the quotes beside the draft."
+    },
+    "signal_dates": {
+     "anyOf": [
+      {
+       "additionalProperties": {
+        "type": "string"
+       },
+       "type": "object"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Each cited signal's event date, ``YYYY-MM-DD``, keyed by the uri you cite\nit by: ``{\"<signal uri>\": \"2026-09-14\"}``. Read it from the event date on the\nsignal's CRM record: when the event happened, never the source's or article's\npublication date. A record with no event date: take it from the quote (an event the\nquote dates only by month is the 1st of that month), and if the quote does not say\nwhen it happened, do not cite the signal. Required whenever ``signal_refs`` is\ngiven, under the same rule as ``signal_quotes``. A date that is not a calendar day,\nis after today, or is more than six months ago is refused and nothing is stored.\nThe reviewer sees each date beside its signal. Approving the draft refuses it once any cited signal's event\nis more than six months old on the day of the approval, so a draft that waits in\nthe queue past that day is drafted again with a fresher signal."
+    },
+    "merge_fields": {
+     "anyOf": [
+      {
+       "additionalProperties": true,
+       "type": "object"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "The values the campaign's template follow-ups are filled with for this\nperson, as an object of text to text, such as ``{\"first_name\": \"Dana\", \"company\":\n\"Acme\"}``. Needed for a campaign whose sequence has template steps, and every\nfield a template names must be given, as the text the email should read. A field\nno template names is ignored, and so is the whole argument for a campaign with no\ntemplate step."
+    },
+    "quoted": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "The email this one replies to or forwards, as it should read below the\nsign-off: plain text, without the header (PO writes it). Its marks are not this\ndraft's, so it is not scanned for them, and an auto campaign leaves a draft carrying\none for a person; anything written in it reads as its sender's words, so put\nnothing of ours there. Remove angle brackets and curly\nbraces from it (``Name <address>`` lines, for instance): the send provider does\nnot deliver them, and they are refused. Omit it, or pass it empty, for an email\nthat quotes nothing."
+    },
+    "account_uri": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "The address (``uri``) of the account's record: the company the\nrecipient works for. Pass it as the record gives it. With ``score_field``, the\naccount's score on that record decides whether this person can be drafted (step\n1); without it, nothing is read, and the address is kept on the lead as the record\nits ``signals`` are refreshed from. Required, with ``score_field``, in a workspace\nthat requires an account score, and with ``signals``."
+    },
+    "score_field": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "The field your workspace's scoring writes the account's score (1-5) to on\nthe account's record, as dot-separated keys into the record (``fields.score``).\nTake it from your workspace's scoring guidance; never guess one. The field is\nstored with the draft and shown to the person who approves it."
+    },
+    "hold_field": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "The field your workspace's scoring sets on the account's record while the\naccount is held from email (an unknown size, a site not read yet), if it has one.\nAny value there but empty, false or null holds the account."
+    },
+    "reason_field": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "The field holding your workspace's reason for the account's score, if\nit has one. Shown with a refusal and to the reviewer."
+    },
+    "signals": {
+     "anyOf": [
+      {
+       "items": {
+        "additionalProperties": true,
+        "type": "object"
+       },
+       "type": "array"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Pass with every draft whose account's record you read: the account's\nsignals as the workspace records them, every kind it carries (cited in this email\nor not, including kinds the workspace never mentions in copy), each as ``{\"kind\": \"<the workspace's kind, as recorded>\", \"latest_at\":\n\"YYYY-MM-DD\"}`` with the latest date that kind was recorded on the account (or an\nISO-8601 time with its zone). Kept on the lead so the leads can be filtered by\nthem; never cited or checked against the copy. A kind is 1-64 characters, kept as\ngiven; a kind given twice keeps its latest date; at most 50 entries; a date still\nto come is refused, and a bad entry refuses the call. Needs ``account_uri``, the\nrecord they came from, so ``update_lead_signals`` can refresh them when the\naccount's signals change. Omit when the account carries none."
+    },
+    "variant": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "The label of the opener variant you wrote to, when the campaign's opener\nhas variants: the one ``get_campaign_copy`` with this ``to_email`` gives. Omit\nit when the opener has none."
+    },
+    "deliverability": {
+     "anyOf": [
+      {
+       "description": "What the workspace's email validation said about the recipient's address, as it\nreturned it. ``result`` and ``checked_at`` are required; the rest is kept as given, and\nother keys are ignored, so the check's answer can be passed whole.",
+       "properties": {
+        "result": {
+         "type": "string"
+        },
+        "checked_at": {
+         "type": "string"
+        },
+        "reason": {
+         "anyOf": [
+          {
+           "type": "string"
+          },
+          {
+           "type": "null"
+          }
+         ]
+        },
+        "mail_host": {
+         "anyOf": [
+          {
+           "type": "string"
+          },
+          {
+           "type": "null"
+          }
+         ]
+        },
+        "decided_by": {
+         "anyOf": [
+          {
+           "type": "string"
+          },
+          {
+           "type": "null"
+          }
+         ]
+        }
+       },
+       "type": "object"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "What the workspace's email validation said about ``to_email``, as it\nreturned it: ``{\"result\": \"deliverable\", \"checked_at\": \"2026-11-20T08:00:00Z\",\n\"reason\": \"mailbox_verified\", \"mail_host\": \"google\", \"decided_by\": \"probe\"}``.\n``result`` and ``checked_at`` are required; other keys are kept as given. Required\nfor every draft unless a workspace admin turned ``verdict_required`` off (step 1)."
+    }
+   },
+   "required": [
+    "to_email",
+    "subject",
+    "body",
+    "idempotency_key",
+    "campaign_id"
+   ],
+   "type": "object"
+  }
+ },
+ {
+  "name": "set_recipient_verdict",
+  "description": "Record a new deliverability verdict on a draft, without drafting it again.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "draft_id": {
+     "type": "string"
+    },
+    "deliverability": {
+     "properties": {
+      "result": {
+       "type": "string"
+      },
+      "checked_at": {
+       "type": "string"
+      },
+      "reason": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ]
+      },
+      "mail_host": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ]
+      },
+      "decided_by": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ]
+      }
+     },
+     "type": "object"
+    }
+   },
+   "required": [
+    "draft_id",
+    "deliverability"
+   ],
+   "type": "object"
+  }
+ },
+ {
+  "name": "edit_draft",
+  "description": "Change a draft's opener: its subject and the body above its sign-off. Approves nothing.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "draft_id": {
+     "type": "string"
+    },
+    "digest": {
+     "type": "string"
+    },
+    "subject": {
+     "type": "string"
+    },
+    "body": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "draft_id",
+    "digest",
+    "subject",
+    "body"
+   ],
+   "type": "object"
+  }
+ },
+ {
+  "name": "suppress",
+  "description": "Suppress an email (or domain) — the legal opt-out / manual block.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "key": {
+     "type": "string"
+    },
+    "reason": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "key_type": {
+     "default": "email",
+     "type": "string"
+    }
+   },
+   "required": [
+    "key"
+   ],
+   "type": "object"
+  }
+ },
+ {
+  "name": "handle_bounce",
+  "description": "Handle a bounce — a HARD bounce suppresses the recipient.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "to_email": {
+     "type": "string"
+    },
+    "bounce_type": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "to_email",
+    "bounce_type"
+   ],
+   "type": "object"
+  }
+ },
+ {
+  "name": "import_exclusions",
+  "description": "Add addresses and domains to THIS workspace's exclusion list, in bulk.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "emails": {
+     "anyOf": [
+      {
+       "items": {
+        "type": "string"
+       },
+       "type": "array"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "domains": {
+     "anyOf": [
+      {
+       "items": {
+        "type": "string"
+       },
+       "type": "array"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "label": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "source": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    }
+   },
+   "type": "object"
+  }
+ },
+ {
+  "name": "list_exclusions",
+  "description": "This workspace's exclusion list: the addresses and domains it never contacts.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "search": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "key_type": {
+     "anyOf": [
+      {
+       "enum": [
+        "email",
+        "domain"
+       ],
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "source": {
+     "anyOf": [
+      {
+       "items": {
+        "enum": [
+         "import",
+         "crm",
+         "opt_out",
+         "vendor_blocklist"
+        ],
+        "type": "string"
+       },
+       "type": "array"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "limit": {
+     "default": 50,
+     "type": "integer"
+    },
+    "cursor": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    }
+   },
+   "type": "object"
+  }
+ },
+ {
+  "name": "remove_exclusions",
+  "description": "Take addresses and domains off THIS workspace's exclusion list. Workspace admins only.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "emails": {
+     "anyOf": [
+      {
+       "items": {
+        "type": "string"
+       },
+       "type": "array"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "domains": {
+     "anyOf": [
+      {
+       "items": {
+        "type": "string"
+       },
+       "type": "array"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    }
+   },
+   "type": "object"
+  }
+ },
+ {
+  "name": "list_drafts",
+  "description": "The review queue — compact draft summaries for the Review section.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "campaign_id": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "campaign_ids": {
+     "anyOf": [
+      {
+       "items": {
+        "type": "string"
+       },
+       "type": "array"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "status": {
+     "default": "draft",
+     "type": "string"
+    },
+    "search": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "limit": {
+     "default": 50,
+     "type": "integer"
+    },
+    "cursor": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    }
+   },
+   "type": "object"
+  }
+ },
+ {
+  "name": "get_message",
+  "description": "One message, whole — the exact bytes that will send, or that did.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "draft_id": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "draft_id"
+   ],
+   "type": "object"
+  }
+ },
+ {
+  "name": "reject_draft",
+  "description": "The reject counterpart to ``approve_draft`` — mark a draft ``rejected``.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "draft_id": {
+     "type": "string"
+    },
+    "reason": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    }
+   },
+   "required": [
+    "draft_id"
+   ],
+   "type": "object"
+  }
+ },
+ {
+  "name": "set_campaign_signature",
+  "description": "Set the sign-off ``draft_email`` appends to every email in this campaign.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "campaign_id": {
+     "type": "string"
+    },
+    "signature": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "campaign_id",
+    "signature"
+   ],
+   "type": "object"
+  }
+ },
+ {
+  "name": "list_campaigns",
+  "description": "The campaign-first roster — every campaign with its message + inbox rollups.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "limit": {
+     "default": 50,
+     "type": "integer"
+    },
+    "cursor": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "include_archived": {
+     "default": false,
+     "type": "boolean"
+    }
+   },
+   "type": "object"
+  }
+ },
+ {
+  "name": "list_messages",
+  "description": "The campaign-detail read — a campaign's recipients (ANY status), with their inbox.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "campaign_id": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "status": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "items": {
+        "type": "string"
+       },
+       "type": "array"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "exclude_status": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "items": {
+        "type": "string"
+       },
+       "type": "array"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "search": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "limit": {
+     "default": 50,
+     "type": "integer"
+    },
+    "cursor": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    }
+   },
+   "type": "object"
+  }
+ },
+ {
+  "name": "list_events",
+  "description": "What has happened to a message, or to a campaign's messages — PO's ledger, not the vendor's words.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "message_id": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "campaign_id": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "newest_first": {
+     "default": false,
+     "type": "boolean"
+    },
+    "limit": {
+     "default": 50,
+     "type": "integer"
+    },
+    "cursor": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    }
+   },
+   "type": "object"
+  }
+ },
+ {
+  "name": "outbound_summary",
+  "description": "How outbound is going in this workspace, or in one campaign: what waits on a person,\nwhat goes out today, and what came back over the last ``days`` days. Read-only.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "days": {
+     "default": 7,
+     "type": "integer"
+    },
+    "campaign_id": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    }
+   },
+   "type": "object"
+  }
+ },
+ {
+  "name": "set_campaign_fixed_lines",
+  "description": "Set the lines this campaign repeats in every opener, each with its approved versions.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "campaign_id": {
+     "type": "string"
+    },
+    "lines": {
+     "items": {
+      "additionalProperties": true,
+      "type": "object"
+     },
+     "type": "array"
+    }
+   },
+   "required": [
+    "campaign_id",
+    "lines"
+   ],
+   "type": "object"
+  }
+ },
+ {
+  "name": "get_campaign_copy",
+  "description": "A campaign's copy: its fixed lines with every version, and what its emails repeat.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "campaign_id": {
+     "type": "string"
+    },
+    "to_email": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    }
+   },
+   "required": [
+    "campaign_id"
+   ],
+   "type": "object"
+  }
+ },
+ {
+  "name": "assess_signal",
+  "description": "Record whether the need a signal points at is open for THIS campaign.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "campaign_id": {
+     "type": "string"
+    },
+    "signal_uri": {
+     "type": "string"
+    },
+    "need_open": {
+     "type": "string"
+    },
+    "reasoning": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "assessed_by": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    }
+   },
+   "required": [
+    "campaign_id",
+    "signal_uri",
+    "need_open"
+   ],
+   "type": "object"
+  }
+ },
+ {
+  "name": "assess_account",
+  "description": "Record how strongly an account's signals, together, say THIS campaign is for them.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "campaign_id": {
+     "type": "string"
+    },
+    "account_uri": {
+     "type": "string"
+    },
+    "confidence": {
+     "type": "string"
+    },
+    "reasoning": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "assessed_by": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    }
+   },
+   "required": [
+    "campaign_id",
+    "account_uri",
+    "confidence"
+   ],
+   "type": "object"
+  }
+ },
+ {
+  "name": "list_assessments",
+  "description": "A campaign's assessments: every account and signal graded for it.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "campaign_id": {
+     "type": "string"
+    },
+    "limit": {
+     "default": 50,
+     "type": "integer"
+    },
+    "cursor": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    }
+   },
+   "required": [
+    "campaign_id"
+   ],
+   "type": "object"
+  }
+ },
+ {
+  "name": "create_campaign",
+  "description": "Create a campaign + compute the deterministic infra plan, persist it as a proposal.\n\n**Every campaign is created with its people market**, ``recipient_countries``: where its\npeople must be, which the person decided. It is required, ``\"anywhere\"`` included, so no\ncampaign writes to people abroad because nobody was asked. ``draft_email`` refuses a\nrecipient outside it.\n\nYou express business INTENT — a daily volume, or a lead count plus a window — and PO\ncomputes the infra the same way every time: how many new inboxes and domains\nthe campaign needs against the workspace's existing ready capacity, and when they will\nbe ready. No LLM, no money spent, nothing ordered — this is the PROPOSE half of the\ngate. The plan is persisted on the campaign (``infra_plan_json`` + ``infra_state=\n\"proposed\"``) and returned transparently for a human to approve.\n\n**The plan is sized to what the ordering provider will sell.** Each new domain carries at\nleast the fewest mailboxes that provider puts on one domain, so a low daily volume can\npropose more mailboxes than the volume alone needs — the readout says so — rather than a\nplan approval would refuse. Where that provider sells whole orders it puts the same number\nof mailboxes on every domain, so every new domain is filled to the count a reserve domain\ncarries and ``new_inboxes`` is the number the order asks for; a mailbox either rule adds is\non an active domain, so it is active.\nThe plan also records which provider it was sized and quoted at, and approval refuses to\nbuy it through any other: if the workspace's ordering provider changes, re-propose.\n\n**The plan is sized on sends, and recommends a reserve.** A daily volume is\ntaken as given. A lead count over a window is multiplied by the number of steps in the\ncampaign's sequence, because each person gets up to that many emails inside the window.\nOne active mailbox carries the workspace's daily send limit for the platform new mailboxes\nare bought on (``per_inbox_daily_cap``; ``workspace_status`` shows the limit policy), and\nthe plan recommends a reserve of half its active mailboxes, rounded up to whole domains:\nmailboxes kept warm and sending nothing, so a burned domain is replaced without a ramp. A\nmailbox takes its role from its domain, so the reserve is bought as whole reserve domains.\n**The reserve is advice and the person decides**: offer names for it, and a slate that\ncovers the domains that send but fewer reserve domains than recommended is proposed with\nthe reserve those names cover, none included, and approval buys exactly that. Fewer names\nthan the domains that send is refused. ``recommended_reserve_domains`` and\n``recommended_reserve_inboxes`` are the recommendation and ``reserve_short_domains`` how\nmany recommended reserve domains the plan does not buy; the readout names the risk.\n``active_inboxes`` and ``reserve_inboxes`` sum to ``new_inboxes``, ``active_domains`` and\n``reserve_domains`` to ``new_domains``, ``active_daily_capacity`` and\n``reserve_daily_capacity`` are what each carries, and ``active_monthly_total``,\n``reserve_monthly_total`` and ``reserve_domain_price_total`` split the cost. These are the\ncounts approval buys. Show the human both halves, and any reserve not bought.\n``sequence_steps`` is the step count the plan was sized for: after ``update_campaign``\nchanges how many steps a campaign has, call this again with the same name to re-size a\nplan not yet approved. An archived campaign is never re-sized: the same name makes a new\ncampaign.\n\n**A plan that buys domains carries their NAMES, and that is what approval is of.** A count\nis not a thing a human can approve: a domain registration is irreversible and its name is\nthe whole of what a recipient and a spam filter see, so a plan quoting \"2 domains\" asks\nfor consent to something nobody has read. Pass ``domain_candidates`` and PO shape-checks\nthem (``work.domain_naming``), asks the provider which are free and unblocked, and writes\nthe winners and their prices into the plan. The names in the returned plan are the names\nthat will be bought.\n\n**A plan that buys domains also names its MASK DOMAIN**: the site every bought domain\nshows to anyone who visits it, normally the sender's own main website. It is the person's\nchoice and has no default, so ask them which site; never pick one. The plan records it\nand the order requests domain masking with it, a paid add-on at the email provider that\ncan only be chosen when the domains are bought. A buy plan without one is proposed with\nthe gap named and approval refuses it; a plan that buys no domain needs none. An email\nprovider that cannot mask domains cannot carry a buy plan, so one is refused here.\n\n**The plan states what it costs, in the provider's own unit.** ``currency`` names it (a\ncurrency code, or the provider's name for a prepaid credit), each domain carries its\n``registration_price`` and ``domain_price_total`` sums them — paid at purchase. The\nmailboxes are the recurring half: ``mailbox_monthly_price`` per mailbox and\n``mailboxes_monthly_total`` for all of them, every month. Both monthly fields are null when\nthe provider publishes no per-mailbox price; that is unknown, not free, and the\n``next_step`` says so. Show the human both the at-purchase and the monthly figure.\n\nSizing needs no email provider and does not touch one: with no candidates — or on a reuse\nplan, which buys nothing — the plan is computed from the ledger alone, so a workspace not\nyet mapped to an email provider still gets a plan rather than a refusal about a mapping it\ndoes not need until approval. Supplying candidates is what opts into the email provider\nread, and it is the one thing here that can fail the call for a reason outside PO. The\nsend provider is a separate matter: a workspace that holds a credential there has it\nasked for the campaign's own sending campaign, described next, and what it answers never\nfails the call.\n\n**The campaign also gets its own sending campaign at the send provider, empty and not\nsending**, when this workspace holds a send-provider credential. It has no recipients and\nno steps, whatever ``sequence`` the campaign carries, so it costs nothing and sends\nnothing. ``container.state`` in the result says what happened: ``created``, ``exists``\n(it was already there, and its settings were written again), ``none`` (the workspace has\nno credential, so nothing was attempted), or ``pending`` with a ``reason`` when the send\nprovider could not be reached or refused its configuration. A ``pending`` container never\nfails this call: the campaign and its plan are created either way, and ``next_step`` says\nwhat to fix. For a campaign with a sequence, approving its first enrollment is what\nfinishes the sending campaign: it sets it up again, with the sequence's steps.\n\nIf a ``proposed`` campaign with the same ``name`` already exists, it is RECOMPUTED and\nre-proposed in place rather than duplicated; once approved, a plan is fixed and a\nfresh proposal must be a new campaign.\n\nCampaign names are intentionally NOT unique — each campaign is its own handle, so two\nduplicate-name concurrent creates are accepted (each is independently gated). Only the\nsingle proposed campaign of a name is re-proposed in place; everything else is distinct.\n\n**A campaign can carry a sequence**: the personal opener and any number of\ntemplate follow-ups, each sent a set number of days after the step before it. Pass ``sequence``\nand it is checked whole and stored; a fault in a step or in a template's text refuses the\ncall, naming the step, and nothing is created. Omit it and the campaign sends the opener\nalone. ``update_campaign`` changes a sequence afterwards and describes the template\nsyntax; on a re-propose, a ``sequence`` given here is applied under that tool's rules. A\nperson approves the templates in the review UI before they can go out. **A campaign with\na sequence sends once a person makes it live** with Go live in the review UI, with or\nwithout anyone approved, and without this plan approved: ``draft_email`` enrolls people in\nit and a person approves each enrollment. In a live campaign an approval goes in the next\nsend window; in one that is not live it waits until the campaign is.\nOmit ``sequence`` for a campaign that sends each opener as it is approved.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "name": {
+     "type": "string",
+     "description": "The campaign name (required; the human-facing handle)."
+    },
+    "recipient_countries": {
+     "anyOf": [
+      {
+       "items": {
+        "type": "string"
+       },
+       "type": "array"
+      },
+      {
+       "type": "string"
+      }
+     ],
+     "description": "The countries the campaign's people must be in, as ISO 3166-1\nalpha-2 codes (``[\"US\"]``, ``[\"US\", \"CA\"]``), or ``\"anywhere\"`` (required). Where\neach PERSON is, not where their company is: a company headquartered in the market\nhas staff outside it. Take it from the person's answer to where the people must be;\nnever choose ``\"anywhere\"`` or a wider market on your own. On a re-propose it\nreplaces the market the campaign holds."
+    },
+    "intent": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Free-text description of the campaign's goal (the agent holds the intent)."
+    },
+    "target_daily_volume": {
+     "anyOf": [
+      {
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "How many emails a day the campaign should send, across every\nstep (takes precedence over the lead_count/window_days pair, and is never\nmultiplied by the sequence)."
+    },
+    "lead_count": {
+     "anyOf": [
+      {
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Total leads to reach (with ``window_days``) when no daily volume given.\nEach is counted once per step of the sequence."
+    },
+    "window_days": {
+     "anyOf": [
+      {
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "The window in days to reach ``lead_count`` over."
+    },
+    "domain_candidates": {
+     "anyOf": [
+      {
+       "items": {
+        "type": "string"
+       },
+       "type": "array"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Sending-domain names to propose, best first, when the plan needs\nnew domains. Each is shape-checked locally and then checked at the provider for\navailability and reputation; the first ``new_domains`` that pass are written into\nthe plan WITH THEIR PRICES, and those exact names are what ``approve_infra_plan``\nbuys. Supply more than the plan needs — a name can be taken or blocklisted, and a\nslate lets one call settle it. Names that pass for the domains that send but not\nfor the whole recommended reserve buy the reserve they cover. Omit them and the\nplan is sized but unnamed, which approval refuses."
+    },
+    "senders": {
+     "anyOf": [
+      {
+       "items": {
+        "type": "string"
+       },
+       "type": "array"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "The people the new mailboxes will be FROM, as full names (\"Dana Reyes\"),\nbest first, when the plan needs new mailboxes. PO derives each address from the\nname rather than taking one, so the local part, the mailbox's account name at the\nemail provider, and the display name you later pass to ``connect_sender`` cannot\ndisagree. **Enough to fill ONE domain is enough** (``mailboxes_per_domain`` in\n``workspace_status``), and fewer will do: the same people repeat across domains\nrather than each mailbox getting its own person, and PO gives one person several\naddresses on a domain when there are fewer people than it has mailboxes. That is\nboth the smaller ask and the more resilient shape: a burned domain costs everyone\none mailbox instead of costing whole senders. Omit them and the plan is sized but\nhas nobody to send as, which approval refuses."
+    },
+    "sequence": {
+     "anyOf": [
+      {
+       "items": {
+        "additionalProperties": true,
+        "type": "object"
+       },
+       "type": "array"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "The steps this campaign sends each person, as a list of one or more objects\nin order. Each step: ``order`` (1, 2, ... in list order), ``mode`` (``personal`` for\nstep 1, ``template`` for every later step), ``wait_days`` (whole days after the\nstep before it, at least 1; optional on step 1), ``thread_reply`` (true to send\nas a reply in step 1's thread; false when omitted), and on a template step\n``template_body`` plus ``template_subject`` when it is not a thread reply, or\n``variants``: two or more ``{label, template_body, template_subject}`` to test\nversions of the step, each person getting one. Omit ``sequence`` for a campaign\nthat sends the opener alone."
+    },
+    "mask_domain": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "The main domain of the site the new domains show (``\"acme.com\"``), as\nthe person named it: no scheme, path or subdomain, and not one of\n``domain_candidates``. Required for approval whenever the plan buys domains."
+    }
+   },
+   "required": [
+    "name",
+    "recipient_countries"
+   ],
+   "type": "object"
+  }
+ },
+ {
+  "name": "approve_infra_plan",
+  "description": "THE INFRA SPEND GATE — order exactly the proposed plan from the provider.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "campaign_id": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "campaign_id"
+   ],
+   "type": "object"
+  }
+ },
+ {
+  "name": "infra_status",
+  "description": "Poll provider readiness and advance the campaign's inbox statuses.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "campaign_id": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "campaign_id"
+   ],
+   "type": "object"
+  }
+ },
+ {
+  "name": "update_campaign",
+  "description": "Change a campaign's name, intent, sequence, gateway exclusion or people market.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "campaign_id": {
+     "type": "string"
+    },
+    "name": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "intent": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "sequence": {
+     "anyOf": [
+      {
+       "items": {
+        "additionalProperties": true,
+        "type": "object"
+       },
+       "type": "array"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "exclude_gateway_recipients": {
+     "anyOf": [
+      {
+       "type": "boolean"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "recipient_countries": {
+     "anyOf": [
+      {
+       "items": {
+        "type": "string"
+       },
+       "type": "array"
+      },
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "edit_revision": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    }
+   },
+   "required": [
+    "campaign_id"
+   ],
+   "type": "object"
+  }
+ },
+ {
+  "name": "set_campaign_schedule",
+  "description": "Give this campaign a sending schedule of its own: its days, hours and timezone.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "campaign_id": {
+     "type": "string"
+    },
+    "schedule_days": {
+     "anyOf": [
+      {
+       "items": {
+        "type": "string"
+       },
+       "type": "array"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "schedule_start": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "schedule_end": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "schedule_timezone": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    }
+   },
+   "required": [
+    "campaign_id"
+   ],
+   "type": "object"
+  }
+ },
+ {
+  "name": "set_campaign_archived",
+  "description": "Archive a campaign a person is done with, or bring an archived one back.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "campaign_id": {
+     "type": "string"
+    },
+    "archived": {
+     "type": "boolean"
+    }
+   },
+   "required": [
+    "campaign_id",
+    "archived"
+   ],
+   "type": "object"
+  }
+ },
+ {
+  "name": "get_campaign_templates",
+  "description": "Read a campaign's follow-up templates as a person reads them before going live.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "campaign_id": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "campaign_id"
+   ],
+   "type": "object"
+  }
+ },
+ {
+  "name": "check_recipient_domain",
+  "description": "Whether a recipient's company receives mail through a secure email gateway.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "domain": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "domain"
+   ],
+   "type": "object"
+  }
+ },
+ {
+  "name": "list_email_gateways",
+  "description": "The secure email gateways PO recognises from a domain's mail records.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {},
+   "type": "object"
+  }
+ },
+ {
+  "name": "pause_campaign",
+  "description": "Pause a live campaign: nothing more of it is handed to the send provider, and the\nprovider holds what the campaign's sending campaign has scheduled.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "campaign_id": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "campaign_id"
+   ],
+   "type": "object"
+  }
+ },
+ {
+  "name": "request_send",
+  "description": "Set drafts up for a person to send with one confirmation. Sends nothing.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "draft_ids": {
+     "anyOf": [
+      {
+       "items": {
+        "type": "string"
+       },
+       "type": "array"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "campaign_id": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "release": {
+     "default": false,
+     "type": "boolean"
+    }
+   },
+   "type": "object"
+  }
+ },
+ {
+  "name": "get_send",
+  "description": "A send request and where each of its drafts stands now.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "request_id": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    }
+   },
+   "type": "object"
+  }
+ },
+ {
+  "name": "connect_sender",
+  "description": "Connect one owned mailbox (by inbox_id from list_inboxes) to the send provider so it can send.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "inbox_id": {
+     "type": "string"
+    },
+    "display_name": {
+     "type": "string"
+    },
+    "reconnect": {
+     "default": false,
+     "type": "boolean"
+    }
+   },
+   "required": [
+    "inbox_id",
+    "display_name"
+   ],
+   "type": "object"
+  }
+ },
+ {
+  "name": "sender_status",
+  "description": "The send provider's own view of this workspace's senders — read-only.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {},
+   "type": "object"
+  }
+ },
+ {
+  "name": "adopt_senders",
+  "description": "Record the senders this workspace already has at the send provider as its own mailboxes.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {},
+   "type": "object"
+  }
+ },
+ {
+  "name": "update_inboxes",
+  "description": "Change this workspace's mailboxes' own settings: their role, their hold and their tags.\nAdmins only.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "email_addresses": {
+     "anyOf": [
+      {
+       "items": {
+        "type": "string"
+       },
+       "type": "array"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "domain": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "role": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "clear_role": {
+     "default": false,
+     "type": "boolean"
+    },
+    "warm_until": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "clear_warm_until": {
+     "default": false,
+     "type": "boolean"
+    },
+    "add_tags": {
+     "anyOf": [
+      {
+       "items": {
+        "type": "string"
+       },
+       "type": "array"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "remove_tags": {
+     "anyOf": [
+      {
+       "items": {
+        "type": "string"
+       },
+       "type": "array"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    }
+   },
+   "type": "object"
+  }
+ },
+ {
+  "name": "update_domains",
+  "description": "Change this workspace's sending domains: their role, and whether they send. Admins only.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "domains": {
+     "items": {
+      "type": "string"
+     },
+     "type": "array"
+    },
+    "role": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "sending": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "reason": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    }
+   },
+   "required": [
+    "domains"
+   ],
+   "type": "object"
+  }
+ },
+ {
+  "name": "list_inbox_changes",
+  "description": "One mailbox's history, newest first: what PO wrote or computed about it, and when.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "email_address": {
+     "type": "string"
+    },
+    "limit": {
+     "default": 50,
+     "type": "integer"
+    },
+    "cursor": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    }
+   },
+   "required": [
+    "email_address"
+   ],
+   "type": "object"
+  }
+ },
+ {
+  "name": "create_mailbox",
+  "description": "Make a mailbox address usable for sending, creating it at the provider if it does not exist.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "email": {
+     "type": "string"
+    },
+    "sender": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    }
+   },
+   "required": [
+    "email"
+   ],
+   "type": "object"
+  }
+ },
+ {
+  "name": "list_inboxes",
+  "description": "Every mailbox this workspace owns, at every provider it is mapped at.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "search": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "domain": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "state": {
+     "anyOf": [
+      {
+       "items": {
+        "enum": [
+         "ready",
+         "setting_up",
+         "not_connected",
+         "connecting",
+         "disconnected",
+         "retired"
+        ],
+        "type": "string"
+       },
+       "type": "array"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "platform": {
+     "anyOf": [
+      {
+       "items": {
+        "type": "string"
+       },
+       "type": "array"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "role": {
+     "anyOf": [
+      {
+       "items": {
+        "enum": [
+         "active",
+         "reserve"
+        ],
+        "type": "string"
+       },
+       "type": "array"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "tag": {
+     "anyOf": [
+      {
+       "items": {
+        "type": "string"
+       },
+       "type": "array"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "limit": {
+     "default": 50,
+     "type": "integer"
+    },
+    "cursor": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    }
+   },
+   "type": "object"
+  }
+ },
+ {
+  "name": "list_domains",
+  "description": "The sending domains this workspace owns, at every provider it is mapped at, with\neach one's state at the provider that holds it as PO last read it.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "search": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "provider": {
+     "anyOf": [
+      {
+       "items": {
+        "type": "string"
+       },
+       "type": "array"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "role": {
+     "anyOf": [
+      {
+       "items": {
+        "enum": [
+         "active",
+         "reserve"
+        ],
+        "type": "string"
+       },
+       "type": "array"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "sending": {
+     "anyOf": [
+      {
+       "items": {
+        "enum": [
+         "active",
+         "paused",
+         "retired"
+        ],
+        "type": "string"
+       },
+       "type": "array"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "limit": {
+     "default": 50,
+     "type": "integer"
+    },
+    "cursor": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    }
+   },
+   "type": "object"
+  }
+ },
+ {
+  "name": "sync_domains",
+  "description": "Bring this workspace's sending domains up to date with its email providers. Admins only.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "dry_run": {
+     "default": false,
+     "type": "boolean"
+    },
+    "reserve_domains": {
+     "anyOf": [
+      {
+       "items": {
+        "type": "string"
+       },
+       "type": "array"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    }
+   },
+   "type": "object"
+  }
+ },
+ {
+  "name": "domain_health",
+  "description": "Authentication and reputation health for the sending domains this workspace owns.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "domain_name": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "history_days": {
+     "anyOf": [
+      {
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    }
+   },
+   "type": "object"
+  }
+ },
+ {
+  "name": "sweep_health",
+  "description": "Measure every sending domain this workspace owns and keep the reading. Run once a day.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {},
+   "type": "object"
+  }
+ },
+ {
+  "name": "score_copy",
+  "description": "Score template copy for the words and phrases that get cold email filtered.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "body": {
+     "type": "string"
+    },
+    "subject": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    }
+   },
+   "required": [
+    "body"
+   ],
+   "type": "object"
+  }
+ },
+ {
+  "name": "set_webhook_url",
+  "description": "Record this workspace's inbound delivery URL for one provider and register it there.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "vendor": {
+     "type": "string"
+    },
+    "url": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "vendor",
+    "url"
+   ],
+   "type": "object"
+  }
+ },
+ {
+  "name": "request_provisioning",
+  "description": "Ask for a sending workspace at the provider — the identical write the install makes.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {},
+   "type": "object"
+  }
+ },
+ {
+  "name": "workspace_status",
+  "description": "Whether this workspace can send, and when it cannot, exactly why. Read-only.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {},
+   "type": "object"
+  }
+ },
+ {
+  "name": "update_workspace_settings",
+  "description": "Change this workspace's sending, spending, mailbox limits, schedule and domain policy.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "send_enabled": {
+     "anyOf": [
+      {
+       "type": "boolean"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "spend_enabled": {
+     "anyOf": [
+      {
+       "type": "boolean"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "max_domains": {
+     "anyOf": [
+      {
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "max_inboxes": {
+     "anyOf": [
+      {
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "ordering_provider": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "acknowledge_send_trip": {
+     "default": false,
+     "type": "boolean"
+    },
+    "limit_policy": {
+     "anyOf": [
+      {
+       "items": {
+        "additionalProperties": true,
+        "type": "object"
+       },
+       "type": "array"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "deliverability_policy": {
+     "anyOf": [
+      {
+       "additionalProperties": {
+        "anyOf": [
+         {
+          "type": "number"
+         },
+         {
+          "type": "null"
+         }
+        ]
+       },
+       "type": "object"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "schedule_days": {
+     "anyOf": [
+      {
+       "items": {
+        "type": "string"
+       },
+       "type": "array"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "schedule_start": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "schedule_end": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "schedule_timezone": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "domain_tlds": {
+     "anyOf": [
+      {
+       "items": {
+        "type": "string"
+       },
+       "type": "array"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "domain_naming": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "require_account_score": {
+     "anyOf": [
+      {
+       "type": "boolean"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    }
+   },
+   "type": "object"
+  }
+ },
+ {
+  "name": "list_leads",
+  "description": "The workspace's leads across every campaign: one row per person enrolled in a campaign.\n\nEach row carries ``to_email``, ``recipient`` (who they are, as given at draft time),\n``campaign`` (``id``, ``name``, ``uri``), ``status``, ``enrollment_status`` (the\nlifecycle's own word), ``interest`` (a person's mark on a lead who replied:\n``interested``, ``not_interested``, or null when unmarked), ``signals`` (the account's signals as the agent last gave them,\n``{kind, latest_at}``, newest first, at most 10; ``signal_count`` says how many in all),\n``last_activity_at`` (the newest thing the ledger holds for any of its steps; null when\nnothing has happened), and ``uri``, the lead's address: its opening email's, which\n``get_message(draft_id=message_id)`` reads whole.\n\n``status`` is one of four buckets:\n\n- ``not_contacted``: nothing sent yet (drafted or approved).\n- ``in_sequence``: a step was sent, the sequence is still running, and nobody replied.\n- ``replied``: the person replied to any step (an auto-responder does not count).\n- ``finished``: ended without a reply (completed, stopped, rejected or failed).\n\nNewest lead first, PAGED: at most ``limit`` rows and ``next_cursor`` to pass back as\n``cursor`` with the same filters. ``match_count`` counts every page;\n``facets.status`` counts each bucket under every filter but ``status``, and\n``facets.signal_kind`` the leads carrying each kind under every filter but\n``signal_kinds`` (within ``signal_within_days`` when given), most first.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "campaign_ids": {
+     "anyOf": [
+      {
+       "items": {
+        "type": "string"
+       },
+       "type": "array"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Keep leads of these campaigns. Default: every campaign."
+    },
+    "status": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "items": {
+        "type": "string"
+       },
+       "type": "array"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Keep leads in this bucket, or any of a list of them."
+    },
+    "interest": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "items": {
+        "type": "string"
+       },
+       "type": "array"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Keep leads with this mark (``interested``, ``not_interested``, or\n``unmarked``), or any of a list of them."
+    },
+    "signal_kinds": {
+     "anyOf": [
+      {
+       "items": {
+        "type": "string"
+       },
+       "type": "array"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Keep leads carrying a signal of any of these kinds, each the workspace's\nown kind string, compared exactly."
+    },
+    "signal_within_days": {
+     "anyOf": [
+      {
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Keep leads with such a signal (of any kind, without\n``signal_kinds``) whose latest date is within this many days (1-365). Without it\nthe kinds match at any date."
+    },
+    "search": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Match anywhere in the lead's name, company or address."
+    },
+    "view_id": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "A saved view (``list_views``) whose filters apply; any filter passed here\nreplaces the view's value for that filter."
+    },
+    "limit": {
+     "default": 50,
+     "type": "integer",
+     "description": "Max rows (default 50, clamped to [1, 200])."
+    },
+    "cursor": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "The ``next_cursor`` of the previous page; omit for the first page."
+    }
+   },
+   "type": "object"
+  }
+ },
+ {
+  "name": "update_lead_signals",
+  "description": "Replace the account's signals on every lead drafted from that account's record.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "account_uri": {
+     "type": "string"
+    },
+    "signals": {
+     "items": {
+      "additionalProperties": true,
+      "type": "object"
+     },
+     "type": "array"
+    }
+   },
+   "required": [
+    "account_uri",
+    "signals"
+   ],
+   "type": "object"
+  }
+ },
+ {
+  "name": "save_view",
+  "description": "Save a set of ``list_leads`` filters under a name, as a view of the leads a person\nopens in the app. A view of the same name is replaced, keeping its ``view_id``.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "name": {
+     "type": "string"
+    },
+    "filters": {
+     "additionalProperties": true,
+     "type": "object"
+    }
+   },
+   "required": [
+    "name",
+    "filters"
+   ],
+   "type": "object"
+  }
+ },
+ {
+  "name": "list_views",
+  "description": "The workspace's saved views of the leads, by name, each with its ``view_id`` and\n``filters``. Paged: pass ``next_cursor`` back as ``cursor`` for the next page.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "limit": {
+     "default": 50,
+     "type": "integer"
+    },
+    "cursor": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    }
+   },
+   "type": "object"
+  }
+ },
+ {
+  "name": "delete_view",
+  "description": "Delete a saved view of the leads. The leads are untouched.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "view_id": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "view_id"
+   ],
+   "type": "object"
+  }
+ }
+]

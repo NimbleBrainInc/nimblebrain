@@ -1,0 +1,62 @@
+[
+ {
+  "name": "po",
+  "description": "Outbound: email campaigns, drafts, leads, sending domains.",
+  "ui": {
+   "name": "Outbound"
+  },
+  "instructions": "Outbound runs outbound email campaigns end to end. Create a campaign before drafting its emails, and draft every email with draft_email so a person can review it before anything sends. Never send without the user's approval. Always pass the idempotency key the user gives so a retry does not create a duplicate. Sending domains are warmed for 14 days before use; prefer the first domain listed.",
+  "resourceTemplates": [
+   {
+    "uriTemplate": "po://campaigns/{id}",
+    "name": "A campaign"
+   },
+   {
+    "uriTemplate": "po://drafts/{id}",
+    "name": "An email draft"
+   }
+  ]
+ },
+ {
+  "name": "people",
+  "description": "People (shared): organizations, contacts, signals, interactions.",
+  "ui": {
+   "name": "People"
+  },
+  "instructions": "People is the team's shared record of organizations, contacts and the evidence about them. Record a signal only with a verbatim quote and its source URL. Dates are ISO; when a source gives only a month, use the first day of that month. Look up an organization by id before creating a new one.",
+  "resourceTemplates": [
+   {
+    "uriTemplate": "people://contacts/{id}",
+    "name": "A contact"
+   },
+   {
+    "uriTemplate": "people://organizations/{id}",
+    "name": "An organization"
+   }
+  ]
+ },
+ {
+  "name": "my_people",
+  "description": "Your personal People: the same records, for you only.",
+  "ui": null,
+  "instructions": "Your personal copy of People. Use it only when the user says personal or mine; the shared People app is the default. Interaction times are stored in UTC: convert from the user's timezone."
+ },
+ {
+  "name": "dropbox",
+  "description": "Dropbox: folders and files.",
+  "ui": null,
+  "instructions": "Dropbox lists and reads the user's Dropbox. To continue a listing, pass only the cursor from the earlier listing."
+ },
+ {
+  "name": "hound",
+  "description": "Hound Labs connector.",
+  "ui": null,
+  "instructions": "Hound sniffs out deep, correlated intelligence on any domain. Call sniff_domain with a domain to get a five-layer dossier: tech stack, infrastructure, firmographics, AI-readiness, and security. Reach for it whenever the conversation turns to a specific company (a prospect, vendor, competitor, employer, or acquisition target) and current facts about them would help: call prep, lead qualification, vendor and security review, competitive research. A dossier reads the live site, DNS and headers, so it beats recalling a company's stack or posture from memory."
+ },
+ {
+  "name": "memory",
+  "description": "Memory: notes kept across conversations.",
+  "ui": null,
+  "instructions": "Memory keeps facts the user wants recalled in later conversations. Write one fact per memory with memory_write, in the user's words; search before writing to avoid duplicates."
+ }
+]
