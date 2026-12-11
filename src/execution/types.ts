@@ -123,8 +123,8 @@ export interface ResolvedRun {
   internal?: boolean;
   /**
    * Run on the agent's own model without setting a model config option: set by
-   * the door for an unpinned one-shot run on a runtime that brings its own
-   * model (`ownModel`).
+   * the door for an unpinned run (a chat turn or a task) on a runtime that
+   * brings its own model (`ownModel`).
    */
   useOwnModel?: boolean;
 }
