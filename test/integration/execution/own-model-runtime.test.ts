@@ -287,7 +287,6 @@ describe("the models an own-model runtime offers, under a model policy", () => {
     governed = await Runtime.start({
       identityProvider: devProvider,
       languageModel: refusingModel(),
-      providers: { openai: { apiKey: "sk-test-unused" } },
       models: { default: "anthropic:claude-sonnet-4-6", fast: "anthropic:claude-haiku-4-5" },
       modelPolicy: {
         allowed: ["anthropic:claude-sonnet-4-6", "anthropic:claude-haiku-4-5"],
@@ -322,15 +321,24 @@ describe("the models an own-model runtime offers, under a model policy", () => {
     rmSync(policyDir, { recursive: true, force: true });
   });
 
-  test("omits and refuses a model when its provider is missing", async () => {
-    expect((await governed.describeRuntimeWithOwnModel())?.models).toEqual([]);
+  test("offers only the ones the policy allows, and refuses a pin to any other", async () => {
+    expect((await governed.describeRuntimeWithOwnModel())?.models).toEqual([
+      { id: OFFERED[0], name: OFFERED[0] },
+    ]);
     const refused = await governed
-      .chat({ message: "small", workspaceId: TEST_WORKSPACE_ID, identity: USER, model: OFFERED[0] })
+      .chat({ message: "big", workspaceId: TEST_WORKSPACE_ID, identity: USER, model: OFFERED[1] })
       .then(
         () => undefined,
         (err: unknown) => err,
       );
     expect(refused).toBeInstanceOf(ModelNotAllowedError);
+    const allowed = await governed.chat({
+      message: "small",
+      workspaceId: TEST_WORKSPACE_ID,
+      identity: USER,
+      model: OFFERED[0],
+    });
+    expect(allowed.conversationId).toBeTruthy();
   });
 });
 
