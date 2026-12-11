@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { type PickerModel, shortModelName, toPickerModels } from "../components/ModelPicker";
+import { type PickerModel, toPickerModels } from "../components/ModelPicker";
 import { useChatConfigContext, useChatContext } from "../context/ChatContext";
 
 /**
@@ -47,19 +47,7 @@ export function useComposerModel() {
     Boolean(conversationId) &&
     (!boundModel || (runsOn !== undefined && !offered.some((m) => m.id === boundModel)));
 
-  const bareId = (id: string) => (id.includes(":") ? id.slice(id.indexOf(":") + 1) : id);
-  const defaultModel = runsOn
-    ? runsOn.model !== undefined
-      ? offered.find(
-          (m) =>
-            m.id === runsOn.model ||
-            bareId(m.id) === runsOn.model ||
-            m.name === runsOn.model ||
-            shortModelName(m.name) === runsOn.model ||
-            shortModelName(m.name).startsWith(`${runsOn.model} `),
-        )?.id
-      : offered[0]?.id
-    : newConversationModel;
+  const defaultModel = runsOn ? offered[0]?.id : newConversationModel;
 
   return {
     models: bindingUnknown ? [] : offered,

@@ -293,51 +293,6 @@ describe("ChatPanel model control on a runtime that brings its own model", () =>
     expect(status?.getAttribute("title")).toContain("npx nimblebrain up");
   });
 
-  test("keeps the worker default visible when policy excludes it from the offered picker list", async () => {
-    await mountPanel(undefined, {
-      ...CLAUDE,
-      model: "Sonnet",
-      models: [{ id: "anthropic:claude-opus-5-5", name: "Claude Opus 5.5" }],
-    });
-    expect(container.textContent).toContain("Claude Code (Sonnet) · Claude Max");
-    expect(modelControl()?.textContent).toContain("Model");
-    await act(async () => {
-      modelControl()?.click();
-    });
-    const option = container.querySelector('[role="option"]');
-    expect(option?.textContent).toContain("Opus 5.5");
-    await act(async () => {
-      (option as HTMLButtonElement | null)?.click();
-    });
-    expect(modelControl()?.textContent).toContain("Opus 5.5");
-    expect(container.textContent).not.toContain("(Sonnet)");
-  });
-
-  test("matches a bare worker model id to its catalog entry and sends undefined when unpicked", async () => {
-    await mountPanel(undefined, {
-      ...CLAUDE,
-      model: "claude-opus-5-5",
-      models: [
-        { id: "anthropic:claude-opus-5-5", name: "Claude Opus 5.5" },
-        { id: "anthropic:claude-sonnet-5-5", name: "Claude Sonnet 5.5" },
-      ],
-    });
-    expect(modelControl()?.textContent).toContain("Opus 5.5");
-    expect(container.textContent).not.toContain("(claude-opus-5-5)");
-
-    const textarea = container.querySelector("textarea");
-    expect(textarea).not.toBeNull();
-    await act(async () => {
-      const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set;
-      setter?.call(textarea, "hello");
-      textarea?.dispatchEvent(new window.Event("input", { bubbles: true }));
-    });
-    await act(async () => {
-      container.querySelector<HTMLButtonElement>('button[aria-label="Send message"]')?.click();
-    });
-    expect(lastSendModel).toBeUndefined();
-  });
-
   test("sends undefined when nothing is picked on a non-own-model runtime", async () => {
     await mountPanel();
     const textarea = container.querySelector("textarea");

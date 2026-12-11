@@ -250,6 +250,25 @@ describe("a default runtime that brings its own model", () => {
     expect(nativeCalls).toEqual([]);
   });
 
+  test("resumes a flagless model binding on the agent's own model", async () => {
+    const conversation = await runtime
+      .workspaceConversationStore(TEST_WORKSPACE_ID, USER.id)
+      .create({
+        model: OFFERED[1],
+        ownerId: USER.id,
+        workspaceId: TEST_WORKSPACE_ID,
+      });
+    const before = agentLog.configCalls.length;
+    const resumed = await runtime.chat({
+      conversationId: conversation.id,
+      message: "resume",
+      workspaceId: TEST_WORKSPACE_ID,
+      identity: USER,
+    });
+    expect(resumed.response).toContain("reply");
+    expect(agentLog.configCalls).toHaveLength(before);
+  });
+
   test("bootstrap names the runtime instead of offering models, and finds it answering", async () => {
     expect(await runtime.describeRuntimeWithOwnModel()).toEqual({
       id: "own",
@@ -268,8 +287,6 @@ describe("the models an own-model runtime offers, under a model policy", () => {
     governed = await Runtime.start({
       identityProvider: devProvider,
       languageModel: refusingModel(),
-      // Even when config.providers holds another vendor (e.g. OpenAI for budgeted tasks),
-      // the active own-model runtime gates pins on modelPolicy alone.
       providers: { openai: { apiKey: "sk-test-unused" } },
       models: { default: "anthropic:claude-sonnet-4-6", fast: "anthropic:claude-haiku-4-5" },
       modelPolicy: {
@@ -305,24 +322,15 @@ describe("the models an own-model runtime offers, under a model policy", () => {
     rmSync(policyDir, { recursive: true, force: true });
   });
 
-  test("offers only the ones the policy allows, and refuses a pin to any other", async () => {
-    expect((await governed.describeRuntimeWithOwnModel())?.models).toEqual([
-      { id: OFFERED[0], name: OFFERED[0] },
-    ]);
+  test("omits and refuses a model when its provider is missing", async () => {
+    expect((await governed.describeRuntimeWithOwnModel())?.models).toEqual([]);
     const refused = await governed
-      .chat({ message: "big", workspaceId: TEST_WORKSPACE_ID, identity: USER, model: OFFERED[1] })
+      .chat({ message: "small", workspaceId: TEST_WORKSPACE_ID, identity: USER, model: OFFERED[0] })
       .then(
         () => undefined,
         (err: unknown) => err,
       );
     expect(refused).toBeInstanceOf(ModelNotAllowedError);
-    const allowed = await governed.chat({
-      message: "small",
-      workspaceId: TEST_WORKSPACE_ID,
-      identity: USER,
-      model: OFFERED[0],
-    });
-    expect(allowed.conversationId).toBeTruthy();
   });
 });
 
@@ -735,7 +743,7 @@ describe("a subscription runtime's agent, described and failing", () => {
     }
   }, 20_000);
 
-  test("unpicked conversations behind a non-Anthropic gateway keep the slot default with useOwnModel and resume on native api", async () => {
+  test("unpicked conversations behind a non-Anthropic gateway keep the slot default and resume on native api", async () => {
     const RUN_KEY_ENV = "NB_TEST_OWN_MODEL_GW_RUN_KEY";
     const gateway = startFakeAnthropic({ toolInput: "{}", providers: ["google"] });
     const dir = join(tmpdir(), `nimblebrain-own-google-gw-${Date.now()}`);
@@ -793,7 +801,7 @@ describe("a subscription runtime's agent, described and failing", () => {
         userId: USER.id,
       });
       expect(conv?.model).toBe(EXPECTED_SLOT);
-      expect(conv?.useOwnModel).toBe(true);
+      expect(conv?.pinned).toBeUndefined();
 
       const second = await rt.chat({
         conversationId: first.conversationId,
@@ -803,7 +811,7 @@ describe("a subscription runtime's agent, described and failing", () => {
       });
       expect(second.response).toBe("from claude behind google gateway");
 
-      // Unpicked detached startTurn keeps the slot default + useOwnModel too.
+      // Unpicked detached startTurn keeps the slot default too.
       const detached = await rt.startTurn({
         message: "unpicked detached",
         workspaceId: TEST_WORKSPACE_ID,
@@ -815,7 +823,7 @@ describe("a subscription runtime's agent, described and failing", () => {
         userId: USER.id,
       });
       expect(detachedConv?.model).toBe(EXPECTED_SLOT);
-      expect(detachedConv?.useOwnModel).toBe(true);
+      expect(detachedConv?.pinned).toBeUndefined();
 
       // Unpicked one-shot executeTask also runs on the worker's own model.
       const task = await rt.executeTask({

@@ -2072,7 +2072,7 @@ export class Runtime {
       // delegating to `chat()`, so without this a detached conversation would
       // reach `_chatInner` already existing and unpinned.
       model: this.resolveRequestModelString(request.model),
-      ...(request.model === undefined ? { useOwnModel: true } : {}),
+      ...(request.model !== undefined ? { pinned: true } : {}),
       ...(request.newConversationId ? { id: request.newConversationId } : {}),
     });
 
@@ -2264,7 +2264,7 @@ export class Runtime {
       workspaceId: convWsId,
       // The conversation's model binding, fixed for its whole life.
       model: this.resolveRequestModelString(request.model),
-      ...(request.model === undefined ? { useOwnModel: true } : {}),
+      ...(request.model !== undefined ? { pinned: true } : {}),
       ...(request.newConversationId ? { id: request.newConversationId } : {}),
     });
 
@@ -2308,7 +2308,7 @@ export class Runtime {
         ...(request.maxIterations !== undefined ? { maxIterations: request.maxIterations } : {}),
       },
       model: resolvedModelString,
-      ...(conversation.useOwnModel ? { useOwnModel: true } : {}),
+      ...(conversation.pinned ? { pinned: true } : {}),
       ...(request.signal ? { signal: request.signal } : {}),
       ...(requestSink ? { sink: requestSink } : {}),
       // An aborted chat turn has already persisted everything it did to the
@@ -2438,7 +2438,7 @@ export class Runtime {
         ...(request.spendAccounts ? { spendAccounts: request.spendAccounts } : {}),
       },
       model: this.resolveRequestModelString(request.model),
-      ...(request.model === undefined ? { useOwnModel: true } : {}),
+      ...(request.model !== undefined ? { pinned: true } : {}),
       ...(request.thinkingEffort ? { thinkingEffort: request.thinkingEffort } : {}),
       ...(request.signal ? { signal: request.signal } : {}),
       ...(request.runId ? { runId: request.runId } : {}),
@@ -3563,15 +3563,7 @@ export class Runtime {
     // An empty id is malformed rather than bare, and is refused as not
     // permitted below.
     if (requestModel.trim() !== "") requireQualifiedModelId(requestModel);
-    // An own-model runtime calls its vendor through the worker's own login
-    // rather than `config.providers`, so policy alone gates what may be pinned.
-    const onOwnModel =
-      this.agentRuntimes.select(this.config.execution?.default).capabilities.ownModel !== undefined;
-    const allowed = onOwnModel
-      ? isQualifiedModelId(requestModel) &&
-        isModelInPolicy(requestModel, this.config.modelPolicy?.allowed)
-      : this.isModelPermitted(requestModel);
-    if (!allowed) {
+    if (!this.isModelPermitted(requestModel)) {
       throw new ModelNotAllowedError(requestModel, this.getConfiguredProviders());
     }
     return requestModel;
@@ -6604,10 +6596,7 @@ export class Runtime {
         ...(described.model ? { model: described.model } : {}),
         ...(described.models?.length
           ? {
-              // Only what a conversation could pin under the model policy.
-              models: described.models.filter((m) =>
-                isModelInPolicy(m.id, this.config.modelPolicy?.allowed),
-              ),
+              models: described.models.filter((m) => this.isModelPermitted(m.id)),
             }
           : {}),
       };
@@ -8646,7 +8635,7 @@ function syncCoreSkills(workDir: string): void {
 
 /** True when an unpinned run (chat or task) should keep an own-model runtime's start model. */
 function runUsesOwnModel(spec: RunSpec, runtime: AgentRuntime): boolean {
-  return Boolean(spec.useOwnModel && runtime.capabilities.ownModel);
+  return !spec.pinned && runtime.capabilities.ownModel !== undefined;
 }
 
 /**

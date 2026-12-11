@@ -240,7 +240,7 @@ function sameEvent(stored: unknown, written: unknown): boolean {
 
 interface ModelBinding {
   model: string;
-  useOwnModel?: boolean;
+  pinned?: boolean;
 }
 
 /**
@@ -252,7 +252,7 @@ function conversationOf(
   m: Record<string, unknown>,
   scope: ContractScope,
   model: string,
-  useOwnModel?: boolean,
+  pinned?: boolean,
 ): Conversation {
   return {
     id: String(m.id),
@@ -260,7 +260,7 @@ function conversationOf(
     updatedAt: String(m.updatedAt),
     title: typeof m.title === "string" ? m.title : null,
     model,
-    ...(useOwnModel ? { useOwnModel: true } : {}),
+    ...(pinned ? { pinned: true } : {}),
     lastModel: typeof m.lastModel === "string" ? m.lastModel : null,
     ownerId: scope.ownerId,
     workspaceId: scope.workspaceId,
@@ -385,7 +385,7 @@ function bindingOf(page: Record<string, unknown>): ModelBinding | null {
     typeof first.event.model === "string"
     ? {
         model: first.event.model,
-        ...(first.event.useOwnModel === true ? { useOwnModel: true } : {}),
+        ...(first.event.pinned === true ? { pinned: true } : {}),
       }
     : null;
 }
@@ -638,7 +638,7 @@ export function createContractConversations(
       const lastModel = typeof meta.lastModel === "string" ? meta.lastModel : null;
       const binding = await boundBinding(scope, id, lastModel, signal);
       reconciled(scope, id);
-      return conversationOf(meta, scope, binding.model, binding.useOwnModel);
+      return conversationOf(meta, scope, binding.model, binding.pinned);
     } catch (err) {
       if (codeOf(err) !== "conversation_not_found") throw err;
       // The public `get` answers a corrupted conversation as absent; `events`
@@ -760,11 +760,11 @@ export function createContractConversations(
           ts: new Date().toISOString(),
           type: MODEL_BOUND,
           model: options.model,
-          ...(options.useOwnModel ? { useOwnModel: true } : {}),
+          ...(options.pinned ? { pinned: true } : {}),
         };
         const binding: ModelBinding = {
           model: options.model,
-          ...(options.useOwnModel ? { useOwnModel: true } : {}),
+          ...(options.pinned ? { pinned: true } : {}),
         };
         const args = { ...(options.id ? { id: options.id } : {}), events: [bound] };
         const sent = call("create", args, scope).then((out) => {
@@ -778,7 +778,7 @@ export function createContractConversations(
         creating.add(entry);
         const created = await sent.finally(() => creating.delete(entry));
         onMutate?.();
-        return conversationOf(created, scope, options.model, options.useOwnModel);
+        return conversationOf(created, scope, options.model, options.pinned);
       },
 
       async load(id: string, access?: ConversationAccessContext) {
