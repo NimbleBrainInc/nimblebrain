@@ -221,9 +221,11 @@ jobs:
       - name: Unit tests must pass on root deps alone
         run: bun run test:unit
 
-  # The integration suite runs as SHARDS parallel jobs, `bun test --shard=K/N` over the
-  # files `bun test` discovers, assigned round-robin in sorted path order, so a file's
-  # shard depends only on the file list. Each shard writes a JUnit report.
+  # The integration suite runs as parallel jobs, `bun test --shard=K/N` over the files
+  # `bun test` discovers. `--timings` balances the shards by the per-file durations in
+  # test/integration/shard-timings.json, so a file's shard depends only on the file list
+  # and that committed file. A stale or incomplete timings file costs balance, never
+  # coverage. Each shard writes a JUnit report.
   #
   # `Integration Tests` below is the one status the main ruleset requires and release.yml
   # reads, so the shard count can change without touching either. It fails unless every
@@ -265,6 +267,7 @@ jobs:
           SHARDS: ${{ strategy.job-total }}
         run: >-
           bun run test:integration --shard="$SHARD/$SHARDS"
+          --timings=test/integration/shard-timings.json
           --reporter=junit --reporter-outfile="integration-junit-$SHARD.xml"
       - name: Upload the shard's JUnit report
         if: ${{ !cancelled() }}
@@ -302,7 +305,16 @@ jobs:
           path: junit
           merge-multiple: true
       - name: Every integration test file ran in exactly one shard
-        run: bun --no-env-file scripts/integration-shard-coverage.ts junit
+        run: bun --no-env-file scripts/integration-shard-coverage.ts junit shard-timings.json
+      # This run's per-file durations. To rebalance the shards, download it from a recent
+      # main run (`gh run download <run-id> -n integration-shard-timings`) and commit it
+      # over test/integration/shard-timings.json.
+      - name: Upload the measured timings
+        uses: actions/upload-artifact@v7
+        with:
+          name: integration-shard-timings
+          path: shard-timings.json
+          retention-days: 30
 
   # Does this push change anything that ships in an image? Gates only the edge
   # bump (roll-staging-edge) — NOT build-and-push, which still publishes a
