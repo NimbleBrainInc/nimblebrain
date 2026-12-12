@@ -56,7 +56,8 @@ bound to `ai.nimblebrain.conversations` (ADR-0076): by default the built-in plug
   event, so no conversation exists without it:
   `ai.nimblebrain.model.bound` (`MODEL_BOUND`, the kernel's own type: reverse-DNS prefixed,
   since the contract's vocabulary only ever adds unprefixed `<noun>.<verb>` names, so every
-  projection ignores it), and `load` reads it back from `seq` 1 once: the adapter caches the
+  projection ignores it; also carries `useOwnModel: true` when the caller omitted a model so an
+  own-model runtime keeps its own model while native runtimes use the bound slot default), and `load` reads it back from `seq` 1 once: the adapter caches the
   binding by `conversationKey`, sets it when it writes one, and drops it on a delete or a
   workspace purge, so a `load` or REST `get` adds no `events` call. A conversation without one
   runs on its `lastModel`, else the instance default (`fallbackModel`). The binding is

@@ -50,7 +50,7 @@ Usage still counts against your plan's own limits, and NimbleBrain records each 
 | The conversation's title, and the summary that folds a long history | Yes: on the same agent, with no tools attached, and on Claude Code on Haiku, so each takes a couple of seconds | — |
 | A run with a spend budget (a budgeted task or batch) | — | Yes: it runs on NimbleBrain's own engine, which can hold it to the budget |
 
-The chat composer shows what every turn runs on in place of the model picker, such as **Claude Code (Sonnet) · Claude Max** or **Codex · ChatGPT**: the model is the one `use` chose, so a model chosen in the composer would not be used. Change it with `npx nimblebrain use claude --model <model>`. When the worker does not answer, it says **Claude Code isn't running**, with the fix on hover.
+The chat composer shows what every turn runs on, such as **Claude Code · Claude Max** or **Codex · ChatGPT**. On Claude Code, the picker for a new conversation lists the policy-allowed catalog models the worker offers, starting with the model `use` chose. Starting a conversation with no model picked runs on the worker's start model (and keeps the workspace's default model for `use api` or `use local`); picking a model pins the conversation to that catalog model (`anthropic:claude-opus-5-5`, `anthropic:claude-sonnet-5-5`, and so on) for its life, so it resumes after `use api` when that provider is configured. If you later change `use claude --model`, switch to Codex, or open a conversation pinned to a model the active agent does not offer, sending fails with `agent_model_unavailable` rather than silently running on another model. Codex offers no picker and runs unpicked turns on the model `use` chose. Change the worker's default model with `npx nimblebrain use claude --model <model>`. When the worker does not answer, the composer says **Claude Code isn't running**, with the fix on hover.
 
 ## When a turn fails
 
@@ -58,6 +58,7 @@ A turn on a worker that is not running fails with "Claude Code isn't answering. 
 
 | Chat error | Means | Fix |
 |---|---|---|
+| `agent_model_unavailable` | The conversation is pinned to a model that the active agent does not offer (or refused). The chat offers no retry, since a retry fails the same way. | Follow the message. For an Anthropic model on Claude Code it names `npx nimblebrain use claude --model <model>`, which puts that model in the worker's list, or offers a new conversation; otherwise start a new conversation. |
 | `agent_signed_out` | Claude Code's or Codex's sign-in expired or is gone. The chat offers no retry, since a retry fails the same way. | Run `claude /login`, or `codex login` and choose Sign in with ChatGPT, in a terminal, then send the message again. |
 | `agent_plan_limit` | Your plan's usage limit is reached. The message says when it resets when the CLI says so. | Send it again once it resets, or move to an API key with `npx nimblebrain use api`. |
 | `agent_api_key` | Claude Code reported an API key as its source, so the turn was stopped before it billed one. | Remove that key from the environment Claude Code reads, or run `claude /login`. |

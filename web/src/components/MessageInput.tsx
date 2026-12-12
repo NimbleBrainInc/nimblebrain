@@ -14,7 +14,7 @@ const MAX_TEXTAREA_HEIGHT = 200;
  * model control: its name and plan, or, when its agent did not answer, that it
  * is not running and what to do.
  */
-function RunsOnLabel({ runsOn }: { runsOn: RunsOnInfo }) {
+function RunsOnLabel({ runsOn, picking }: { runsOn: RunsOnInfo; picking: boolean }) {
   if (!runsOn.reachable) {
     return (
       <span className="px-2 text-xs text-destructive" title={runsOn.problem} role="status">
@@ -22,12 +22,15 @@ function RunsOnLabel({ runsOn }: { runsOn: RunsOnInfo }) {
       </span>
     );
   }
-  const model = runsOn.model ? ` (${runsOn.model})` : "";
+  // Beside a model control, the control states the model; the label naming
+  // the runtime's own as well would contradict a different pick.
+  const own = picking ? undefined : runsOn.model;
+  const model = own ? ` (${own})` : "";
   const plan = runsOn.plan ? ` · ${runsOn.plan}` : "";
   return (
     <span
       className="px-2 text-xs text-muted-foreground"
-      title={`Every turn runs on ${runsOn.title}${runsOn.model ? ` with ${runsOn.model}` : ""}${runsOn.plan ? `, billed to your ${runsOn.plan} plan` : ""}. Change it with npx nimblebrain use.`}
+      title={`Every turn runs on ${runsOn.title}${own ? ` with ${own}` : ""}${runsOn.plan ? `, billed to your ${runsOn.plan} plan` : ""}. Change it with npx nimblebrain use.`}
     >
       {runsOn.title}
       {model}
@@ -68,7 +71,12 @@ function ComposerActions({
 }) {
   return (
     <div className="flex items-center gap-1">
-      {runsOn && <RunsOnLabel runsOn={runsOn} />}
+      {runsOn && (
+        <RunsOnLabel
+          runsOn={runsOn}
+          picking={Boolean(models?.length && (pendingModel ?? defaultModel ?? boundModel))}
+        />
+      )}
       {models && models.length > 0 && (
         <ModelPicker
           models={models}

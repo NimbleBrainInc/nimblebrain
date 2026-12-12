@@ -13,7 +13,7 @@
 import type * as acp from "@agentclientprotocol/sdk/unstable";
 import type { StopReason } from "../../engine/types.ts";
 import type { TokenUsage } from "../../usage/types.ts";
-import type { ResolvedRun, RuntimeCapabilities } from "../types.ts";
+import type { ResolvedRun, RuntimeCapabilities, RuntimeDescription } from "../types.ts";
 
 /** An open connection to an agent, and how to end it and everything it started. */
 export interface AcpConnectionTarget {
@@ -129,8 +129,15 @@ export interface AcpDriver {
    * names only the address that did not answer.
    */
   readonly unreachableFix?: string;
+  /**
+   * What a person does when the agent cannot run a pinned model, as one
+   * sentence (`Run \`npx nimblebrain use claude --model claude-opus-5-5\`, or
+   * start a new conversation.`, or `Start a new conversation.` / `Update the
+   * run's model.` when no command can put that model in the worker's list).
+   */
+  readonly modelUnavailableFix?: (model: string, isConversation: boolean) => string;
   /** What the agent said about itself at `initialize`, in its own terms (`_meta`). */
-  describe?(init: acp.InitializeResponse): { plan?: string; model?: string };
+  describe?(init: acp.InitializeResponse): RuntimeDescription;
   /**
    * The failure the agent classified in its `session/prompt` error, in its
    * own terms, or `undefined` when the error carries none.

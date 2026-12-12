@@ -238,6 +238,11 @@ function sameEvent(stored: unknown, written: unknown): boolean {
   );
 }
 
+interface ModelBinding {
+  model: string;
+  useOwnModel?: boolean;
+}
+
 /**
  * The contract's `get` metadata (or `create`'s conversation) as the runtime's
  * {@link Conversation}: the call was walled to `scope`, so its owner and
@@ -247,6 +252,7 @@ function conversationOf(
   m: Record<string, unknown>,
   scope: ContractScope,
   model: string,
+  useOwnModel?: boolean,
 ): Conversation {
   return {
     id: String(m.id),
@@ -254,6 +260,7 @@ function conversationOf(
     updatedAt: String(m.updatedAt),
     title: typeof m.title === "string" ? m.title : null,
     model,
+    ...(useOwnModel ? { useOwnModel: true } : {}),
     lastModel: typeof m.lastModel === "string" ? m.lastModel : null,
     ownerId: scope.ownerId,
     workspaceId: scope.workspaceId,
@@ -371,12 +378,15 @@ function lastRunIn(
 }
 
 /** The binding a conversation's first event records, or null when it records none. */
-function bindingOf(page: Record<string, unknown>): string | null {
+function bindingOf(page: Record<string, unknown>): ModelBinding | null {
   const first = (page.events as Array<{ seq: number; event: ConversationEvent }> | undefined)?.[0];
   return first?.seq === 1 &&
     first.event.type === MODEL_BOUND &&
     typeof first.event.model === "string"
-    ? first.event.model
+    ? {
+        model: first.event.model,
+        ...(first.event.useOwnModel === true ? { useOwnModel: true } : {}),
+      }
     : null;
 }
 
@@ -412,10 +422,10 @@ export function createContractConversations(
    * conversation or workspace is deleted; the oldest entry goes past
    * {@link BINDINGS_MAX}.
    */
-  const bindings = new Map<string, string | null>();
-  function remember(key: string, model: string | null): void {
+  const bindings = new Map<string, ModelBinding | null>();
+  function remember(key: string, binding: ModelBinding | null): void {
     bindings.delete(key);
-    bindings.set(key, model);
+    bindings.set(key, binding);
     if (bindings.size > BINDINGS_MAX) bindings.delete(bindings.keys().next().value as string);
   }
   /**
@@ -596,23 +606,24 @@ export function createContractConversations(
   }
 
   /**
-   * The model a conversation is bound to: its binding event, else the last
+   * The model binding a conversation carries: its binding event, else the last
    * model it ran on, else the instance's fallback. The binding is read from
    * `seq` 1 once, then from the cache.
    */
-  async function boundModel(
+  async function boundBinding(
     scope: ContractScope,
     id: string,
     lastModel: string | null,
     signal?: AbortSignal,
-  ): Promise<string> {
+  ): Promise<ModelBinding> {
     const key = conversationKey(scope, id);
     let binding = bindings.get(key);
     if (binding === undefined) {
       binding = bindingOf(await call("events", { id, limit: 1 }, scope, signal));
       remember(key, binding);
     }
-    return binding ?? lastModel ?? opts.fallbackModel?.() ?? "";
+    if (binding) return binding;
+    return { model: lastModel ?? opts.fallbackModel?.() ?? "" };
   }
 
   async function load(
@@ -625,9 +636,9 @@ export function createContractConversations(
       const out = await call("get", { id, expand: "metadata" }, scope, signal);
       const meta = out.metadata as Record<string, unknown>;
       const lastModel = typeof meta.lastModel === "string" ? meta.lastModel : null;
-      const model = await boundModel(scope, id, lastModel, signal);
+      const binding = await boundBinding(scope, id, lastModel, signal);
       reconciled(scope, id);
-      return conversationOf(meta, scope, model);
+      return conversationOf(meta, scope, binding.model, binding.useOwnModel);
     } catch (err) {
       if (codeOf(err) !== "conversation_not_found") throw err;
       // The public `get` answers a corrupted conversation as absent; `events`
@@ -749,12 +760,17 @@ export function createContractConversations(
           ts: new Date().toISOString(),
           type: MODEL_BOUND,
           model: options.model,
+          ...(options.useOwnModel ? { useOwnModel: true } : {}),
+        };
+        const binding: ModelBinding = {
+          model: options.model,
+          ...(options.useOwnModel ? { useOwnModel: true } : {}),
         };
         const args = { ...(options.id ? { id: options.id } : {}), events: [bound] };
         const sent = call("create", args, scope).then((out) => {
           const created = out.conversation as Record<string, unknown>;
           const key = conversationKey(scope, String(created.id));
-          remember(key, options.model);
+          remember(key, binding);
           rememberSeq(key, Number(out.lastSeq));
           return created;
         });
@@ -762,7 +778,7 @@ export function createContractConversations(
         creating.add(entry);
         const created = await sent.finally(() => creating.delete(entry));
         onMutate?.();
-        return conversationOf(created, scope, options.model);
+        return conversationOf(created, scope, options.model, options.useOwnModel);
       },
 
       async load(id: string, access?: ConversationAccessContext) {

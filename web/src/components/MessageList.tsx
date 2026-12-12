@@ -347,7 +347,11 @@ function StopReasonNotice({ stopReason }: { stopReason: string }) {
  * fix, becomes the headline.
  */
 function retryCanSucceed(msg: ChatMessage): boolean {
-  return msg.errorCode !== "model_auth_failed" && msg.errorCode !== "agent_signed_out";
+  return (
+    msg.errorCode !== "model_auth_failed" &&
+    msg.errorCode !== "agent_signed_out" &&
+    msg.errorCode !== "agent_model_unavailable"
+  );
 }
 
 /**

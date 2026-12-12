@@ -272,3 +272,12 @@ describe("a model call the gateway refused for a spent run budget", () => {
     });
   });
 });
+
+describe("chooseModel", () => {
+  test("keeps a non-own-model agent's own model when the run's model is not among its option values", async () => {
+    const { result, log } = await execute({ modelOption: ["default", "opus"] });
+    const r = await result;
+    expect(r.output).toBe("ok");
+    expect(log.configCalls).toEqual([]);
+  });
+});

@@ -121,6 +121,12 @@ export interface ResolvedRun {
    * runtime may run it on a cheaper path (a faster model, no tool connection).
    */
   internal?: boolean;
+  /**
+   * Run on the agent's own model without setting a model config option: set by
+   * the door for an unpinned one-shot run on a runtime that brings its own
+   * model (`ownModel`).
+   */
+  useOwnModel?: boolean;
 }
 
 /** How a runtime reaches the platform for the length of one run. */
@@ -150,6 +156,17 @@ export interface RuntimeDescription {
   plan?: string;
   /** The model its turns run on, as a person names it (`Sonnet`), when it chooses its own. */
   model?: string;
+  /**
+   * The catalog models a conversation may pin to run on it, its own first,
+   * when its agent offers a choice.
+   */
+  models?: RuntimeModel[];
+}
+
+/** A model a runtime's agent offers: its id, and its name for a person. */
+export interface RuntimeModel {
+  id: string;
+  name: string;
 }
 
 export interface AgentRuntime {

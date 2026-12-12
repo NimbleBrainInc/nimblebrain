@@ -105,7 +105,7 @@ describe("the Claude Code timeline", () => {
     await createClaudeBackend({ bin, model: "sonnet" }).run(turn().input);
     const line = timelineOf() ?? "";
     expect(line).toMatch(
-      /^\[\d\d:\d\d:\d\d\] timeline turn claude-code sonnet: spawn 0\.0 init \d+\.\d request \d+\.\d message_start \d+\.\d first_thinking \d+\.\d first_text \d+\.\d first_tool - result \d+\.\d exit \d+\.\d \| events: \d+\.\d retry 2\/10 overloaded 529 next in 2\.0s \| rate_limit: allowed seven_day 0\.27\n$/,
+      /^\[\d\d:\d\d:\d\d\] timeline turn claude-code claude-sonnet-5-5: spawn 0\.0 init \d+\.\d request \d+\.\d message_start \d+\.\d first_thinking \d+\.\d first_text \d+\.\d first_tool - result \d+\.\d exit \d+\.\d \| events: \d+\.\d retry 2\/10 overloaded 529 next in 2\.0s \| rate_limit: allowed seven_day 0\.27\n$/,
     );
     for (const secret of ["secret prompt", "private thought", "answer text", "token"]) {
       expect(line).not.toContain(secret);

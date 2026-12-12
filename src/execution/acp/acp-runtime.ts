@@ -45,7 +45,12 @@ import type {
 } from "./driver.ts";
 import { type AcpMcpServers, createAcpMcpServers } from "./mcp-over-acp.ts";
 import { type AcpRunRecorder, createAcpRunRecorder } from "./run-recorder.ts";
-import { delivered, deliverModelAccess, standardSystemPrompt } from "./standard-fields.ts";
+import {
+  chooseModel,
+  delivered,
+  deliverModelAccess,
+  standardSystemPrompt,
+} from "./standard-fields.ts";
 import { historyPrompt, transcriptPrompt } from "./transcript.ts";
 
 /** The name an agent sees NimbleBrain's tools under. */
@@ -336,7 +341,15 @@ async function openSession(
     ...(systemPrompt ? { systemPrompt } : {}),
     ...(sessionMeta ? { _meta: sessionMeta } : {}),
   };
-  const { sessionId } = await agent.request(acp.methods.agent.session.new, newSession);
+  const { sessionId, configOptions } = await agent.request(
+    acp.methods.agent.session.new,
+    newSession,
+  );
+  await chooseModel(agent, sessionId, configOptions, run, {
+    agentName: driver.title ?? runtimeId,
+    required: driver.capabilities?.ownModel !== undefined,
+    ...(driver.modelUnavailableFix ? { fix: driver.modelUnavailableFix } : {}),
+  });
   io.events.emit({
     type: "execution.bound",
     data: { runId: run.runId, runtime: runtimeId, runtimeSessionId: sessionId },

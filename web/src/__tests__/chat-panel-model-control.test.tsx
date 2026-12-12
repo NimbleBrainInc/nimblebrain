@@ -58,6 +58,25 @@ const { ChatProvider } = await import("../context/ChatContext");
 const { WorkspaceProvider } = await import("../context/WorkspaceContext");
 const { ChatPanel } = await import("../components/ChatPanel");
 const { chatStore } = await import("../hooks/chat-store");
+const { useComposerModel } = await import("../hooks/useComposerModel");
+
+/** What a send from the composer would carry and display, as both composers read it. */
+function SendModelProbe() {
+  const { defaultModel, pendingModel, setPendingModel } = useComposerModel();
+  return React.createElement(
+    "div",
+    null,
+    React.createElement("output", {
+      "data-default-model": defaultModel ?? "",
+      "data-send-model": pendingModel ?? "",
+    }),
+    React.createElement("button", {
+      type: "button",
+      "data-pick-opus": "true",
+      onClick: () => setPendingModel("anthropic:claude-opus-5-5"),
+    }),
+  );
+}
 
 import type { WorkspaceInfo } from "../context/WorkspaceContext";
 
@@ -80,10 +99,21 @@ const AVAILABLE = {
 let container: HTMLDivElement;
 let root: ReturnType<typeof ReactDOMClient.createRoot>;
 
+let lastSendModel: string | undefined = "__unset__";
+
 async function mountPanel(
   convId?: string,
-  runsOn?: { id: string; title: string; plan?: string; reachable: boolean; problem?: string },
+  runsOn?: {
+    id: string;
+    title: string;
+    plan?: string;
+    model?: string;
+    reachable: boolean;
+    problem?: string;
+    models?: { id: string; name: string }[];
+  },
 ): Promise<void> {
+  lastSendModel = "__unset__";
   container = document.createElement("div");
   document.body.appendChild(container);
   root = ReactDOMClient.createRoot(container);
@@ -108,7 +138,9 @@ async function mountPanel(
               messages: [],
               isStreaming: false,
               error: null,
-              sendMessage: async () => {},
+              sendMessage: async (_text, _files, model) => {
+                lastSendModel = model;
+              },
               newConversation: () => {},
             }),
           }),
@@ -171,6 +203,83 @@ describe("ChatPanel model control on a runtime that brings its own model", () =>
     expect(container.textContent).toContain("Claude Code · Claude Max");
   });
 
+  test("offers the catalog models its agent lists, its own first, and states a binding to one of them", async () => {
+    const OFFERING = {
+      ...CLAUDE,
+      model: "Sonnet",
+      models: [
+        { id: "anthropic:claude-sonnet-5-5", name: "Claude Sonnet 5.5" },
+        { id: "anthropic:claude-opus-5-5", name: "Claude Opus 5.5" },
+      ],
+    };
+    await mountPanel(undefined, OFFERING);
+    expect(modelControl()?.textContent).toContain("Sonnet 5.5");
+    // The control states the model, so the label names only the runtime and plan.
+    expect(container.textContent).toContain("Claude Code · Claude Max");
+    expect(container.textContent).not.toContain("(Sonnet)");
+    act(() => root.unmount());
+    container.remove();
+
+    mockConversationModel = "anthropic:claude-opus-5-5";
+    await mountPanel("conv_existing", OFFERING);
+    expect(modelControl()?.textContent).toContain("Opus 5.5");
+  });
+
+  test("defaults to the worker's catalog model when nothing is picked, and an explicit pick pins the chosen catalog id", async () => {
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = ReactDOMClient.createRoot(container);
+    await act(async () => {
+      root.render(
+        React.createElement(
+          MemoryRouter,
+          { initialEntries: [`/w/${WS_A.id.replace(/^ws_/, "")}/overview`] },
+          React.createElement(WorkspaceProvider, {
+            initialWorkspaces: [WS_A],
+            initialActiveId: WS_A.id,
+            children: React.createElement(ChatProvider, {
+              currentUserId: "u1",
+              initialConfig: {
+                configuredProviders: ["anthropic"],
+                newConversationModel: "anthropic:claude-sonnet-5",
+                availableModels: AVAILABLE,
+                runsOn: {
+                  ...CLAUDE,
+                  models: [
+                    { id: "anthropic:claude-sonnet-5-5", name: "Claude Sonnet 5.5" },
+                    { id: "anthropic:claude-opus-5-5", name: "Claude Opus 5.5" },
+                  ],
+                },
+              },
+              children: React.createElement(SendModelProbe),
+            }),
+          }),
+        ),
+      );
+    });
+    const output = container.querySelector("output");
+    expect(output?.getAttribute("data-default-model")).toBe("anthropic:claude-sonnet-5-5");
+    expect(output?.getAttribute("data-send-model")).toBe("");
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>("[data-pick-opus]")?.click();
+    });
+    expect(output?.getAttribute("data-send-model")).toBe("anthropic:claude-opus-5-5");
+  });
+
+  test("offers nothing for a conversation bound to a model its agent does not list", async () => {
+    // That conversation's model is not in the worker's offered list, so the
+    // control hides rather than showing a false choice.
+    mockConversationModel = "openai:gpt-6.1-sol";
+    await mountPanel("conv_existing", {
+      ...CLAUDE,
+      model: "Sonnet",
+      models: [{ id: "anthropic:claude-sonnet-5-5", name: "Claude Sonnet 5.5" }],
+    });
+    expect(modelControl()).toBeNull();
+    // With no control, the label names the model the turns run on.
+    expect(container.textContent).toContain("Claude Code (Sonnet) · Claude Max");
+  });
+
   test("says the runtime is not running, with the fix on hover, when its agent did not answer", async () => {
     await mountPanel(undefined, {
       id: "claude-code",
@@ -182,5 +291,65 @@ describe("ChatPanel model control on a runtime that brings its own model", () =>
     const status = container.querySelector('[role="status"]');
     expect(status?.textContent).toBe("Claude Code isn't running");
     expect(status?.getAttribute("title")).toContain("npx nimblebrain up");
+  });
+
+  test("keeps the worker default visible when policy excludes it from the offered picker list", async () => {
+    await mountPanel(undefined, {
+      ...CLAUDE,
+      model: "Sonnet",
+      models: [{ id: "anthropic:claude-opus-5-5", name: "Claude Opus 5.5" }],
+    });
+    expect(container.textContent).toContain("Claude Code (Sonnet) · Claude Max");
+    expect(modelControl()?.textContent).toContain("Model");
+    await act(async () => {
+      modelControl()?.click();
+    });
+    const option = container.querySelector('[role="option"]');
+    expect(option?.textContent).toContain("Opus 5.5");
+    await act(async () => {
+      (option as HTMLButtonElement | null)?.click();
+    });
+    expect(modelControl()?.textContent).toContain("Opus 5.5");
+    expect(container.textContent).not.toContain("(Sonnet)");
+  });
+
+  test("matches a bare worker model id to its catalog entry and sends undefined when unpicked", async () => {
+    await mountPanel(undefined, {
+      ...CLAUDE,
+      model: "claude-opus-5-5",
+      models: [
+        { id: "anthropic:claude-opus-5-5", name: "Claude Opus 5.5" },
+        { id: "anthropic:claude-sonnet-5-5", name: "Claude Sonnet 5.5" },
+      ],
+    });
+    expect(modelControl()?.textContent).toContain("Opus 5.5");
+    expect(container.textContent).not.toContain("(claude-opus-5-5)");
+
+    const textarea = container.querySelector("textarea");
+    expect(textarea).not.toBeNull();
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set;
+      setter?.call(textarea, "hello");
+      textarea?.dispatchEvent(new window.Event("input", { bubbles: true }));
+    });
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('button[aria-label="Send message"]')?.click();
+    });
+    expect(lastSendModel).toBeUndefined();
+  });
+
+  test("sends undefined when nothing is picked on a non-own-model runtime", async () => {
+    await mountPanel();
+    const textarea = container.querySelector("textarea");
+    expect(textarea).not.toBeNull();
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set;
+      setter?.call(textarea, "hello");
+      textarea?.dispatchEvent(new window.Event("input", { bubbles: true }));
+    });
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('button[aria-label="Send message"]')?.click();
+    });
+    expect(lastSendModel).toBeUndefined();
   });
 });
