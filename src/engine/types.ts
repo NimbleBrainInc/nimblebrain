@@ -97,6 +97,17 @@ export const MODEL_MESSAGE_ID_META_KEY = "ai.nimblebrain/model-message-id";
 export const TOOL_CALL_ID_META_KEY = "ai.nimblebrain/tool-call-id";
 
 /**
+ * `_meta` key on the `agent_thought_chunk` that closes an external agent's
+ * reasoning block: the block's provider metadata (a signature, redacted or
+ * encrypted content), keyed by provider, as the provider sent it. The closing
+ * chunk has empty text and follows the block's last delta. The ACP run
+ * recorder persists the block only when this closes it, so a later turn
+ * replays it as the model wrote it; a block nothing closes only streams. It
+ * is a label and grants nothing.
+ */
+export const PROVIDER_METADATA_META_KEY = "ai.nimblebrain/provider-metadata";
+
+/**
  * The `finishReasonRaw` of a model call the run's cancel cut off. The provider
  * never reported its usage, so the engine records it from estimates (see
  * `recordCutOffCall` in `engine.ts`); this tells that record from a reported call.

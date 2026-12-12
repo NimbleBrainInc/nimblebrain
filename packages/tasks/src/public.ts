@@ -23,6 +23,7 @@ import {
   runNotFound,
   taskNotFound,
 } from "./contract.ts";
+import { deliveriesOf, deliverProblem } from "./deliver.ts";
 import {
   MAX_RUN_INPUT_BYTES,
   outputSchemaSizeProblem,
@@ -82,6 +83,7 @@ const DEFINITION_FIELDS = [
   "tokenBudget",
   "inputSchema",
   "outputSchema",
+  "deliver",
 ] as const satisfies readonly (keyof DefinitionFields)[];
 
 /** How a host names this contract's tools to agents (CONTRACT.md §3), and so in `allowedTools`. */
@@ -152,10 +154,14 @@ function checkOnceAhead(caller: Caller, tool: string, schedule: Schedule | undef
 /** Refuse a definition the schema cannot judge: an unplaceable schedule, a schema that does not compile or is too large, an empty prompt with no skills. */
 function checkDefinition(
   tool: string,
-  task: Pick<TaskDef, "schedule" | "prompt" | "skills" | "inputSchema" | "outputSchema">,
+  task: Pick<
+    TaskDef,
+    "schedule" | "prompt" | "skills" | "inputSchema" | "outputSchema" | "allowedTools" | "deliver"
+  >,
 ): void {
   const problem =
     (task.schedule ? scheduleProblem(task.schedule) : null) ??
+    deliverProblem(task.deliver, task.allowedTools, globMatches) ??
     (task.inputSchema ? schemaProblem(task.inputSchema, "inputSchema") : null) ??
     (task.outputSchema ? outputSchemaSizeProblem(task.outputSchema) : null) ??
     (task.outputSchema ? schemaProblem(task.outputSchema, "outputSchema") : null) ??
@@ -589,7 +595,9 @@ export function runResult(tx: Tx, caller: Caller, args: Input<"run_result">) {
     };
   }
   const result = tx.readBlob<Record<string, unknown>>(blobNames.result(run.id));
-  return { run: view, ...(result ? { result } : {}) };
+  if (!result) return { run: view };
+  const deliveries = deliveriesOf(tx, run.id);
+  return { run: view, result: deliveries.length > 0 ? { ...result, deliveries } : result };
 }
 
 function inputOfRun(tx: Tx, run: RunRecord): unknown {

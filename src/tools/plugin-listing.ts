@@ -8,7 +8,7 @@ import type {
   PluginSkill,
   PluginsListOutput,
 } from "../platform/schemas/plugins.ts";
-import { connectionOf, type InstalledPluginRecord } from "../plugins/installed/record.ts";
+import { connectionOf, type InstalledPluginRecord, isUpdate } from "../plugins/installed/record.ts";
 
 /**
  * The plugin listing (`manage_connectors` `list_plugins`), read from the
@@ -73,6 +73,11 @@ export interface PluginListingFacts {
   displays?: ReadonlyMap<string, PluginDisplay>;
   /** The addresses of installed plugins their catalog no longer offers. */
   notOffered?: ReadonlySet<string>;
+  /**
+   * The digest each installed plugin's catalog lists it at now, by address;
+   * absent for one whose listing could not be read or names no digest.
+   */
+  listedDigests?: ReadonlyMap<string, string>;
   overlays: readonly BoundSkillFacts[];
   published: readonly BoundSkillFacts[];
   /** The workspace's placements (`PlacementRegistry.forWorkspace`). */
@@ -85,7 +90,7 @@ export function projectPlugins(facts: PluginListingFacts): PluginsListOutput {
     (g): Plugin => ({
       id: g.address ? `workspace:plugin:${g.address}` : `workspace:${g.connectors[0]?.serverName}`,
       ...g.display,
-      ...recordFlags(g, facts.notOffered),
+      ...recordFlags(g, facts),
       owner: { kind: "workspace" },
       granted: true,
       servers: g.connectors.map(serverOf),
@@ -105,7 +110,7 @@ export function projectPlugins(facts: PluginListingFacts): PluginsListOutput {
     return {
       id: g.address ? `person:plugin:${g.address}` : `person:${g.connectors[0]?.serverName}`,
       ...g.display,
-      ...recordFlags(g, facts.notOffered),
+      ...recordFlags(g, facts),
       owner: { kind: "person" },
       granted,
       servers: g.connectors.map(serverOf),
@@ -116,21 +121,37 @@ export function projectPlugins(facts: PluginListingFacts): PluginsListOutput {
   return { wsId: facts.wsId, plugins: [...workspacePlugins, ...personalPlugins] };
 }
 
-/** What a plugin's record and its catalog say about it: required, or no longer offered. */
+/**
+ * What a plugin's record and its catalog say about it: its address, and
+ * whether it is required, no longer offered, or has an update.
+ */
 function recordFlags(
   g: Group<ConnectorFacts>,
-  notOffered: ReadonlySet<string> | undefined,
-): Pick<Plugin, "required" | "noLongerOffered"> {
+  facts: Pick<PluginListingFacts, "notOffered" | "listedDigests">,
+): Pick<Plugin, "address" | "required" | "noLongerOffered" | "updateAvailable"> {
   if (!g.address) return {};
   return {
+    address: g.address,
     ...(g.required ? { required: true } : {}),
-    ...(notOffered?.has(g.address) ? { noLongerOffered: true } : {}),
+    ...(facts.notOffered?.has(g.address) ? { noLongerOffered: true } : {}),
+    ...(updateAvailable(g, facts.listedDigests) ? { updateAvailable: true } : {}),
   };
+}
+
+/** Whether the catalog lists the plugin at a digest other than its record's. */
+function updateAvailable(
+  g: Group<ConnectorFacts>,
+  listed: ReadonlyMap<string, string> | undefined,
+): boolean {
+  if (!g.address || g.digest === undefined) return false;
+  return isUpdate({ digest: g.digest }, { digest: listed?.get(g.address) });
 }
 
 /** One listed plugin: a record's connections, or one connector no record names. */
 interface Group<C extends ConnectorFacts> {
   address?: string;
+  /** The installed artifact's digest, from the record. */
+  digest?: string;
   required?: boolean;
   connectors: C[];
   display: Pick<Plugin, "displayName" | "description" | "iconUrl">;
@@ -160,6 +181,7 @@ function grouped<C extends ConnectorFacts>(
     const source = mine.length === 1 || !listed ? displayOf(first) : listed;
     groups.push({
       address: record.address,
+      digest: record.digest,
       ...(record.required ? { required: true } : {}),
       connectors: mine,
       display: source,

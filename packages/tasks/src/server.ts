@@ -47,6 +47,7 @@ import {
   sharedSchemaError,
   type Tool,
 } from "./contract.ts";
+import { recordDelivery } from "./deliver.ts";
 import { beginRun, deleteRuns, due, endRun, offerEvent, workspaceCounts } from "./flow.ts";
 import * as pub from "./public.ts";
 import { stats, upcoming } from "./reads.ts";
@@ -121,6 +122,7 @@ const PRIVATE: Handlers = {
   begin_run: (tx, caller, args) => beginRun(tx, caller.now, args),
   end_run: (tx, _caller, args) => endRun(tx, args),
   offer_event: (tx, caller, args) => offerEvent(tx, caller, args),
+  record_delivery: (tx, _caller, args) => recordDelivery(tx, args),
   delete_runs: (tx, caller, args) => deleteRuns(tx, caller.now, args),
 };
 
@@ -267,7 +269,9 @@ export async function callTool(
   args: Args,
   ctx: CallContext,
 ): Promise<ReturnType<typeof success> | ToolErrorResult> {
-  if (!isTool(tool)) return toolError("unknown_tool", `Unknown tool "${tool}"`);
+  if (!isTool(tool)) {
+    return toolError("unknown_tool", `Unknown tool "${tool}"`);
+  }
   const checked = admitted(tool, args, ctx);
   if ("refused" in checked) return checked.refused;
   const { input } = checked;

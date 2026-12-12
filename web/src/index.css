@@ -11,6 +11,12 @@
 /* Brand palette :root/.dark values — generated from src/theme/palette.ts */
 @import "./theme/tokens.generated.css";
 
+/* Tailwind v4 does not scan node_modules, so a class Streamdown emits compiles
+   only when app source also uses it. These are the logical classes Streamdown
+   puts on table headers, table copy/download menus and the image download
+   button; app source uses none of them. Check Streamdown's dist on each bump. */
+@source inline("text-start end-0 end-2 end-4");
+
 @custom-variant dark (&:is(.dark *));
 
 @theme inline {

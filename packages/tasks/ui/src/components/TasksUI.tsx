@@ -388,6 +388,7 @@ function ScreenRoute({
           taskId={screen.taskId}
           taskName={screen.taskId ? nameOf(screen.taskId) : undefined}
           initialRun={screen.run}
+          refreshKey={refreshKey}
           onBack={onBack}
           onRerun={onRerun}
           onOpenRun={openRun}

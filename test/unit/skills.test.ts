@@ -362,30 +362,30 @@ describe("loadCoreSkills", () => {
       const skills = loadCoreSkills();
       const names = skills.map((s) => s.manifest.name).sort();
 
-      expect(names).toEqual(["capabilities", "customer-communication", "soul"]);
+      expect(names).toEqual(["capabilities", "plain-replies", "soul"]);
     } finally {
       spy.mockRestore();
     }
   });
 
-  it("customer-communication is always-on inside the core priority band", () => {
+  it("plain-replies is always-on inside the core priority band", () => {
     const skills = loadCoreSkills();
-    const cc = skills.find((s) => s.manifest.name === "customer-communication")!;
-    expect(cc.manifest.loadingStrategy).toBe("always");
+    const plain = skills.find((s) => s.manifest.name === "plain-replies")!;
+    expect(plain.manifest.loadingStrategy).toBe("always");
     // Core band (<= CORE_PRIORITY_THRESHOLD) renders raw in Layer 0 as first-party
     // identity, and sits after `soul` (0) but ahead of `capabilities` (10).
-    expect(cc.manifest.priority).toBe(1);
-    expect(cc.manifest.provenance?.origin).toBe("vendored");
+    expect(plain.manifest.priority).toBe(1);
+    expect(plain.manifest.provenance?.origin).toBe("vendored");
   });
 
-  it("customer-communication is overridable — the name is not reserved", () => {
+  it("plain-replies is overridable — the name is not reserved", () => {
     // The skill ships always-on because hiding the machinery is right for a
     // business operator and wrong for a developer building on the platform.
     // That only holds while a tenant can shadow it, so the name must stay off
     // `RESERVED_NAMES` — which `soul` and `capabilities` are on, and which
     // nothing else here would catch.
     const override = validateSkill(
-      "customer-communication",
+      "plain-replies",
       { priority: 50 },
       "Speak however this deployment prefers.",
     );

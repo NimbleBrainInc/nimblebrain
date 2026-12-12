@@ -97,6 +97,20 @@ export const Plugin = Type.Object({
    * be updated. Absent while its catalog cannot be read.
    */
   noLongerOffered: Type.Optional(Type.Boolean()),
+  /**
+   * True when its catalog lists it at a digest other than the installed one
+   * (ADR-0077, "Updates"). What it runs, its placements, delivery offers and
+   * every other field of its servers' records stay as installed until
+   * `manage_connectors` `update_plugin` applies it. Absent while its catalog
+   * cannot be read.
+   */
+  updateAvailable: Type.Optional(Type.Boolean()),
+  /**
+   * The catalog item it was installed from, `name@catalog`: what
+   * `update_plugin` and `uninstall` take. Absent for a connector no catalog
+   * install recorded.
+   */
+  address: Type.Optional(Type.String()),
 });
 export type Plugin = Static<typeof Plugin>;
 

@@ -399,13 +399,6 @@ export async function startWorkspaceConnectors(
         // capability across platform restarts.
         connectorMcp: opts?.getConnectorMcpDeps?.(entry.wsId),
         readCatalog: opts.readCatalog,
-        // Boot is the one caller that wants a failed URL start to stay in the
-        // registry. Nobody is watching this start, the dependency being
-        // unreachable for the few seconds the loop runs says nothing about
-        // whether the connector works, and an unregistered source is invisible to
-        // HealthMonitor — so dropping it converts a transient outage into a
-        // connector that stays gone until the next restart.
-        keepRegisteredOnStartFailure: true,
       });
       // Use the actual source name from the registry (may differ from path-derived name)
       resultEntries[idx] = { ...entry, serverName: result.sourceName, meta: result.meta };
@@ -418,12 +411,12 @@ export async function startWorkspaceConnectors(
       // often transient — a dependency that was mid-roll when this loop ran, and
       // is reachable seconds later. Two things keep it recoverable, and it needs
       // BOTH: the inventory entry survives (see `unstartedUrlConnectorEntry`) so the
-      // lifecycle instance and its placements live on, and
-      // `keepRegisteredOnStartFailure` above leaves the source itself in the
-      // registry so `HealthMonitor` reconnects it without anyone asking. The
-      // seeder still reads `startError` and records the connection `dead`, not
-      // `running` — the connector is registered, but its connection is honestly down
-      // until a reconnect succeeds.
+      // lifecycle instance and its placements live on, and `startConnectorSource`
+      // leaves the source itself in the registry so `HealthMonitor` reconnects it
+      // without anyone asking. The seeder still reads `startError` and records the
+      // connection `dead`, not `running`: the connector is registered, but its
+      // connection is honestly down until a restart reconnects it, which records
+      // `running` (`recordSourceRecovered`).
       resultEntries[idx] = unstartedUrlConnectorEntry(entry, entry.connector, msg);
     }
   });

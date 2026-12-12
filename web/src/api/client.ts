@@ -1059,6 +1059,25 @@ export async function uninstallConnector(
 }
 
 /**
+ * Apply a catalog plugin's update (`update_plugin`): replace what it runs with
+ * what its catalog lists now. A workspace plugin is updated in `workspaceId`;
+ * a person's own plugin on their identity.
+ */
+export async function updatePlugin(
+  address: string,
+  owner: "workspace" | "person",
+  workspaceId: string,
+): Promise<{ ok: boolean; address: string; updated: boolean }> {
+  const result = await callTool(
+    "nb",
+    "manage_connectors",
+    { action: "update_plugin", address, ...(owner === "person" ? { scope: "identity" } : {}) },
+    { workspaceId },
+  );
+  return unwrapStructured(result, "update_plugin");
+}
+
+/**
  * Install a connector. Pass the full `CatalogListing` the user clicked.
  * The connector installs into the workspace the shell is currently in —
  * the one in the URL `callTool` already calls (set from the `/w/<slug>`

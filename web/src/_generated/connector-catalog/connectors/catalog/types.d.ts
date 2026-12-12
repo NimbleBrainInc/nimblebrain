@@ -14,7 +14,7 @@
  * implementation detail the client has no business knowing.
  */
 import type { ConnectorAuthKind } from "../../connectors/auth-kind.ts";
-import type { ConnectorUiMeta } from "../../connectors/runtime/types.ts";
+import type { ConnectorUiMeta, DeliveryOfferDeclaration } from "../../connectors/runtime/types.ts";
 import type { HookDeclaration } from "../../hooks/types.ts";
 import type { NotificationsDeclaration } from "../../notifications/types.ts";
 import type { AccountLookup } from "./account-lookup.ts";
@@ -215,6 +215,14 @@ export interface ConnectorCatalogEntry {
      * `ConnectorRef.recordSources`. Absent otherwise.
      */
     recordArguments?: true;
+    /**
+     * The deliveries the server offers a scheduled task's results, from
+     * `ServerDetail._meta["ai.nimblebrain/host"].deliveries`, checked
+     * (`parseDeliveryOffers`). Each `tool` is a bare name on this server; a
+     * reader qualifies it with the installed connector's server name. Grants
+     * nothing: a person turns one on for a task. Absent when it offers none.
+     */
+    deliveries?: DeliveryOfferDeclaration[];
 }
 /**
  * A parsed `adminTools` declaration. `names` gates those tools; `all` gates

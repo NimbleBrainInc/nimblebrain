@@ -79,6 +79,18 @@ export function connectionOf(connector: Pick<InstalledPluginConnector, "name">):
   return slugifyServerName(connector.name);
 }
 
+/**
+ * Whether a listing entry is an update to an installed record (ADR-0077,
+ * "Updates"): it names a digest, and not the one the record is pinned to. An
+ * entry naming no digest cannot be installed, so it is never an update.
+ */
+export function isUpdate(
+  record: Pick<InstalledPluginRecord, "digest">,
+  listed: { digest?: string | undefined },
+): boolean {
+  return listed.digest !== undefined && listed.digest !== record.digest;
+}
+
 /** The records of one owner, read and written beside that owner's connectors. */
 export interface PluginRecordStore {
   list(owner: PluginOwner): Promise<InstalledPluginRecord[]>;

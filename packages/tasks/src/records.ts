@@ -174,4 +174,6 @@ export const blobNames = {
   answer: (runId: string) => `answer-${runId}`,
   result: (runId: string) => `result-${runId}`,
   batch: (batchId: string) => `batch-${batchId}`,
+  /** How the target at `index` of a run's `deliver` ended: written once, by `record_delivery`. */
+  delivery: (runId: string, index: number) => `delivery-${runId}-${index}`,
 };

@@ -421,7 +421,12 @@ export type GoogleThinkingSupport =
  * the guesswork this table replaced.
  */
 const GOOGLE_THINKING: Record<string, GoogleThinkingSupport> = {
-  // Thinking cannot be turned off: no `minimal`, default `medium`.
+  // Gemini 4 rejects `minimal`, so thinking cannot be turned off. Carbon and
+  // Argon default to `medium`; Neon and Hydrogen default to `high` and also take
+  // `xhigh`, which the levels here do not include.
+  "gemini-4-carbon": { dialect: "level", levels: new Set(["low", "medium", "high"]) },
+  "gemini-4-neon": { dialect: "level", levels: new Set(["low", "medium", "high"]) },
+  "gemini-4-hydrogen": { dialect: "level", levels: new Set(["low", "medium", "high"]) },
   "gemini-4-argon": { dialect: "level", levels: new Set(["low", "medium", "high"]) },
   "gemini-3.8-flash": { dialect: "level", levels: new Set(["low", "medium", "high"]) },
   "gemini-3.7-flash": { dialect: "level", levels: new Set(["low", "medium", "high"]) },

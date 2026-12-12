@@ -9,7 +9,9 @@ The pattern, in three pieces:
     verified token's claims (never a request body), or for a server behind
     the edge from the verified headers the edge injects
     (``security_context_from_edge_headers``). Tenant is the hard wall;
-    workspace is the soft wall inside a tenant.
+    workspace is the soft wall inside a tenant. ``user`` is the verified person a
+    request acts for, when its token names one; ``require_verified_user`` refuses
+    a request that names none.
   * ``secured_session`` — opens a transaction with that context bound as
     Postgres GUCs (``SET LOCAL`` semantics), so every query runs under RLS
     scoped to (tenant, workspace, allowed_workspaces). Transaction-scoped, so a
@@ -51,12 +53,16 @@ from .admission import (  # noqa: E402
     WorkspaceBusy,
     WorkspaceLimiter,
 )
-from .context import SecurityContext  # noqa: E402
+from .context import SecurityContext, VerifiedUser  # noqa: E402
 from .database import SecuredDatabase  # noqa: E402
 from .edge import (  # noqa: E402
     TENANT_HEADER,
+    USER_EMAIL_HEADER,
+    USER_ID_HEADER,
     WORKSPACE_HEADER,
     AuthError,
+    UserRequiredError,
+    require_verified_user,
     security_context_from_edge_headers,
 )
 from .pool import (  # noqa: E402
@@ -87,6 +93,8 @@ __all__ = [
     "CONNECTIONS_PER_CALL",
     "MANAGED_ADMIN_ROLES",
     "TENANT_HEADER",
+    "USER_EMAIL_HEADER",
+    "USER_ID_HEADER",
     "WORKSPACE_HEADER",
     "AdmittedSlot",
     "AuthError",
@@ -97,10 +105,13 @@ __all__ = [
     "SecuredDatabase",
     "SecurityContext",
     "UnsafeRoleError",
+    "UserRequiredError",
+    "VerifiedUser",
     "WorkspaceBusy",
     "WorkspaceLimiter",
     "create_pooled_engine",
     "org_session",
+    "require_verified_user",
     "rls_policy_sql",
     "rls_policy_sql_org_scoped",
     "rls_policy_sql_tenant_scoped",

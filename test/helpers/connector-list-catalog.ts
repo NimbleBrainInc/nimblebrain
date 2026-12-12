@@ -17,6 +17,7 @@ import {
   validateServerDetailSafety,
 } from "../../src/connectors/catalog/projection.ts";
 import { readCatalogEntries } from "../../src/connectors/catalog/read.ts";
+import type { PublishedServersReader } from "../../src/connectors/runtime/instance-oauth-clients.ts";
 import { slugifyServerName } from "../../src/connectors/runtime/paths.ts";
 import { createPluginRecordStore } from "../../src/plugins/installed/record.ts";
 import type { Runtime } from "../../src/runtime/runtime.ts";
@@ -70,6 +71,19 @@ export function connectorListCatalog(connectorDir: string): ConnectorCatalog {
       ...(validateServerDetailSafety(detail) ? { refused: true as const } : {}),
     })),
   );
+}
+
+/**
+ * What `catalog` publishes under each id, for `declareInstanceOAuthClients`:
+ * every record it holds with that name, and nothing unreadable.
+ */
+export function publishedFrom(catalog: ConnectorCatalog): PublishedServersReader {
+  return async (id) => ({
+    records: (await catalog.servers()).servers
+      .filter((s) => s.detail.name === id)
+      .map(({ file, detail }) => ({ address: file, detail })),
+    unreadable: [],
+  });
 }
 
 /**

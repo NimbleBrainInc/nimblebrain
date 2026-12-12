@@ -6,7 +6,15 @@ import { askMessage } from "../lib/needs-you.ts";
 import { runLabel } from "../lib/outcome.ts";
 import { inputSummary, runTime } from "../lib/plain.ts";
 import { readResult } from "../lib/runResult.ts";
-import type { TaskDetail, TaskRun, TaskRunResult, TaskStats, TaskSummary } from "../types.ts";
+import type {
+  DeliveryOffer,
+  TaskDetail,
+  TaskRun,
+  TaskRunResult,
+  TaskStats,
+  TaskSummary,
+} from "../types.ts";
+import { useOffers } from "../useOffers.ts";
 import { useTool } from "../useTool.ts";
 import {
   asDict,
@@ -18,6 +26,7 @@ import {
   toolErrorText,
 } from "../utils.ts";
 import { PageHeader } from "./Chrome.tsx";
+import { DeliverySection, RunDeliveries, type SaveDeliver } from "./Deliveries.tsx";
 import { FixActions } from "./NeedsYou.tsx";
 import { STATS_REFRESH_MS } from "./HomeView.tsx";
 import { isOpenRun } from "./ResultView.tsx";
@@ -325,6 +334,7 @@ function LatestRun({
   run,
   result,
   error,
+  offers,
   onOpenRun,
 }: {
   run?: TaskRun;
@@ -332,6 +342,7 @@ function LatestRun({
   result: TaskRunResult | null | undefined;
   /** Why the result could not be read, when it could not. */
   error?: string;
+  offers?: readonly DeliveryOffer[];
   onOpenRun: (run: TaskRun) => void;
 }) {
   const [raw, setRaw] = useState(false);
@@ -387,6 +398,7 @@ function LatestRun({
       }
     >
       <LatestBody run={run} result={result} error={error} raw={raw} />
+      <RunDeliveries deliveries={result?.deliveries} offers={offers} />
     </Section>
   );
 }
@@ -524,6 +536,8 @@ export function TaskPageBody({
   latestResult,
   latestError,
   actions,
+  offers,
+  onSaveDeliver,
 }: {
   detail: TaskDetail;
   health: TaskHealth;
@@ -535,6 +549,10 @@ export function TaskPageBody({
   /** Why the latest run's result could not be read, when it could not. */
   latestError?: string;
   actions: TaskPageActions;
+  /** The deliveries the workspace's connectors offer; undefined when the host sends none. */
+  offers?: readonly DeliveryOffer[];
+  /** Save a change to the task's deliveries; absent, they are shown read-only. */
+  onSaveDeliver?: SaveDeliver;
 }) {
   const latest = runs?.[0];
   const reasonRun = health.runId ? runs?.find((r) => r.id === health.runId) : undefined;
@@ -572,6 +590,7 @@ export function TaskPageBody({
         run={latest}
         result={latestResult}
         error={latestError}
+        offers={offers}
         onOpenRun={actions.onOpenRun}
       />
       <RecentRuns
@@ -581,6 +600,7 @@ export function TaskPageBody({
         onOpenRun={actions.onOpenRun}
         onSeeAll={() => actions.onSeeRuns(detail)}
       />
+      <DeliverySection d={detail} offers={offers} onSave={onSaveDeliver} />
       <SetupSections
         d={detail}
         onEdit={() => actions.onEdit(detail)}
@@ -731,6 +751,8 @@ export function TaskPage({
   const statusTool = useTool<string>("status");
   const statsTool = useTool<string>("stats");
   const runsTool = useTool<string>("runs");
+  const updateTool = useTool<string>("update");
+  const offers = useOffers();
   const [detail, setDetail] = useState<TaskDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [stats, setStats] = useState<TaskStats | null>(null);
@@ -764,11 +786,15 @@ export function TaskPage({
   }, [taskId, statusTool, statsTool, runsTool, refreshKey]);
 
   // The latest run's full result, for its preview: structured output when it has one.
+  // A data change re-reads it in place: its deliveries are recorded after the run ends.
   const latestId = runs?.[0] && !isOpenRun(runs[0]) ? runs[0].id : null;
   const detailId = detail?.id;
   useEffect(() => {
     setLatestResult(undefined);
     setLatestError(undefined);
+  }, [latestId, detailId]);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `refreshKey` moves when the panel's data changes, which is when the result is re-read
+  useEffect(() => {
     if (!latestId || !detailId) return;
     let cancelled = false;
     void readResult(resultTool.call, latestId).then((read) => {
@@ -779,7 +805,7 @@ export function TaskPage({
     return () => {
       cancelled = true;
     };
-  }, [latestId, detailId, resultTool]);
+  }, [latestId, detailId, resultTool, refreshKey]);
 
   // A run in flight changes the page when it ends; poll its row until it does.
   // The 30-day figures are not part of this poll: a run recorded or assessed
@@ -815,6 +841,13 @@ export function TaskPage({
     } finally {
       setToggling(false);
     }
+  }
+  // A change to the task's deliveries: the saved task replaces the one shown.
+  async function saveDeliver(manifest: Record<string, unknown>) {
+    if (!d) return;
+    const res = await updateTool.call({ taskId: d.id, manifest });
+    const saved = asDict(res.data).task as TaskDetail | undefined;
+    if (saved) setDetail(saved);
   }
   const health = d ? taskHealth(summary, d, stats, runs) : null;
   const latest = runs?.[0];
@@ -867,6 +900,8 @@ export function TaskPage({
             latestResult={latestResult}
             latestError={latestError}
             actions={actions}
+            offers={offers}
+            onSaveDeliver={saveDeliver}
           />
         )}
       </main>

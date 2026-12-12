@@ -605,6 +605,16 @@ fieldset.builder-row { border: none; min-width: 0; padding: 10px 0; border-botto
 .advanced { margin-top: var(--stack); border-top: 1px solid var(--color-border-primary); }
 .task-run:hover { background: color-mix(in srgb, var(--color-border-primary) 22%, transparent); }
 .latest-open { display: flex; align-items: center; gap: 10px; }
+.delivery-list { list-style: none; display: flex; flex-direction: column; }
+.delivery-row {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 12px; align-items: center;
+  padding: var(--row-y) 0; border-bottom: 1px solid var(--color-border-secondary);
+}
+.delivery-row:last-child { border-bottom: none; }
+.delivery-what { display: flex; flex-direction: column; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
+.delivery-label { font-weight: var(--font-weight-medium); }
+.run-deliveries { list-style: none; display: flex; flex-direction: column; gap: 6px; margin-top: var(--stack); }
+.run-delivery { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; min-width: 0; }
 .result-preview { overflow-wrap: anywhere; }
 .raw { margin-top: var(--stack); }
 .raw > summary, .step-details > summary {

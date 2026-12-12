@@ -22,6 +22,7 @@ import { type Static, type TSchema, Type } from "@sinclair/typebox";
 import {
   MAX_ALLOWED_TOOLS,
   MAX_BODY_LENGTH,
+  MAX_DELIVER_TARGETS,
   MAX_OUTPUT_SCHEMA_BYTES,
   MAX_SKILL_NAME_LENGTH,
   MAX_TOOL_GLOB_LENGTH,
@@ -186,6 +187,29 @@ const AgentWorkSpec = Type.Object(
       StringEnum(["scheduled", "manual", "event"] as const, {
         description: "What woke the run, for the host's telemetry. Decides nothing.",
       }),
+    ),
+    deliver: Type.Optional(
+      Type.Array(
+        Type.Object(
+          {
+            tool: Type.String({ minLength: 1, maxLength: MAX_TOOL_GLOB_LENGTH }),
+            input: Type.Optional(
+              Type.Unsafe<Record<string, unknown>>({
+                type: "object",
+                description:
+                  "The tool's arguments, with {{task}} already the task's name. The host renders {{headline}}, {{output}} and {{link}}.",
+              }),
+            ),
+          },
+          CLOSED,
+        ),
+        {
+          minItems: 1,
+          maxItems: MAX_DELIVER_TARGETS,
+          description:
+            "The tool calls the host makes as ownerId after the run ends complete, in order, through its unattended dispatch, each reaching only a tool the run itself could reach (CONTRACT.md §5.9).",
+        },
+      ),
     ),
   },
   CLOSED,
@@ -499,6 +523,25 @@ export const PRIVATE_SCHEMAS = {
             ),
           ),
           notices: Type.Optional(Notices),
+          completed: Type.Optional(
+            Type.Object(
+              {
+                runId: RunId,
+                taskId: Type.String({ minLength: 1 }),
+                ownerId: Type.String({ minLength: 1 }),
+                work: Ref("work_spec", WorkSpec),
+                output: Type.String({ description: "The run's output, as its end_run gave it." }),
+              },
+              {
+                ...CLOSED,
+                description:
+                  "An earlier claim's run that ended complete while a target of its work's " +
+                  "deliver has no record: its runId, taskId and ownerId, the work spec it was " +
+                  "answered and its output. The host enqueues its deliveries as after an " +
+                  "acknowledged end_run (§5.9).",
+              },
+            ),
+          ),
         },
         CLOSED,
       ),
@@ -561,6 +604,39 @@ export const PRIVATE_SCHEMAS = {
         CLOSED,
       ),
     ]),
+  },
+  record_delivery: {
+    input: Type.Object(
+      {
+        runId: RunId,
+        index: Type.Integer({
+          minimum: 0,
+          maximum: MAX_DELIVER_TARGETS - 1,
+          description: "The target's position in the run's work spec `deliver`.",
+        }),
+        tool: Type.String({ minLength: 1, maxLength: MAX_TOOL_GLOB_LENGTH }),
+        status: StringEnum(["delivered", "failed", "denied", "skipped"] as const, {
+          description:
+            "delivered: the call succeeded. failed: every attempt failed. denied: a gate refused it " +
+            "(policy, consent, permission); only a person changes that. skipped: the owner is not " +
+            "a member of the workspace now.",
+        }),
+        attempts: Type.Integer({
+          minimum: 1,
+          description: "How many times the host called the tool, or tried to.",
+        }),
+        error: Type.Optional(
+          Type.String({
+            minLength: 1,
+            maxLength: 64,
+            description:
+              "Unless delivered: the host's class for why, never the tool's text. Diagnostic.",
+          }),
+        ),
+      },
+      CLOSED,
+    ),
+    output: Type.Object({ notices: Notices }, CLOSED),
   },
   delete_runs: {
     input: Type.Object(

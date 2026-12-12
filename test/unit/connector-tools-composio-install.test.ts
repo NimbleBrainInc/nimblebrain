@@ -431,6 +431,13 @@ describe("manage_connectors.install (composio-auth)", () => {
     // ConnectorRef persisted regardless — install state is committed.
     const ws = await h.workspaceStore.get(h.wsId);
     expect(ws?.connectors).toHaveLength(1);
+    // No account is connected at the broker yet, so the connection awaits a
+    // Connect; the failed start does not turn that into a failure.
+    const connection = h.runtime
+      .getLifecycle()
+      .getInstance(sc.serverName, h.wsId)
+      ?.connections?.get("_workspace");
+    expect(connection?.state).toBe("not_authenticated");
   });
 
   test("(e-1) errResult when COMPOSIO_API_KEY is unset", async () => {

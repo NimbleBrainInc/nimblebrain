@@ -8,14 +8,14 @@ import {
 } from "../../../src/connectors/providers/config.ts";
 import {
   _resetInstanceOAuthClientsForTest,
-  bindInstanceOAuthClients,
+  declareInstanceOAuthClients,
 } from "../../../src/connectors/runtime/instance-oauth-clients.ts";
 import { buildUrlOAuthProvider } from "../../../src/connectors/runtime/startup.ts";
 import type { ConnectorRef } from "../../../src/connectors/runtime/types.ts";
 import { mcpOAuthKey } from "../../../src/tools/mcp-oauth-records.ts";
 import { WorkspaceContext } from "../../../src/workspace/context.ts";
 import { CONNECTOR_FIXTURE_DIR } from "../../helpers/connector-fixtures.ts";
-import { connectorListCatalog } from "../../helpers/connector-list-catalog.ts";
+import { connectorListCatalog, publishedFrom } from "../../helpers/connector-list-catalog.ts";
 import {
   installTestCredentialStore,
   resetTestCredentialStore,
@@ -106,9 +106,7 @@ describe("buildUrlOAuthProvider — personal connector with an instance OAuth cl
     setConnectorsConfig({
       oauthClients: { [DROPBOX_ID]: { clientId: "cid", clientSecret: "sec" } },
     });
-    await bindInstanceOAuthClients(() =>
-      connectorListCatalog(CONNECTOR_FIXTURE_DIR).catalogByIdMap(),
-    );
+    declareInstanceOAuthClients(publishedFrom(connectorListCatalog(CONNECTOR_FIXTURE_DIR)));
     const workDir = mkdtempSync(join(tmpdir(), "nb-buop-instance-"));
     installTestCredentialStore(workDir);
     const provider = await buildUrlOAuthProvider(

@@ -75,7 +75,7 @@ export const MAX_TAG_LENGTH = 64;
 export const MAX_FOLDER_DEPTH = 32;
 
 /** No control character: U+0000 to U+001F and U+007F. */
-const NO_CONTROL_PATTERN = "^[^\\u0000-\\u001f\\u007f]+$";
+const NO_CONTROL_PATTERN = "^[^\\x00-\\x1f\\x7f]+$";
 
 /** A filename: 1 to 255 characters, none a control character (CONTRACT.md §4). */
 export const FilenameField = (description = "The file's name.") =>
@@ -120,7 +120,7 @@ const FolderOrTop = (description: string) =>
 const FolderNameField = Type.String({
   minLength: 1,
   maxLength: 255,
-  pattern: "^[^/\\\\\\u0000-\\u001f\\u007f]+$",
+  pattern: "^[^/\\\\\\x00-\\x1f\\x7f]+$",
   description:
     "Folder name. No '/', '\\' or control character; unique among the folders beside it.",
 });

@@ -1,6 +1,6 @@
 {
   "name": "nimblebrain",
-  "packageManager": "bun@1.4.4",
+  "packageManager": "bun@1.4.5",
   "version": "0.0.0-dev",
   "description": "Open-source runtime that runs agents and MCP apps on your systems, with any model",
   "license": "Apache-2.0",
@@ -107,21 +107,21 @@
     "@types/bun": "latest",
     "happy-dom": "^20.0.0",
     "mcp-sdk-v1": "npm:@modelcontextprotocol/sdk@1.32.2",
-    "nimblebrain-agent": "github:NimbleBrainInc/nimblebrain-agent#ca4fa05bdf75f72335c848f21c6295f89554062e",
+    "nimblebrain-agent": "github:NimbleBrainInc/nimblebrain-agent#fbd8ebbb5f763a728f951e82305fc7154663a6c6",
     "typescript": "^5.9.3"
   },
   "peerDependencies": {
     "typescript": "^5 || ^7.0.0"
   },
   "dependencies": {
-    "@agentclientprotocol/sdk": "2.12.0",
+    "@agentclientprotocol/sdk": "2.13.0",
     "@ai-sdk/anthropic": "^4.0.0",
     "@ai-sdk/google": "^4.0.0",
     "@ai-sdk/openai": "^4.0.0",
     "@ai-sdk/openai-compatible": "^3.0.62",
     "@ai-sdk/provider-utils": "^5.0.44",
     "@ai-sdk/xai": "^4.0.0",
-    "@composio/core": "0.29.0",
+    "@composio/core": "0.31.0",
     "@e965/xlsx": "0.20.3",
     "@modelcontextprotocol/client": "^2.3.0",
     "@modelcontextprotocol/core": "^2.3.0",

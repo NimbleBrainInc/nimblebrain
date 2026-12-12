@@ -25,10 +25,15 @@ import { spawn } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { loadConfig } from "../src/cli/config.ts";
+import { readCatalogEntries, validateCatalog } from "../src/connectors/catalog/read.ts";
 import { log } from "../src/observability/log.ts";
-import { convertConnectorList } from "./lib/connector-list-to-ai-catalog.ts";
+import { aiCatalogFromServers, ConnectorListError } from "./lib/connector-list-to-ai-catalog.ts";
 import { MOCK_SERVERS } from "./lib/plugins-demo/fixtures.ts";
-import { startMockFleet } from "./lib/plugins-demo/mock-servers.ts";
+import {
+  deliveryCatalogServers,
+  type MockFleet,
+  startMockFleet,
+} from "./lib/plugins-demo/mock-servers.ts";
 import { seedPluginsDemo } from "./lib/plugins-demo/seed.ts";
 
 const ROOT = dirname(import.meta.dir);
@@ -38,10 +43,20 @@ const CATALOG_DIR = join(ENV_DIR, "catalog");
 /** The path catalog the demo's config names. */
 const LISTING_DIR = join(ENV_DIR, "listing");
 
-/** Write the demo catalog's servers as the bare-connector listing at `dir`. */
-export function writeDemoListing(dir: string = LISTING_DIR): void {
+/**
+ * Write the demo catalog's servers as the bare-connector listing at `dir`,
+ * with an entry for each running mock that offers deliveries
+ * (`deliveryCatalogServers`), at its URL in `fleet`.
+ */
+export function writeDemoListing(fleet: Pick<MockFleet, "urls">, dir: string = LISTING_DIR): void {
   mkdirSync(dir, { recursive: true });
-  const doc = convertConnectorList(CATALOG_DIR, { publisher: "plugins-demo.example" });
+  const problems = validateCatalog(CATALOG_DIR).map((d) => d.message);
+  if (problems.length > 0) throw new ConnectorListError(problems);
+  const listed = readCatalogEntries(CATALOG_DIR).entries.map((e) => e.detail);
+  const doc = aiCatalogFromServers(
+    [...listed, ...deliveryCatalogServers(MOCK_SERVERS, fleet.urls)],
+    { publisher: "plugins-demo.example" },
+  );
   writeFileSync(join(dir, "ai-catalog.json"), `${JSON.stringify(doc, null, 2)}\n`);
 }
 
@@ -72,8 +87,8 @@ async function main(): Promise<void> {
   const { workDir, secrets } = loadConfig({ config: CONFIG_PATH });
   if (workDir !== ENV_DIR) throw new Error(`workDir resolved to ${workDir}, not ${ENV_DIR}`);
 
-  writeDemoListing();
   const fleet = startMockFleet(MOCK_SERVERS);
+  writeDemoListing(fleet);
   const summary = await seedPluginsDemo({ workDir, catalogDir: CATALOG_DIR, fleet, secrets });
   log.info(`[plugins-demo] Seeded ${workDir}`);
   for (const ws of summary.workspaces) {
@@ -81,6 +96,9 @@ async function main(): Promise<void> {
   }
   log.info(
     `[plugins-demo]   ${summary.personal} personal plugins; skills ${JSON.stringify(summary.skills)}`,
+  );
+  log.info(
+    `[plugins-demo]   ${summary.tasks} scheduled tasks; Scheduled page: http://localhost:${ports.web}/w/${(summary.workspaces[0]?.id ?? "").replace(/^ws_/, "")}/tasks`,
   );
   log.info(`[plugins-demo]   Web: http://localhost:${ports.web}`);
 

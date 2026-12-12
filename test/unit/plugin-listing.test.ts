@@ -144,6 +144,38 @@ describe("projectPlugins", () => {
     ]);
   });
 
+  test("a plugin names its address, and has an update only when its catalog lists another digest", () => {
+    const installed = `sha256:${"a".repeat(64)}`;
+    const newer = `sha256:${"b".repeat(64)}`;
+    const out = projectPlugins(
+      facts({
+        workspace: [
+          ready("com-a-mcp"),
+          ready("com-b-mcp"),
+          ready("com-c-mcp"),
+          ready("hand-added"),
+        ],
+        workspaceRecords: [
+          record("a@acme", ["com.a/mcp"]),
+          record("b@acme", ["com.b/mcp"]),
+          record("c@acme", ["com.c/mcp"]),
+        ],
+        // a: listed at another digest; b: at its own; c: its catalog could not be read.
+        listedDigests: new Map([
+          ["a@acme", newer],
+          ["b@acme", installed],
+        ]),
+      }),
+    );
+    expectValid(out);
+    expect(out.plugins.map((p) => [p.id, p.address, p.updateAvailable])).toEqual([
+      ["workspace:plugin:a@acme", "a@acme", true],
+      ["workspace:plugin:b@acme", "b@acme", undefined],
+      ["workspace:plugin:c@acme", "c@acme", undefined],
+      ["workspace:hand-added", undefined, undefined],
+    ]);
+  });
+
   test("a connection two records share is listed under each, for workspace and personal owners", () => {
     const records = [
       record("one@test", ["com.notion/mcp"]),

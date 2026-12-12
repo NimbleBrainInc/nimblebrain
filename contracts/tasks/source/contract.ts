@@ -73,6 +73,7 @@ export const CONTRACT = {
     begin_run: { visibility: "private" },
     end_run: { visibility: "private" },
     offer_event: { visibility: "private" },
+    record_delivery: { visibility: "private" },
     delete_runs: { visibility: "private" },
     delete_workspace: { visibility: "private" },
   },
@@ -135,7 +136,7 @@ export const CONTRACT = {
       {
         code: "invalid_input",
         meaning:
-          "The arguments do not match the tool's input schema, or a rule of this contract the schema cannot state (such as a cursor this implementation did not give, or delete_runs' endedBefore after the call's now). Nothing was written.",
+          "The arguments do not match the tool's input schema, or a rule of this contract the schema cannot state (such as a cursor this implementation did not give, delete_runs' endedBefore after the call's now, or record_delivery for a run not yet ended or an index its work spec did not deliver). Nothing was written.",
       },
       {
         code: "scope_missing",
@@ -150,7 +151,7 @@ export const CONTRACT = {
       {
         code: "run_not_found",
         meaning:
-          "end_run named a run that begin_run never answered with a work spec in scope, or that delete_runs removed.",
+          "end_run or record_delivery named a run that begin_run never answered with a work spec in scope, or that delete_runs removed.",
       },
       {
         code: "task_not_found",

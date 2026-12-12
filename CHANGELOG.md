@@ -2,6 +2,64 @@
 
 ## [Unreleased]
 
+## [0.95.0] - 2026-12-12
+
+### Added
+
+- Cloudflare Workers AI is a model provider: `cloudflare:<model-id>` (e.g. `cloudflare:@cf/openai/gpt-oss-120b`) with an API token and account id, directly or through a model gateway ([docs](https://docs.nimblebrain.ai/config/nimblebrain-json/#cloudflare-workers-ai)).
+
+## [0.94.1] - 2026-12-10
+
+### Added
+
+- A catalog plugin whose catalog lists a newer version shows that an update is available, and an **Update** button applies it ([docs](https://docs.nimblebrain.ai/config/connectors-catalog/)). An installed plugin keeps what it was installed with until someone updates it.
+
+## [0.94.0] - 2026-12-09
+
+### Added
+
+- A scheduled task can deliver its result after each completed run: `deliver` names tool calls (an email to yourself, a chat post) made as the task's owner, with `{{task}}`, `{{headline}}`, `{{output}}` and `{{link}}` placeholders, retried on failure, each outcome on the run's result ([docs](https://docs.nimblebrain.ai/using/tasks/#delivering-the-result)).
+- A task's page on the Scheduled page shows where its result goes and how each run's deliveries ended, with a switch for each delivery an installed connector offers and **Remove** for the rest ([docs](https://docs.nimblebrain.ai/using/tasks/#on-the-tasks-page)).
+- A connector can offer deliveries in its host metadata (`ai.nimblebrain/host` `deliveries`), additive in `host/v1` ([docs](https://docs.nimblebrain.ai/host/deliveries/)).
+
+### Changed
+
+- Behind a model gateway, an unset model slot takes the default model of a provider the gateway serves, within `modelPolicy.allowed`, rather than a Claude model the gateway may not serve ([docs](https://docs.nimblebrain.ai/config/nimblebrain-json/#models)).
+
+### Fixed
+
+- A connector whose start fails at install shows **Failed** with the reason and a **Reconnect** action, not **Connected** ([#2428](https://github.com/NimbleBrainInc/nimblebrain/pull/2428)).
+- A remote connector whose first start fails is retried with backoff and shows as connected once it heals, instead of waiting for a manual reconnect ([docs](https://docs.nimblebrain.ai/gateways/composio/#troubleshooting)).
+- An instance OAuth client (`connectors.oauthClients`) now applies to a server a catalog publishes only inside a plugin, so it installs without **Set up**. The client serves only the one URL every configured catalog publishes for its id, and serves nothing when catalogs disagree or one cannot be read ([docs](https://docs.nimblebrain.ai/config/connectors-catalog/#an-oauth-client-for-the-whole-instance)).
+- A notification route's tool target no longer retries a tool error the tool marks `retryable: false`; it is recorded failed at once ([docs](https://docs.nimblebrain.ai/using/notification-reference/)).
+
+## [0.93.0] - 2026-12-08
+
+### Added
+
+- A `minted` connector's token names the person a call acts for (the chat user, or a run's owner) beside the workspace; the authorizer decides which audiences receive the person, and shared work such as listings names no one ([docs](https://docs.nimblebrain.ai/config/connectors-catalog/#the-person-a-minted-token-names)).
+- Gemini 4 Carbon, Neon and Hydrogen in the model catalog, with their rates and thinking levels ([docs](https://docs.nimblebrain.ai/config/nimblebrain-json/#models)).
+
+### Changed
+
+- Google's default model changes from Gemini 4 Argon to `google:gemini-4-neon` ([model selection](https://docs.nimblebrain.ai/config/nimblebrain-json/#models)). Google is retiring Argon on 2026-12-15, and keys in newly created Google projects already cannot call it.
+
+## [0.92.0] - 2026-12-05
+
+### Breaking
+
+- The always-on core skill that sets how the assistant talks to the user is named `plain-replies`, and its text is shorter. An override or `status: disabled` file named `customer-communication` no longer shadows it: rename it to `plain-replies` ([docs](https://docs.nimblebrain.ai/using/skills/#platform-defaults-and-overriding-one)).
+
+### Changed
+
+- `plain-replies` adds two rules: do the work when there is enough to act on, and keep replies short.
+
+## [0.91.0] - 2026-12-05
+
+### Changed
+
+- An agent worker's later turns reuse the prompt cache after a model call that thought or made parallel tool calls. The run recorder stores reasoning the agent signs (`ai.nimblebrain/provider-metadata` on a closing thought chunk) and replays it as the native engine does, and it records one model message's parallel calls as one assistant message, grouped by `ai.nimblebrain/model-message-id`. [Reserved keys](https://docs.nimblebrain.ai/extensions/reserved-keys/).
+
 ## [0.90.0] - 2026-12-04
 
 ### Changed

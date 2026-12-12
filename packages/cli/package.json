@@ -23,7 +23,7 @@
     "test": "bun test --no-env-file test/"
   },
   "devDependencies": {
-    "@agentclientprotocol/sdk": "2.12.0",
+    "@agentclientprotocol/sdk": "2.13.0",
     "zod": "^4.6.6"
   }
 }

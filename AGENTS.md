@@ -41,7 +41,7 @@ bun run install:platform-apps    # App UI deps: src/platform/*/ui and a plugin's
 bun run build:platform-apps      # Rebuild every src/platform/*/ui and packages/*/ui (vite single-file)
 ```
 
-- **Before opening a PR, run `bun run verify`.** It mirrors CI by construction: `.github/workflows/ci.yml` invokes only `verify:*` subscripts (plus `test:integration`). To add or change a check, edit the matching subscript in `package.json`. If CI catches something `verify` didn't, fix the subscript, not a checklist.
+- **Before opening a PR, run `bun run verify`.** It mirrors CI by construction: `.github/workflows/ci.yml` invokes only `verify:*` subscripts (plus `test:integration`, which CI splits into parallel `--shard` jobs balanced by `test/integration/shard-timings.json`; `scripts/integration-shard-coverage.ts` fails the required `Integration Tests` check unless the shards ran every file exactly once). To add or change a check, edit the matching subscript in `package.json`. If CI catches something `verify` didn't, fix the subscript, not a checklist.
 - **A fresh checkout/worktree must install `web/` AND every `src/platform/*/ui/` and `packages/*/ui/` before `bun run verify`** (`bun run install:platform-apps`), because `verify:static` typechecks and `verify:test-unit` tests those separate packages and root `bun install` does not cover them (the symptom is a missing-module error such as `Cannot find package 'dompurify'`).
 - **`test:unit` runs on root deps alone**, and the backend unit suite imports the shared bridge protocol (`web/src/bridge/*`). So a web-only *value* import must never leak into that graph: keep such deps type-only and inject the value at the browser entry (`web/src/sentry.ts` is the pattern). The `Unit Tests (root deps only)` CI job enforces this.
 - **The dev launchers choose the dev identity provider.** `serve` refuses a workdir with no `instance.json` (ADR-0040), so every launcher goes through `scripts/dev.ts`, which writes `{"auth":{"adapter":"dev"}}` there when the file is absent. Never make the runtime or server infer dev from a missing file.
@@ -96,8 +96,8 @@ Nested `AGENTS.md` files (each with a `CLAUDE.md` symlink) hold the rules for on
 | [`src/api/AGENTS.md`](./src/api/AGENTS.md) | Three API audiences, tool actions over new routes, named response bodies, router middleware chained per route, `/mcp/<wsId>` wall and which credentials reach it, redirect callbacks bound to the browser that started them, the browser origins `/mcp` and the `/v1` tool-call doors trust, the hosts answered without sign-in, the one protocol revision `/mcp` speaks and the connector prompts it serves, what blocks running more than one replica, `clientAddressFor` |
 | [`src/hooks/AGENTS.md`](./src/hooks/AGENTS.md) | The inbound webhook door: never parse a body, uniform 404, delivery ids, rotation, provisioning |
 | [`src/lifecycle/AGENTS.md`](./src/lifecycle/AGENTS.md) | Connector `on_ready` / `on_removing` notifications |
-| [`src/connectors/runtime/AGENTS.md`](./src/connectors/runtime/AGENTS.md) | Connector teardown and the workspace purge; connection credential re-validation |
-| [`src/model/AGENTS.md`](./src/model/AGENTS.md) | Model provider workarounds: Gemini errors sent inside the stream |
+| [`src/connectors/runtime/AGENTS.md`](./src/connectors/runtime/AGENTS.md) | Connector teardown and the workspace purge; a failed workspace start stays registered for `HealthMonitor`; connection credential re-validation |
+| [`src/model/AGENTS.md`](./src/model/AGENTS.md) | Model provider workarounds: Gemini errors sent inside the stream, the message shapes Cloudflare's gpt-oss refuses |
 | [`src/observability/AGENTS.md`](./src/observability/AGENTS.md) | `NB_DEBUG` / `nb_debug` namespaces, structured logs, OTel spans, what may be stamped |
 | [`web/AGENTS.md`](./web/AGENTS.md) | Web shell: gating workspace writes, forms that save as they change and notices, shell rules, chat panel workspace scope, main-area views |
 | [`test/e2e/AGENTS.md`](./test/e2e/AGENTS.md) | End-to-end scenarios: public interfaces only, user journeys, running in-process, against a deployment and as smoke, the directive model, the cleanup guarantees on a deployment, adding a scenario and when to tag it smoke |
@@ -217,7 +217,7 @@ packages/
 
 | Setting | Value |
 |---------|-------|
-| `models.default`, `models.fast` | the first configured provider's default model (`src/model/default-model.ts`); `anthropic:claude-sonnet-5-5` with none or behind a gateway |
+| `models.default`, `models.fast` | the first configured provider's default model (`src/model/default-model.ts`); behind a gateway, the providers it serves; `anthropic:claude-sonnet-5-5` with none, or before the gateway answers |
 | Max iterations | 25 (hard cap: 50) |
 | Max input tokens | 500,000 |
 | Max output tokens | the model's catalog output limit (16,384 for a model the catalog lacks) |

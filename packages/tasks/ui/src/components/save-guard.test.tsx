@@ -68,6 +68,7 @@ beforeAll(async () => {
   mock.module("@nimblebrain/synapse/react", () => ({
     ...real,
     useCallTool: (name: string) => ({ ...toolOf(name), isPending: false, error: null, data: null }),
+    useHostContext: () => ({}),
   }));
   ({ HomeBody } = await import("./HomeView.tsx"));
   ({ TaskPage } = await import("./TaskPage.tsx"));

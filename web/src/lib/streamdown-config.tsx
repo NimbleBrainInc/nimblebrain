@@ -26,11 +26,12 @@ const CLOBBER_PREFIX = "user-content-";
  * `clobberPrefix` pinned to `user-content-`.
  *
  * The markdown rendered here is untrusted (model output, artifacts, skill
- * bodies), and raw HTML in it passes through the sanitizer. Streamdown's
- * default schema sets `clobberPrefix: ""`, which emits raw-HTML `id` / `name`
- * attributes verbatim. An unprefixed `<img name="cookie">` shadows
- * `document.cookie`, and any `id` becomes a `window` named property (DOM
- * clobbering). The prefix keeps those attributes out of the global namespace.
+ * bodies), and raw HTML in it passes through the sanitizer. Without a
+ * `clobberPrefix`, raw-HTML `id` / `name` attributes are emitted verbatim: an
+ * unprefixed `<img name="cookie">` shadows `document.cookie`, and any `id`
+ * becomes a `window` named property (DOM clobbering). The prefix keeps those
+ * attributes out of the global namespace. Streamdown's default schema inherits
+ * this prefix today; the pin keeps it if an upstream release drops it again.
  */
 type RehypePlugins = NonNullable<StreamdownProps["rehypePlugins"]>;
 

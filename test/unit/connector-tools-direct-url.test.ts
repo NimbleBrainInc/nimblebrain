@@ -35,7 +35,9 @@ import {
 import type { ConnectorRef } from "../../src/connectors/runtime/types.ts";
 import type { HookReconcileDeps } from "../../src/hooks/reconcile.ts";
 import type { UserIdentity } from "../../src/identity/provider.ts";
+import type { UserStore } from "../../src/identity/user.ts";
 import type { LifecycleNotifyDeps } from "../../src/lifecycle/notify.ts";
+import { ADMIT_ALL } from "../../src/permissions/admin-tools.ts";
 import type { Runtime } from "../../src/runtime/runtime.ts";
 import { createManageConnectorsTool } from "../../src/tools/connector-tools.ts";
 import { ToolRegistry } from "../../src/tools/registry.ts";
@@ -102,7 +104,7 @@ let originalFetch: typeof fetch;
 function buildHarness(hostLoopback: string | null): Harness {
   const workDir = mkdtempSync(join(tmpdir(), "nb-direct-url-"));
   const workspaceStore = new WorkspaceStore(workDir);
-  installTestCredentialStore(workDir);
+  const credStore = installTestCredentialStore(workDir);
   const lifecycle = new ConnectorLifecycleManager(new NoopEventSink());
   const registry = new ToolRegistry();
   const runtime = stub<Runtime>({
@@ -112,6 +114,9 @@ function buildHarness(hostLoopback: string | null): Harness {
     // No catalogs configured: an id only the connector list could hold.
     getCatalogListings: () => noCatalogListings(),
     getLifecycle: () => lifecycle,
+    getCredentialStore: () => credStore,
+    getUserStore: () => stub<UserStore>({ get: async () => null }),
+    connectorAdmission: async () => ADMIT_ALL,
     getRegistryForWorkspace: () => registry,
     getEventSink: () => new NoopEventSink(),
     getConnectorMcpDeps: () => undefined,
@@ -372,6 +377,30 @@ describe("an install with no usable card", () => {
     const [row] = await storedRows();
     expect(row?.ui).toBeUndefined();
     expect(row?.display).toBeUndefined();
+  });
+});
+
+describe("an install whose server refuses the connection", () => {
+  test("test_installedConnector_startFailed_listsFailedWithTheReason", async () => {
+    // The seed records `running` for a connector that needs no sign-in; the
+    // start that follows fails, and the listing must say so rather than Connected.
+    const result = await install();
+    expect(typeof sc(result).warning).toBe("string");
+
+    const connection = h.lifecycle
+      .getInstance("io-github-dev-weather", WS)
+      ?.connections?.get("_workspace");
+    expect(connection?.state).toBe("dead");
+    expect(connection?.lastError).toContain("ECONNREFUSED");
+
+    const listed = await h.tool.handler({ action: "list_installed" });
+    const row = (
+      listed.structuredContent as {
+        installed: Array<{ serverName: string; status: string; statusReason?: string }>;
+      }
+    ).installed.find((e) => e.serverName === "io-github-dev-weather");
+    expect(row?.status).toBe("failed");
+    expect(row?.statusReason).toContain("ECONNREFUSED");
   });
 });
 

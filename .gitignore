@@ -51,6 +51,8 @@ report.[0-9]_.[0-9]_.[0-9]_.[0-9]_.json
 .environments/*/users/
 .environments/*/workspaces/
 .environments/*/cache/
+.environments/*/plugin-data/
+.environments/*/consent/
 .environments/plugins-demo/listing/
 
 # test scratch directories — every `.tmp-<name>` under test/ is a TMP_DIR a

@@ -39,6 +39,12 @@
  *    workspace's inbox. The run's spend accounts stay open (an anchor that never
  *    spends) until that `end_run` is acknowledged, so the implementation's next
  *    balance includes the run's cost. A claim that is lost stops the run.
+ * 5. **Deliver.** A run that ended `complete` whose work names `deliver` has
+ *    each target enqueued, rendered, once its end is acknowledged; each is
+ *    claimed beside the runs (no run slot), held to the run consent and the
+ *    work's `allowedTools`, called through the unattended dispatch door as the
+ *    owner, retried by the queue, and its outcome reported with
+ *    `record_delivery` (`task-delivery.ts`).
  *
  * Generic parts (claiming only with a free slot, leases, the lost claim, the
  * anchor) know nothing of tasks; the contract appears only in the private
@@ -51,12 +57,22 @@ import type { ValidateFunction } from "ajv/dist/2020";
 import type { EffectiveRunLimits } from "../config/runs.ts";
 import type { UserIdentity } from "../identity/provider.ts";
 import { log } from "../observability/log.ts";
+import type {
+  UnattendedDispatchOptions,
+  UnattendedDispatchResult,
+} from "../orchestrator/unattended-dispatch.ts";
 import { AnswerInvalidError, contractSchemas } from "../plugins/contract-answers.ts";
 import { CONTRACTS_DIR } from "../plugins/contracts.ts";
 import type { RunConsent } from "../providers/consent/types.ts";
-import { type Claim, LeaseLostError, type WorkQueue } from "../providers/queue/types.ts";
+import {
+  type Claim,
+  LeaseLostError,
+  MAX_WORK_PAYLOAD_BYTES,
+  type WorkQueue,
+} from "../providers/queue/types.ts";
 import type { JobHandle, JobResult, Scheduler } from "../scheduling/types.ts";
 import type { MeteredRun } from "../usage/aggregate.ts";
+import { deliveryRetryDelayMs, MAX_DELIVERY_ATTEMPTS } from "../util/delivery-attempts.ts";
 import type { AdmissionLease, RunAdmission } from "./admission.ts";
 import {
   DeclaredSkillsUnavailableError,
@@ -66,6 +82,15 @@ import {
   WorkspaceMembershipRevokedError,
 } from "./errors.ts";
 import type { SpendBalances, SpendHold } from "./spend.ts";
+import {
+  type AttemptSettlement,
+  DELIVERY_ITEM_KIND,
+  type DeliverTarget,
+  type DeliveryItem,
+  deliveryItemOf,
+  renderDelivery,
+  settleAttempt,
+} from "./task-delivery.ts";
 import type { TaskRequest, TaskResult } from "./types.ts";
 
 /** The tasks contract's permanent name: what the kernel asks its plugins' bindings for. */
@@ -112,6 +137,10 @@ const END_RUN_RETRY_MS = [1_000, 5_000, 15_000];
 const END_PENDING_RETRY_MS = 1_000;
 /** How long a `begin_run` that failed waits before its item is claimed again. */
 const BEGIN_RETRY_MS = 30_000;
+/** The most deliveries this process calls at once. Each is one tool call, bounded by the door's timeout. */
+const MAX_DELIVERIES_IN_FLIGHT = 4;
+/** How long a delivery's claim holds; it is extended while the call is in flight. */
+const DELIVERY_LEASE_MS = 90_000;
 /** How long shutdown waits for stopped runs to report their end. */
 const SHUTDOWN_GRACE_MS = 10_000;
 /** How far back the ledger is read for an interrupted run's usage. */
@@ -173,6 +202,7 @@ interface WorkSpec {
   }>;
   exclusiveKey?: string;
   trigger?: "scheduled" | "manual" | "event";
+  deliver?: DeliverTarget[];
 }
 
 type BeginAnswer =
@@ -181,8 +211,17 @@ type BeginAnswer =
       reason: string;
       interrupted?: { runId: string; token: number };
       notices?: RunNotice[];
+      completed?: RunAnswer & { output: string };
     }
-  | { decision: "run"; runId: string; taskId: string; ownerId: string; work: WorkSpec };
+  | ({ decision: "run" } & RunAnswer);
+
+/** A run as `begin_run` answers it: what its deliveries are made from. */
+interface RunAnswer {
+  runId: string;
+  taskId: string;
+  ownerId: string;
+  work: WorkSpec;
+}
 
 /**
  * The bound server, as the worker reaches it: as `host`, by contract. `call` answers
@@ -244,12 +283,20 @@ export interface RunWorkerDeps {
     ownerId: string,
     run: { runId: string; outcome: RunOutcome; trigger?: string },
   ): void;
+  /** A delivery's outcome was recorded: refresh its owner's views, which show it on the run. */
+  deliveryRecorded(workspaceId: string, ownerId: string): void;
   /** What the ledger recorded for a run, for one interrupted with nothing reported. */
   metered(
     workspaceId: string,
     runId: string,
     range: { from: string; to: string },
   ): MeteredRun | undefined;
+  /** One tool call as a principal, unattended: `Runtime.dispatchUnattended`. */
+  dispatch(opts: UnattendedDispatchOptions): Promise<UnattendedDispatchResult>;
+  /** Whether `tool` matches one of `globs`, by the glob grammar a run's tools are matched by. */
+  matchesTool(tool: string, globs: readonly string[]): boolean;
+  /** Where a person reads a run: a delivery's `{{link}}`. Empty when none can be built. */
+  runLink(workspaceId: string, runId: string): string;
   /** Names this worker's claims. Default: one per process. */
   workerId?: string;
 }
@@ -576,6 +623,8 @@ export function createRunWorker(deps: RunWorkerDeps): RunWorker {
    */
   const holds = new Map<string, { workspaceId: string; release: () => void }>();
   const inflight = new Set<Promise<void>>();
+  /** Deliveries this process is calling now: at most {@link MAX_DELIVERIES_IN_FLIGHT}. */
+  let deliveriesInFlight = 0;
   let unsubscribe: (() => void) | null = null;
   let stopped = false;
   /** Aborts as the worker stops, so a run waiting on a consent save does not hold shutdown. */
@@ -713,6 +762,9 @@ export function createRunWorker(deps: RunWorkerDeps): RunWorker {
     while (claimTimes.length > 0 && (claimTimes[0] ?? 0) <= at) claimTimes.shift();
     while (!stopped && deps.admission.hasFreeSlot() && (await claimOne())) {
       // Each claim started its run; look for the next while a slot is free.
+    }
+    while (!stopped && deliveriesInFlight < MAX_DELIVERIES_IN_FLIGHT && (await claimDelivery())) {
+      // Each claim started its delivery; a delivery takes no run slot.
     }
     const next = claimTimes[0];
     return next === undefined ? undefined : { nextAt: next };
@@ -895,14 +947,22 @@ export function createRunWorker(deps: RunWorkerDeps): RunWorker {
   }
 
   /**
-   * A skip: its notices delivered, an earlier claim's interrupted run closed.
-   * False while that run's end is not acknowledged: the item is claimed again.
+   * A skip: its notices delivered, an earlier claim's interrupted run closed, and the
+   * deliveries an earlier claim's completed run still owes enqueued (its acknowledgement was
+   * lost, or the host stopped first). False while that run's end is not acknowledged: the
+   * item is claimed again.
    */
   async function skipped(
     workspaceId: string,
     answer: Extract<BeginAnswer, { decision: "skip" }>,
   ): Promise<boolean> {
     if (answer.notices?.length) deps.deliver(workspaceId, answer.notices);
+    if (answer.completed) {
+      const { output, ...run } = answer.completed;
+      // Its end is recorded: what it held is free.
+      releaseHold(run.runId);
+      await enqueueDeliveries(workspaceId, run, output);
+    }
     return answer.interrupted ? closeInterrupted(workspaceId, answer.interrupted) : true;
   }
 
@@ -930,8 +990,212 @@ export function createRunWorker(deps: RunWorkerDeps): RunWorker {
         outcome: run.outcome,
         ...(answer.work.trigger ? { trigger: answer.work.trigger } : {}),
       });
+      if (run.outcome.stopReason === "complete" && answer.work.deliver?.length) {
+        await enqueueDeliveries(workspaceId, answer, run.outcome.output);
+      }
     }
     await settle(claim);
+  }
+
+  // ── Deliver ────────────────────────────────────────────────────────────────
+
+  /**
+   * Enqueue one item per delivery target of a run that ended `complete`, each input rendered
+   * with the run's output and link. The queue's key (`deliver:<run>:<index>`) makes a repeat
+   * one item. A target that cannot be enqueued is recorded failed at once.
+   */
+  async function enqueueDeliveries(
+    workspaceId: string,
+    answer: RunAnswer,
+    output: string,
+  ): Promise<void> {
+    const link = deps.runLink(workspaceId, answer.runId);
+    for (const [index, target] of (answer.work.deliver ?? []).entries()) {
+      const { input, misses } = renderDelivery(target, { output, link });
+      if (misses > 0) {
+        log.warn("[run-worker] a delivery used placeholders the host does not resolve", {
+          workspaceId,
+          runId: answer.runId,
+          misses,
+        });
+      }
+      const item: DeliveryItem = {
+        workspaceId,
+        runId: answer.runId,
+        taskId: answer.taskId,
+        ownerId: answer.ownerId,
+        index,
+        tool: target.tool,
+        input,
+        allowedTools: answer.work.allowedTools,
+      };
+      if (serializedSize(item) > MAX_WORK_PAYLOAD_BYTES) {
+        await recordDelivery(item, { status: "failed", error: "input_too_large" }, 1);
+        continue;
+      }
+      try {
+        await deps.queue.enqueue({
+          scope: workspaceId,
+          kind: DELIVERY_ITEM_KIND,
+          payload: item,
+          idempotencyKey: `deliver:${answer.runId}:${index}`,
+        });
+        claimJob?.wake();
+      } catch (err) {
+        log.warn("[run-worker] a delivery could not be enqueued", {
+          workspaceId,
+          runId: answer.runId,
+          error: messageOf(err),
+        });
+        await recordDelivery(item, { status: "failed", error: "internal" }, 1);
+      }
+    }
+  }
+
+  /** Claim one delivery and start it. False when there is none to take. */
+  async function claimDelivery(): Promise<boolean> {
+    const claim = await deps.queue.claim({
+      workerId,
+      leaseMs: DELIVERY_LEASE_MS,
+      kinds: [DELIVERY_ITEM_KIND],
+    });
+    if (!claim) return false;
+    deliveriesInFlight++;
+    track(
+      deliverClaim(claim).finally(() => {
+        deliveriesInFlight--;
+        claimJob?.wake();
+      }),
+    );
+    return true;
+  }
+
+  /**
+   * One attempt at a claimed delivery: the queue's `attempt` is its number, counting a claim
+   * lost mid-call, so a delivery is made at least once and called at most
+   * {@link MAX_DELIVERY_ATTEMPTS} times by claims that reached the call. A call that did not
+   * complete is let go to the next rung; any other answer is recorded.
+   */
+  async function deliverClaim(claim: Claim): Promise<void> {
+    const item = deliveryItemOf(claim.payload);
+    if (!item) {
+      await settle(claim, undefined, "malformed delivery item");
+      return;
+    }
+    // A deleted workspace's deliveries are dropped with it.
+    if (!served.has(item.workspaceId)) {
+      await settle(claim);
+      return;
+    }
+    const keeping = keepClaim(claim, () => {});
+    try {
+      const settled: AttemptSettlement =
+        claim.attempt > MAX_DELIVERY_ATTEMPTS
+          ? { status: "failed", error: "interrupted" }
+          : await attemptDelivery(item, claim.attempt);
+      if (settled.status === "retry") {
+        const retryAt = new Date(now() + deliveryRetryDelayMs(claim.attempt)).toISOString();
+        await settle(claim, retryAt, settled.error);
+        return;
+      }
+      await recordDelivery(item, settled, Math.min(claim.attempt, MAX_DELIVERY_ATTEMPTS));
+      await settle(claim);
+    } finally {
+      keeping.stop();
+    }
+  }
+
+  /**
+   * Call a delivery's tool as the run's owner. It reaches only a tool its owner's run consent
+   * and the work's `allowedTools` both match, as the run's own calls did: a delivery never
+   * reaches what the run could not. The door does the rest (membership, policy, the wall).
+   */
+  async function attemptDelivery(item: DeliveryItem, attempt: number): Promise<AttemptSettlement> {
+    const consent = await deps.consent(
+      item.workspaceId,
+      item.ownerId,
+      item.taskId,
+      stopping.signal,
+    );
+    if (!consent) return { status: "denied", error: "consent_missing" };
+    if (
+      !deps.matchesTool(item.tool, consent.tools) ||
+      !deps.matchesTool(item.tool, item.allowedTools)
+    ) {
+      return { status: "denied", error: "tool_not_consented" };
+    }
+    const result = await deps.dispatch({
+      principalId: item.ownerId,
+      workspaceId: item.workspaceId,
+      tool: item.tool,
+      input: item.input,
+      reason: `task-run:${item.runId}`,
+    });
+    return settleAttempt(result, attempt);
+  }
+
+  /**
+   * Report how a delivery ended (`record_delivery`), retried as `end_run` is, and put the
+   * notices it answers in the inbox. One never acknowledged is logged: the delivery itself
+   * stands, and only its line on the run's result is missing.
+   */
+  async function recordDelivery(
+    item: DeliveryItem,
+    settled: Exclude<AttemptSettlement, { status: "retry" }>,
+    attempts: number,
+  ): Promise<void> {
+    const args = {
+      runId: item.runId,
+      index: item.index,
+      tool: item.tool,
+      status: settled.status,
+      attempts,
+      ...(settled.error ? { error: settled.error.slice(0, 64) } : {}),
+    };
+    for (const wait of [...END_RUN_RETRY_MS, undefined]) {
+      const sent = await sendDeliveryRecord(item, args);
+      if (sent !== "retry") return;
+      if (wait === undefined || stopped) {
+        log.warn("[run-worker] record_delivery was not acknowledged", {
+          workspaceId: item.workspaceId,
+          runId: item.runId,
+        });
+        return;
+      }
+      await new Promise((resolve) => setTimeout(resolve, wait));
+    }
+  }
+
+  /** One `record_delivery`: `done` once answered or refused, `retry` when another may land. */
+  async function sendDeliveryRecord(
+    item: DeliveryItem,
+    args: Record<string, unknown>,
+  ): Promise<"done" | "retry"> {
+    try {
+      const answer = await deps.server.call("record_delivery", args, scope(item.workspaceId), {
+        deadlineMs: CLAIM_DEADLINE_MS,
+      });
+      const { notices } = answerAs<{ notices: RunNotice[] }>(answer);
+      if (notices.length > 0) deps.deliver(item.workspaceId, notices);
+      deps.deliveryRecorded(item.workspaceId, item.ownerId);
+      return "done";
+    } catch (err) {
+      const code = codeOf(err);
+      // Refused, not lost: another attempt would be refused the same way.
+      if (
+        err instanceof AnswerInvalidError ||
+        code === "run_not_found" ||
+        code === "invalid_input"
+      ) {
+        log.warn("[run-worker] record_delivery was refused", {
+          workspaceId: item.workspaceId,
+          runId: item.runId,
+          error: messageOf(err),
+        });
+        return "done";
+      }
+      return "retry";
+    }
   }
 
   // ── Run ────────────────────────────────────────────────────────────────────

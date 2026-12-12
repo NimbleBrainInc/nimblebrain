@@ -78,6 +78,8 @@ export interface TaskDetail {
   allowedTools: string[];
   inputSchema?: Record<string, unknown>;
   outputSchema?: Record<string, unknown>;
+  /** The tool calls made as its owner after each run that completes, in order. */
+  deliver?: DeliverTarget[];
   maxIterations?: number;
   maxInputTokens?: number;
   maxRunDurationMs?: number;
@@ -98,6 +100,44 @@ export interface TaskDetail {
   nextRunAt?: string;
   disabledAt?: string;
   disabledReason?: string;
+}
+
+/**
+ * One `deliver` target: a tool called as the task's owner after each completed
+ * run, its input's strings using `{{task}}`, `{{headline}}`, `{{output}}` and `{{link}}`.
+ */
+export interface DeliverTarget {
+  tool: string;
+  input?: Record<string, unknown>;
+}
+
+/**
+ * How one delivery target of a run ended (`run_result`'s `result.deliveries`),
+ * in the definition's order; one still being tried is absent.
+ */
+export interface RunDelivery {
+  tool: string;
+  /** delivered, failed, denied or skipped; another value is unknown and shown verbatim. */
+  status: string;
+  attempts: number;
+  /** Unless delivered: the host's class for why, never the tool's text. */
+  error?: string;
+}
+
+/**
+ * A delivery a connector in the workspace offers, as the host sends it (the
+ * `deliveries` host-context key). `tool` is the name `deliver` and
+ * `allowedTools` take.
+ */
+export interface DeliveryOffer {
+  id: string;
+  /** The connector's name, as a person knows it. */
+  connector: string;
+  /** What it does: "Email me the result". */
+  label: string;
+  description?: string;
+  tool: string;
+  input?: Record<string, unknown>;
 }
 
 /** A task's reasoning depth. */
@@ -191,6 +231,8 @@ export interface TaskRunResultBody {
   usage?: { inputTokens?: number; outputTokens?: number; iterations?: number };
   stopReason?: string;
   skillsDelivered?: { name: string; loadedBy?: string; status?: string }[];
+  /** How each delivery target ended. */
+  deliveries?: RunDelivery[];
 }
 
 /** `run_result`. */

@@ -20,6 +20,7 @@ A task has:
 - **A prompt** — the instruction sent to the agent on each run, at most 65,536 characters
 - **The tools its runs may call** — required: one `<connector>__*` glob per connector the job uses, or `["*"]` for every tool (see [Limiting spend and tools](#limiting-spend-and-tools))
 - **A schedule (optional)** — a cron expression, a fixed interval, one date and time, or a set of notifications to run on. With none, it runs only when you run it
+- **Deliveries (optional)** — tool calls made as you after each completed run, to send you its result (see [Delivering the result](#delivering-the-result))
 - **Optional run-time policy** — a model override, a reasoning depth, the skills every run is given, iteration and token caps, a token budget, and the tools it may use
 
 ## Who a task runs as
@@ -304,6 +305,42 @@ The run list, a run's result, and the Scheduled page word each run from how it e
 
 No tool answer carries these words: they are the screen's. Filter and decide on `execution`, `verdict` and `degraded`.
 
+## Delivering the result
+
+A task can send its result itself after each run, instead of waiting for someone to open the Scheduled page. Its `deliver` setting lists up to five tool calls, each a tool from a connector in the workspace and its arguments. Ask the agent to "email me the result" when you set the task up, and it adds one.
+
+```json
+"deliver": [
+  {
+    "tool": "mail__send_to_me",
+    "input": {
+      "subject": "{{task}}: {{headline}}",
+      "markdown_body": "{{output}}",
+      "link": "{{link}}"
+    }
+  }
+]
+```
+
+- **Placeholders** fill in each string of `input`: `{{task}}` the task's name, `{{headline}}` the first sentence of the run's output's first line (a Markdown heading's `#` marks dropped, at most 100 characters, cut at a word with `…` when longer), `{{output}}` the whole output, and `{{link}}` the Scheduled page, where the run can be read. Use `{{output}}` to send the result itself, or `{{headline}}` and `{{link}}` to send a pointer to it. Any other `{{name}}` is refused when the task is saved.
+- **Only a run that completes delivers.** A run that fails sends nothing; it raises a [notice](#notices) instead. A batch's runs never deliver.
+- **A delivery is a call made as the task's owner**, with no one present. It reaches only a tool the task's runs may call: the tool must match one of its `allowedTools`, or saving the task is refused, and the owner's [run consent](#who-a-task-runs-as) must still cover it when the call is made. The owner must still be a member of the workspace, and the workspace's tool permissions apply as they do to a run.
+- **A delivery that does not go through is tried again**, three times in all over about five minutes. A call that timed out may have run, so a message can arrive twice. A refusal (a permission, a tool the owner's consent no longer covers) is not tried again, and neither is a tool error the tool marks as not worth retrying (such as an argument it rejects).
+- **Each delivery's outcome is on the run's result** (`tasks__run_result`'s `result.deliveries`): the tool, `delivered`, `failed`, `denied` or `skipped` (the owner left the workspace), how many times it was called, and why it did not deliver. A `failed` or `denied` delivery also raises a notice.
+
+To stop delivering, update the task with `"deliver": null`.
+
+### On the task's page
+
+A task's page on the Scheduled page has a **Delivery** section, and each run shows how its deliveries ended.
+
+- **A switch for each delivery a connector offers.** A connector can offer deliveries, such as **Email me the result**, which the page lists with the connector's name, for every installed connector whose tool you may call. Turning one on adds its call to `deliver` and saves the task's tools, adding that tool when they do not already cover it, so your consent covers it and the first run delivers. Turning it off removes exactly that call; the tool stays in the task's tools.
+- **Every other delivery is shown as the call it makes**, read-only, with **Remove**. To change one, ask in chat, where the agent can read the tool's arguments.
+- **With no delivery offered and none set**, the section says the task keeps its results on the page.
+- **Each run's deliveries** are listed under its result: **Delivered**, **Failed**, **Not allowed** (`denied`) or **Skipped**, with why it did not go through.
+
+A connector declares the deliveries it offers in its host metadata; see [Deliveries](/host/deliveries/).
+
 ## Notices
 
 A task tells its workspace that something needs attention with a notice in the workspace inbox, from the source `tasks`, which the workspace's [notification routes](/using/notifications) can deliver. A notice is raised when:
@@ -312,6 +349,7 @@ A task tells its workspace that something needs attention with a notice in the w
 - **A deliverable fails its output schema**, on a run outside a batch.
 - **A task turns itself off**: after repeated failures, a spent token budget, no run consent on record or an owner who left the workspace, or its fire ceiling.
 - **A batch pauses on its own**, on its budget or its stop rule.
+- **A delivery does not go through**: it failed every attempt, or a gate refused it.
 
 Every member of the workspace can read the inbox and a task is private to its owner, so a notice names only the run and the owner by id, never the task, its prompt, input, output, or error. Open the run on the Scheduled page (or `tasks__run_result`) for the detail. Route these notices to hear about a broken job the day it breaks.
 

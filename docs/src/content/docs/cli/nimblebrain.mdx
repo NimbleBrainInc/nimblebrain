@@ -58,7 +58,7 @@ The agent never decides whether usage data is sent. The result carries `telemetr
 | `--yes`, `-y` | Take every default. With no terminal attached, the CLI acts as if this were set and fails rather than wait for input. |
 | `--agent <name>` | `claude-code`, `cursor`, `codex` or `none`. |
 | `--port <n>` | The local port (default `27246`; for `doctor`, the install's own port; for `use`, the subscription worker's). Without it, a new install whose default port is in use takes the next free one 100 on, and `use` does the same for the worker. A port you pass is never moved: when it is in use, the answer is `PORT_IN_USE`. |
-| `--provider <name>` | For `key`: `anthropic` (default), `openai`, `google`, `greenpt`, `nebius` or `xai`. The installed release decides which it takes, and `key` lists them. |
+| `--provider <name>` | For `key`: `anthropic` (default), `openai`, `google`, `greenpt`, `nebius`, `xai` or `cloudflare`. The installed release decides which it takes, and `key` lists them. Cloudflare also needs `CLOUDFLARE_ACCOUNT_ID` in the install's `.env`, which `key` does not set. |
 | `--use <claude\|codex\|api\|local>` | For `init`: what runs NimbleBrain's agents, without asking. Without it, `init` asks you at a terminal, or leaves it unchosen and returns the question in `model_source`. |
 | `--model <id>` | For `use claude\|codex` and `init --use claude\|codex`: the model your subscription's turns run on. Claude: `sonnet` (default), `opus`, `haiku` or a full model id. Codex: a model your plan offers (default Codex's own). Any other source is `USAGE`. |
 | `--local-model <model>` | For `init`: run on this Ollama model, without asking (the same as `--use local` with that model). |

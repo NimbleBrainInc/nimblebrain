@@ -78,6 +78,7 @@ import {
   connectionOf,
   type InstalledPluginRecord,
   type InstalledPluginSkill,
+  isUpdate,
   type PluginOwner,
 } from "../plugins/installed/record.ts";
 import type { Runtime } from "../runtime/runtime.ts";
@@ -367,7 +368,7 @@ async function installPluginNow(
   const store = ctx.runtime.getPluginRecords();
   const records = await store.list(owner);
   const prior = records.find((r) => r.address === address);
-  if (prior && prior.digest !== entry.digest) {
+  if (prior && isUpdate(prior, entry)) {
     return err(
       "UPDATE_AVAILABLE",
       `${address} is installed at ${prior.digest}, and its catalog now lists ${entry.digest}. Update it with update_plugin.`,
