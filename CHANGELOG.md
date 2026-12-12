@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.95.0] - 2026-12-12
+
 ### Added
 
 - Cloudflare Workers AI is a model provider: `cloudflare:<model-id>` (e.g. `cloudflare:@cf/openai/gpt-oss-120b`) with an API token and account id, directly or through a model gateway ([docs](https://docs.nimblebrain.ai/config/nimblebrain-json/#cloudflare-workers-ai)).
