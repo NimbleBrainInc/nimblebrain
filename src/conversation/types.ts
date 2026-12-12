@@ -707,7 +707,10 @@ export interface ApprovalRequestedEvent {
   requestId: string;
   runId: string;
   toolCallId: string;
+  /** The tool's name as the agent called it, which routes it again on approval. */
   name: string;
+  /** The connector it routed to; an approval sends only to that one. */
+  connector: { server: string; tool: string; endpoint: string };
   /** The arguments as checked: what the card shows and an approval sends. */
   input: Record<string, unknown>;
 }

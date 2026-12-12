@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import type { OAuthClientProvider, OAuthTokens } from "@modelcontextprotocol/client";
+import type { OAuthTokens } from "@modelcontextprotocol/client";
 import { createMcpHandler, Server } from "@modelcontextprotocol/server";
 import { NoopEventSink } from "../../src/adapters/noop-events.ts";
 import { McpSource } from "../../src/tools/mcp-source.ts";
@@ -57,20 +57,17 @@ function provider(origin: string): WorkspaceOAuthProvider {
     refresh_token: "r",
     scope: "read",
   };
-  const p: OAuthClientProvider = {
+  return stub<WorkspaceOAuthProvider>({
     redirectUrl: `${origin}/cb`,
     clientMetadata: { redirect_uris: [`${origin}/cb`] },
-    clientInformation: () => ({ client_id: "c" }),
-    tokens: () => tokens,
-    saveTokens: (t) => {
+    clientInformation: async () => ({ client_id: "c" }),
+    tokens: async () => tokens,
+    saveTokens: async (t: OAuthTokens) => {
       tokens = t;
     },
-    redirectToAuthorization: () => {},
-    saveCodeVerifier: () => {},
-    codeVerifier: () => "v",
-  };
-  return stub<WorkspaceOAuthProvider>({
-    ...p,
+    redirectToAuthorization: async () => {},
+    saveCodeVerifier: async () => {},
+    codeVerifier: async () => "v",
     notifyAuthLost: () => {},
     abandonPendingFlow: () => {},
   });

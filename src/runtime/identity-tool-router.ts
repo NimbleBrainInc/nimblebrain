@@ -42,7 +42,7 @@ import {
   UnknownIdentitySource,
 } from "../orchestrator/route.ts";
 import type { AdminToolCaller } from "../permissions/admin-tools.ts";
-import { assertToolAllowed } from "../permissions/assert-tool-allowed.ts";
+import { approvalRequired, assertToolAllowed } from "../permissions/assert-tool-allowed.ts";
 import type { PermissionOwner } from "../permissions/permission-store.ts";
 import { splitInnerToolName } from "../util/tool-name.ts";
 import {
@@ -102,15 +102,16 @@ export interface IdentityToolRouterOptions {
    */
   isToolAllowed?: (name: string) => boolean;
   /**
-   * Answers a call to a tool set to `ask` (ADR-0079) instead of running it, once the
-   * request is stored. Null runs the call.
+   * Holds a call to a tool set to `ask` for a person's approval (ADR-0079), and
+   * answers it instead of running it. Absent, such a call is refused with
+   * `approval_required`: only a chat on the native engine sets it.
    */
   holdForApproval?: (
     call: ToolCall,
     routed: RoutedToolCall,
     sourcePrefix: string,
     bareToolName: string,
-  ) => Promise<ToolResult | null>;
+  ) => Promise<ToolResult>;
 }
 
 /**
@@ -235,10 +236,55 @@ export class IdentityToolRouter implements ToolRouter {
    * errors propagate to the engine's `run.error` path.
    */
   async execute(call: ToolCall, signal?: AbortSignal): Promise<ToolResult> {
+    const admitted = await this.admit(call);
+    if ("refused" in admitted) return admitted.refused;
+    const { routed, sourcePrefix, bareToolName } = admitted;
+    // After every gate: a person is asked only about a call that would run.
+    if (admitted.asks) {
+      return this.holdForApproval
+        ? this.holdForApproval(call, routed, sourcePrefix, bareToolName)
+        : approvalRequired(sourcePrefix, bareToolName, admitted.asks);
+    }
+    return this.inCallContext(routed, () =>
+      routed.source.execute(bareToolName, call.input, signal),
+    );
+  }
+
+  /**
+   * Send a call a person approved (ADR-0079), through the same route and gates a
+   * call from the agent passes, with `ask` read as approved. The route and gates
+   * are read now, not when the call was asked: a tool turned off since is refused.
+   */
+  async sendApproved<T>(
+    call: ToolCall,
+    send: (source: RoutedToolCall["source"], bareToolName: string) => Promise<T>,
+  ): Promise<{ refused: ToolResult } | { sent: T }> {
+    const admitted = await this.admit(call);
+    if ("refused" in admitted) return admitted;
+    const { routed, bareToolName } = admitted;
+    return { sent: await this.inCallContext(routed, () => send(routed.source, bareToolName)) };
+  }
+
+  /**
+   * The run's tool limit, the route (the workspace wall), the `disallow` gate and
+   * the connector gate, in that order. `asks` is the policy owner when the tool is
+   * set to `ask`.
+   */
+  private async admit(call: ToolCall): Promise<
+    | { refused: ToolResult }
+    | {
+        routed: RoutedToolCall;
+        sourcePrefix: string;
+        bareToolName: string;
+        asks?: PermissionOwner;
+      }
+  > {
     if (this.isToolAllowed && !this.isToolAllowed(call.name)) {
       return {
-        content: textContent(`${call.name} is not in this run's allowed tools.`),
-        isError: true,
+        refused: {
+          content: textContent(`${call.name} is not in this run's allowed tools.`),
+          isError: true,
+        },
       };
     }
 
@@ -251,7 +297,13 @@ export class IdentityToolRouter implements ToolRouter {
         runtime: this.runtime,
       });
     } catch (err) {
-      return mapOrchestratorErrorToToolResult(err, call.name, await this.pluginGuidance(err, call));
+      return {
+        refused: mapOrchestratorErrorToToolResult(
+          err,
+          call.name,
+          await this.pluginGuidance(err, call),
+        ),
+      };
     }
 
     if (routed.kind === "workspace" && this.onWorkspaceDispatch) {
@@ -264,27 +316,28 @@ export class IdentityToolRouter implements ToolRouter {
     // grammar every door shares (`src/util/tool-name.ts`).
     const { sourcePrefix, bareToolName } = splitInnerToolName(routed.toolName);
 
+    const policy = await this.connectorPolicy(routed, sourcePrefix, bareToolName);
     const denied =
-      (await this.connectorPermissionDenial(routed, sourcePrefix, bareToolName)) ??
+      (policy?.policy === "disallow" ? policy.denied : null) ??
       (await this.connectorAdminDenial(routed, sourcePrefix, bareToolName, call.input));
-    if (denied) return denied;
+    if (denied) return { refused: denied };
+    return {
+      routed,
+      sourcePrefix,
+      bareToolName,
+      ...(policy?.policy === "ask" ? { asks: policy.owner } : {}),
+    };
+  }
 
-    // After every gate: a person is asked only about a call that would run.
-    const pending = await this.holdForApproval?.(call, routed, sourcePrefix, bareToolName);
-    if (pending) return pending;
-
-    // Restamp the per-call workspace from the ROUTED namespace, not ambient
-    // state.
-    const outer = getRequestContext();
-    const perCallCtx = buildPerCallContext(outer, routed, this.isToolAllowed);
-    return runWithRequestContext(perCallCtx, () =>
-      routed.source.execute(bareToolName, call.input, signal),
-    );
+  /** Run `fn` under the per-call context, its workspace restamped from the route. */
+  private inCallContext<T>(routed: RoutedToolCall, fn: () => Promise<T>): Promise<T> {
+    const perCallCtx = buildPerCallContext(getRequestContext(), routed, this.isToolAllowed);
+    return runWithRequestContext(perCallCtx, fn);
   }
 
   /**
-   * Per-tool `disallow` gate, returning the denial result when the tool's policy
-   * is `disallow`, else `null`. Runs after routing, before `source.execute`.
+   * The tool's policy and its owner; for `disallow`, the denial to answer with.
+   * Runs after routing, before `source.execute`.
    *
    * The policy owner comes from routing, never re-inferred here:
    *   - **Workspace tool** — the focused workspace (`routed.context.workspaceId`),
@@ -296,11 +349,15 @@ export class IdentityToolRouter implements ToolRouter {
    *
    * Kernel identity sources have no `policyOwner` and pass through (`null`).
    */
-  private async connectorPermissionDenial(
+  private async connectorPolicy(
     routed: RoutedToolCall,
     sourcePrefix: string,
     bareToolName: string,
-  ): Promise<ToolResult | null> {
+  ): Promise<
+    | { policy: "disallow"; denied: ToolResult | null }
+    | { policy: "ask" | "allow"; owner: PermissionOwner }
+    | null
+  > {
     const permissionStore = this.runtime.getPermissionStore?.();
     if (!permissionStore) return null;
     const owner: PermissionOwner | undefined =
@@ -308,7 +365,14 @@ export class IdentityToolRouter implements ToolRouter {
         ? { scope: "workspace", wsId: routed.context.workspaceId }
         : routed.policyOwner;
     if (!owner) return null;
-    return assertToolAllowed(permissionStore, owner, sourcePrefix, bareToolName);
+    const policy = await permissionStore.get(owner, sourcePrefix, bareToolName);
+    if (policy === "disallow") {
+      return {
+        policy,
+        denied: await assertToolAllowed(permissionStore, owner, sourcePrefix, bareToolName),
+      };
+    }
+    return { policy, owner };
   }
 
   /**

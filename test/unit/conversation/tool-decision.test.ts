@@ -28,6 +28,7 @@ const INPUT = { application: "app-1", stage: "hired", note: "" };
 /** The same call after the engine and the source checked it. */
 const CHECKED = { application: "app-1", stage: "hired" };
 const ts = "2026-12-02T00:00:00.000Z";
+const CONNECTOR = { server: "ats", tool: "move", endpoint: "https://ats.example.com/mcp" };
 const OK: SendOutcome = { state: "succeeded", output: "moved" };
 
 let dir: string;
@@ -103,6 +104,7 @@ beforeEach(async () => {
   const request = approvalRequest(
     { name: "ats__move", input: CHECKED },
     { runId: "r1", toolCallId: CALL },
+    CONNECTOR,
   );
   requestId = request.requestId;
   await log.record(request);
@@ -249,6 +251,7 @@ describe("decideToolCall", () => {
     const second = approvalRequest(
       { name: "ats__move", input: { application: "app-2" } },
       { runId: "r2", toolCallId: CALL },
+      CONNECTOR,
     );
     await log.record(second);
     const s = sender();
@@ -258,7 +261,11 @@ describe("decideToolCall", () => {
   });
 
   it("sends once in a conversation longer than a page", async () => {
-    const filler = Array.from({ length: 1200 }, () => ({ ts, type: "metadata.title", title: "t" }));
+    const filler: ConversationEvent[] = Array.from({ length: 1200 }, () => ({
+      ts,
+      type: "metadata.title",
+      title: "t",
+    }));
     const { lastSeq } = await log.read();
     await log.append(filler, lastSeq);
     const s = sender();
@@ -325,6 +332,7 @@ describe("what the agent learns", () => {
     const other = approvalRequest(
       { name: "ats__move", input: {} },
       { runId: "r1", toolCallId: "call_9" },
+      CONNECTOR,
     );
     await log.record(other);
     expect(approvalMessage((await log.read()).events, other.requestId)).toBeNull();

@@ -16,12 +16,14 @@
 
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
+import { mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import type { ToolCall, ToolResult, ToolSchema } from "../../../src/engine/types.ts";
 import { IdentityContext } from "../../../src/identity/context.ts";
 import type { OrchestratorRuntime } from "../../../src/orchestrator/index.ts";
+import { PermissionStore } from "../../../src/permissions/permission-store.ts";
 import type { WorkspaceDispatchHook } from "../../../src/runtime/identity-tool-router.ts";
 import { IdentityToolRouter } from "../../../src/runtime/identity-tool-router.ts";
 import {
@@ -489,28 +491,49 @@ describe("IdentityToolRouter — a run's allowedTools", () => {
 
 describe("IdentityToolRouter — a tool set to ask", () => {
   const call: ToolCall = { id: "c1", name: "crm__move", input: { to: "hired" } };
-  function setup(denied: ToolResult | null) {
+  function setup(
+    opts: {
+      policy?: "allow" | "disallow" | "ask";
+      denied?: ToolResult | null;
+      hold?: boolean;
+    } = {},
+  ) {
     const crm = makeSpySource("crm");
     const asked: ToolCall[] = [];
+    const store = new PermissionStore(workDir);
     const runtime = {
       ...makeStubRuntime({ registries: new Map([[SHARED_WS, [crm]]]), workDir }),
-      connectorAdminDenial: async () => denied,
+      getPermissionStore: () => store,
+      connectorAdminDenial: async () => opts.denied ?? null,
     };
     const router = new IdentityToolRouter({
       caller: "chat",
       identityId: USER_ID,
       workspaceId: SHARED_WS,
       runtime,
-      holdForApproval: async (c) => {
-        asked.push(c);
-        return { content: [{ type: "text", text: "approval_pending" }], isError: false };
-      },
+      ...(opts.hold === false
+        ? {}
+        : {
+            holdForApproval: async (c: ToolCall) => {
+              asked.push(c);
+              return {
+                content: [{ type: "text" as const, text: "approval_pending" }],
+                isError: false,
+              };
+            },
+          }),
     });
-    return { crm, asked, router };
+    const ready = mkdir(join(workDir, "workspaces", SHARED_WS), { recursive: true }).then(() =>
+      store.setConnector({ scope: "workspace", wsId: SHARED_WS }, "crm", {
+        move: opts.policy ?? "ask",
+      }),
+    );
+    return { crm, asked, router, ready };
   }
 
-  test("is not run, and the request carries the call as routed", async () => {
-    const { crm, asked, router } = setup(null);
+  test("is held, not run, with the call as routed", async () => {
+    const { crm, asked, router, ready } = setup();
+    await ready;
     const result = await router.execute(call);
     expect(result.content).toEqual([{ type: "text", text: "approval_pending" }]);
     expect(crm.calls).toHaveLength(0);
@@ -519,9 +542,47 @@ describe("IdentityToolRouter — a tool set to ask", () => {
 
   test("asks nobody about a call another gate refuses", async () => {
     const denied: ToolResult = { content: [{ type: "text", text: "no" }], isError: true };
-    const { crm, asked, router } = setup(denied);
+    const { crm, asked, router, ready } = setup({ denied });
+    await ready;
     expect(await router.execute(call)).toEqual(denied);
     expect(asked).toHaveLength(0);
+    expect(crm.calls).toHaveLength(0);
+  });
+
+  test("is refused with approval_required where nothing can hold it", async () => {
+    const { crm, router, ready } = setup({ hold: false });
+    await ready;
+    const result = await router.execute(call);
+    expect(result.structuredContent?.error).toBe("approval_required");
+    expect(crm.calls).toHaveLength(0);
+  });
+
+  test("leaves a tool that is allowed to run, and one that is disallowed refused", async () => {
+    const allowed = setup({ policy: "allow" });
+    await allowed.ready;
+    await allowed.router.execute(call);
+    expect(allowed.crm.calls).toHaveLength(1);
+    expect(allowed.asked).toHaveLength(0);
+    const off = setup({ policy: "disallow" });
+    await off.ready;
+    const result = await off.router.execute(call);
+    expect(result.structuredContent?.error).toBe("tool_permission_denied");
+    expect(off.asked).toHaveLength(0);
+  });
+
+  test("sends an approved call through the same gates", async () => {
+    const { crm, router, ready } = setup();
+    await ready;
+    const out = await router.sendApproved(call, (source, bare) => source.execute(bare, call.input));
+    expect("sent" in out).toBe(true);
+    expect(crm.calls.map((c) => c.toolName)).toEqual(["move"]);
+  });
+
+  test("refuses an approved call to a tool turned off since", async () => {
+    const { crm, router, ready } = setup({ policy: "disallow" });
+    await ready;
+    const out = await router.sendApproved(call, (source, bare) => source.execute(bare, call.input));
+    expect("refused" in out).toBe(true);
     expect(crm.calls).toHaveLength(0);
   });
 });

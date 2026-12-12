@@ -97,6 +97,15 @@ export const ChatRequestBody = Type.Object(
     contentParts: Type.Optional(Type.Array(ContentPart)),
     fileRefs: Type.Optional(Type.Array(FileReference)),
     pluginRequestAnswer: Type.Optional(PluginRequestAnswer),
+    toolApprovalAnswer: Type.Optional(
+      Type.Object(
+        { requestId: Type.String({ minLength: 1 }) },
+        {
+          description:
+            "This message answers a held tool call. The host replaces the message text with the call's outcome.",
+        },
+      ),
+    ),
     allowedTools: Type.Optional(
       Type.Array(Type.String(), {
         description:

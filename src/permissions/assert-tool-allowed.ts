@@ -3,9 +3,35 @@ import type { ToolResult } from "../engine/types.ts";
 import { isDisallowed, type PermissionOwner, type PermissionStore } from "./permission-store.ts";
 
 /**
+ * The answer to a call of a tool set to `ask` where no person can approve it: an
+ * unattended run, an outside MCP client, a view, REST, an external agent runtime
+ * (ADR-0079). Only a chat on the native engine holds the call for a person.
+ */
+export function approvalRequired(
+  serverName: string,
+  toolName: string,
+  owner: PermissionOwner,
+): ToolResult {
+  return {
+    content: textContent(
+      `Tool "${serverName}__${toolName}" needs a person's approval for each call, and can be approved only in a chat. It did not run.`,
+    ),
+    isError: true,
+    structuredContent: {
+      error: "approval_required",
+      connector: serverName,
+      tool: toolName,
+      scope: owner.scope,
+    },
+  };
+}
+
+/**
  * The single connector-permission check. Returns the denied `ToolResult` (the
  * structured `tool_permission_denied` envelope) when the `owner` has set the
- * tool's policy to `disallow`, otherwise `null` (allow).
+ * tool's policy to `disallow`, `approval_required` when it is `ask`, otherwise
+ * `null` (allow). The chat router holds an `ask` call for a person instead of
+ * calling this for it.
  *
  * Every door that dispatches a tool call — the chat engine
  * (`IdentityToolRouter`), the external `/mcp` server, and the REST registry —
@@ -31,6 +57,7 @@ export async function assertToolAllowed(
   toolName: string,
 ): Promise<ToolResult | null> {
   const policy = await permissionStore.get(owner, serverName, toolName);
+  if (policy === "ask") return approvalRequired(serverName, toolName, owner);
   if (!isDisallowed(policy)) return null;
   return {
     content: textContent(

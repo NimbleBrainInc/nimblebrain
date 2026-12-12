@@ -372,8 +372,8 @@ export function createManageConnectorsTool(ctx: ManageConnectorsContext): InProc
         tools: {
           type: "object",
           description:
-            'For set_permissions: map of tool name → "allow" | "disallow". Tools omitted are unchanged.',
-          additionalProperties: { type: "string", enum: ["allow", "disallow"] },
+            'For set_permissions: map of tool name → "allow" | "disallow" | "ask". "ask" holds each call in chat until a person approves it, and refuses it everywhere else. Tools omitted are unchanged.',
+          additionalProperties: { type: "string", enum: ["allow", "disallow", "ask"] },
         },
         sources: {
           type: ["array", "null"],
@@ -4221,12 +4221,12 @@ async function handleSetPermissions(
     }
   }
 
-  const tools: Record<string, "allow" | "disallow"> = {};
+  const tools: Record<string, ToolPolicy> = {};
   for (const [name, raw] of Object.entries(toolsInput)) {
-    if (raw === "allow" || raw === "disallow") {
+    if (raw === "allow" || raw === "disallow" || raw === "ask") {
       tools[name] = raw;
     } else {
-      return errResult(`Invalid policy for "${name}": must be "allow" or "disallow".`);
+      return errResult(`Invalid policy for "${name}": must be "allow", "disallow" or "ask".`);
     }
   }
   await ctx.runtime.getPermissionStore().setConnector(owner, serverName, tools);

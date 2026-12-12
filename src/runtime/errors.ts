@@ -7,6 +7,15 @@ export class RunInProgressError extends Error {
   }
 }
 
+/** A message answering a held call (ADR-0079) arrived before the call was settled. */
+export class ApprovalNotSettledError extends Error {
+  readonly code = "approval_not_settled";
+  constructor(public readonly requestId: string) {
+    super(`Tool approval ${requestId} is not decided, or its call is still being sent`);
+    this.name = "ApprovalNotSettledError";
+  }
+}
+
 /**
  * The reason a run the door held to a time limit ends with: a run on a runtime
  * that takes a per-run model credential, with no limit of its own, is held to

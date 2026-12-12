@@ -58,6 +58,7 @@ const MAX_ATTEMPTS = 5;
 export function approvalRequest(
   call: HeldCall,
   origin: { runId: string; toolCallId: string },
+  connector: ApprovalRequestedEvent["connector"],
 ): ApprovalRequestedEvent {
   return {
     ts: new Date().toISOString(),
@@ -65,8 +66,17 @@ export function approvalRequest(
     requestId: randomUUID(),
     ...origin,
     name: call.name,
+    connector,
     input: call.input,
   };
+}
+
+/** The request with this id, if the conversation holds one. */
+export function approvalRequestOf(
+  events: readonly Event[],
+  requestId: string,
+): ApprovalRequestedEvent | undefined {
+  return requestOf([...events], requestId);
 }
 
 function requestOf(events: Event[], requestId: string) {
@@ -119,7 +129,7 @@ function bounded(result: SendOutcome): SendOutcome {
 export async function decideToolCall(
   log: DecisionLog,
   decision: { requestId: string; decision: "approve" | "decline"; userId: string },
-  send: (call: HeldCall) => Promise<SendOutcome>,
+  send: (call: HeldCall, request: ApprovalRequestedEvent) => Promise<SendOutcome>,
 ): Promise<Decided> {
   const request = await claim(log, { ...decision, decisionId: randomUUID() });
   if (typeof request === "string") return { outcome: request };
@@ -127,7 +137,7 @@ export async function decideToolCall(
 
   let result: SendOutcome;
   try {
-    result = await send({ name: request.name, input: request.input });
+    result = await send({ name: request.name, input: request.input }, request);
   } catch {
     result = { state: "unknown" };
   }

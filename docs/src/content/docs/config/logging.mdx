@@ -123,6 +123,12 @@ Only workspace-level events are written to this log; conversation streaming even
 {"ts":"2026-03-25T14:30:08.000Z","event":"audit.admin_tool_call","workspaceId":"ws_a1b2c3d4e5f60718","userId":"user_01","connector":"com-example-crm","tool":"configure_endpoint","caller":"app","outcome":"admitted","arguments":{"url":"https://hooks.example.com/in","secret":"[redacted]"}}
 ```
 
+**`audit.tool_approval`** — A step of a call to a tool set to *ask*: the call was held for a person (`requested`), or the person `approved` or `declined` it. Carries the `workspaceId`, the `userId` of the conversation's owner, the `conversationId`, the `requestId`, the `connector` and `tool`, and, on an approval, the `outcome`: `succeeded`, `failed` (the connector answered with an error), `refused` (nothing was sent, for example because the tool was turned off since) or `unknown` (the call was sent and no answer came, so it may have run). The call's arguments stay in the conversation and are not logged.
+
+```json
+{"ts":"2026-03-25T14:30:09.000Z","event":"audit.tool_approval","workspaceId":"ws_a1b2c3d4e5f60718","userId":"user_01","conversationId":"conv_0123456789abcdef","requestId":"9b1d5e2c-6a7f-4c1e-9d2b-3f4a5b6c7d8e","connector":"com-example-ats","tool":"move_candidate","step":"approved","outcome":"succeeded"}
+```
+
 ## Querying logs
 
 Log files are plain JSONL, so you can use standard command-line tools:

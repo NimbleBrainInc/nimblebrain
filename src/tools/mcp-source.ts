@@ -2472,6 +2472,11 @@ export class McpSource implements ToolSource {
     return overlay ? overlay(toolName, result) : result;
   }
 
+  /** The address a remote source sends to, so an approval can check it still goes there. */
+  endpoint(): string | null {
+    return this.mode.type === "remote" ? this.mode.url.href : null;
+  }
+
   /** The arguments a call would be sent with, for a request a person approves. */
   prepareForApproval(toolName: string, input: Record<string, unknown>): Record<string, unknown> {
     return this.prepareDispatchArgs(this.findTool(toolName), input, toolName);

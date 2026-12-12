@@ -67,6 +67,15 @@ import {
   withRestHostFacts,
 } from "../conversation/contract-store.ts";
 import {
+  approvalMessage,
+  approvalRequest,
+  approvalRequestOf,
+  type Decided,
+  decideToolCall,
+  type SendOutcome,
+} from "../conversation/tool-decision.ts";
+import {
+  type ApprovalRequestedEvent,
   CONVERSATION_ID_RE,
   type Conversation,
   type ConversationAccessContext,
@@ -77,8 +86,8 @@ import {
   type StoredMessage,
 } from "../conversation/types.ts";
 import { collectSchemaReads } from "../engine/call-tool.ts";
-import { textContent } from "../engine/content-helpers.ts";
-import type { AdminToolCallPayload } from "../engine/schemas/events.ts";
+import { extractTextForModel, textContent } from "../engine/content-helpers.ts";
+import type { AdminToolCallPayload, ToolApprovalPayload } from "../engine/schemas/events.ts";
 import { estimateMessageTokens, estimateToolDescriptionTokens } from "../engine/token-estimate.ts";
 import type {
   ConnectorSkillCandidate,
@@ -93,10 +102,13 @@ import type {
   ThinkingEffort,
   ToolPromotionResult,
   ToolResult,
-  ToolRouter,
   ToolSchema,
 } from "../engine/types.ts";
-import { CONNECTOR_SKILL_SYNTHETIC, SKILL_ACTIVATED_SYNTHETIC } from "../engine/types.ts";
+import {
+  APPROVAL_PENDING_META_KEY,
+  CONNECTOR_SKILL_SYNTHETIC,
+  SKILL_ACTIVATED_SYNTHETIC,
+} from "../engine/types.ts";
 import { AgentRuntimeError } from "../execution/agent-runtime-error.ts";
 import { NATIVE_RUNTIME_ID } from "../execution/native-runtime.ts";
 import { type AgentRuntimes, createAgentRuntimes } from "../execution/registry.ts";
@@ -208,11 +220,13 @@ import {
   isDeclaredAdminTool,
   parseAdminToolsDeclaration,
 } from "../permissions/admin-tools.ts";
+import { approvalRequired } from "../permissions/assert-tool-allowed.ts";
 import { hostOnlyToolDenial, isHostOnlyTool } from "../permissions/host-only-tools.ts";
 import {
   isDisallowed,
   type PermissionOwner,
   PermissionStore,
+  type ToolPolicy,
 } from "../permissions/permission-store.ts";
 import { isTaskForbiddenSkillTool } from "../platform/skills/source.ts";
 import { type BoundServer, startBoundServers, stopBoundServers } from "../plugins/bound-servers.ts";
@@ -319,7 +333,7 @@ import {
   resolveInstanceCredentialRefs,
   type WithCredentialRefs,
 } from "../tools/instance-credentials.ts";
-import { McpSource } from "../tools/mcp-source.ts";
+import { McpSource, type OnceOutcome } from "../tools/mcp-source.ts";
 import { adoptExistingInstalls } from "../tools/plugin-adopt.ts";
 import { ungrantedPluginGuidance } from "../tools/plugin-request.ts";
 import {
@@ -364,6 +378,7 @@ import {
   matchConversation,
 } from "./conversation-carry.ts";
 import {
+  ApprovalNotSettledError,
   ChatDisabledError,
   ConversationAccessDeniedError,
   ConversationNotFoundError,
@@ -374,7 +389,7 @@ import {
   RunInProgressError,
   WorkspaceMembershipRevokedError,
 } from "./errors.ts";
-import { IdentityToolRouter } from "./identity-tool-router.ts";
+import { IdentityToolRouter, type IdentityToolRouterOptions } from "./identity-tool-router.ts";
 import { warnOfLegacyData } from "./legacy-data.ts";
 import { modelGatewayFetch } from "./model-gateway-fetch.ts";
 import { type GatewayProviders, watchGatewayProviders } from "./model-gateway-providers.ts";
@@ -1888,7 +1903,7 @@ export class Runtime {
     }
     if (lockKey) this.activeConversations.add(lockKey);
     try {
-      return await this._chatInner(request, requestSink);
+      return await this._chatInner(await this.withApprovalAnswer(request), requestSink);
     } finally {
       if (lockKey) this.activeConversations.delete(lockKey);
     }
@@ -1952,6 +1967,173 @@ export class Runtime {
     if (!idle() || !this.isChatEnabled()) return;
     const store = this.workspaceConversationStore(scope.workspaceId, scope.ownerId);
     await closeInterrupted(store, conversationId, idle);
+  }
+
+  // ===========================================================================
+  // Tool approval (ADR-0079): a call to a tool set to `ask` waits in its
+  // conversation, and a person's decision sends it once.
+  // ===========================================================================
+
+  /** Store the request for a held call, and answer the call with it. */
+  private approvalHold(at: {
+    scope: ContractScope;
+    conversationId: string;
+    runId: string;
+  }): NonNullable<IdentityToolRouterOptions["holdForApproval"]> {
+    return async (call, routed, sourcePrefix, bareToolName) => {
+      const owner: PermissionOwner =
+        routed.kind === "workspace"
+          ? { scope: "workspace", wsId: routed.context.workspaceId }
+          : (routed.policyOwner ?? { scope: "user", userId: at.scope.ownerId });
+      // Only a connector reached over MCP can be sent once and no more.
+      const endpoint = routed.source instanceof McpSource ? routed.source.endpoint() : null;
+      if (!(routed.source instanceof McpSource) || !endpoint) {
+        return approvalRequired(sourcePrefix, bareToolName, owner);
+      }
+      const request = approvalRequest(
+        { name: call.name, input: routed.source.prepareForApproval(bareToolName, call.input) },
+        { runId: at.runId, toolCallId: call.id },
+        { server: sourcePrefix, tool: bareToolName, endpoint },
+      );
+      await this.requireConversations().decisionLog(at.scope, at.conversationId).record(request);
+      this.auditToolApproval(at.scope, at.conversationId, request, { step: "requested" });
+      return approvalPendingResult(request);
+    };
+  }
+
+  /**
+   * A person's decision on a held call in one of their conversations: stored
+   * once, and an approval sends the call once (`decideToolCall`). Refused while a
+   * turn runs in the conversation; the decision is stored under the turn lock,
+   * which is released before the call is sent, so a slow connector never blocks
+   * the chat.
+   */
+  async decideToolApproval(
+    scope: ContractScope,
+    identity: UserIdentity,
+    input: { conversationId: string; requestId: string; decision: "approve" | "decline" },
+  ): Promise<Decided> {
+    const key = conversationKey(scope, input.conversationId);
+    if (this.runBus.isActive(key) || this.activeConversations.has(key)) {
+      throw new RunInProgressError(input.conversationId);
+    }
+    if (!(await this.requireConversations().has(scope, input.conversationId))) {
+      return { outcome: "not_pending" };
+    }
+    this.activeConversations.add(key);
+    let locked = true;
+    const unlock = () => {
+      if (locked) this.activeConversations.delete(key);
+      locked = false;
+    };
+    const log = this.requireConversations().decisionLog(scope, input.conversationId);
+    try {
+      const decided = await decideToolCall(
+        log,
+        { requestId: input.requestId, decision: input.decision, userId: identity.id },
+        async (_call, request) => {
+          unlock();
+          return this.sendApproved(scope, identity, input.conversationId, request);
+        },
+      );
+      const { events } = await log.read();
+      const request = approvalRequestOf(events, input.requestId);
+      if (request && decided.outcome !== "not_pending" && decided.outcome !== "already_decided") {
+        this.auditToolApproval(scope, input.conversationId, request, {
+          step: input.decision === "approve" ? "approved" : "declined",
+          userId: identity.id,
+          ...(decided.outcome === "sent" ? { outcome: decided.result.state } : {}),
+        });
+      }
+      return decided;
+    } finally {
+      unlock();
+    }
+  }
+
+  /**
+   * Send an approved call as the conversation's owner, a person, through the
+   * chat router's route and gates, to the connector it was asked of.
+   */
+  private async sendApproved(
+    scope: ContractScope,
+    identity: UserIdentity,
+    conversationId: string,
+    request: ApprovalRequestedEvent,
+  ): Promise<SendOutcome> {
+    const router = this._buildIdentityToolRouter({
+      identityId: scope.ownerId,
+      workspaceId: scope.workspaceId,
+      perCallWorkspaceMap: new Map(),
+      runTools: {},
+      attended: true,
+    });
+    const call = { id: request.toolCallId, name: request.name, input: request.input };
+    const ctx = { identity, workspaceId: scope.workspaceId, conversationId };
+    const out = await runWithRequestContext(ctx, () =>
+      router.sendApproved(call, async (source, bareToolName) => {
+        const endpoint = source instanceof McpSource ? source.endpoint() : null;
+        if (!(source instanceof McpSource) || bareToolName !== request.connector.tool) {
+          return { state: "refused" as const, output: "The connector is not the one asked of." };
+        }
+        if (endpoint !== request.connector.endpoint) {
+          return {
+            state: "refused" as const,
+            output: "The connector has changed since it was asked.",
+          };
+        }
+        return onceOutcome(await source.executeOnce(bareToolName, request.input));
+      }),
+    );
+    if ("refused" in out) {
+      return { state: "refused", output: extractTextForModel(out.refused.content) };
+    }
+    return out.sent;
+  }
+
+  /**
+   * A message that answers a held call is the host's words for its outcome, never
+   * the client's: compaction keeps a person's message as their instruction.
+   */
+  private async withApprovalAnswer(request: ChatRequest): Promise<ChatRequest> {
+    const answer = request.toolApprovalAnswer;
+    if (!answer || !request.conversationId) return request;
+    const scope: ContractScope = {
+      workspaceId: request.workspaceId ?? "",
+      ownerId: request.identity?.id ?? "",
+    };
+    const { events } = await this.requireConversations()
+      .decisionLog(scope, request.conversationId)
+      .read();
+    const message = approvalMessage(events, answer.requestId);
+    if (!message) throw new ApprovalNotSettledError(answer.requestId);
+    return { ...request, message };
+  }
+
+  /** Write `audit.tool_approval` for one step of a held call. */
+  private auditToolApproval(
+    scope: ContractScope,
+    conversationId: string,
+    request: ApprovalRequestedEvent,
+    step: {
+      step: ToolApprovalPayload["step"];
+      outcome?: ToolApprovalPayload["outcome"];
+      userId?: string;
+    },
+  ): void {
+    this.defaultEvents.emit({
+      type: "audit.tool_approval",
+      data: {
+        workspaceId: scope.workspaceId,
+        userId: step.userId ?? scope.ownerId,
+        conversationId,
+        requestId: request.requestId,
+        connector: request.connector.server,
+        tool: request.connector.tool,
+        step: step.step,
+        ...(step.outcome ? { outcome: step.outcome } : {}),
+      } satisfies ToolApprovalPayload,
+    });
   }
 
   /** Highest event sequence number for a conversation's current/last run. */
@@ -2022,7 +2204,8 @@ export class Runtime {
    * running after the HTTP request that called this returns. Throws
    * {@link RunInProgressError} if a turn is already active for the conversation.
    */
-  async startTurn(request: ChatRequest): Promise<{ conversationId: string }> {
+  async startTurn(given: ChatRequest): Promise<{ conversationId: string }> {
+    const request = await this.withApprovalAnswer(given);
     // Same owner rule as `chat()` and the REST handlers — one shared resolver,
     // no forked copy to drift out of sync. No identity throws.
     const requestIdentity = requireRequestIdentity(request.identity);
@@ -2736,6 +2919,7 @@ export class Runtime {
       perCallWorkspaceMap,
       runTools: spec.input,
       attended,
+      ...approvalsFor(spec, agentRuntime.id, runId),
     });
 
     // Tool handlers that need the per-call workspace must come through a
@@ -3821,8 +4005,10 @@ export class Runtime {
     /** The run's tool lists (`allowedTools`, `consentedTools`). */
     runTools: { allowedTools?: string[]; consentedTools?: string[] };
     attended: boolean;
-  }): ToolRouter {
-    const { identityId, workspaceId, perCallWorkspaceMap, attended } = opts;
+    /** Where a call to an `ask` tool is held (ADR-0079); absent, such a call is refused. */
+    approvals?: { scope: ContractScope; conversationId: string; runId: string };
+  }): IdentityToolRouter {
+    const { identityId, workspaceId, perCallWorkspaceMap, attended, approvals } = opts;
     // An unattended run's tools are its owner's limit, so they bound what the run
     // can reach (`runToolFilter`). A chat's `allowedTools` only sets the turn-start
     // tools: the person is present, and a hidden tool stays promotable through
@@ -3834,6 +4020,7 @@ export class Runtime {
       runtime: this,
       caller: attended ? "chat" : "task",
       ...(isToolAllowed ? { isToolAllowed } : {}),
+      ...(approvals ? { holdForApproval: this.approvalHold(approvals) } : {}),
       onWorkspaceDispatch: (callId, wsId) => {
         perCallWorkspaceMap.set(callId, wsId);
       },
@@ -4933,7 +5120,7 @@ export class Runtime {
   ): Promise<ToolSchema[]> {
     const store = this.getPermissionStore();
     const owner: PermissionOwner = { scope: "user", userId: identityId };
-    const policyByConnector = new Map<string, Record<string, "allow" | "disallow">>();
+    const policyByConnector = new Map<string, Record<string, ToolPolicy>>();
     const out: ToolSchema[] = [];
     for (const t of tools) {
       const sep = t.name.indexOf("__");
@@ -8598,4 +8785,45 @@ function termTheRuntimeCannotHold(
   if (spec.budget.spendAccounts?.length) return "spend_accounts";
   if (spec.budget.maxRunInputTokens !== undefined) return "max_run_input_tokens";
   return undefined;
+}
+
+/**
+ * The answer to a held call (ADR-0079). The marker stops the engine's run, and no
+ * connector can set it: every source's own `_meta` copy is stripped.
+ */
+function approvalPendingResult(request: ApprovalRequestedEvent): ToolResult {
+  return {
+    content: textContent(
+      `approval_pending: ${request.name} needs the person's approval and has not run. ` +
+        "Tell them it is waiting for their approval in this chat, and end your turn. Do not call it again.",
+    ),
+    isError: false,
+    structuredContent: { status: "approval_pending", requestId: request.requestId },
+    _meta: { [APPROVAL_PENDING_META_KEY]: true },
+  };
+}
+
+/** What a single send came to, as the conversation records it. */
+function onceOutcome(out: OnceOutcome): SendOutcome {
+  if ("result" in out) return { state: out.state, output: extractTextForModel(out.result.content) };
+  return { state: out.state, output: out.reason };
+}
+
+/**
+ * Where a run holds a call to an `ask` tool (ADR-0079): a chat on the native
+ * engine, which stops its run on a held call. Every other run refuses such a call.
+ */
+function approvalsFor(
+  spec: RunSpec,
+  runtimeId: string,
+  runId: string,
+): { approvals?: { scope: ContractScope; conversationId: string; runId: string } } {
+  if (spec.trigger !== "chat" || !spec.conversation || runtimeId !== NATIVE_RUNTIME_ID) return {};
+  return {
+    approvals: {
+      scope: { workspaceId: spec.workspaceId, ownerId: spec.principal.ownerId },
+      conversationId: spec.conversation.conversation.id,
+      runId,
+    },
+  };
 }
