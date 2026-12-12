@@ -4260,8 +4260,9 @@ async function handleSetPermissions(
     }
   }
 
-  const tools = parsePolicies(toolsInput);
-  if ("error" in tools) return errResult(tools.error);
+  const parsed = parsePolicies(toolsInput);
+  if ("error" in parsed) return errResult(parsed.error);
+  const { tools } = parsed;
   const refused = Object.values(tools).includes("ask")
     ? await askRefusal(ctx, owner, serverName)
     : null;
@@ -4278,7 +4279,7 @@ async function handleSetPermissions(
 /** A `set_permissions` map, each value a policy; the first that is not one is the error. */
 function parsePolicies(
   input: Record<string, unknown>,
-): Record<string, ToolPolicy> | { error: string } {
+): { tools: Record<string, ToolPolicy> } | { error: string } {
   const tools: Record<string, ToolPolicy> = {};
   for (const [name, raw] of Object.entries(input)) {
     if (raw !== "allow" && raw !== "disallow" && raw !== "ask") {
@@ -4286,7 +4287,7 @@ function parsePolicies(
     }
     tools[name] = raw;
   }
-  return tools;
+  return { tools };
 }
 
 /**
