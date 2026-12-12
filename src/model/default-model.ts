@@ -23,6 +23,9 @@ export const PROVIDER_DEFAULT_MODEL: Record<HostedProvider, string> = {
   xai: "grok-4.7",
   nebius: "zai-org/GLM-5.3",
   greenpt: "glm-5.3",
+  // gpt-oss rather than GLM-5.3: the larger models refuse a Workers Free
+  // account, and a default must answer on the plan a new account starts on.
+  cloudflare: "@cf/openai/gpt-oss-120b",
 };
 
 /**

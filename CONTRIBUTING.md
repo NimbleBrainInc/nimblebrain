@@ -25,7 +25,7 @@ bun run install:platform-apps
 
 # Copy the environment template and fill in at least one LLM provider key
 cp .env.example .env
-# Edit .env — set ANTHROPIC_API_KEY (or OPENAI_API_KEY / GOOGLE_GENERATIVE_AI_API_KEY / GREENPT_API_KEY / NEBIUS_API_KEY / XAI_API_KEY)
+# Edit .env — set ANTHROPIC_API_KEY (or OPENAI_API_KEY / GOOGLE_GENERATIVE_AI_API_KEY / GREENPT_API_KEY / NEBIUS_API_KEY / XAI_API_KEY / CLOUDFLARE_API_KEY with CLOUDFLARE_ACCOUNT_ID)
 ```
 
 ## Running Locally
