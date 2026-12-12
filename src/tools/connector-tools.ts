@@ -4260,18 +4260,12 @@ async function handleSetPermissions(
     }
   }
 
-  const tools: Record<string, ToolPolicy> = {};
-  for (const [name, raw] of Object.entries(toolsInput)) {
-    if (raw === "allow" || raw === "disallow" || raw === "ask") {
-      tools[name] = raw;
-    } else {
-      return errResult(`Invalid policy for "${name}": must be "allow", "disallow" or "ask".`);
-    }
-  }
-  if (Object.values(tools).includes("ask")) {
-    const refused = await askRefusal(ctx, owner, serverName);
-    if (refused) return refused;
-  }
+  const tools = parsePolicies(toolsInput);
+  if ("error" in tools) return errResult(tools.error);
+  const refused = Object.values(tools).includes("ask")
+    ? await askRefusal(ctx, owner, serverName)
+    : null;
+  if (refused) return refused;
   await ctx.runtime.getPermissionStore().setConnector(owner, serverName, tools);
   ctx.runtime.auditToolPolicyChange(owner, serverName, tools, callerId);
   return {
@@ -4279,6 +4273,20 @@ async function handleSetPermissions(
     structuredContent: { ok: true, scope: owner.scope, serverName },
     isError: false,
   };
+}
+
+/** A `set_permissions` map, each value a policy; the first that is not one is the error. */
+function parsePolicies(
+  input: Record<string, unknown>,
+): Record<string, ToolPolicy> | { error: string } {
+  const tools: Record<string, ToolPolicy> = {};
+  for (const [name, raw] of Object.entries(input)) {
+    if (raw !== "allow" && raw !== "disallow" && raw !== "ask") {
+      return { error: `Invalid policy for "${name}": must be "allow", "disallow" or "ask".` };
+    }
+    tools[name] = raw;
+  }
+  return tools;
 }
 
 /**
