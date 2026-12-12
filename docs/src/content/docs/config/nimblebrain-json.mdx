@@ -310,7 +310,7 @@ list falls back to the configured default on their next turn.
 
 The model providers the runtime builds. A `providers` block is the whole set: the runtime calls no provider it does not name, whatever keys the environment holds.
 
-With no `providers` block, each provider whose key variable is set (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GOOGLE_GENERATIVE_AI_API_KEY`, `GREENPT_API_KEY`, `NEBIUS_API_KEY`, `XAI_API_KEY`, `CLOUDFLARE_API_KEY`) is configured from the environment; this is how an install made with `npx nimblebrain` is configured. When neither names a provider, none is assumed: the runtime starts, logs that no model provider is configured, and each chat fails with a message saying how to configure one.
+With no `providers` block, each provider whose key variable is set (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GOOGLE_GENERATIVE_AI_API_KEY`, `GREENPT_API_KEY`, `NEBIUS_API_KEY`, `XAI_API_KEY`, and for Cloudflare both `CLOUDFLARE_API_KEY` and `CLOUDFLARE_ACCOUNT_ID`) is configured from the environment; this is how an install made with `npx nimblebrain` is configured. When neither names a provider, none is assumed: the runtime starts, logs that no model provider is configured, and each chat fails with a message saying how to configure one.
 
 ```json
 {
