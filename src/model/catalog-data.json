@@ -3384,31 +3384,6 @@
         },
         "releaseDate": "2026-10-15"
       },
-      "@cf/deepseek-ai/deepseek-v4.1-flash-1017": {
-        "id": "@cf/deepseek-ai/deepseek-v4.1-flash-1017",
-        "name": "DeepSeek V4.1 Flash 1017",
-        "family": "deepseek-flash",
-        "cost": {
-          "input": 0.3,
-          "output": 1.2,
-          "cacheRead": 0.006
-        },
-        "limits": {
-          "context": 1048576,
-          "output": 16384
-        },
-        "capabilities": {
-          "toolCall": true,
-          "reasoning": true,
-          "attachment": true
-        },
-        "modalities": {
-          "input": ["text", "image"],
-          "output": ["text"]
-        },
-        "knowledgeCutoff": "2025-05",
-        "releaseDate": "2026-10-17"
-      },
       "@cf/google/gemma-4-26b-a4b-it": {
         "id": "@cf/google/gemma-4-26b-a4b-it",
         "name": "Gemma 4 26B A4B IT",
@@ -3647,31 +3622,6 @@
         },
         "releaseDate": "2026-08-14"
       },
-      "@cf/thinkingmachines/inkling-2-small": {
-        "id": "@cf/thinkingmachines/inkling-2-small",
-        "name": "Inkling 2 Small",
-        "family": "inkling-small",
-        "cost": {
-          "input": 0.3,
-          "output": 1,
-          "cacheRead": 0.1
-        },
-        "limits": {
-          "context": 1048576,
-          "output": 16384
-        },
-        "capabilities": {
-          "toolCall": true,
-          "reasoning": true,
-          "attachment": true
-        },
-        "modalities": {
-          "input": ["text", "image"],
-          "output": ["text"]
-        },
-        "knowledgeCutoff": "2026-09",
-        "releaseDate": "2026-11-05"
-      },
       "@cf/zai-org/glm-4.7-flash": {
         "id": "@cf/zai-org/glm-4.7-flash",
         "name": "GLM-4.7-Flash",
@@ -3695,30 +3645,6 @@
         },
         "knowledgeCutoff": "2025-04",
         "releaseDate": "2026-01-19"
-      },
-      "@cf/zai-org/glm-5.3": {
-        "id": "@cf/zai-org/glm-5.3",
-        "name": "Glm 5.3",
-        "family": "glm",
-        "cost": {
-          "input": 1.4,
-          "output": 4.4,
-          "cacheRead": 0.26
-        },
-        "limits": {
-          "context": 1048576,
-          "output": 16384
-        },
-        "capabilities": {
-          "toolCall": true,
-          "reasoning": true,
-          "attachment": false
-        },
-        "modalities": {
-          "input": ["text"],
-          "output": ["text"]
-        },
-        "releaseDate": "2026-08-14"
       }
     }
   }

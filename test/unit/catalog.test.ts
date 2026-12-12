@@ -43,11 +43,19 @@ describe("Model Catalog", () => {
     expect(getProviderName("unknown")).toBe("unknown");
   });
 
-  it("includes Workers AI's chat models under cloudflare, by their @cf ids, without its classifier", () => {
+  it("includes Workers AI's chat models under cloudflare, by their @cf ids", () => {
     const ids = listModels("cloudflare").map((model) => model.id);
-    expect(ids).toContain("@cf/zai-org/glm-5.3");
-    expect(ids).not.toContain("@cf/meta/llama-guard-3-8b");
-    expect(getModel("cloudflare", "@cf/zai-org/glm-5.3")?.capabilities.toolCall).toBe(true);
+    expect(ids).toContain("@cf/openai/gpt-oss-120b");
+    expect(getModel("cloudflare", "@cf/openai/gpt-oss-120b")?.capabilities.toolCall).toBe(true);
+    // A classifier, and the models Workers Free refuses, are left out.
+    for (const excluded of [
+      "@cf/meta/llama-guard-3-8b",
+      "@cf/zai-org/glm-5.3",
+      "@cf/deepseek-ai/deepseek-v4.1-flash-1017",
+      "@cf/thinkingmachines/inkling-2-small",
+    ]) {
+      expect(ids).not.toContain(excluded);
+    }
   });
 
   it("includes GreenPT's chat models without its response-style variants", () => {

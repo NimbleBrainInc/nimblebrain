@@ -160,7 +160,7 @@
         },
         "cloudflare": {
           "type": "object",
-          "description": "Cloudflare Workers AI — open-weight models served on Cloudflare's network, over its OpenAI-compatible API. Reference models as cloudflare:<model-id>, e.g. cloudflare:@cf/zai-org/glm-5.3.",
+          "description": "Cloudflare Workers AI — open-weight models served on Cloudflare's network, over its OpenAI-compatible API. Reference models as cloudflare:<model-id>, e.g. cloudflare:@cf/openai/gpt-oss-120b.",
           "properties": {
             "apiKey": {
               "oneOf": [{ "type": "string" }, { "$ref": "#/$defs/credentialRef" }],

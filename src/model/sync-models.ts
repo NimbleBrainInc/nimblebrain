@@ -63,6 +63,13 @@ const MANUAL_EXCLUSIONS = new Set<string>([
   "greenpt:voxtral-small-24b-2507",
   // A safety classifier that labels a conversation, not a chat model.
   "cloudflare:@cf/meta/llama-guard-3-8b",
+  // Workers AI refuses these on the Workers Free plan (403, "not available on
+  // the Workers Free plan"), and a Cloudflare provider is offered to accounts
+  // on either plan, so listing them would offer models that fail on the plan a
+  // new account starts on. Still callable by id on a paid account.
+  "cloudflare:@cf/deepseek-ai/deepseek-v4.1-flash-1017",
+  "cloudflare:@cf/thinkingmachines/inkling-2-small",
+  "cloudflare:@cf/zai-org/glm-5.3",
 ]);
 
 // Upstream reports each model's maximum limits, but some maxima are only

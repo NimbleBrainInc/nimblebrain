@@ -399,7 +399,7 @@ The exact model lineup is account- and tier-specific and changes over time. The 
 
 ### Cloudflare Workers AI
 
-`cloudflare` reaches the open-weight models Cloudflare serves on its own network (GLM, gpt-oss, Gemma, Qwen, DeepSeek, Llama, Inkling) through Workers AI's OpenAI-compatible API. Reference models with the `cloudflare:` prefix and Workers AI's own id, `@cf/` included:
+`cloudflare` reaches the open-weight models Cloudflare serves on its own network (gpt-oss, GLM, Gemma, Qwen, Llama, Mistral) through Workers AI's OpenAI-compatible API. Reference models with the `cloudflare:` prefix and Workers AI's own id, `@cf/` included:
 
 ```json
 {
@@ -407,16 +407,15 @@ The exact model lineup is account- and tier-specific and changes over time. The 
     "cloudflare": { "apiKey": "...", "accountId": "..." }
   },
   "models": {
-    "default": "cloudflare:@cf/zai-org/glm-5.3",
-    "fast": "cloudflare:@cf/openai/gpt-oss-120b"
+    "default": "cloudflare:@cf/openai/gpt-oss-120b",
+    "fast": "cloudflare:@cf/openai/gpt-oss-20b"
   }
 }
 ```
 
 - `apiKey` is a Cloudflare API token with the Workers AI permission. It falls back to `CLOUDFLARE_API_KEY`, and like `nebius` it is **required when `cloudflare` is configured**: the runtime fails to start without one.
 - `accountId` is the Cloudflare account the models run under. Workers AI carries it in the endpoint's path (`https://api.cloudflare.com/client/v4/accounts/<accountId>/ai/v1`), so the runtime fails to start without it, unless `baseURL` names the endpoint whole. It falls back to `CLOUDFLARE_ACCOUNT_ID`.
-- The catalog lists Workers AI's chat models as published on [models.dev](https://models.dev), with their prices. Any other Workers AI model id still routes as free text.
-- On the Workers Free plan, Cloudflare refuses `@cf/zai-org/glm-5.3`, `@cf/deepseek-ai/deepseek-v4.1-flash-1017` and `@cf/thinkingmachines/inkling-2-small`; they need Workers Paid. The default, `@cf/openai/gpt-oss-120b`, answers on either plan.
+- The catalog lists Workers AI's chat models as published on [models.dev](https://models.dev), with their prices, except those Cloudflare serves only on Workers Paid (`@cf/zai-org/glm-5.3`, `@cf/deepseek-ai/deepseek-v4.1-flash-1017`, `@cf/thinkingmachines/inkling-2-small`): a free account would see them in the model picker and get a 403. On a paid account they still route by id, as free text without catalog metadata, like any other Workers AI model id. The default, `@cf/openai/gpt-oss-120b`, answers on either plan.
 - Calls use Chat Completions. No reasoning effort is sent yet, so a reasoning model runs at its own default whatever `thinkingEffort` says, until each model's accepted tiers are measured.
 
 ### A local model server
