@@ -102,8 +102,8 @@ export interface Machine {
   spawned: Array<{ line: string; logPath: string }>;
   /** Login items loaded into launchd, by label; a pid while its worker runs, else its last exit code. */
   loaded: Map<string, { pid?: number; lastExit?: number }>;
-  /** The servers registered in Claude Code and Codex, by name: `mcp add` adds one, `mcp remove` removes it. */
-  servers: { claude: Set<string>; codex: Set<string> };
+  /** The servers registered in Claude Code, Codex and Antigravity, by name: `mcp add` adds one, `mcp remove` removes it. */
+  servers: { claude: Set<string>; codex: Set<string>; agy: Set<string> };
   /** Milliseconds passed, as `sleep` counts them. */
   now: number;
   /** Ports a stopped worker still holds while it drains, until the time each is let go. */
@@ -127,7 +127,7 @@ export interface MachineOptions {
   /** Ports where a NimbleBrain web UI answers `/` (its page title names it). */
   nimblebrainAt?: number[];
   /** Servers already registered in Claude Code and Codex, by name. */
-  servers?: { claude?: string[]; codex?: string[] };
+  servers?: { claude?: string[]; codex?: string[]; agy?: string[] };
   /** Override for the instance's answers to `/v1/*`. */
   workspaces?: Array<{ id: string; name: string }>;
   tags?: string[];
@@ -196,6 +196,7 @@ export function machine(opts: MachineOptions = {}): Machine {
     servers: {
       claude: new Set(opts.servers?.claude ?? []),
       codex: new Set(opts.servers?.codex ?? []),
+      agy: new Set(opts.servers?.agy ?? []),
     },
   };
   const m = state;
@@ -241,6 +242,7 @@ export function machine(opts: MachineOptions = {}): Machine {
           "claude-code": ".claude",
           codex: ".agents",
           cursor: ".cursor",
+          antigravity: ".gemini/config",
         };
         const dir = dirs[added[2] ?? ""];
         if (dir)
@@ -425,6 +427,8 @@ export function machine(opts: MachineOptions = {}): Machine {
     if (line.startsWith("launchctl ")) return launchctl(args);
     const mcp = line.match(/^(claude|codex) mcp (add|remove|get) /);
     if (mcp) return agentServers(mcp[1] as "claude" | "codex", mcp[2] ?? "", args);
+    const agy = line.match(/^agy mcp (add|remove|list)\b/);
+    if (agy) return agyServers(agy[1] ?? "", args);
     const ps = line.match(/^ps -p (\d+) -o command=$/);
     if (ps) {
       const w = m.workers.get(Number(ps[1]));
@@ -458,6 +462,27 @@ export function machine(opts: MachineOptions = {}): Machine {
       return ok();
     }
     return set.delete(name) ? ok() : fail(`No MCP server found with name: ${name}`);
+  }
+
+  /**
+   * `agy mcp`, as Antigravity's CLI keeps its servers: `add` replaces one by
+   * name, `remove` fails for a name it does not have, and `list` prints a
+   * `NAME` header row followed by one row per server, or `No MCP servers
+   * configured.` when empty.
+   */
+  function agyServers(verb: string, args: string[]): ExecResult {
+    const set = m.servers.agy;
+    if (verb === "list") {
+      if (set.size === 0) return ok("No MCP servers configured.\n");
+      const rows = [...set].map((name) => `${name}  http  enabled  -`);
+      return ok(`${["NAME  TYPE  STATUS  COMMAND/URL", ...rows].join("\n")}\n`);
+    }
+    const name = verb === "add" ? (args.at(-2) ?? "") : (args.at(-1) ?? "");
+    if (verb === "add") {
+      set.add(name);
+      return ok();
+    }
+    return set.delete(name) ? ok() : fail(`no MCP server named ${name}`);
   }
 
   /** Ollama's API, as the real one answers the calls the CLI makes. */

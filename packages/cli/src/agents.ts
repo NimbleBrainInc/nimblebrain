@@ -56,13 +56,16 @@ export interface Connection {
 /**
  * Registers the workspace's MCP URL with a coding agent, through each agent's
  * own supported way: its CLI where it has one, its config file where it does
- * not. Never fails `init`: an agent that is not installed, or refuses, gets
- * the settings to add by hand, because the instance is up and usable either way.
+ * not. Never fails `init`: an agent that is not installed, refuses, or whose
+ * existing servers cannot be verified gets the settings to add by hand,
+ * because the instance is up and usable either way.
  *
  * Under `nimblebrain`, the default home's name, an earlier registration is
  * replaced: it is the default install's. Any other name never replaces one
  * this install did not make: when the agent already has a server by that
- * name, the install registers under `fallback` (its project) instead.
+ * name, the install registers under `fallback` (its project) instead, and
+ * when that check is inconclusive, it skips automatic registration and returns
+ * `manual` under `fallback`.
  *
  * The URL needs no credential: the local instance uses the `dev` adapter.
  */
@@ -75,7 +78,9 @@ export async function connectAgent(
   let name = names.name;
   if (agent === "none") return { connected: null, name };
   try {
-    if (name !== SERVER_NAME && (await registered(deps, agent, name))) name = names.fallback;
+    const target = await resolveRegistration(deps, agent, mcpUrl, names);
+    if (target.inconclusive) return target.inconclusive;
+    name = target.name;
     const manual = manualSettings(agent, name, mcpUrl);
     if (agent === "claude-code") {
       // Replace rather than duplicate: a second `add` under the same name fails.
@@ -97,25 +102,106 @@ export async function connectAgent(
       const res = await deps.exec("codex", ["mcp", "add", name, "--url", mcpUrl]);
       return res.code === 0 ? { connected: agent, name } : { connected: null, name, manual };
     }
-    await connectCursor(deps, name, mcpUrl);
-    return { connected: agent, name };
+    if (agent === "antigravity") {
+      // `agy mcp add` takes its flags before the name, and replaces a server of that name.
+      const res = await deps.exec("agy", ["mcp", "add", "--type", "http", name, mcpUrl]);
+      return res.code === 0 ? { connected: agent, name } : { connected: null, name, manual };
+    }
+    if (agent === "cursor") {
+      await connectCursor(deps, name, mcpUrl);
+      return { connected: agent, name };
+    }
+    const _exhaustive: never = agent;
+    return _exhaustive;
   } catch {
     return { connected: null, name, manual: manualSettings(agent, name, mcpUrl) };
   }
 }
 
-/** Whether the agent already has a server registered under `name`. */
-async function registered(deps: Deps, agent: Agent, name: string): Promise<boolean> {
-  if (agent === "claude-code") return (await deps.exec("claude", ["mcp", "get", name])).code === 0;
-  if (agent === "codex") return (await deps.exec("codex", ["mcp", "get", name])).code === 0;
-  if (agent === "cursor") return name in ((await readCursor(deps)).mcpServers ?? {});
-  return false;
+/**
+ * Picks the server name to register under: `names.name` for the default home
+ * or when unused, `names.fallback` when `names.name` is already registered,
+ * or an inconclusive manual `Connection` under `names.fallback` when the
+ * agent's existing servers cannot be verified.
+ */
+async function resolveRegistration(
+  deps: Deps,
+  agent: Exclude<Agent, "none">,
+  mcpUrl: string,
+  names: { name: string; fallback: string },
+): Promise<{ name: string; inconclusive?: Connection }> {
+  if (names.name === SERVER_NAME) return { name: names.name };
+  const exists = await registered(deps, agent, names.name);
+  if (exists === "unknown") {
+    return {
+      name: names.fallback,
+      inconclusive: {
+        connected: null,
+        name: names.fallback,
+        manual: manualSettings(agent, names.fallback, mcpUrl),
+      },
+    };
+  }
+  return { name: exists === "yes" ? names.fallback : names.name };
+}
+
+async function agyRegistered(deps: Deps, name: string): Promise<"yes" | "no" | "unknown"> {
+  const names = await agyServerNames(deps);
+  if (names === null) return "unknown";
+  return names.includes(name) ? "yes" : "no";
+}
+
+/**
+ * Whether the agent already has a server registered under `name`, or `"unknown"`
+ * when a lookup failed or could not be parsed so a caller never overwrites an
+ * unverified entry.
+ */
+async function registered(
+  deps: Deps,
+  agent: Agent,
+  name: string,
+): Promise<"yes" | "no" | "unknown"> {
+  if (agent === "claude-code") {
+    return (await deps.exec("claude", ["mcp", "get", name])).code === 0 ? "yes" : "no";
+  }
+  if (agent === "codex") {
+    return (await deps.exec("codex", ["mcp", "get", name])).code === 0 ? "yes" : "no";
+  }
+  if (agent === "cursor") {
+    return name in ((await readCursor(deps)).mcpServers ?? {}) ? "yes" : "no";
+  }
+  return agent === "antigravity" ? agyRegistered(deps, name) : "no";
+}
+
+const AGY_LIST_HEADER = /^NAME\s+TYPE\s+STATUS\s+COMMAND\/URL$/;
+
+/**
+ * The servers Antigravity's CLI has, from `agy mcp list`: a
+ * `NAME TYPE STATUS COMMAND/URL` header row followed by one row per server
+ * starting with its name, or the literal `No MCP servers configured.` message
+ * when empty. Returns `null` when `agy` is unavailable, exits non-zero, or
+ * prints an unrecognized format.
+ */
+async function agyServerNames(deps: Deps): Promise<string[] | null> {
+  const res = await deps.exec("agy", ["mcp", "list"]);
+  if (res.missing || res.code !== 0) return null;
+  const lines = res.stdout
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean);
+  if (lines.length === 1 && lines[0] === "No MCP servers configured.") return [];
+  if (!AGY_LIST_HEADER.test(lines[0] ?? "")) return null;
+  return lines
+    .slice(1)
+    .map((line) => line.split(/\s+/)[0] ?? "")
+    .filter(Boolean);
 }
 
 /** Removes this install's registration, by the name it recorded; every other server stays. Best effort. */
 export async function disconnectAgent(deps: Deps, agent: Agent, name: string): Promise<void> {
   if (agent === "claude-code") await deps.exec("claude", ["mcp", "remove", "-s", "user", name]);
   if (agent === "codex") await deps.exec("codex", ["mcp", "remove", name]);
+  if (agent === "antigravity") await deps.exec("agy", ["mcp", "remove", name]);
   if (agent !== "cursor") return;
   try {
     const config = await readCursor(deps);
@@ -141,10 +227,14 @@ async function connectCursor(deps: Deps, name: string, mcpUrl: string): Promise<
   await deps.writeText(cursorPath(deps), `${JSON.stringify(config, null, 2)}\n`, 0o600);
 }
 
-function manualSettings(agent: Agent, name: string, mcpUrl: string): string {
+function manualSettings(agent: Exclude<Agent, "none">, name: string, mcpUrl: string): string {
   if (agent === "claude-code") return `claude mcp add --transport http -s user ${name} ${mcpUrl}`;
   if (agent === "codex") return `codex mcp add ${name} --url ${mcpUrl}`;
-  return `Add to ~/.cursor/mcp.json: {"mcpServers":{"${name}":{"url":"${mcpUrl}"}}}`;
+  if (agent === "antigravity") return `agy mcp add --type http ${name} ${mcpUrl}`;
+  if (agent === "cursor")
+    return `Add to ~/.cursor/mcp.json: {"mcpServers":{"${name}":{"url":"${mcpUrl}"}}}`;
+  const _exhaustive: never = agent;
+  return _exhaustive;
 }
 
 /**
@@ -206,6 +296,7 @@ function globalSkillsDir(deps: Deps, agent: Agent): string | undefined {
     return join(deps.env.CLAUDE_CONFIG_DIR?.trim() || join(deps.home, ".claude"), "skills");
   if (agent === "codex") return join(deps.home, ".agents", "skills");
   if (agent === "cursor") return join(deps.home, ".cursor", "skills");
+  if (agent === "antigravity") return join(deps.home, ".gemini", "config", "skills");
   return undefined;
 }
 
