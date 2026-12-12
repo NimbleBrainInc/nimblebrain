@@ -394,3 +394,27 @@ describe("the conversations contract", () => {
     expect(approvalState((await log.read()).events, requestId)).toBe("pending");
   });
 });
+
+describe("a decision whose last append landed with its answer lost", () => {
+  it("is sent once, not left reading may-have-run", async () => {
+    const s = sender();
+    let appends = 0;
+    const lossy: DecisionLog = {
+      ...log,
+      async append(events, expectedSeq) {
+        appends++;
+        // Four true conflicts, then one append that lands and loses its answer.
+        if (appends < 5) {
+          await log.record({ ts, type: "metadata.title", title: `w${appends}` });
+          await log.append(events, expectedSeq);
+          return;
+        }
+        await log.append(events, expectedSeq);
+        throw new SeqConflict("answer lost");
+      },
+    };
+    const out = await decideToolCall(lossy, ask("approve"), s.send);
+    expect(out.outcome).toBe("sent");
+    expect(s.sent).toHaveLength(1);
+  });
+});

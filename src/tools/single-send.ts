@@ -24,15 +24,28 @@ export function isSingleSend(): boolean {
   return scope.getStore() !== undefined;
 }
 
+/** A request body as text, or null when it cannot be read without consuming it. */
+function bodyText(body: unknown): string | null {
+  if (typeof body === "string") return body;
+  if (body instanceof URLSearchParams) return body.toString();
+  if (body instanceof Uint8Array) return new TextDecoder().decode(body);
+  if (body instanceof ArrayBuffer) return new TextDecoder().decode(new Uint8Array(body));
+  return null;
+}
+
+/**
+ * Whether a POST body is a JSON-RPC `tools/call`. A token request (form-encoded,
+ * as text or bytes) is not one, so a refresh after a 401 still goes out. A body
+ * this cannot read counts as a call: the safe direction.
+ */
 function isToolCall(body: unknown): boolean {
-  // A body this cannot read counts as a call: the safe direction.
-  if (typeof body !== "string") return true;
+  const text = bodyText(body);
+  if (text === null) return true;
   try {
-    const parsed: unknown = JSON.parse(body);
+    const parsed: unknown = JSON.parse(text);
     const messages = Array.isArray(parsed) ? parsed : [parsed];
     return messages.some((m) => (m as { method?: unknown } | null)?.method === "tools/call");
   } catch {
-    // A token request is form-encoded: not JSON, and not a call.
     return false;
   }
 }

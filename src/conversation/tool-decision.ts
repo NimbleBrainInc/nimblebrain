@@ -95,23 +95,39 @@ function resultOf(events: Event[], requestId: string) {
   );
 }
 
-/** Store this decision as the request's only one, and answer the request. */
+/** What the stored events say of this decision: the request to send, a reason not to, or not yet decided. */
+function judged(
+  events: Event[],
+  d: Omit<ApprovalDecidedEvent, "ts" | "type">,
+): ApprovalRequestedEvent | "not_pending" | "already_decided" | "undecided" {
+  const request = requestOf(events, d.requestId);
+  if (!request) return "not_pending";
+  const decided = decisionOf(events, d.requestId);
+  // An append whose answer was lost may have landed: the id says it is this one.
+  if (!decided) return "undecided";
+  return decided.decisionId === d.decisionId ? request : "already_decided";
+}
+
+/**
+ * Store this decision as the request's only one, and answer the request. Each
+ * attempt reads and judges again; the read after the last attempt only judges,
+ * since that append's answer may be lost though it landed.
+ */
 async function claim(
   log: DecisionLog,
   d: Omit<ApprovalDecidedEvent, "ts" | "type">,
 ): Promise<ApprovalRequestedEvent | "not_pending" | "already_decided"> {
   for (let attempt = 1; ; attempt++) {
     const { events, lastSeq } = await log.read();
-    const request = requestOf(events, d.requestId);
-    if (!request) return "not_pending";
-    const decided = decisionOf(events, d.requestId);
-    // An append whose answer was lost may have landed: the id says it is this one.
-    if (decided) return decided.decisionId === d.decisionId ? request : "already_decided";
+    const answer = judged(events, d);
+    if (answer !== "undecided") return answer;
+    if (attempt > MAX_ATTEMPTS) throw new SeqConflict("the decision could not be stored");
     try {
       await log.append([{ ts: new Date().toISOString(), type: APPROVAL_DECIDED, ...d }], lastSeq);
-      return request;
+      const request = requestOf(events, d.requestId);
+      if (request) return request;
     } catch (err) {
-      if (!(err instanceof SeqConflict) || attempt >= MAX_ATTEMPTS) throw err;
+      if (!(err instanceof SeqConflict)) throw err;
     }
   }
 }

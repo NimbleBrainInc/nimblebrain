@@ -180,6 +180,7 @@ function buildHarness(): Harness {
     ...connectorListPluginRuntime(CONNECTOR_FIXTURE_DIR, { workDir, workspaces: workspaceStore }),
     getLifecycle: () => lifecycle,
     getRegistryForWorkspace: (_id: string) => workspaceRegistry,
+    auditToolPolicyChange: () => {},
     // Minimal stubs for the runtime services list_installed touches
     // beyond the workspace store. Real instances aren't necessary —
     // the production-shaped behavior is exercised by integration

@@ -4229,7 +4229,20 @@ async function handleSetPermissions(
       return errResult(`Invalid policy for "${name}": must be "allow", "disallow" or "ask".`);
     }
   }
+  if (Object.values(tools).includes("ask")) {
+    const source =
+      owner.scope === "workspace"
+        ? ctx.runtime.getRegistryForWorkspace(owner.wsId).getSource(serverName)
+        : await identityToolSource(ctx, owner.userId, serverName);
+    // A call is sent once only to a connector reached over the network.
+    if (source && !(source instanceof McpSource && source.endpoint())) {
+      return errResult(
+        `"${serverName}" runs inside this server, so its tools cannot be set to "ask": a call to it cannot be held and sent once. Use "allow" or "disallow".`,
+      );
+    }
+  }
   await ctx.runtime.getPermissionStore().setConnector(owner, serverName, tools);
+  ctx.runtime.auditToolPolicyChange(owner, serverName, tools, callerId);
   return {
     content: textContent(`Updated ${Object.keys(tools).length} tool policies.`),
     structuredContent: { ok: true, scope: owner.scope, serverName },

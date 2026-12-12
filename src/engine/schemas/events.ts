@@ -319,6 +319,23 @@ export const ToolApprovalPayload = Type.Object({
 });
 export type ToolApprovalPayload = Static<typeof ToolApprovalPayload>;
 
+export const ToolPolicyChangedPayload = Type.Object({
+  scope: Type.Union([Type.Literal("workspace"), Type.Literal("user")], {
+    description: "Whose policy changed: a workspace's connector, or a person's own.",
+  }),
+  workspaceId: Type.Optional(
+    Type.String({ description: "The workspace, for a workspace policy." }),
+  ),
+  userId: Type.Union([Type.String(), Type.Null()], { description: "Who made the change." }),
+  connector: Type.String({ description: "The connector's source name." }),
+  policies: Type.Record(
+    Type.String(),
+    Type.Union([Type.Literal("allow"), Type.Literal("disallow"), Type.Literal("ask")]),
+    { description: "The tools changed, each with its new policy." },
+  ),
+});
+export type ToolPolicyChangedPayload = Static<typeof ToolPolicyChangedPayload>;
+
 // ── Run lifecycle ───────────────────────────────────────────────────────────
 
 /** A chat turn's conversation is resolved and the run is about to start. */
@@ -933,6 +950,11 @@ export interface EngineEventPayloads {
    * Payload: `ToolApprovalPayload`.
    */
   "audit.tool_approval": ToolApprovalPayload;
+  /**
+   * A connector's tool policies were changed (`allow`, `disallow` or `ask`),
+   * through any door. Payload: `ToolPolicyChangedPayload`.
+   */
+  "audit.tool_policy_changed": ToolPolicyChangedPayload;
   /**
    * The credential store finished its boot reconcile. Payload:
    * { sealed, strictPlaintextRefusal } — whether a sealing key is configured,

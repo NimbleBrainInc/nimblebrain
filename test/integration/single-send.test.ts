@@ -12,6 +12,8 @@ type Fault = (attempt: number, origin: string) => Response | null | Promise<Resp
 let fault: Fault;
 /** `tools/call` requests that reached the vendor. */
 let arrived: number;
+/** Token requests that reached the vendor. */
+let refreshes: number;
 /** Calls the vendor ran. */
 let ran: number;
 let answer: "ok" | "tool_error" | "protocol_error" | "wrong_shape";
@@ -75,6 +77,7 @@ function provider(origin: string): WorkspaceOAuthProvider {
 
 beforeEach(async () => {
   arrived = 0;
+  refreshes = 0;
   ran = 0;
   answer = "ok";
   fault = () => null;
@@ -98,6 +101,7 @@ beforeEach(async () => {
         });
       }
       if (url.pathname === "/token") {
+        refreshes++;
         return Response.json({
           access_token: "b",
           token_type: "Bearer",
@@ -211,6 +215,13 @@ describe("executeOnce", () => {
       expect(arrived).toBe(1);
     });
   }
+
+  it("still refreshes its token after a 401, and does not send the call again", async () => {
+    fault = unauthorized;
+    expect((await source.executeOnce("move", {})).state).toBe("unknown");
+    expect(arrived).toBe(1);
+    expect(refreshes).toBeGreaterThan(0);
+  });
 
   it("is failed when the tool answers with an error", async () => {
     answer = "tool_error";

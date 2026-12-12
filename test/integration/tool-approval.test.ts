@@ -14,7 +14,10 @@ import { NoopEventSink } from "../../src/adapters/noop-events.ts";
 import type { ToolCallResponse } from "../../src/api/schemas/responses.ts";
 import { type ServerHandle, startServer } from "../../src/api/server.ts";
 import { approvalState } from "../../src/conversation/tool-decision.ts";
-import type { ToolApprovalPayload } from "../../src/engine/schemas/events.ts";
+import type {
+  ToolApprovalPayload,
+  ToolPolicyChangedPayload,
+} from "../../src/engine/schemas/events.ts";
 import type { EventSink } from "../../src/engine/types.ts";
 import { DEV_IDENTITY } from "../../src/identity/providers/dev.ts";
 import { RunInProgressError } from "../../src/runtime/errors.ts";
@@ -52,9 +55,13 @@ function scriptedModel(): LanguageModelV4 {
 }
 
 const audited: ToolApprovalPayload[] = [];
+const policyChanges: ToolPolicyChangedPayload[] = [];
 const auditSink: EventSink = {
   emit: (e) => {
     if (e.type === "audit.tool_approval") audited.push(e.data as ToolApprovalPayload);
+    if (e.type === "audit.tool_policy_changed") {
+      policyChanges.push(e.data as ToolPolicyChangedPayload);
+    }
   },
 };
 
@@ -107,6 +114,9 @@ beforeAll(async () => {
   closeVendor = vendor.close;
   vendorUrl = vendor.url;
   (await runtime.ensureWorkspaceRegistry(WS)).addSource(await remoteSource(vendor.url));
+  await runtime
+    .getLifecycle()
+    .seedInstance(SERVER, SERVER, { url: vendor.url, serverName: SERVER }, undefined, WS);
   await runtime
     .getPermissionStore()
     .setConnector({ scope: "workspace", wsId: WS }, SERVER, { move: "ask" });
@@ -330,6 +340,34 @@ describe("who decides", () => {
   it("is never offered to the agent", async () => {
     const tool = decideTool();
     expect(tool.meta?.ui).toEqual({ visibility: ["app"] });
+  });
+});
+
+describe("setting a tool to ask", () => {
+  const setPolicies = async (tools: Record<string, string>) => {
+    const res = await fetch(`${baseUrl}/v1/workspaces/${WS}/tools/call`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        server: "nb",
+        tool: "manage_connectors",
+        arguments: { action: "set_permissions", serverName: SERVER, scope: "workspace", tools },
+      }),
+    });
+    return readJson<ToolCallResponse>(res);
+  };
+
+  it("is written to the audit log with who changed it", async () => {
+    const out = await setPolicies({ list: "ask" });
+    expect(out.isError).toBe(false);
+    expect(policyChanges.at(-1)).toEqual({
+      scope: "workspace",
+      workspaceId: WS,
+      userId: DEV_IDENTITY.id,
+      connector: SERVER,
+      policies: { list: "ask" },
+    });
+    await setPolicies({ list: "allow" });
   });
 });
 

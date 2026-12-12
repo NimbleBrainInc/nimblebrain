@@ -87,7 +87,11 @@ import {
 } from "../conversation/types.ts";
 import { collectSchemaReads } from "../engine/call-tool.ts";
 import { extractTextForModel, textContent } from "../engine/content-helpers.ts";
-import type { AdminToolCallPayload, ToolApprovalPayload } from "../engine/schemas/events.ts";
+import type {
+  AdminToolCallPayload,
+  ToolApprovalPayload,
+  ToolPolicyChangedPayload,
+} from "../engine/schemas/events.ts";
 import { estimateMessageTokens, estimateToolDescriptionTokens } from "../engine/token-estimate.ts";
 import type {
   ConnectorSkillCandidate,
@@ -1020,6 +1024,8 @@ export class Runtime {
    * so the two would need to be addressed together.
    */
   private readonly activeConversations = new Set<string>();
+  /** Held calls being sent by this process (ADR-0079): their outcome is not settled yet. */
+  private readonly sendingApprovals = new Set<string>();
 
   /**
    * Server-authoritative, replayable log of in-flight turns. Detached web
@@ -1982,9 +1988,9 @@ export class Runtime {
   }): NonNullable<IdentityToolRouterOptions["holdForApproval"]> {
     return async (call, routed, sourcePrefix, bareToolName) => {
       const owner: PermissionOwner =
-        routed.kind === "workspace"
-          ? { scope: "workspace", wsId: routed.context.workspaceId }
-          : (routed.policyOwner ?? { scope: "user", userId: at.scope.ownerId });
+        routed.kind === "workspace" || !routed.policyOwner
+          ? { scope: "workspace", wsId: at.scope.workspaceId }
+          : routed.policyOwner;
       // Only a connector reached over MCP can be sent once and no more.
       const endpoint = routed.source instanceof McpSource ? routed.source.endpoint() : null;
       if (!(routed.source instanceof McpSource) || !endpoint) {
@@ -2014,11 +2020,13 @@ export class Runtime {
     input: { conversationId: string; requestId: string; decision: "approve" | "decline" },
   ): Promise<Decided> {
     const key = conversationKey(scope, input.conversationId);
-    if (this.runBus.isActive(key) || this.activeConversations.has(key)) {
-      throw new RunInProgressError(input.conversationId);
-    }
     if (!(await this.requireConversations().has(scope, input.conversationId))) {
       return { outcome: "not_pending" };
+    }
+    // Checked and taken in one step, with nothing awaited between: a turn that
+    // starts meanwhile meets the lock, and this never releases a turn's own.
+    if (this.runBus.isActive(key) || this.activeConversations.has(key)) {
+      throw new RunInProgressError(input.conversationId);
     }
     this.activeConversations.add(key);
     let locked = true;
@@ -2033,7 +2041,12 @@ export class Runtime {
         { requestId: input.requestId, decision: input.decision, userId: identity.id },
         async (_call, request) => {
           unlock();
-          return this.sendApproved(scope, identity, input.conversationId, request);
+          this.sendingApprovals.add(request.requestId);
+          try {
+            return await this.sendApproved(scope, identity, input.conversationId, request);
+          } finally {
+            this.sendingApprovals.delete(request.requestId);
+          }
         },
       );
       const { events } = await log.read();
@@ -2073,7 +2086,8 @@ export class Runtime {
     const out = await runWithRequestContext(ctx, () =>
       router.sendApproved(call, async (source, bareToolName) => {
         const endpoint = source instanceof McpSource ? source.endpoint() : null;
-        if (!(source instanceof McpSource) || bareToolName !== request.connector.tool) {
+        const asked = source.name === request.connector.server;
+        if (!(source instanceof McpSource) || !asked || bareToolName !== request.connector.tool) {
           return { state: "refused" as const, output: "The connector is not the one asked of." };
         }
         if (endpoint !== request.connector.endpoint) {
@@ -2096,18 +2110,39 @@ export class Runtime {
    * the client's: compaction keeps a person's message as their instruction.
    */
   private async withApprovalAnswer(request: ChatRequest): Promise<ChatRequest> {
-    const answer = request.toolApprovalAnswer;
-    if (!answer || !request.conversationId) return request;
+    const { toolApprovalAnswer: answer, ...rest } = request;
+    if (!answer) return request;
+    if (!request.conversationId) throw new ApprovalNotSettledError(answer.requestId);
     const scope: ContractScope = {
-      workspaceId: request.workspaceId ?? "",
-      ownerId: request.identity?.id ?? "",
+      workspaceId: requireRequestWorkspace(request.workspaceId),
+      ownerId: requireRequestIdentity(request.identity).id,
     };
     const { events } = await this.requireConversations()
       .decisionLog(scope, request.conversationId)
       .read();
-    const message = approvalMessage(events, answer.requestId);
+    const sending = this.sendingApprovals.has(answer.requestId);
+    const message = approvalMessage(events, answer.requestId, sending);
     if (!message) throw new ApprovalNotSettledError(answer.requestId);
-    return { ...request, message };
+    return { ...rest, message };
+  }
+
+  /** Write `audit.tool_policy_changed` for a change to a connector's tool policies. */
+  auditToolPolicyChange(
+    owner: PermissionOwner,
+    serverName: string,
+    policies: Record<string, ToolPolicy>,
+    userId: string | null,
+  ): void {
+    this.defaultEvents.emit({
+      type: "audit.tool_policy_changed",
+      data: {
+        scope: owner.scope,
+        ...(owner.scope === "workspace" ? { workspaceId: owner.wsId } : {}),
+        userId,
+        connector: serverName,
+        policies,
+      } satisfies ToolPolicyChangedPayload,
+    });
   }
 
   /** Write `audit.tool_approval` for one step of a held call. */

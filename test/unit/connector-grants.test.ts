@@ -139,6 +139,7 @@ async function buildHarness(opts: {
         get: (id: string) => (id === "composio" ? composio : undefined),
       }),
     getPermissionStore: () => store,
+    auditToolPolicyChange: () => {},
     getWorkspaceStore: () => workspaceStore,
     // list_personal_connectors enriches display metadata from the catalog; an
     // empty catalog is fine here (the assertions key on serverName + grants).
