@@ -104,7 +104,6 @@ const CURATED: CuratedModel[] = [
   { id: "Qwen/Qwen3-235B-A22B-Instruct-2507", name: "Qwen3 235B A22B Instruct", family: "qwen" },
   { id: "Qwen/Qwen3.5-397B-A17B", name: "Qwen3.5 397B A17B", family: "qwen" },
   { id: "deepseek-ai/DeepSeek-V4-Flash-0731", name: "DeepSeek V4 Flash", family: "deepseek" },
-  { id: "nvidia/Nemotron-3-Ultra-550b-a55b", name: "Nemotron 3 Ultra", family: "nvidia" },
   { id: "moonshotai/Kimi-K2.6", name: "Kimi K2.6", family: "kimi" },
   { id: "zai-org/GLM-5.3", name: "GLM 5.3", family: "glm" },
 ];
