@@ -416,7 +416,8 @@ describe("run recorder", () => {
           { model: "m", purpose: "turn", usage: usage(100), llmMs: 1234.6 },
           { model: "fast", purpose: "summary", usage: usage(40), llmMs: 800 },
           { model: "m", purpose: "turn", usage: usage(30), llmMs: Number.NaN },
-          { model: "m", purpose: "turn", usage: usage(20) },
+          { model: "m", purpose: "turn", usage: usage(25) },
+          { model: "m", purpose: "turn", usage: usage(20), llmMs: 75 },
         ],
       },
       [],
@@ -429,7 +430,8 @@ describe("run recorder", () => {
     expect(calls.map((c) => [c.usage.inputTokens, c.llmMs])).toEqual([
       [100, 1235],
       [30, 0],
-      [20, 0],
+      [25, 0],
+      [20, 75],
     ]);
     expect(summaries).toEqual([{ model: "fast", llmMs: 800 }]);
   });
