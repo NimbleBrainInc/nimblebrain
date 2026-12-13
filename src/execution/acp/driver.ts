@@ -88,6 +88,8 @@ export interface ReportedModelCall {
   /** A loop iteration, or a summary written to fold the turn's history. */
   purpose: "turn" | "summary";
   usage: TokenUsage;
+  /** The call's wall time in milliseconds, when the agent reports it. Absent means untimed. */
+  llmMs?: number;
 }
 
 /**
