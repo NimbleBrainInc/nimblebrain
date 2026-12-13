@@ -309,4 +309,34 @@ describe("an agent that speaks another major of nimblebrain-agent's contract", (
     expect(opened).toBe(false);
     expect(events.some((e) => e.type === "execution.bound")).toBe(false);
   });
+
+  test("is refused by the probe as agent_contract_mismatch, and the probe's connection closes", async () => {
+    const inner = scriptedConnection({
+      script: () => [],
+      providers: [provider("anthropic", ["anthropic"])],
+      initMeta: { [AGENT_CONTRACT_META_KEY]: "2.0" },
+    });
+    let closed = false;
+    const runtime = createAcpRuntime(
+      "std",
+      createNimbleBrainAgentDriver(),
+      {
+        async open(run) {
+          const target = await inner.open(run);
+          return {
+            ...target,
+            close: async () => {
+              closed = true;
+              await target.close();
+            },
+          };
+        },
+      },
+      {},
+    );
+    const err = await rejectionOf(runtime.probe?.() ?? Promise.resolve());
+    expect(err).toBeInstanceOf(AgentRuntimeError);
+    expect((err as AgentRuntimeError).code).toBe("agent_contract_mismatch");
+    expect(closed).toBe(true);
+  });
 });

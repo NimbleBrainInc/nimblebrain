@@ -445,11 +445,6 @@ async function probeOverAcp(
 }
 
 /**
- * The run's failure when the worker never answered `initialize`: the network
- * refused it, or the connection broke before an answer. An agent that answered
- * with an error reached us, so that error stands as it is.
- */
-/**
  * Refuse an agent its driver cannot drive, before any session opens, as the
  * named error the chat shows. The agent answered, so it is not unreachable.
  */
@@ -468,6 +463,11 @@ function refuseUnadmitted(
   );
 }
 
+/**
+ * The run's failure when the worker never answered `initialize`: the network
+ * refused it, or the connection broke before an answer. An agent that answered
+ * with an error reached us, so that error stands as it is.
+ */
 function unreachable(runtimeId: string, driver: AcpDriver, err: unknown): unknown {
   if (err instanceof acp.RequestError) return err;
   const name = driver.title ?? runtimeId;
