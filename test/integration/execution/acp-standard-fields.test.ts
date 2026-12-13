@@ -10,6 +10,8 @@ import {
   AGENT_USAGE_META_KEY,
   createNimbleBrainAgentDriver,
 } from "../../../src/execution/acp/drivers/nimblebrain-agent.ts";
+import { AGENT_CONTRACT_META_KEY } from "../../../src/execution/acp/drivers/nimblebrain-agent-contract.ts";
+import { AgentRuntimeError } from "../../../src/execution/agent-runtime-error.ts";
 import type { ResolvedRun } from "../../../src/execution/types.ts";
 import { MODEL_GATEWAY_BUDGET_ACCOUNT } from "../../../src/model/gateway-refusal.ts";
 import { rejectionOf } from "../../helpers/acp/rejection.ts";
@@ -215,6 +217,7 @@ describe("a model call the gateway refused for a spent run budget", () => {
                 model: "anthropic:claude-sonnet-4-6",
                 purpose: "turn",
                 usage: { inputTokens: 900, outputTokens: 40 },
+                llmMs: 1200,
               },
             ],
             total: { inputTokens: 900, outputTokens: 40 },
@@ -231,6 +234,7 @@ describe("a model call the gateway refused for a spent run budget", () => {
         script: () => [{ text: "Looking it up." }],
         providers: [provider("anthropic", ["anthropic"])],
         failTurn,
+        initMeta: { [AGENT_CONTRACT_META_KEY]: "1.0" },
       }),
       modelGateway ? { modelGateway } : {},
     );
@@ -270,5 +274,69 @@ describe("a model call the gateway refused for a spent run budget", () => {
     expect(await rejectionOf(result)).toMatchObject({
       message: expect.stringContaining("model call failed with status 429"),
     });
+  });
+});
+
+describe("an agent that speaks another major of nimblebrain-agent's contract", () => {
+  test("is refused before any session opens, as agent_contract_mismatch", async () => {
+    const events: EngineEvent[] = [];
+    let opened = false;
+    const runtime = createAcpRuntime(
+      "std",
+      createNimbleBrainAgentDriver(),
+      scriptedConnection({
+        script: () => {
+          opened = true;
+          return [{ text: "should not run" }];
+        },
+        providers: [provider("anthropic", ["anthropic"])],
+        initMeta: { [AGENT_CONTRACT_META_KEY]: "2.0" },
+      }),
+      {},
+    );
+    const err = await rejectionOf(
+      runtime.execute(resolvedRun(), {
+        tools: new StaticToolRouter([], () => ({ content: [], isError: false })),
+        events: { emit: (e) => events.push(e) },
+        billSummary: () => {},
+      }),
+    );
+    expect(err).toBeInstanceOf(AgentRuntimeError);
+    expect((err as AgentRuntimeError).code).toBe("agent_contract_mismatch");
+    expect((err as AgentRuntimeError).message).toMatch(
+      /speaks contract 2\.0 and this runtime speaks 1\.x/,
+    );
+    expect(opened).toBe(false);
+    expect(events.some((e) => e.type === "execution.bound")).toBe(false);
+  });
+
+  test("is refused by the probe as agent_contract_mismatch, and the probe's connection closes", async () => {
+    const inner = scriptedConnection({
+      script: () => [],
+      providers: [provider("anthropic", ["anthropic"])],
+      initMeta: { [AGENT_CONTRACT_META_KEY]: "2.0" },
+    });
+    let closed = false;
+    const runtime = createAcpRuntime(
+      "std",
+      createNimbleBrainAgentDriver(),
+      {
+        async open(run) {
+          const target = await inner.open(run);
+          return {
+            ...target,
+            close: async () => {
+              closed = true;
+              await target.close();
+            },
+          };
+        },
+      },
+      {},
+    );
+    const err = await rejectionOf(runtime.probe?.() ?? Promise.resolve());
+    expect(err).toBeInstanceOf(AgentRuntimeError);
+    expect((err as AgentRuntimeError).code).toBe("agent_contract_mismatch");
+    expect(closed).toBe(true);
   });
 });
