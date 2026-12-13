@@ -4,6 +4,7 @@
 - Date: 2026-11-15
 - Serves: orchestrate remote MCP
 - Amends: [ADR-0063](./0063-a-runs-model-credential-carries-the-spend-it-is-allowed.md) (the unit of a grant, and how the gateway counts against it)
+- Supersedes: [ADR-0067](./0067-the-gateway-counts-a-run-on-one-replica-and-holds-it-to-its-whole-grant.md) on acceptance (where a run's count is kept)
 
 ## Context
 
@@ -26,8 +27,10 @@ place.
 
 ADR-0063 chose a share of the balance on evidence that a share is many times an
 item's cost. That holds in money. Counting in tokens at the dearest rate gives
-most of that margin back, and a count kept apart in each gateway replica, with
-the grant divided among them and rounded down, gives back more.
+most of that margin back. ADR-0063 also divided the grant among the gateway's
+replicas, each keeping its own count; ADR-0067 replaced that division by pinning
+a run's calls to one replica, which holds a run to its whole grant except when
+its count is split by a restart, a lapsed pin, or a second pod.
 
 The fault is the unit, not the place. A gateway that charges a call by the kind
 of each token, against one count per run, holds a run to its share in the unit
@@ -53,7 +56,7 @@ rates the credential carries.
   charges reach the grant. It admits a call while the run is below its grant,
   as ADR-0063 has it.
 - **A run has one count, whichever replica serves its call.** The grant is not
-  divided among replicas.
+  divided among replicas, and no replica pinning is needed to keep it whole.
 - **A call the gateway cannot hold to a grant is held to the gateway's own
   ceiling for a run, never to nothing.** That covers a credential with no grant
   or no rates, and a call whose usage the gateway cannot read.
@@ -77,8 +80,10 @@ keeps its per-call check.
   That store is in the path of every model call. When it cannot be reached the
   gateway refuses calls rather than admit them uncounted, so its outage stops
   budgeted work and never overspends an account.
-- A grant is still an admission threshold: a run can pass it by its last call.
-  ADR-0063's bound is unchanged.
+- A grant is still an admission threshold: a run can pass it by its last call
+  when its calls are serial, and by every call in flight as it crosses the grant
+  when they are not. ADR-0063's bound is unchanged, and ADR-0067's overrun from
+  a split count no longer arises, since a run has one count.
 - The gateway and the ledger can disagree by what the gateway cannot see, such
   as a rate the runtime changes during a run. The ledger settles the account;
   the gateway only stops the run.
