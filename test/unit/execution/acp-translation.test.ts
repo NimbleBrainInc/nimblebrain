@@ -400,6 +400,53 @@ describe("run recorder", () => {
     expect(result.iterations).toBe(2);
   });
 
+  test("records the wall time an agent reports for each call, and 0 for one it did not time", () => {
+    const events: EngineEvent[] = [];
+    const summaries: { model: string; llmMs: number }[] = [];
+    const recorder = createAcpRunRecorder(run([ask]), {
+      events: { emit: (e) => events.push(e) },
+      billSummary: (model, _usage, llmMs) => summaries.push({ model, llmMs }),
+    });
+    recorder.start();
+    recorder.callStarting({ id: "call_1", name: "lookup", input: {} });
+    recorder.finish(
+      { stopReason: "end_turn" },
+      {
+        calls: [
+          { model: "m", purpose: "turn", usage: usage(100), llmMs: 1234.6 },
+          { model: "fast", purpose: "summary", usage: usage(40), llmMs: 800 },
+          { model: "m", purpose: "turn", usage: usage(30), llmMs: Number.NaN },
+          { model: "m", purpose: "turn", usage: usage(25) },
+          { model: "m", purpose: "turn", usage: usage(20), llmMs: 75 },
+        ],
+      },
+      [],
+    );
+
+    const calls = events.flatMap((e) =>
+      e.type === "llm.done" && !e.data.transcriptOnly ? [e.data] : [],
+    );
+    // Rounded to whole milliseconds; an absent or unusable report is untimed.
+    expect(calls.map((c) => [c.usage.inputTokens, c.llmMs])).toEqual([
+      [100, 1235],
+      [30, 0],
+      [25, 0],
+      [20, 75],
+    ]);
+    expect(summaries).toEqual([{ model: "fast", llmMs: 800 }]);
+  });
+
+  test("a cancelled turn records the wall time its agent reported for each finished call", () => {
+    const { events, recorder } = recorded();
+    recorder.start();
+    recorder.cancelled(
+      { stopReason: "cancelled" },
+      { calls: [{ model: "m", purpose: "turn", usage: usage(100), llmMs: 450 }] },
+    );
+    const calls = events.flatMap((e) => (e.type === "llm.done" ? [e.data] : []));
+    expect(calls.map((c) => c.llmMs)).toEqual([450]);
+  });
+
   test("each reported model call is counted once, however many segments the turn cut", async () => {
     const model = "tm-acp-calls";
     const countCalls = async () =>

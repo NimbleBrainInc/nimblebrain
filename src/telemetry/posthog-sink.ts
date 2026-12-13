@@ -65,8 +65,9 @@ interface RunMetrics {
   /** The summed latency of the run's timed model calls. */
   llmMs: number;
   /**
-   * Model calls recorded with no latency (`llmMs` 0): an external agent's, which
-   * ACP reports no timing for. A run with any reports no `llm_latency_ms`.
+   * Model calls recorded with no latency (`llmMs` 0): an external agent's call
+   * the agent did not time, since ACP reports none. A run with any reports no
+   * `llm_latency_ms`.
    */
   untimedLlmCalls: number;
   toolMs: number;
