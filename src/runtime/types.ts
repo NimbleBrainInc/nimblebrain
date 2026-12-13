@@ -364,6 +364,11 @@ export interface ChatRequest {
    * the message text.
    */
   pluginRequestAnswer?: PluginRequestAnswer;
+  /**
+   * The message answers a held tool call (ADR-0079): the host writes its text
+   * from the stored outcome, in place of `message`.
+   */
+  toolApprovalAnswer?: { requestId: string };
   /** Glob patterns filtering which tools are available. Matches use same logic as skill allowed-tools. */
   allowedTools?: string[];
   /** Authenticated user identity for this request. Set by API middleware. */

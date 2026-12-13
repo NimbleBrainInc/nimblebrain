@@ -287,6 +287,55 @@ export const AdminToolCallPayload = Type.Object({
 });
 export type AdminToolCallPayload = Static<typeof AdminToolCallPayload>;
 
+export const ToolApprovalPayload = Type.Object({
+  workspaceId: Type.String({ description: "The workspace of the conversation the call waits in." }),
+  userId: Type.String({
+    description: "The conversation's owner: the person asked, and the one who decided.",
+  }),
+  conversationId: Type.String(),
+  requestId: Type.String({ description: "The host's id for the held call." }),
+  connector: Type.String({ description: "The connector's source name." }),
+  tool: Type.String({ description: "The bare tool name." }),
+  step: Type.Union(
+    [Type.Literal("requested"), Type.Literal("approved"), Type.Literal("declined")],
+    {
+      description: "The call was held, or the person approved or declined it.",
+    },
+  ),
+  outcome: Type.Optional(
+    Type.Union(
+      [
+        Type.Literal("succeeded"),
+        Type.Literal("failed"),
+        Type.Literal("refused"),
+        Type.Literal("unknown"),
+      ],
+      {
+        description:
+          "What an approved call came to. `unknown`: it was sent and its answer never came, so it may have run.",
+      },
+    ),
+  ),
+});
+export type ToolApprovalPayload = Static<typeof ToolApprovalPayload>;
+
+export const ToolPolicyChangedPayload = Type.Object({
+  scope: Type.Union([Type.Literal("workspace"), Type.Literal("user")], {
+    description: "Whose policy changed: a workspace's connector, or a person's own.",
+  }),
+  workspaceId: Type.Optional(
+    Type.String({ description: "The workspace, for a workspace policy." }),
+  ),
+  userId: Type.Union([Type.String(), Type.Null()], { description: "Who made the change." }),
+  connector: Type.String({ description: "The connector's source name." }),
+  policies: Type.Record(
+    Type.String(),
+    Type.Union([Type.Literal("allow"), Type.Literal("disallow"), Type.Literal("ask")]),
+    { description: "The tools changed, each with its new policy." },
+  ),
+});
+export type ToolPolicyChangedPayload = Static<typeof ToolPolicyChangedPayload>;
+
 // ── Run lifecycle ───────────────────────────────────────────────────────────
 
 /** A chat turn's conversation is resolved and the run is about to start. */
@@ -894,6 +943,18 @@ export interface EngineEventPayloads {
    * record that names them. Payload: `AdminToolCallPayload`.
    */
   "audit.admin_tool_call": AdminToolCallPayload;
+  /**
+   * A call to a tool set to `ask` (ADR-0079) was held for a person, or the
+   * person approved or declined it. One line per step; the approval line carries
+   * what the call came to. The arguments are in the conversation, not here.
+   * Payload: `ToolApprovalPayload`.
+   */
+  "audit.tool_approval": ToolApprovalPayload;
+  /**
+   * A connector's tool policies were changed (`allow`, `disallow` or `ask`),
+   * through any door. Payload: `ToolPolicyChangedPayload`.
+   */
+  "audit.tool_policy_changed": ToolPolicyChangedPayload;
   /**
    * The credential store finished its boot reconcile. Payload:
    * { sealed, strictPlaintextRefusal } — whether a sealing key is configured,

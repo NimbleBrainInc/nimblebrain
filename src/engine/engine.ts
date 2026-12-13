@@ -56,7 +56,7 @@ import {
   type SkillDelivery,
   withGuidance,
 } from "./skill-delivery.ts";
-import { createRunSupervisor, type RunSupervisor } from "./supervisor.ts";
+import { createRunSupervisor, type RunSupervisor, type SupervisorVerdict } from "./supervisor.ts";
 import { estimateMessageTokens, estimateToolDescriptionTokens } from "./token-estimate.ts";
 import {
   buildToolDoneData,
@@ -66,6 +66,7 @@ import {
 } from "./tool-call.ts";
 import { toolSchemaForLlm } from "./tool-schema-for-llm.ts";
 import {
+  APPROVAL_PENDING_META_KEY,
   CONNECTOR_SKILL_SYNTHETIC,
   type ConnectorSkillCandidate,
   CUT_OFF_FINISH_RAW,
@@ -1449,6 +1450,8 @@ export class AgentEngine {
     // cancel cuts off (`recordCutOffCall`).
     let lastCallUsage: TokenUsage | undefined;
     let runInputCapReached = false;
+    // A call waits for a person: the model may say so, and runs nothing more.
+    let approvalPending = false;
     let finalStepLimit: WrapUpLimit | undefined;
     // The spend account that would have been overrun by the next call, if any.
     let spendAccountId: string | undefined;
@@ -1715,6 +1718,11 @@ export class AgentEngine {
           // another message to continue.
           break; // Model is done
         }
+        // Replay drops a call that never ran, so nothing is left to answer.
+        if (approvalPending) {
+          lastFinishReason = "stop";
+          break;
+        }
 
         // 4. Append assistant message to history.
         // `normalizeForReplay` handles the stream→prompt shape mismatches
@@ -1745,6 +1753,9 @@ export class AgentEngine {
         // prompt carry the identical bounded result.
         const { toolResultParts, toolCallRecords } = buildToolResults(toolResults);
         allToolCalls.push(...toolCallRecords);
+        approvalPending = toolResults.some(
+          (r) => r.result._meta?.[APPROVAL_PENDING_META_KEY] === true,
+        );
 
         // 6. Deliver any guidance surfaced while those tools ran, inside this
         // iteration's tool results: the call it held, else the last result.
@@ -2608,6 +2619,31 @@ export class AgentEngine {
   }
 
   /**
+   * The after-call hook and the loop guard, in that order. A call that waits for
+   * approval ran nothing, so neither judges it (ADR-0079).
+   */
+  private async judgeResult(
+    gatedCall: ToolCall,
+    result: ToolResult,
+    ctx: ToolExecContext,
+  ): Promise<{ hookedResult: ToolResult; verdict: SupervisorVerdict }> {
+    if (result._meta?.[APPROVAL_PENDING_META_KEY] === true) {
+      return { hookedResult: result, verdict: { type: "pass" } };
+    }
+    const afterToolCall = ctx.config.hooks?.afterToolCall;
+    const hookedResult = afterToolCall ? await afterToolCall(gatedCall, result) : result;
+    // Supervisor sees the post-hook, post-A.3-normalization result.
+    // On a trip, the replacement directive flows downstream in place
+    // of the original tool result. While it stays tripped the tool is
+    // withheld from `modelTools` on subsequent iterations (see
+    // buildIterationTools), so the model is not offered it again. Withheld is
+    // not refused: a call naming the tool still runs, and that call is how a
+    // trip clears (see the supervisor's file header). checkAndGate refuses
+    // only the exact call a success trip was made of.
+    return { hookedResult, verdict: ctx.supervisor.observe(gatedCall, hookedResult) };
+  }
+
+  /**
    * Run one tool call end-to-end: check and gate (checkAndGate) → execute →
    * bound → afterToolCall → supervisor → emit. Returns the record the loop
    * needs to build history and telemetry. Called from one phase of the
@@ -2698,19 +2734,7 @@ export class AgentEngine {
 
     const ms = performance.now() - start;
 
-    const hookedResult = ctx.config.hooks?.afterToolCall
-      ? await ctx.config.hooks.afterToolCall(gatedCall, result)
-      : result;
-
-    // Supervisor sees the post-hook, post-A.3-normalization result.
-    // On a trip, the replacement directive flows downstream in place
-    // of the original tool result. While it stays tripped the tool is
-    // withheld from `modelTools` on subsequent iterations (see
-    // buildIterationTools), so the model is not offered it again. Withheld is
-    // not refused: a call naming the tool still runs, and that call is how a
-    // trip clears (see the supervisor's file header). checkAndGate refuses
-    // only the exact call a success trip was made of.
-    const verdict = ctx.supervisor.observe(gatedCall, hookedResult);
+    const { hookedResult, verdict } = await this.judgeResult(gatedCall, result, ctx);
     const finalResult = verdict.type === "synth" ? verdict.replacement : hookedResult;
 
     // Extract text output for persistence. The full structured result

@@ -31,6 +31,11 @@ const WORKSPACE_EVENTS = new Set<EngineEventType>([
   // made it. The connector cannot record the person, so this is where "who
   // changed that setting" is answered.
   "audit.admin_tool_call",
+  // A held call and the person's decision on it: who approved what, and what it
+  // came to, outlive the conversation that holds the request.
+  "audit.tool_approval",
+  // Who turned a tool on, off, or to ask: the setting holds no history of its own.
+  "audit.tool_policy_changed",
   // Tool-list mutations are workspace-level signal: billing wants per-workspace
   // tool-usage rollups, policy hooks want to know what surface area tenants
   // are exercising. Volume is bounded by the LRU cap (typically 0-3 events

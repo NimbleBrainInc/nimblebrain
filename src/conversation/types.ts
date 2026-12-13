@@ -700,6 +700,42 @@ export interface AuxUsageEvent {
   llmMs: number;
 }
 
+/** A call that waits for a person (ADR-0079), under the host's own id. */
+export interface ApprovalRequestedEvent {
+  ts: string;
+  type: "ai.nimblebrain.tool.approval_requested";
+  requestId: string;
+  runId: string;
+  toolCallId: string;
+  /** The tool's name as the agent called it, which routes it again on approval. */
+  name: string;
+  /** The connector it routed to; an approval sends only to that one. */
+  connector: { server: string; tool: string; endpoint: string };
+  /** The arguments as checked: what the card shows and an approval sends. */
+  input: Record<string, unknown>;
+}
+
+/** A person's one decision on a request. */
+export interface ApprovalDecidedEvent {
+  ts: string;
+  type: "ai.nimblebrain.tool.approval_decided";
+  requestId: string;
+  decision: "approve" | "decline";
+  decisionId: string;
+  userId: string;
+}
+
+/** What an approved call came to. */
+export interface ApprovalResultEvent {
+  ts: string;
+  type: "ai.nimblebrain.tool.approval_result";
+  requestId: string;
+  runId: string;
+  toolCallId: string;
+  state: "succeeded" | "failed" | "refused" | "unknown";
+  output?: string;
+}
+
 /** Discriminated union of all conversation event types. */
 export type ConversationEvent =
   | UserMessageEvent
@@ -721,4 +757,7 @@ export type ConversationEvent =
   | HistoryCompactedEvent
   | AuxUsageEvent
   | ModelBoundEvent
-  | TurnContextEvent;
+  | TurnContextEvent
+  | ApprovalRequestedEvent
+  | ApprovalDecidedEvent
+  | ApprovalResultEvent;

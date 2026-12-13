@@ -14,6 +14,7 @@ import {
   type TenantIdentity,
 } from "../../src/oauth/tenant-key-mint.ts";
 import { log } from "../../src/observability/log.ts";
+import { inSingleSend } from "../../src/tools/single-send.ts";
 import { fakeFetch } from "../helpers/fake-fetch.ts";
 
 // ---------------------------------------------------------------------------
@@ -916,4 +917,32 @@ describe("resolveAuthorizerTokenUrl", () => {
       ),
     );
   });
+});
+
+describe("createMintingFetch in a single-send scope", () => {
+  for (const status of [401, 403]) {
+    it(`does not send an approved call again after a ${status}`, async () => {
+      const authz = fakeAuthorizer({ now: () => 1000 });
+      const cache = new ServiceTokenCache({
+        identity: IDENTITY,
+        fetchImpl: authz.fetchImpl,
+        now: () => 1000,
+      });
+      let sends = 0;
+      const f = createMintingFetch({
+        cache,
+        tokenUrl: "https://authz.test/token",
+        workspace: "ws_006ecec8527e3353",
+        audience: "artifacts",
+        scope: "artifacts:write",
+        baseFetch: fakeFetch(async () => {
+          sends++;
+          return new Response(null, { status: sends === 1 ? status : 200 });
+        }),
+      });
+      const send = () => f("https://artifacts.test/mcp", { method: "POST", body: "{}" });
+      expect((await inSingleSend({ sent: false }, send)).status).toBe(status);
+      expect(sends).toBe(1);
+    });
+  }
 });

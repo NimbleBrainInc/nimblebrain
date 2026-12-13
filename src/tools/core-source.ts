@@ -19,6 +19,8 @@ import type { UserPreferences } from "../identity/user.ts";
 import { getAvailableModels, isModelAllowed, isModelInPolicy } from "../model/catalog.ts";
 import { unqualifiedModelIdError } from "../model/model-id.ts";
 import { isModelSlot, MODEL_SLOTS } from "../model/slots.ts";
+import { RunInProgressError } from "../runtime/errors.ts";
+import { getRequestContext } from "../runtime/request-context.ts";
 import type { Runtime } from "../runtime/runtime.ts";
 import { TelemetryLockedError } from "../telemetry/manager.ts";
 import { type InProcessTool, READ_ONLY, typedTool } from "./in-process-app.ts";
@@ -972,8 +974,71 @@ export function createCoreToolDefs(runtime: Runtime): InProcessTool[] {
         };
       },
     },
+    // --- Tool approval (ADR-0079): a person's decision on a held call ---
+    {
+      name: "decide_tool_call",
+      description:
+        "Approve or decline a tool call that waits for your approval in one of your conversations. An approval sends the call once; the answer says what it came to.",
+      meta: { ui: { visibility: ["app"] } },
+      inputSchema: {
+        type: "object",
+        properties: {
+          conversation_id: { type: "string", description: "The conversation the call waits in." },
+          request_id: { type: "string", description: "The held call's request id." },
+          decision: { type: "string", enum: ["approve", "decline"] },
+        },
+        required: ["conversation_id", "request_id", "decision"],
+        additionalProperties: false,
+      },
+      handler: (input) => decideToolCallTool(runtime, input),
+    },
     createOpenAppTool(runtime),
   ];
 
   return toolDefs;
+}
+
+/**
+ * Decide a held call in one of the caller's own conversations. Only the shell
+ * decides: a view reaches only its own server, and an agent cannot call an
+ * app-only tool, so a decision is always a person's.
+ */
+async function decideToolCallTool(
+  runtime: Runtime,
+  input: Record<string, unknown>,
+): Promise<ToolResult> {
+  const ctx = getRequestContext();
+  const identity = ctx?.identity;
+  if (!identity || ctx?.shellCall !== true) {
+    return { content: textContent("Only you can decide this, from the chat."), isError: true };
+  }
+  const decision = input.decision;
+  if (decision !== "approve" && decision !== "decline") {
+    return { content: textContent('decision must be "approve" or "decline".'), isError: true };
+  }
+  const scope = { workspaceId: runtime.requireWorkspaceId(), ownerId: identity.id };
+  try {
+    const decided = await runtime.decideToolApproval(scope, identity, {
+      conversationId: String(input.conversation_id),
+      requestId: String(input.request_id),
+      decision,
+    });
+    const state = decided.outcome === "sent" ? decided.result.state : undefined;
+    return {
+      content: textContent(state ? `${decided.outcome}: ${state}` : decided.outcome),
+      structuredContent: { outcome: decided.outcome, ...(state ? { state } : {}) },
+      isError: false,
+    };
+  } catch (err) {
+    if (err instanceof RunInProgressError) {
+      return {
+        content: textContent(
+          "A reply is still being written in this chat. Try again when it ends.",
+        ),
+        structuredContent: { error: "run_in_progress" },
+        isError: true,
+      };
+    }
+    throw err;
+  }
 }

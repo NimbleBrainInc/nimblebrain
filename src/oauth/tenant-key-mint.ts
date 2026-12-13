@@ -1,6 +1,7 @@
 import { injectTraceparent } from "../observability/index.ts";
 import { log } from "../observability/log.ts";
 import { RefusedBeforeSendError } from "../tools/credential-provider.ts";
+import { isSingleSend } from "../tools/single-send.ts";
 import { WORKSPACE_ID_RE } from "../workspace/workspace-id-pattern.ts";
 import { ALLOWED_TID_PATTERN, EnvelopeError, isUniformByte, signMacEnvelope } from "./envelope.ts";
 
@@ -629,7 +630,8 @@ export function createMintingFetch(opts: MintingFetchOptions): typeof fetch {
       return base(input, { ...init, headers });
     };
     const res = await send(false);
-    if (res.status === 401 || res.status === 403) {
+    // The single-send guard is outside this fetch and cannot see this retry (ADR-0079).
+    if ((res.status === 401 || res.status === 403) && !isSingleSend()) {
       return send(true);
     }
     return res;

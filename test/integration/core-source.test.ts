@@ -94,6 +94,7 @@ describe("Core Source", () => {
       expect(names).toEqual([
         "nb__briefing",
         "nb__conversation_starters",
+        "nb__decide_tool_call",
         "nb__get_config",
         "nb__list_artifacts",
         "nb__open_app",

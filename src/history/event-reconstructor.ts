@@ -7,6 +7,7 @@
  */
 
 import type { LanguageModelV4Content, LanguageModelV4ReasoningPart } from "@ai-sdk/provider";
+import { approvalReplays } from "../conversation/tool-decision.ts";
 import type {
   ConnectorSkillInjectedEvent,
   ConversationEvent,
@@ -486,6 +487,24 @@ function collectRunEvents(
 }
 
 /**
+ * A call that waited for a person (ADR-0079) replays with what it came to, in its
+ * own tool result: a connector's words keep the trust of a tool's answer. Its result
+ * lands after its run, so it is looked for past the run's end.
+ */
+function applyApprovalResults(
+  events: readonly ConversationEvent[],
+  runId: string,
+  toolDones: Map<string, ToolDoneEvent>,
+): void {
+  for (const [toolCallId, replay] of approvalReplays(events, runId)) {
+    const done = toolDones.get(toolCallId);
+    if (!done) continue;
+    const { modelOutput: _pending, ...rest } = done;
+    toolDones.set(toolCallId, { ...rest, ...replay });
+  }
+}
+
+/**
  * Process a `run.start` span beginning at `runStartIndex`: collect its inner
  * events, emit the run's assistant/tool/connector messages into `messages`, and
  * return the index of the first event past the run.
@@ -497,6 +516,7 @@ function appendRunMessages(
 ): number {
   const runStart = events[runStartIndex] as RunStartEvent;
   const run = collectRunEvents(events, runStartIndex + 1, runStart.runId);
+  applyApprovalResults(events, runStart.runId, run.toolDones);
   const runFirstMessage = messages.length;
 
   // Faithful replay shape: each llm.response becomes ONE assistant message whose

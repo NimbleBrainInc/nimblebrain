@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -300,5 +300,58 @@ describe("PermissionStore — personal-connector grants", () => {
     } finally {
       cleanup();
     }
+  });
+});
+
+describe("PermissionStore — ask (ADR-0079)", () => {
+  const owner = { scope: "workspace" as const, wsId: "ws_00000000000000a1" };
+  let dir: string;
+  let store: PermissionStore;
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "nb-perm-ask-"));
+    mkdirSync(join(dir, "workspaces", owner.wsId), { recursive: true });
+    store = new PermissionStore(dir);
+  });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+  const file = () =>
+    JSON.parse(readFileSync(join(dir, "workspaces", owner.wsId, "permissions.json"), "utf8"));
+
+  test("round-trips, stored so an older runtime reads it as disallow", async () => {
+    await store.setConnector(owner, "ats", { move: "ask", delete: "disallow" });
+    expect(await store.get(owner, "ats", "move")).toBe("ask");
+    expect(await store.getConnector(owner, "ats")).toEqual({ move: "ask", delete: "disallow" });
+    expect(file().connectors.ats).toEqual({
+      tools: { move: "disallow", delete: "disallow" },
+      approval: { move: "ask" },
+    });
+  });
+
+  test("is disallow when an older runtime dropped the approval map", async () => {
+    await store.setConnector(owner, "ats", { move: "ask" });
+    const record = file();
+    record.connectors.ats = { tools: record.connectors.ats.tools };
+    writeFileSync(join(dir, "workspaces", owner.wsId, "permissions.json"), JSON.stringify(record));
+    expect(await store.get(owner, "ats", "move")).toBe("disallow");
+  });
+
+  test("an approval entry alone allows nothing extra", async () => {
+    writeFileSync(
+      join(dir, "workspaces", owner.wsId, "permissions.json"),
+      JSON.stringify({ connectors: { ats: { approval: { move: "ask" } } } }),
+    );
+    expect(await store.get(owner, "ats", "move")).toBe("allow");
+  });
+
+  test("setting ask back to allow leaves nothing behind", async () => {
+    await store.setConnector(owner, "ats", { move: "ask" });
+    await store.setConnector(owner, "ats", { move: "allow" });
+    expect(file().connectors.ats).toBeUndefined();
+  });
+
+  test("concurrent changes to one file are all kept", async () => {
+    await Promise.all(
+      Array.from({ length: 20 }, (_, i) => store.setConnector(owner, "ats", { [`t${i}`]: "ask" })),
+    );
+    expect(Object.keys(await store.getConnector(owner, "ats"))).toHaveLength(20);
   });
 });

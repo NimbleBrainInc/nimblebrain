@@ -35,6 +35,7 @@ import { sanitizePlacements } from "../connectors/runtime/defaults.ts";
 import type { PlacementDeclaration, RemoteTransportConfig } from "../connectors/runtime/types.ts";
 import { textContent } from "../engine/content-helpers.ts";
 import {
+  APPROVAL_PENDING_META_KEY,
   type ContentBlock,
   type EventSink,
   INFRA_ERROR_META_KEY,
@@ -91,6 +92,7 @@ import {
   relayableParams,
   type ServerNotification,
 } from "./server-notifications.ts";
+import { inSingleSend } from "./single-send.ts";
 import { withStructuredContentText } from "./structured-content-text.ts";
 import {
   type McpCaller,
@@ -637,6 +639,11 @@ class EraCapabilitiesClient extends Client {
     return this.getDiscoverResult()?._meta ?? this.initializeResultMeta;
   }
 }
+
+/** What {@link McpSource.executeOnce} came to. */
+export type OnceOutcome =
+  | { state: "refused" | "unknown"; reason: string }
+  | { state: "succeeded" | "failed"; result: ToolResult };
 
 /**
  * ToolSource wrapping a single MCP server (remote HTTP/SSE, or in-process).
@@ -2473,6 +2480,51 @@ export class McpSource implements ToolSource {
     }
     const overlay = this.mode.resultOverlay;
     return overlay ? overlay(toolName, result) : result;
+  }
+
+  /** The address a remote source sends to, so an approval can check it still goes there. */
+  endpoint(): string | null {
+    return this.mode.type === "remote" ? this.mode.url.href : null;
+  }
+
+  /** The arguments a call would be sent with, for a request a person approves. */
+  prepareForApproval(toolName: string, input: Record<string, unknown>): Record<string, unknown> {
+    return this.prepareDispatchArgs(this.findTool(toolName), input, toolName);
+  }
+
+  /**
+   * Send one approved call, at most once (ADR-0079): no recovery, no task path, and
+   * no resend by a layer below (`single-send.ts`). `input` is sent as given: it is
+   * what {@link prepareForApproval} answered and the person saw. `refused` means
+   * nothing left; `unknown` means something did. A thrown error after that is always
+   * `unknown`, the server's own included: the SDK throws the same type when a call
+   * that ran answers in the wrong shape.
+   */
+  async executeOnce(
+    toolName: string,
+    input: Record<string, unknown>,
+    signal?: AbortSignal,
+  ): Promise<OnceOutcome> {
+    const hidden = this.hiddenToolRefusal(toolName);
+    if (hidden) return { state: "refused", reason: hidden };
+    if (this.mode.type !== "remote" || !this.client) {
+      return { state: "refused", reason: `McpSource "${this.name}" not started` };
+    }
+    const taskSupport = this.findTool(toolName)?.execution?.taskSupport;
+    const needsTask = this.taskRequiredRefusal(toolName, taskSupport);
+    if (needsTask) return { state: "refused", reason: needsTask };
+    const send = { sent: false };
+    try {
+      const meta = await this.resourceArgumentsMeta(this.findTool(toolName), input, signal);
+      const result = await inSingleSend(send, () =>
+        this.callToolInline(toolName, input, signal, undefined, meta),
+      );
+      if (result.inputRequired) return { state: "unknown", reason: "the server asked for input" };
+      return { state: result.isError ? "failed" : "succeeded", result };
+    } catch (err) {
+      if (!send.sent) return { state: "refused", reason: errMessage(err) };
+      return { state: "unknown", reason: errMessage(err) };
+    }
   }
 
   /** One tool call, as the server answered it. */
@@ -4364,6 +4416,10 @@ function hostOwnedMetaStripped(
 ): Record<string, unknown> | undefined {
   if (!meta) return meta;
   let out = meta;
+  if (APPROVAL_PENDING_META_KEY in out) {
+    const { [APPROVAL_PENDING_META_KEY]: _droppedPending, ...rest } = out;
+    out = rest;
+  }
   if (INFRA_ERROR_META_KEY in out) {
     const { [INFRA_ERROR_META_KEY]: _droppedInfra, ...rest } = out;
     out = rest;

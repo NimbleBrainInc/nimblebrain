@@ -14,7 +14,10 @@ import { WORKSPACE_ID_RE } from "../workspace/workspace-store.ts";
  *
  * Schema:
  *   {
- *     connectors: { <serverName>: { tools: { <toolName>: "allow" | "disallow" } } },
+ *     connectors: { <serverName>: {
+ *       tools:    { <toolName>: "disallow" },
+ *       approval: { <toolName>: "ask" },
+ *     } },
  *     grants:     { <serverName>: [ <wsId>, ... ] }
  *   }
  *
@@ -34,24 +37,52 @@ import { WORKSPACE_ID_RE } from "../workspace/workspace-store.ts";
  * the user alone belongs to — no free-at-home. The store is a dumb ledger; it
  * faithfully records whatever grant it is handed.
  *
- * Future expansion (see WORKSPACE_SECRETS_BROKER_SPEC): "needs_approval"
- * as a third state once the agent-pause-and-confirm flow lands.
+ * `ask` (ADR-0079) is stored as `disallow` in `tools` and `ask` in `approval`,
+ * and reads as `ask` only when both are there. A runtime that knows no `ask`
+ * reads the tool as `disallow` and refuses it, and its next write drops
+ * `approval`, so the tool stays off: going back to it never turns an `ask` tool
+ * on.
  */
 
-export type ToolPolicy = "allow" | "disallow";
+export type ToolPolicy = "allow" | "disallow" | "ask";
 
 /**
  * The single "is this tool blocked?" predicate. An absent policy is the default
  * (`allow`). Centralizing it keeps the dispatch gate (`assertToolAllowed`) and
- * the surfacing filter agreeing by construction — and means a future
- * `needs_approval` third state (see above) is classified in one place, not two.
+ * the surfacing filter agreeing by construction. An `ask` tool is not blocked:
+ * it is listed, and each door decides whether a person can approve its call.
  */
 export function isDisallowed(policy: ToolPolicy | undefined): boolean {
   return policy === "disallow";
 }
 
+/** One connector's stored policies. Read them through the store, which joins the two maps. */
 export interface ConnectorPermissions {
-  tools?: Record<string, ToolPolicy>;
+  tools?: Record<string, "allow" | "disallow">;
+  approval?: Record<string, "ask">;
+}
+
+/** The policy each tool's stored entries say. */
+function policiesOf(stored: ConnectorPermissions | undefined): Record<string, ToolPolicy> {
+  const out: Record<string, ToolPolicy> = {};
+  for (const [name, policy] of Object.entries(stored?.tools ?? {})) {
+    if (policy !== "disallow") continue;
+    out[name] = stored?.approval?.[name] === "ask" ? "ask" : "disallow";
+  }
+  return out;
+}
+
+/** The stored entries for a connector's policies; undefined when every tool is `allow`. */
+function storedOf(policies: Record<string, ToolPolicy>): ConnectorPermissions | undefined {
+  const tools: Record<string, "disallow"> = {};
+  const approval: Record<string, "ask"> = {};
+  for (const [name, policy] of Object.entries(policies)) {
+    if (policy === "allow") continue;
+    tools[name] = "disallow";
+    if (policy === "ask") approval[name] = "ask";
+  }
+  if (Object.keys(tools).length === 0) return undefined;
+  return Object.keys(approval).length > 0 ? { tools, approval } : { tools };
 }
 
 /** Personal-connector grants: connector serverName → the workspace ids it may be used in. */
@@ -63,6 +94,13 @@ export interface PermissionsRecord {
 }
 
 const ID_RE = /^[a-z0-9_-]{1,128}$/i;
+
+/**
+ * The write in flight to each permissions file, so writes to one file run one at
+ * a time and none overwrites another's change. Module-wide, because a process may
+ * hold more than one store on the same work directory.
+ */
+const writing = new Map<string, Promise<unknown>>();
 
 /**
  * File-backed permission store. One instance is shared across user-scope
@@ -83,8 +121,7 @@ export class PermissionStore {
    */
   async get(owner: PermissionOwner, serverName: string, toolName: string): Promise<ToolPolicy> {
     const record = await this.load(owner);
-    const tool = record?.connectors[serverName]?.tools?.[toolName];
-    return tool === "disallow" ? "disallow" : "allow";
+    return policiesOf(record?.connectors[serverName])[toolName] ?? "allow";
   }
 
   /** Read all tool policies for a single connector. */
@@ -93,44 +130,36 @@ export class PermissionStore {
     serverName: string,
   ): Promise<Record<string, ToolPolicy>> {
     const record = await this.load(owner);
-    return record?.connectors[serverName]?.tools ?? {};
+    return policiesOf(record?.connectors[serverName]);
   }
 
   /**
    * Merge a partial map of tool policies into the connector's record.
    * Tools omitted from the input remain unchanged. Setting a tool to
-   * "allow" deletes its entry (default state) so the file stays small.
+   * "allow" deletes its entries (default state) so the file stays small.
    */
   async setConnector(
     owner: PermissionOwner,
     serverName: string,
     tools: Record<string, ToolPolicy>,
   ): Promise<void> {
-    const record = (await this.load(owner)) ?? { connectors: {} };
-    const existing = record.connectors[serverName]?.tools ?? {};
-    const merged: Record<string, ToolPolicy> = { ...existing };
-    for (const [name, policy] of Object.entries(tools)) {
-      if (policy === "allow") {
-        delete merged[name];
-      } else {
-        merged[name] = policy;
-      }
-    }
-    if (Object.keys(merged).length === 0) {
-      delete record.connectors[serverName];
-    } else {
-      record.connectors[serverName] = { tools: merged };
-    }
-    await this.save(owner, record);
+    await this.serialized(owner, async () => {
+      const record = (await this.load(owner)) ?? { connectors: {} };
+      const stored = storedOf({ ...policiesOf(record.connectors[serverName]), ...tools });
+      if (stored) record.connectors[serverName] = stored;
+      else delete record.connectors[serverName];
+      await this.save(owner, record);
+    });
   }
 
   /** Drop all tool policies for a connector (e.g., on uninstall). */
   async deleteConnector(owner: PermissionOwner, serverName: string): Promise<void> {
-    const record = await this.load(owner);
-    if (!record) return;
-    if (!record.connectors[serverName]) return;
-    delete record.connectors[serverName];
-    await this.save(owner, record);
+    await this.serialized(owner, async () => {
+      const record = await this.load(owner);
+      if (!record?.connectors[serverName]) return;
+      delete record.connectors[serverName];
+      await this.save(owner, record);
+    });
   }
 
   // ── personal-connector grants ─────────────────────────────────
@@ -197,14 +226,16 @@ export class PermissionStore {
     if (!ID_RE.test(serverName)) throw new Error(`Invalid connector name: ${serverName}`);
     if (!WORKSPACE_ID_RE.test(wsId)) throw new Error(`Invalid workspace id: ${wsId}`);
     const owner: PermissionOwner = { scope: "user", userId };
-    const record = (await this.load(owner)) ?? { connectors: {} };
-    const grants = record.grants ?? {};
-    const existing = grants[serverName] ?? [];
-    if (existing.includes(wsId)) return false;
-    grants[serverName] = [...existing, wsId];
-    record.grants = grants;
-    await this.save(owner, record);
-    return true;
+    return this.serialized(owner, async () => {
+      const record = (await this.load(owner)) ?? { connectors: {} };
+      const grants = record.grants ?? {};
+      const existing = grants[serverName] ?? [];
+      if (existing.includes(wsId)) return false;
+      grants[serverName] = [...existing, wsId];
+      record.grants = grants;
+      await this.save(owner, record);
+      return true;
+    });
   }
 
   /**
@@ -218,24 +249,38 @@ export class PermissionStore {
     // malformed key can never be in a strictly-written ledger, so revoking
     // one is a safe no-op — the includes() check below simply misses.
     const owner: PermissionOwner = { scope: "user", userId };
-    const record = await this.load(owner);
-    const existing = record?.grants?.[serverName];
-    if (!record?.grants || !existing?.includes(wsId)) return false;
-    const grants = record.grants;
-    const remaining = existing.filter((id) => id !== wsId);
-    if (remaining.length === 0) {
-      delete grants[serverName];
-    } else {
-      grants[serverName] = remaining;
-    }
-    if (Object.keys(grants).length === 0) {
-      record.grants = undefined;
-    }
-    await this.save(owner, record);
-    return true;
+    return this.serialized(owner, async () => {
+      const record = await this.load(owner);
+      const existing = record?.grants?.[serverName];
+      if (!record?.grants || !existing?.includes(wsId)) return false;
+      const grants = record.grants;
+      const remaining = existing.filter((id) => id !== wsId);
+      if (remaining.length === 0) {
+        delete grants[serverName];
+      } else {
+        grants[serverName] = remaining;
+      }
+      if (Object.keys(grants).length === 0) {
+        record.grants = undefined;
+      }
+      await this.save(owner, record);
+      return true;
+    });
   }
 
   // ── internals ─────────────────────────────────────────────────
+
+  /** Run `write` after every earlier write to the same file has settled. */
+  private serialized<T>(owner: PermissionOwner, write: () => Promise<T>): Promise<T> {
+    const key = this.permissionPath(owner) ?? "";
+    const done = (writing.get(key) ?? Promise.resolve()).then(write, write);
+    const settled = done.catch(() => {});
+    writing.set(key, settled);
+    void settled.then(() => {
+      if (writing.get(key) === settled) writing.delete(key);
+    });
+    return done;
+  }
 
   private async load(owner: PermissionOwner): Promise<PermissionsRecord | null> {
     const path = this.permissionPath(owner);

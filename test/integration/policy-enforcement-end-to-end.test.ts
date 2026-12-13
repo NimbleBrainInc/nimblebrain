@@ -126,6 +126,7 @@ async function buildHarness(): Promise<Harness> {
       getPermissionStore: () => permissionStore,
       getLifecycle: () => lifecycle,
       getRegistryForWorkspace: () => registry,
+      auditToolPolicyChange: () => {},
     }),
     getIdentity: () => ADMIN,
     getWorkspaceId: () => wsId,
@@ -154,6 +155,23 @@ describe("policy enforcement: set_permissions → registry.execute", () => {
 
   afterEach(() => {
     rmSync(h.workDir, { recursive: true, force: true });
+  });
+
+  test("ask is refused for a connector that runs inside the server", async () => {
+    const setResult = await h.tool.handler({
+      action: "set_permissions",
+      serverName: "mock",
+      scope: "workspace",
+      tools: { destructive_write: "ask" },
+    });
+    expect(setResult.isError).toBe(true);
+    expect(
+      await h.permissionStore.get(
+        { scope: "workspace", wsId: h.wsId },
+        "mock",
+        "destructive_write",
+      ),
+    ).toBe("allow");
   });
 
   test("disallow round-trip: policy written via tool blocks the call at dispatch", async () => {

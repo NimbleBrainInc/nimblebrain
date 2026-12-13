@@ -376,8 +376,8 @@ export function createManageConnectorsTool(ctx: ManageConnectorsContext): InProc
         tools: {
           type: "object",
           description:
-            'For set_permissions: map of tool name → "allow" | "disallow". Tools omitted are unchanged.',
-          additionalProperties: { type: "string", enum: ["allow", "disallow"] },
+            'For set_permissions: map of tool name → "allow" | "disallow" | "ask". "ask" holds each call in chat until a person approves it, and refuses it everywhere else. Tools omitted are unchanged.',
+          additionalProperties: { type: "string", enum: ["allow", "disallow", "ask"] },
         },
         sources: {
           type: ["array", "null"],
@@ -4260,20 +4260,55 @@ async function handleSetPermissions(
     }
   }
 
-  const tools: Record<string, "allow" | "disallow"> = {};
-  for (const [name, raw] of Object.entries(toolsInput)) {
-    if (raw === "allow" || raw === "disallow") {
-      tools[name] = raw;
-    } else {
-      return errResult(`Invalid policy for "${name}": must be "allow" or "disallow".`);
-    }
-  }
+  const parsed = parsePolicies(toolsInput);
+  if ("error" in parsed) return errResult(parsed.error);
+  const { tools } = parsed;
+  const refused = Object.values(tools).includes("ask")
+    ? await askRefusal(ctx, owner, serverName)
+    : null;
+  if (refused) return refused;
   await ctx.runtime.getPermissionStore().setConnector(owner, serverName, tools);
+  ctx.runtime.auditToolPolicyChange(owner, serverName, tools, callerId);
   return {
     content: textContent(`Updated ${Object.keys(tools).length} tool policies.`),
     structuredContent: { ok: true, scope: owner.scope, serverName },
     isError: false,
   };
+}
+
+/** A `set_permissions` map, each value a policy; the first that is not one is the error. */
+function parsePolicies(
+  input: Record<string, unknown>,
+): { tools: Record<string, ToolPolicy> } | { error: string } {
+  const tools: Record<string, ToolPolicy> = {};
+  for (const [name, raw] of Object.entries(input)) {
+    if (raw !== "allow" && raw !== "disallow" && raw !== "ask") {
+      return { error: `Invalid policy for "${name}": must be "allow", "disallow" or "ask".` };
+    }
+    tools[name] = raw;
+  }
+  return { tools };
+}
+
+/**
+ * Why a connector's tools cannot be set to `ask`, or null when they can: a call
+ * is held and sent once only to a connector reached over the network (ADR-0079).
+ * A connector that is not running is not refused; a call to it is refused
+ * instead if it turns out to run inside the server.
+ */
+async function askRefusal(
+  ctx: ManageConnectorsContext,
+  owner: PermissionOwner,
+  serverName: string,
+): Promise<ToolResult | null> {
+  const source =
+    owner.scope === "workspace"
+      ? ctx.runtime.getRegistryForWorkspace(owner.wsId).getSource(serverName)
+      : await identityToolSource(ctx, owner.userId, serverName);
+  if (!source || (source instanceof McpSource && source.endpoint())) return null;
+  return errResult(
+    `"${serverName}" runs inside this server, so its tools cannot be set to "ask": a call to it cannot be held and sent once. Use "allow" or "disallow".`,
+  );
 }
 
 /**

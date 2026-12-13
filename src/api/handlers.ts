@@ -27,6 +27,7 @@ import { publicOrigin } from "../oauth/public-origin.ts";
 import { log } from "../observability/log.ts";
 import { resolveGrantedPersonalConnector } from "../orchestrator/index.ts";
 import {
+  ApprovalNotSettledError,
   ConversationAccessDeniedError,
   ConversationCorruptedError,
   ConversationNotFoundError,
@@ -88,6 +89,9 @@ const VERSION = process.env.NB_VERSION || pkg.version;
 function mapChatTurnError(err: unknown): Response | null {
   if (err instanceof RunInProgressError) {
     return runInProgressResponse(err.conversationId);
+  }
+  if (err instanceof ApprovalNotSettledError) {
+    return apiError(409, err.code, err.message, { requestId: err.requestId });
   }
   if (err instanceof ConversationNotFoundError) {
     return conversationNotFoundResponse(err.conversationId);
@@ -1643,6 +1647,9 @@ async function parseChatBody(
     ...(parsed.allowedTools !== undefined ? { allowedTools: parsed.allowedTools } : {}),
     ...(parsed.pluginRequestAnswer !== undefined
       ? { pluginRequestAnswer: parsed.pluginRequestAnswer }
+      : {}),
+    ...(parsed.toolApprovalAnswer !== undefined
+      ? { toolApprovalAnswer: parsed.toolApprovalAnswer }
       : {}),
     workspaceId,
     ...(identity ? { identity } : {}),
