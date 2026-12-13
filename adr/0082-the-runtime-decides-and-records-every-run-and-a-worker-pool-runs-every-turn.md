@@ -43,8 +43,25 @@ call against the run's spend accounts and clamps its output exactly, where the
 gateway admits a run's calls against a grant and can be passed by the calls in
 flight (ADR-0063; the gateway's charging per call is the proposed ADR in
 pull request #2015). It estimates a call a cancel cut off, where a worker's
-usage arrives only with its response. It times each call, where a call recorded
-over ACP carries no timing.
+usage arrives only with its response.
+
+Every model call of a hosted installation crosses its gateway, whichever runtime
+or agent makes it, so the gateway is where a call's usage, duration and cost are
+observed rather than reported. It counts a streamed call's usage as the stream
+passes and records what it has counted when the stream ends or is dropped. A
+provider reports a stream's output usage at or near the stream's end, and some
+report all of its usage only there, so a call cut off before then is billed for
+output that no layer between the agent and the provider sees. Its output can only be estimated, and the
+gateway, which sees what was streamed, is the one place that holds every call to
+estimate it from. An installation with no gateway has only its agent's report.
+
+The contract between the runtime and an agent is layered. ACP's stable methods
+are specified and versioned by ACP. Several the seam relies on are drafts: the
+system prompt field, `providers/*`, MCP over ACP and the network transport. What
+nimblebrain-agent takes and reports beyond ACP (its session options, its stop
+reason, each model call's usage, the keys on its tool calls and reasoning, its
+model error) is described in prose on each side, and the runtime restates its
+types and checks their shape when it reads them.
 
 An installation on one machine, a person's own or a self-hoster's, must run the
 same shape with no cluster.
@@ -63,10 +80,23 @@ stands). The in-process engine is removed once a worker holds every term it hold
 
 **A worker holds every term before the in-process engine is removed.** The
 gateway charges each call against one count per run, whichever replica serves it,
-so a budgeted run is held exactly on a worker. The worker reports each call's
-latency beside its usage, prices a call a cancel cut off, and caps the sessions it
-holds. Until then, the door routes a run the worker cannot hold to the native
-runtime, as ADR-0062 has it.
+so a budgeted run is held exactly on a worker. On an installation with a gateway,
+the usage ledger takes the gateway's count of each call, which covers a call
+whatever cut it off: the gateway estimates the output of a stream that ends
+before its usage does. The worker caps the sessions it holds. Until then, the
+door routes a run the worker cannot hold to the native runtime, as ADR-0062 has
+it.
+
+**An agent's own report is the record only where there is no gateway.** On an
+installation with no gateway, the ledger and the latency of each call come from
+what the agent reports beside its usage.
+
+**What the runtime and nimblebrain-agent exchange beyond ACP is a published,
+versioned schema.** The agent publishes its session options and its turn report,
+and the runtime validates what it sends and reads against them instead of
+restating their types. A release pair names the schema version it speaks, so a
+change to an ACP draft the seam relies on, or to the agent's own fields, is one
+coordinated change.
 
 **A release pairs the runtime with the agent it was tested with.** The release's
 Compose file names that agent release, the runtime's tests pin it, and a hosted
@@ -107,6 +137,12 @@ title and the fold between turns, on its own model client.
   native record.
 - A budgeted run depends on the gateway's count being shared across its replicas,
   so the gateway's state is part of how it scales.
+- The ledger has one source per installation: the gateway where there is one, the
+  agent's report where there is not. A call is counted the same whichever agent
+  made it, and an agent that misreports its usage cannot change what a hosted
+  run is charged.
+- The seam depends on ACP drafts. A draft that changes is absorbed by a new schema
+  version on both sides, which a release pair ships together.
 - Removing the in-process engine removes the routing ADR-0062 decides: once the
   worker holds every term, every run goes to it.
 
