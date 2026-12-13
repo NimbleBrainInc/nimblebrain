@@ -1,4 +1,4 @@
-# 0064. A run's grant is money, and the gateway charges each call what it cost
+# 0083. A run's grant is money, and the gateway charges each call what it cost
 
 - Status: Proposed
 - Date: 2026-11-15
