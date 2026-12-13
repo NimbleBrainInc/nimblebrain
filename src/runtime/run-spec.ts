@@ -3,7 +3,7 @@
  *
  * A run is one pass of the agentic loop on behalf of one principal, walled to
  * one workspace. Every way of starting one — a person typing in chat, the
- * tasks scheduler firing a cron tick, an operator pressing Run now —
+ * run worker running a task's due occurrence, an operator pressing Run now —
  * describes itself as a {@link RunSpec} and hands it to `Runtime.startRun`,
  * which establishes the run and returns a {@link RunHandle}.
  *
@@ -15,8 +15,11 @@
  * the establishment sequence.
  */
 
-import type { EventSourcedConversationStore } from "../conversation/event-sourced-store.ts";
-import type { Conversation } from "../conversation/types.ts";
+import type {
+  Conversation,
+  ConversationEventStore,
+  PluginRequestAnswer,
+} from "../conversation/types.ts";
 import type {
   ConnectorSkillCandidate,
   EventSink,
@@ -32,8 +35,14 @@ import type { RequestContext } from "./request-context.ts";
 import type { SpendAccount } from "./spend.ts";
 import type { AppContext, ChatResult, TurnUsage } from "./types.ts";
 
-/** A user-message text content block. */
-export type UserTextPart = { type: "text"; text: string };
+/**
+ * A user-message text content block. `attached` marks text the host added for
+ * an attachment (its extracted text, or a note naming it), which the model
+ * reads and the person does not: a conversation's display shows the person's
+ * own text and the attachment as a chip. The model boundary
+ * (`rehydrateUserResources`) sends only `type` and `text`.
+ */
+export type UserTextPart = { type: "text"; text: string; attached?: true };
 
 /** A user-message MCP `resource_link` attachment block. */
 export type UserResourceLinkPart = {
@@ -47,7 +56,7 @@ export type UserResourceLinkPart = {
  * What woke the agent. Exactly today's callers, no more:
  *
  *  - `chat`     — a person in a conversation (`/v1/workspaces/:wsId/chat*`, `startTurn`).
- *  - `schedule` — a tasks cron tick (`Scheduler.dispatchRun`).
+ *  - `schedule` — a task's scheduled occurrence (the run worker).
  *  - `manual`   — an operator pressing Run now (`tasks__run`).
  *  - `event`    — a notification a workspace admin routed to a task.
  *  - `api`      — a caller driving the runtime directly (embedded, CLI, evals).
@@ -78,7 +87,7 @@ export interface RunPrincipal {
 /** The conversation a run belongs to, for runs that have one. */
 export interface RunConversationBinding {
   /** The conversation's own workspace event store. */
-  store: EventSourcedConversationStore;
+  store: ConversationEventStore;
   /** The conversation record, already resolved (or created) by the door. */
   conversation: Conversation;
   /**
@@ -104,6 +113,8 @@ export interface RunInput {
   userId?: string;
   /** File references persisted alongside the message. */
   fileRefs?: FileReference[];
+  /** The plugin request this message answers, persisted alongside it. Chat only. */
+  pluginRequestAnswer?: PluginRequestAnswer;
   /**
    * Text matched against skill triggers. Present for a chat (the user's raw
    * message); absent for an unattended run, which matches no trigger — its
@@ -116,6 +127,11 @@ export interface RunInput {
    * activate and call.
    */
   allowedTools?: string[];
+  /**
+   * Glob patterns the run's owner consented to; an unattended run reaches only tools that
+   * match these as well as `allowedTools`. Unattended only.
+   */
+  consentedTools?: string[];
   /**
    * Skills, by catalog name, delivered in full ahead of the run's opening
    * message, so the run never depends on the model choosing to load them.
@@ -205,6 +221,14 @@ export interface RunSpec {
   /** Per-request event sink (SSE stream, executor tap) joined to the defaults. */
   sink?: EventSink;
   onAbort: RunAbortDisposition;
+  /**
+   * Called once, inside the run's own request context, when the run is
+   * established: past the gate, its opening message recorded, before any
+   * model call. For work the caller starts beside the run (a chat's first
+   * title), so it is attributed and scoped as the run is. It must not throw
+   * or block: the run does not wait for it.
+   */
+  onEstablished?: () => void;
 }
 
 /** A skill an unattended run declared, resolved to its body. */
@@ -249,13 +273,28 @@ export interface RunHandle {
   finishReason?: string;
   /** The last model call's provider-native stop reason. See `EngineResult.finishReasonRaw`. */
   finishReasonRaw?: string;
-  /** The account that stopped the run, when `stopReason` is `spend_limit`. */
+  /**
+   * The account that stopped the run, when `stopReason` is `spend_limit`. With
+   * `max_input_tokens`, `MODEL_GATEWAY_BUDGET_ACCOUNT` when the model gateway
+   * held the cap and refused the run's next call; absent when the engine did.
+   */
   spendAccountId?: string;
+  /**
+   * With a stop by one of the run's own spend accounts: `reserved` when other
+   * runs' reservations held what the run needed and the balance alone would
+   * have paid, else `exhausted` (`SpendHold.stopOf`).
+   */
+  spendStop?: "exhausted" | "reserved";
   /** See `EngineResult.wrapUpLimit`. */
   wrapUpLimit?: WrapUpLimit;
   usage: TurnUsage;
   /** The run's cost in USD; see `ChatResult.costUsd`. */
   costUsd: number;
+  /**
+   * Model calls at a model the catalog has no rates for, present only when
+   * non-zero. Their cost is not in `costUsd`, so the cost is incomplete.
+   */
+  unpricedCalls?: number;
   /** Every skill the run was given, or that missed it, in order. */
   skillsDelivered: SkillDelivery[];
 }
@@ -282,6 +321,8 @@ export interface RunComposition {
   connectorSkillCandidates: ConnectorSkillCandidate[];
   /** The skills the run declared, with the bodies its system prompt carries. */
   declaredSkills: DeclaredSkill[];
+  /** The focused app's guide skill, when `<app-guide>` carries its body this turn. */
+  guideSkill: string | null;
   /** The cached system prefix. */
   stableSystem: string;
   /** The per-run head that rides the latest user message instead of the prefix. */

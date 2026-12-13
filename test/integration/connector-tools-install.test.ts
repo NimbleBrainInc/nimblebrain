@@ -3,7 +3,6 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { NoopEventSink } from "../../src/adapters/noop-events.ts";
-import { ConnectorCatalog } from "../../src/connectors/catalog/catalog.ts";
 import type { CatalogListing } from "../../src/connectors/catalog/types.ts";
 import { ConnectorLifecycleManager } from "../../src/connectors/runtime/lifecycle.ts";
 import { textContent } from "../../src/engine/content-helpers.ts";
@@ -19,8 +18,8 @@ import { ToolRegistry } from "../../src/tools/registry.ts";
 import { WorkspaceContext } from "../../src/workspace/context.ts";
 import { WorkspaceStore } from "../../src/workspace/workspace-store.ts";
 import { CONNECTOR_FIXTURE_DIR } from "../helpers/connector-fixtures.ts";
+import { connectorListPluginRuntime } from "../helpers/connector-list-catalog.ts";
 import { installTestCredentialStore } from "../helpers/credential-store.ts";
-import { fakeFetch } from "../helpers/fake-fetch.ts";
 import { stub } from "../helpers/stub.ts";
 import { seedWorkspace } from "../helpers/test-workspace.ts";
 
@@ -100,7 +99,7 @@ async function buildHarness(
     getCredentialStore: () => credStore,
     getWorkspaceStore: () => workspaceStore,
     getWorkspaceContext: (id: string) => new WorkspaceContext({ wsId: id, workDir }),
-    getConnectorCatalog: () => new ConnectorCatalog(CONNECTOR_FIXTURE_DIR),
+    ...connectorListPluginRuntime(CONNECTOR_FIXTURE_DIR, { workDir, workspaces: workspaceStore }),
     getLifecycle: () => lifecycle,
     getRegistryForWorkspace: (_id: string) => workspaceRegistry,
     getPermissionStore: () =>
@@ -189,7 +188,7 @@ describe("manage_connectors.install (T010) — persisted shape + hard-error", ()
     });
     expect(result.isError).toBe(false);
     expect((result.content?.[0] as { text?: string } | undefined)?.text).toContain(
-      "in this workspace",
+      "Installed ai-granola-mcp@test",
     );
     const sc = result.structuredContent as { wsId?: string };
     expect(sc.wsId).toBe(personalWsId);
@@ -272,39 +271,6 @@ describe("manage_connectors.install (T010) — persisted shape + hard-error", ()
     );
     expect((sharedDoc.connectors as unknown[]).length).toBe(0);
     expect((personalDoc.connectors as unknown[]).length).toBe(1);
-  });
-
-  test("DCR connector binds its overlay via the canonical (reverse-DNS) identity, not the slug", async () => {
-    // The overlay repo is keyed by connector identity (`granola/SKILL.md`).
-    // Install must derive that identity from the canonical `entry.id`
-    // (`ai.granola/mcp` → `granola`), NOT the slugified serverName
-    // (`ai-granola-mcp`). This fixture serves the overlay ONLY at the correct
-    // `/granola/SKILL.md` path, so a regression that derives the identity from
-    // the slug 404s and binds nothing — failing the assertion below.
-    const overlayBody =
-      "---\nname: granola-usage\ndescription: How to use Granola.\n---\nUse Granola carefully.\n";
-    const fetchOnlyGranola = fakeFetch(async (url) => {
-      const u = typeof url === "string" ? url : url.toString();
-      return u.includes("/granola/SKILL.md")
-        ? new Response(overlayBody, { status: 200 })
-        : new Response("", { status: 404 });
-    });
-    h.runtime.getLifecycle().setConnectorSkillFetch(fetchOnlyGranola);
-
-    const result = await h.tool.handler({
-      action: "install",
-      entry: dcrEntry(),
-      wsId: h.sharedWsId,
-    });
-    expect(result.isError).toBe(false);
-
-    const wsDoc = JSON.parse(
-      readFileSync(join(h.workDir, "workspaces", h.sharedWsId, "workspace.json"), "utf-8"),
-    );
-    const installed = (
-      wsDoc.connectors as Array<{ url?: string; skillsLock?: Array<{ identity: string }> }>
-    ).find((b) => b.url === "https://mcp.granola.ai/mcp");
-    expect(installed?.skillsLock?.[0]?.identity).toBe("granola");
   });
 });
 

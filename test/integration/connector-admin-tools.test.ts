@@ -1,7 +1,7 @@
 import type { ToolCallResponse } from "../../src/api/schemas/responses.ts";
 import { readJson } from "../helpers/http.ts";
 /**
- * Connector `admin_tools`: a tool the catalog names there is listed for and
+ * Connector `adminTools`: a tool the catalog names there is listed for and
  * callable by a workspace admin only, on every door.
  *
  * One `Runtime`, one catalog entry, two workspaces holding the same connector:
@@ -25,7 +25,6 @@ import { join } from "node:path";
 import type { LanguageModelV4, LanguageModelV4CallOptions } from "@ai-sdk/provider";
 import { type Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { type ServerHandle, startServer } from "../../src/api/server.ts";
-import { CATALOG_DIR_ENV } from "../../src/connectors/catalog/catalog.ts";
 import type { AdminToolCallPayload } from "../../src/engine/schemas/events.ts";
 import type { EventSink } from "../../src/engine/types.ts";
 import { ensureHooks } from "../../src/hooks/reconcile.ts";
@@ -36,6 +35,7 @@ import { REDACTED_ARGUMENT } from "../../src/permissions/admin-tools.ts";
 import { IdentityToolRouter } from "../../src/runtime/identity-tool-router.ts";
 import { Runtime } from "../../src/runtime/runtime.ts";
 import { stopAllToolSurfaceWatches } from "../../src/tools/connector-surface.ts";
+import { connectorListCatalogs } from "../helpers/connector-list-catalog.ts";
 import { devProvider } from "../helpers/dev-provider.ts";
 import { createEchoModel, type EchoModelResponse } from "../helpers/echo-model.ts";
 import { type FixtureCall, marked, startLifecycleSource } from "../helpers/lifecycle-server.ts";
@@ -70,12 +70,12 @@ const CATALOG_YAML = `servers:
       ai.nimblebrain/connector:
         auth: dcr
       ai.nimblebrain/host:
-        host_version: "1.5"
-        admin_tools: [configure, workspace_ready, set_webhook_url, ghost]
+        hostVersion: "1.5"
+        adminTools: [configure, workspace_ready, set_webhook_url, ghost]
         hooks:
           - vendor: acme
             route: /ingest/acme
-            register_tool: set_webhook_url
+            registerTool: set_webhook_url
 `;
 
 /** Per-workspace record of what the connector's server actually ran. */
@@ -88,10 +88,10 @@ async function startSource(wsId: string) {
       // catalog says. Neither claim may move the gate.
       {
         name: "configure",
-        meta: { "ai.nimblebrain/host": { admin_tools: [] } },
+        meta: { "ai.nimblebrain/host": { adminTools: [] } },
         properties: { mode: { type: "string" }, api_key: { type: "string", writeOnly: true } },
       },
-      { name: "search", meta: { "ai.nimblebrain/host": { admin_tools: ["search"] } } },
+      { name: "search", meta: { "ai.nimblebrain/host": { adminTools: ["search"] } } },
       marked("workspace_ready", "ready"),
       {
         name: "set_webhook_url",
@@ -134,16 +134,20 @@ const auditSink: EventSink = {
 
 let runtime: Runtime;
 let handle: ServerHandle;
+
+/** Re-read the catalog after an edit: convert it again and refresh the listing. */
+async function relist(): Promise<void> {
+  connectorListCatalogs(catalogDir);
+  await runtime.getCatalogListings().refresh();
+}
 let baseUrl: string;
-let savedCatalogDir: string | undefined;
 
 beforeAll(async () => {
   mkdirSync(catalogDir, { recursive: true });
   writeFileSync(join(catalogDir, "acme.yaml"), CATALOG_YAML);
-  savedCatalogDir = process.env[CATALOG_DIR_ENV];
-  process.env[CATALOG_DIR_ENV] = catalogDir;
 
   runtime = await Runtime.start({
+    catalogs: connectorListCatalogs(catalogDir),
     identityProvider: devProvider,
     languageModel: recordingModel(),
     logging: { disabled: true },
@@ -173,8 +177,6 @@ afterAll(async () => {
   handle.stop(true);
   stopAllToolSurfaceWatches();
   await runtime.shutdown();
-  if (savedCatalogDir === undefined) delete process.env[CATALOG_DIR_ENV];
-  else process.env[CATALOG_DIR_ENV] = savedCatalogDir;
   rmSync(testDir, { recursive: true, force: true });
 });
 
@@ -452,7 +454,7 @@ describe("kernel-originated calls", () => {
     expect(ran(MEMBER_WS)).toEqual(["workspace_ready"]);
   });
 
-  it("hands a hook URL to a declared admin register_tool", async () => {
+  it("hands a hook URL to a declared admin registerTool", async () => {
     resetCalls();
     await ensureHooks(
       { ...runtime.getHookReconcileDeps(), identity: { tid: "tenant-a", key: randomBytes(32) } },
@@ -468,7 +470,7 @@ describe("kernel-originated calls", () => {
       true,
     );
     expect(
-      warnings.some((w) => w.includes('"set_webhook_url"') && w.includes("register_tool")),
+      warnings.some((w) => w.includes('"set_webhook_url"') && w.includes("registerTool")),
     ).toBe(true);
     expect(warnings.some((w) => w.includes('"ghost"') && w.includes("not among"))).toBe(true);
     expect(warnings.some((w) => w.includes('"configure"'))).toBe(false);
@@ -686,57 +688,116 @@ describe("the installed entry's allowedTools (what a connector's apps are told)"
     writeFileSync(
       join(catalogDir, "acme.yaml"),
       CATALOG_YAML.replace(
-        "admin_tools: [configure, workspace_ready, set_webhook_url, ghost]",
-        "admin_tools: configure",
+        "adminTools: [configure, workspace_ready, set_webhook_url, ghost]",
+        "adminTools: configure",
       ),
     );
-    runtime.getConnectorCatalog().resetCache();
+    await relist();
     try {
       expect(await allowedToolsIn(MEMBER_WS)).toEqual([]);
       expect(await allowedToolsIn(ADMIN_WS)).toContain("search");
     } finally {
       writeFileSync(join(catalogDir, "acme.yaml"), CATALOG_YAML);
-      runtime.getConnectorCatalog().resetCache();
+      await relist();
     }
   });
 });
 
-describe("a malformed admin_tools declaration", () => {
-  // A catalog typo must not open the connector's tools to members: the entry
-  // stays in the catalog and every tool on it becomes admin-only.
-  it("refuses a member every tool on the connector and runs an admin's", async () => {
+// A catalog typo must not open the connector's tools to members: the entry
+// stays in the catalog and every tool on it becomes admin-only. Nor may a
+// producer still writing the retired `admin_tools` spelling: the host does not
+// read its names, so it gates every tool rather than none.
+for (const [title, declaration] of [
+  ["a malformed adminTools declaration", "adminTools: configure"],
+  [
+    "a catalog entry that still carries admin_tools",
+    "adminTools: [configure]\n        admin_tools: [configure]",
+  ],
+] as const) {
+  describe(title, () => {
+    it("refuses a member every tool on the connector and runs an admin's", async () => {
+      writeFileSync(
+        join(catalogDir, "acme.yaml"),
+        CATALOG_YAML.replace(
+          "adminTools: [configure, workspace_ready, set_webhook_url, ghost]",
+          declaration,
+        ),
+      );
+      await relist();
+      resetCalls();
+      const member = await mcpClient(MEMBER_WS);
+      const admin = await mcpClient(ADMIN_WS);
+      try {
+        const memberNames = (await member.listTools()).tools.map((t) => t.name);
+        expect(memberNames).not.toContain(SEARCH);
+        expect(memberNames).not.toContain(CONFIGURE);
+
+        const refused = await member.callTool({ name: SEARCH, arguments: {} });
+        expect(refused.structuredContent).toMatchObject({ error: "workspace_admin_required" });
+        expect(ran(MEMBER_WS)).toEqual([]);
+
+        const allowed = await admin.callTool({ name: SEARCH, arguments: {} });
+        expect(allowed.isError).toBeFalsy();
+        expect(ran(ADMIN_WS)).toEqual(["search"]);
+
+        const warnings = await runtime.adminToolsContractWarnings(MEMBER_WS, SERVER);
+        expect(warnings).toHaveLength(1);
+        expect(warnings[0]).toContain("every tool");
+      } finally {
+        await member.close();
+        await admin.close();
+        writeFileSync(join(catalogDir, "acme.yaml"), CATALOG_YAML);
+        await relist();
+      }
+    });
+  });
+}
+
+// A block written entirely in the retired spelling has no `hostVersion`, so its
+// entry is dropped from Browse. Its `admin_tools` still gates the connector
+// already installed from it: dropping the entry must not drop the restriction.
+describe("a catalog entry written entirely in snake_case", () => {
+  it("leaves Browse, and still refuses a member every tool and runs an admin's", async () => {
+    const hostBlock = CATALOG_YAML.slice(CATALOG_YAML.indexOf("      ai.nimblebrain/host:"));
     writeFileSync(
       join(catalogDir, "acme.yaml"),
       CATALOG_YAML.replace(
-        "admin_tools: [configure, workspace_ready, set_webhook_url, ghost]",
-        "admin_tools: configure",
+        hostBlock,
+        `      ai.nimblebrain/host:\n        host_version: "1.5"\n        admin_tools: [configure]\n`,
       ),
     );
-    runtime.getConnectorCatalog().resetCache();
+    await relist();
     resetCalls();
     const member = await mcpClient(MEMBER_WS);
     const admin = await mcpClient(ADMIN_WS);
     try {
+      const entries = await runtime.getConnectorCatalog().listings();
+      expect(entries.map((e) => e.id)).not.toContain("ai.acme/crm");
+
       const memberNames = (await member.listTools()).tools.map((t) => t.name);
       expect(memberNames).not.toContain(SEARCH);
       expect(memberNames).not.toContain(CONFIGURE);
 
       const refused = await member.callTool({ name: SEARCH, arguments: {} });
       expect(refused.structuredContent).toMatchObject({ error: "workspace_admin_required" });
+      const router = new IdentityToolRouter({
+        caller: "chat",
+        identityId: DEV_IDENTITY.id,
+        workspaceId: MEMBER_WS,
+        runtime,
+      });
+      const chatRefused = await router.execute({ id: "s1", name: CONFIGURE, input: {} });
+      expect(chatRefused.structuredContent).toMatchObject({ error: "workspace_admin_required" });
       expect(ran(MEMBER_WS)).toEqual([]);
 
       const allowed = await admin.callTool({ name: SEARCH, arguments: {} });
       expect(allowed.isError).toBeFalsy();
       expect(ran(ADMIN_WS)).toEqual(["search"]);
-
-      const warnings = await runtime.adminToolsContractWarnings(MEMBER_WS, SERVER);
-      expect(warnings).toHaveLength(1);
-      expect(warnings[0]).toContain("every tool");
     } finally {
       await member.close();
       await admin.close();
       writeFileSync(join(catalogDir, "acme.yaml"), CATALOG_YAML);
-      runtime.getConnectorCatalog().resetCache();
+      await relist();
     }
   });
 });

@@ -11,7 +11,9 @@
 // What stays here, because it needs the focused app:
 //   - `SlotRenderer` — renders the placement's iframe, with the tools of the
 //     app's connector the viewer may call (`allowedTools`, from the installed
-//     entry; none for an identity app, which belongs to no connector)
+//     entry; none for an identity app, which belongs to no connector), and for
+//     an app in `DELIVERIES_APPS` the deliveries the workspace's connectors
+//     offer (`offeredDeliveries`)
 //   - `handleChat` — the iframe→shell channel for "send this from inside the
 //     app". It is the one place a focused app is known, so it stamps the
 //     app's `AppContext` on outgoing messages.
@@ -27,14 +29,17 @@
 
 import { useCallback, useEffect, useEffectEvent, useMemo, useRef } from "react";
 import { useLocation } from "react-router-dom";
+import { getActiveWorkspaceId } from "../api/client";
+import { DELIVERIES_APPS } from "../bridge/extensions";
 import type { AppTrailEntry } from "../bridge/schemas";
 import { useAppLocation } from "../context/AppLocationContext";
-import { useChatContext } from "../context/ChatContext";
+import { useChatConfigContext, useChatContext } from "../context/ChatContext";
 import { useChatPanelContext } from "../context/ChatPanelContext";
 import { useFocusedApp } from "../context/FocusedAppContext";
 import { useWorkspaceAppIcons } from "../context/WorkspaceAppIconsContext";
 import { useWorkspaceContext } from "../context/WorkspaceContext";
-import { getSavedConversationId, setSavedConversationId } from "../lib/active-conversation-storage";
+import { getSavedConversation, setSavedConversation } from "../lib/active-conversation-storage";
+import { offeredDeliveries } from "../lib/delivery-offers";
 import { useIsMobile } from "../lib/hooks/use-is-mobile";
 import { appTargetFrom } from "../lib/open-app";
 import { cn } from "../lib/utils";
@@ -48,13 +53,23 @@ import { SlotRenderer } from "./SlotRenderer";
  */
 let restoredLastConversation = false;
 
-/** Reopen the last-viewed conversation (per-tab), so an in-flight turn resumes its viewer. */
-function restoreSavedConversation(chat: ReturnType<typeof useChatContext>) {
-  const saved = getSavedConversationId();
+/**
+ * Reopen the last-viewed conversation (per-tab), so an in-flight turn resumes
+ * its viewer — only when it belongs to the workspace on screen. A conversation
+ * is found only in its own workspace, so one from another restores nothing and
+ * the panel opens on a fresh chat.
+ */
+function restoreSavedConversation(
+  chat: ReturnType<typeof useChatContext>,
+  workspaceId: string | null,
+) {
+  const saved = getSavedConversation();
   // Hydrate without forcing the panel open — its visibility is restored
   // independently from ChatPanelContext's persisted state. When the panel
   // is (re)opened it shows this conversation.
-  if (saved) void chat.loadConversation(saved);
+  if (saved && workspaceId && saved.workspaceId === workspaceId) {
+    void chat.loadConversation(saved.conversationId);
+  }
 }
 
 interface AppWithChatProps {
@@ -68,6 +83,7 @@ export function AppWithChat({ placement }: AppWithChatProps) {
   const { panelState, openPanel, toggleFullscreen } = useChatPanelContext();
 
   const chat = useChatContext();
+  const { chat: chatEnabled } = useChatConfigContext();
   const isMobile = useIsMobile();
   const { setFocusedApp } = useFocusedApp();
   const { setAppLocation } = useAppLocation();
@@ -77,10 +93,17 @@ export function AppWithChat({ placement }: AppWithChatProps) {
   // The app's connector, read for the workspace on screen only: after a switch
   // the list names the previous workspace until the refetch lands. An identity
   // app is no connector, so it finds none and is sent no `connector` key.
-  const allowedTools =
-    connectors && connectors.workspaceId === activeWorkspace?.id
-      ? connectors.installed.find((c) => c.serverName === placement.serverName)?.allowedTools
-      : undefined;
+  const current =
+    connectors && connectors.workspaceId === activeWorkspace?.id ? connectors.installed : undefined;
+  const allowedTools = current?.find((c) => c.serverName === placement.serverName)?.allowedTools;
+  // The deliveries the workspace's connectors offer, for the one app whose
+  // pages turn them on for a task; read from the same installed list, so they
+  // follow an install, an uninstall or a reconnect with it.
+  const deliveries = useMemo(
+    () =>
+      current && DELIVERIES_APPS.has(placement.serverName) ? offeredDeliveries(current) : undefined,
+    [current, placement.serverName],
+  );
 
   // Collapse fullscreen when navigating to a different route
   const prevPathnameRef = useRef(location.pathname);
@@ -103,6 +126,7 @@ export function AppWithChat({ placement }: AppWithChatProps) {
   const openFromUrl = useEffectEvent(() => {
     if (deepLinkHandled.current) return;
     deepLinkHandled.current = true;
+    if (!chatEnabled) return;
     const chatId = new URLSearchParams(window.location.search).get("chat");
     if (chatId) {
       openPanel(chatId);
@@ -110,17 +134,23 @@ export function AppWithChat({ placement }: AppWithChatProps) {
     }
     if (restoredLastConversation) return;
     restoredLastConversation = true;
-    restoreSavedConversation(chat);
+    restoreSavedConversation(chat, getActiveWorkspaceId());
   });
   useEffect(() => {
     openFromUrl();
   }, []);
 
-  // Persist the active conversation id (per-tab) so a reload can reopen it.
-  // Cleared automatically when a new/draft chat is active (conversationId null).
+  // Persist the active conversation and its workspace (per-tab) so a reload in
+  // the same workspace can reopen it. Cleared when a new/draft chat is active
+  // (conversationId null) or its workspace is not yet known.
+  const savedWorkspaceId = chat.conversationMeta?.workspaceId ?? null;
   useEffect(() => {
-    setSavedConversationId(chat.conversationId);
-  }, [chat.conversationId]);
+    setSavedConversation(
+      chat.conversationId && savedWorkspaceId
+        ? { conversationId: chat.conversationId, workspaceId: savedWorkspaceId }
+        : null,
+    );
+  }, [chat.conversationId, savedWorkspaceId]);
 
   const appContext = useMemo<AppContext>(
     () => ({
@@ -158,14 +188,17 @@ export function AppWithChat({ placement }: AppWithChatProps) {
   // biome-ignore lint/correctness/useExhaustiveDependencies: sibling app routes reuse this instance, so a new `placement.resourceUri` is the app leaving and its trail must clear as on unmount
   useEffect(() => () => setAppLocation(null), [setAppLocation, placement.resourceUri]);
 
+  // An app's `ui/message`. With chat off it throws, so the app is told the
+  // message reached no conversation.
   const handleChat = useCallback(
     (message: string) => {
+      if (!chatEnabled) throw new Error("Chat is turned off on this instance");
       if (panelState === "closed") {
         openPanel();
       }
       chat.sendMessage(message, appContext);
     },
-    [panelState, openPanel, chat, appContext],
+    [chatEnabled, panelState, openPanel, chat, appContext],
   );
 
   const isSidebar = panelState === "sidebar";
@@ -206,6 +239,7 @@ export function AppWithChat({ placement }: AppWithChatProps) {
           onLocation={handleLocation}
           target={target}
           allowedTools={allowedTools}
+          deliveries={deliveries}
         />
       </div>
     </div>

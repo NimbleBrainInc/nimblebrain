@@ -23,7 +23,6 @@ import Ajv, { type ValidateFunction } from "ajv";
 import addFormats from "ajv-formats";
 import type { CredentialRef } from "../../tools/credential-ref.ts";
 import type { ConnectorAuthKind } from "../auth-kind.ts";
-import type { HostManifestMeta } from "../runtime/types.ts";
 
 /** Optional sized icon. Upstream Icon definition. */
 export interface Icon {
@@ -298,20 +297,19 @@ export interface NimbleBrainConnectorMeta {
    * tool reporting on some other credential the same way.
    */
   inBandAuthErrors?: string[];
-  /** Search/filter tags surfaced on the Browse card. */
+  /**
+   * The job the connector does, as the text to show ("Sales & support"). Optional
+   * display metadata: Browse groups and filters by it when an entry has one, and
+   * shows nothing for it when an entry has none. The runtime holds no list of
+   * categories, so any catalog's value is shown as written.
+   */
+  category?: string;
+  /** Search keywords: words a person might type that the title and description lack. */
   tags?: string[];
   /** Marks the connector as exposing a UI surface — sets the "Interactive" badge. */
   interactive?: boolean;
   /** Optional connector-specific docs URL surfaced on the Configure page. */
   docsUrl?: string;
-  /**
-   * Offer this connector for PERSONAL (identity-plane) connection — the curated
-   * set surfaced on the profile's Connectors page. Only DCR connectors are
-   * actually installable on the identity plane today, so a non-DCR entry flagged
-   * `personal` is still filtered out server-side (`list_personal_catalog`); the
-   * flag is the operator's opt-in, the auth check is the hard gate.
-   */
-  personal?: boolean;
   /**
    * How to ask the connected service which account it is signed in as, for a
    * service whose sign-in names none: `{ tool, arguments?, field }`. Read
@@ -335,7 +333,8 @@ export interface ServerDetail {
   remotes?: RemoteTransport[];
   _meta?: Record<string, unknown> & {
     "ai.nimblebrain/connector"?: NimbleBrainConnectorMeta;
-    "ai.nimblebrain/host"?: HostManifestMeta;
+    /** Raw catalog JSON; read it through `getNimbleBrainHostMeta` (`host-meta.ts`). */
+    "ai.nimblebrain/host"?: unknown;
   };
 }
 
@@ -350,53 +349,11 @@ export function getNimbleBrainConnectorMeta(s: ServerDetail): NimbleBrainConnect
 /**
  * Reverse-DNS namespace key for the host-integration `_meta` extension —
  * how a server declares its UI placement in the NimbleBrain host shell.
- * See schemas.nimblebrain.ai/v1/nimblebrain-host.schema.json.
+ * See schemas.nimblebrain.ai/host/v1/host.schema.json. Read through
+ * `getNimbleBrainHostMeta` (`host-meta.ts`), never directly: the block is raw
+ * catalog JSON.
  */
 export const NIMBLEBRAIN_HOST_META_KEY = "ai.nimblebrain/host";
-
-/** Convenience accessor for the host-integration extension. */
-export function getNimbleBrainHostMeta(s: ServerDetail): HostManifestMeta | undefined {
-  return s._meta?.[NIMBLEBRAIN_HOST_META_KEY] as HostManifestMeta | undefined;
-}
-
-/**
- * The connector-skill identity rule, over the two values that determine it.
- * Identity is a FLAT connector slug — a gmail connector is `gmail` whether it
- * is Composio-backed or a remote MCP server. For a Composio connector that is
- * the toolkit slug (stable across deployments, unlike the per-account auth
- * config id); otherwise it is the connector segment of the reverse-DNS server
- * name (`com.notion/mcp` -> `notion`, `app.linear/mcp` -> `linear`). Shared by
- * {@link connectorSkillIdentity} (ServerDetail callers) and the install path
- * (which has the toolkit + server name directly, not a ServerDetail).
- *
- * The non-Composio rule takes the LAST dotted label before the path, which fits
- * our curated first-party forms (`com.notion`, `app.linear`). It would derive
- * `<org>` (not `<server>`) from the registry-standard `io.github.<org>/<server>`
- * form — harmless today (overlays exist only for curated first-party connectors
- * and a wrong slug is a non-fatal 404), but revisit if an
- * `io.github.*`-style connector ever needs an overlay.
- */
-export function connectorSkillIdentityFrom(
-  composioToolkit: string | undefined,
-  serverName: string,
-): string {
-  const toolkit = composioToolkit?.trim();
-  if (toolkit) return toolkit;
-  return serverName.split("/")[0]?.split(".").pop() || serverName;
-}
-
-/**
- * Stable identity used to look up a curated connector-skill overlay in the
- * public overlay repo, laid out as `<identity>/SKILL.md`. See
- * {@link connectorSkillIdentityFrom} for the rule. `name` is required on
- * `ServerDetail`, so a usable identity is always derivable.
- */
-export function connectorSkillIdentity(detail: ServerDetail): string {
-  return connectorSkillIdentityFrom(
-    getNimbleBrainConnectorMeta(detail)?.composio?.toolkit,
-    detail.name,
-  );
-}
 
 // ── ajv validator (compiled once at module load) ────────────────────
 

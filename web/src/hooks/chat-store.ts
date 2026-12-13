@@ -1,6 +1,9 @@
+import type { PluginRequestAnswer } from "../_generated/platform-schemas/plugins";
 import {
+  ApiClientError,
   callTool,
   cancelChatTurn,
+  getActiveWorkspaceId,
   getAuthToken,
   startChatTurn,
   startChatTurnMultipart,
@@ -119,6 +122,12 @@ export interface ChatMessage {
   timestamp?: string;
   userId?: string;
   files?: MessageFileAttachment[];
+  /**
+   * Set when this user message is the person's answer to a plugin request
+   * card, sent by the card: the timeline shows it as that answer, not as
+   * something they typed.
+   */
+  pluginRequestAnswer?: PluginRequestAnswer;
   /** Skills the runtime composed into this turn's prompt — the Context Ledger
    *  line. Set from the live `skills.loaded` event and re-derived on reopen from
    *  the persisted turn. Absent when the turn loaded no skills. */
@@ -128,6 +137,8 @@ export interface ChatMessage {
    *  read). Drives the resume reconcile — a partial snapshot vs a finished turn. */
   pending?: boolean;
   error?: string;
+  /** The stream's machine-readable code for `error` (`StreamErrorEvent.error`). */
+  errorCode?: string;
   usage?: {
     inputTokens: number;
     outputTokens: number;
@@ -141,20 +152,21 @@ export interface ChatMessage {
 
 /** Conversation-level metadata (conversations are single-owner). */
 export interface LoadedConversationMeta {
-  ownerId?: string;
   /**
-   * The model this conversation is bound to, from `conversations__get`. Fixed
+   * The model this conversation is bound to, which the runtime's REST door adds to
+   * `conversations__get`. Fixed
    * at create and never changes, so the composer states it rather than
    * offering it. Absent until the conversation's metadata has arrived.
    */
   model?: string;
   /**
-   * The workspace this conversation is sealed to (from the server's
-   * `conversations__get` metadata). The panel uses it to avoid resuming a
-   * conversation that belongs to a workspace other than the one currently
-   * focused — see `ChatProvider`'s re-scope effect. Absent on legacy records
-   * with no stamped workspace; absence means "workspace unknown — don't reconcile", which preserves the
-   * open-in-progress race guard.
+   * The workspace this conversation lives in: the one its `conversations__get`
+   * was read in, or the one its first turn was started in. Its event stream
+   * and Stop name this workspace, because the server looks for a conversation
+   * only in the workspace a request names. The panel also compares it with
+   * the focused workspace — see `ChatProvider`'s re-scope effect. Absent until
+   * the conversation has been read or started, and absence means "workspace
+   * unknown — don't reconcile", which is the open-in-progress race guard.
    */
   workspaceId?: string;
 }
@@ -281,6 +293,7 @@ export interface StartTurnParams {
   model?: string;
   files?: File[];
   currentUserId?: string;
+  pluginRequestAnswer?: PluginRequestAnswer;
 }
 
 // ---------------------------------------------------------------------------
@@ -392,6 +405,7 @@ function buildOptimisticUserMessage(
     // but it is not dead code. Keep it.
     ...(params.currentUserId ? { userId: params.currentUserId } : {}),
     ...(userFiles && userFiles.length > 0 ? { files: userFiles } : {}),
+    ...(params.pluginRequestAnswer ? { pluginRequestAnswer: params.pluginRequestAnswer } : {}),
   };
 }
 
@@ -402,19 +416,86 @@ function buildChatRequest(slice: ConversationSlice, params: StartTurnParams): Ch
     ...(slice.conversationId ? { conversationId: slice.conversationId } : {}),
     ...(params.appContext ? { appContext: params.appContext } : {}),
     ...(params.model ? { model: params.model } : {}),
+    ...(params.pluginRequestAnswer ? { pluginRequestAnswer: params.pluginRequestAnswer } : {}),
   };
 }
 
-/** A loaded conversation: server metadata plus its reconstructed messages. */
+/**
+ * The active workspace: the focused one, which the panel starts and opens
+ * conversations in. Throws when there is none, as a workspace route would.
+ */
+function requireActiveWorkspace(): string {
+  const workspaceId = getActiveWorkspaceId();
+  if (!workspaceId) {
+    throw new ApiClientError(
+      "no_active_workspace",
+      "No active workspace; cannot start or open a conversation.",
+      0,
+    );
+  }
+  return workspaceId;
+}
+
+/**
+ * Start a turn in the active workspace, the focused one the panel sends from.
+ * The workspace is read once and returned, so the start, the stream and Stop
+ * all name the same workspace even if the focus moves meanwhile.
+ */
+async function startInActiveWorkspace(
+  req: ChatRequest,
+  files: File[] | undefined,
+): Promise<{ workspaceId: string; conversationId: string }> {
+  const workspaceId = requireActiveWorkspace();
+  const { conversationId } =
+    files && files.length > 0
+      ? await startChatTurnMultipart(req, files, workspaceId)
+      : await startChatTurn(req, workspaceId);
+  return { workspaceId, conversationId };
+}
+
+/**
+ * A loaded conversation: its metadata plus its messages. `model` (the conversation's
+ * binding) is the runtime's own fact, which its REST door adds to the contract's `get`.
+ */
 interface LoadedConversation {
   metadata: {
     id: string;
-    ownerId?: string;
-    workspaceId?: string;
     title?: string | null;
     model?: string;
   };
   messages: ChatMessage[];
+}
+
+/**
+ * A stored message's tool calls with their app named, from each call's wire name: the
+ * conversations contract carries the name only, and the timeline needs the app that owns
+ * a call's resources.
+ */
+function withAppNames(message: ChatMessage): ChatMessage {
+  const named = (calls: ToolCallDisplay[] | undefined) =>
+    calls?.map((tc) => (tc.appName ? tc : { ...tc, appName: appNameFromToolName(tc.name) }));
+  return {
+    ...message,
+    ...(message.toolCalls ? { toolCalls: named(message.toolCalls) } : {}),
+    ...(message.blocks
+      ? {
+          blocks: message.blocks.map((b) =>
+            b.type === "tool" ? { ...b, toolCalls: named(b.toolCalls) ?? [] } : b,
+          ),
+        }
+      : {}),
+  };
+}
+
+/**
+ * A stored message as the timeline shows it. The conversations contract states every ended
+ * run's `stopReason`, `"complete"` included; the timeline notes only a run that did not
+ * complete, as a streamed turn does.
+ */
+function fromStored(message: ChatMessage): ChatMessage {
+  if (message.stopReason !== "complete") return withAppNames(message);
+  const { stopReason: _complete, ...rest } = message;
+  return withAppNames(rest);
 }
 
 /**
@@ -834,7 +915,12 @@ export function createChatStore(): ChatStore {
     return "fallthrough";
   }
 
-  function openConnection(slice: ConversationSlice, conversationId: string, resume: boolean): void {
+  function openConnection(
+    slice: ConversationSlice,
+    conversationId: string,
+    workspaceId: string,
+    resume: boolean,
+  ): void {
     closeConnection(slice);
     slice.resumeOnSubscribe = resume;
     slice.watchingOwnTurn = !resume;
@@ -848,6 +934,7 @@ export function createChatStore(): ChatStore {
     let dropEvents = false;
     slice.connection = connectConversationStream({
       conversationId,
+      workspaceId,
       token: getAuthToken() ?? undefined,
       afterSeq: 0,
       onSubscribed: (info) => {
@@ -933,6 +1020,7 @@ export function createChatStore(): ChatStore {
         content: evt.content,
         ...(evt.timestamp ? { timestamp: evt.timestamp } : {}),
         ...(evt.userId ? { userId: evt.userId } : {}),
+        ...(evt.pluginRequestAnswer ? { pluginRequestAnswer: evt.pluginRequestAnswer } : {}),
       };
       const assistantMsg: ChatMessage = {
         role: "assistant",
@@ -1173,7 +1261,7 @@ export function createChatStore(): ChatStore {
     const updated = [...slice.messages];
     const last = updated[updated.length - 1];
     if (last?.role === "assistant") {
-      updated[updated.length - 1] = { ...last, error: evt.message };
+      updated[updated.length - 1] = { ...last, error: evt.message, errorCode: evt.error };
       slice.messages = updated;
     } else {
       slice.error = evt.message;
@@ -1263,14 +1351,10 @@ export function createChatStore(): ChatStore {
     commit(slice);
 
     const req = buildChatRequest(slice, params);
-
+    let workspaceId: string;
     let conversationId: string;
     try {
-      const result =
-        params.files && params.files.length > 0
-          ? await startChatTurnMultipart(req, params.files)
-          : await startChatTurn(req);
-      conversationId = result.conversationId;
+      ({ workspaceId, conversationId } = await startInActiveWorkspace(req, params.files));
     } catch (err) {
       handleTurnError(slice, err);
       slice.isStreaming = false;
@@ -1286,16 +1370,20 @@ export function createChatStore(): ChatStore {
       hooks?.onConversationId?.(conversationId);
       commit(slice);
     }
+    if (slice.meta?.workspaceId !== workspaceId) {
+      slice.meta = { ...slice.meta, workspaceId };
+      commit(slice);
+    }
 
     // Watch the turn we just started (fresh turn — not a resume).
-    openConnection(slice, conversationId, false);
+    openConnection(slice, conversationId, workspaceId, false);
 
     // Stop was pressed before we had a conversationId — honor it now. The
     // server's `cancelled` frame arrives on the connection just opened and
     // clears the streaming state.
     if (slice.cancelRequested) {
       slice.cancelRequested = false;
-      void cancelChatTurn(conversationId).catch((err) => {
+      void cancelChatTurn(conversationId, workspaceId).catch((err) => {
         console.warn("[chat-store] deferred cancel failed", err);
       });
     }
@@ -1330,25 +1418,31 @@ export function createChatStore(): ChatStore {
     ensureSlice(id, { conversationId: id });
     const slice = byKey.get(id);
     if (slice) slice.error = null;
+    // Read in the active workspace (the focused one). The server finds a
+    // conversation only in the workspace a request names, so one stored in any
+    // other workspace is not found here, and the panel shows the load error.
     try {
-      const res = await callTool("conversations", "get", { id, expand: "full" });
+      const workspaceId = requireActiveWorkspace();
+      const res = await callTool("conversations", "get", { id, expand: "full" }, { workspaceId });
       const current = byKey.get(id);
       if (!current) return;
       const parsed = parseConversationResult(res);
+      // The server finds a conversation only in the workspace a request names, so the
+      // one it was read in is the one it lives in.
+      const readIn = workspaceId;
       current.conversationId = parsed.metadata.id;
       aliasSlice(current, parsed.metadata.id);
       current.meta = {
-        ownerId: parsed.metadata.ownerId,
-        workspaceId: parsed.metadata.workspaceId,
-        model: parsed.metadata.model,
+        workspaceId: readIn,
+        ...(parsed.metadata.model ? { model: parsed.metadata.model } : {}),
       };
       current.title = parsed.metadata.title ?? null;
-      current.messages = parsed.messages ?? [];
+      current.messages = (parsed.messages ?? []).map(fromStored);
       current.hydrated = true;
       commit(current);
       // Attach to any in-flight turn (resume — trims a stale in-flight turn
       // from the loaded history if the server says one is active).
-      openConnection(current, parsed.metadata.id, true);
+      openConnection(current, parsed.metadata.id, readIn, true);
     } catch (err) {
       handleLoadError(id, err);
     }
@@ -1366,7 +1460,13 @@ export function createChatStore(): ChatStore {
     // The server emits a terminal `cancelled` event which finalizes the slice;
     // no optimistic mutation needed. Surface a failed cancel — without this the
     // turn keeps running, Stop silently did nothing, and the rejection is lost.
-    void cancelChatTurn(slice.conversationId).catch((err) => {
+    // A conversation with an id was read or started, so its workspace is known.
+    const workspaceId = slice.meta?.workspaceId;
+    if (!workspaceId) {
+      console.warn("[chat-store] cancel skipped: the conversation's workspace is unknown");
+      return;
+    }
+    void cancelChatTurn(slice.conversationId, workspaceId).catch((err) => {
       console.warn("[chat-store] cancel failed", err);
     });
   }
@@ -1442,7 +1542,8 @@ export function createChatStore(): ChatStore {
     // re-tails (or, if it ended while we were away, the server-authoritative
     // reconcile in onSubscribed clears the stuck spinner).
     for (const slice of allSlices) {
-      if (slice.isStreaming && slice.conversationId && !slice.connection) {
+      const workspaceId = slice.meta?.workspaceId;
+      if (slice.isStreaming && slice.conversationId && workspaceId && !slice.connection) {
         // The trailing turn IS this slice's in-flight turn (it's streaming it),
         // built live so it carries no disk `pending` flag — the resume reconcile
         // can't recognize it. The replay (afterSeq:0) re-sends the whole turn
@@ -1450,7 +1551,7 @@ export function createChatStore(): ChatStore {
         // echo is consumed and the assistant rebuilt from the replay, exactly
         // like a fresh send — NOT appended as a duplicate user+assistant pair.
         slice.pendingEcho = true;
-        openConnection(slice, slice.conversationId, true);
+        openConnection(slice, slice.conversationId, workspaceId, true);
       }
     }
   }

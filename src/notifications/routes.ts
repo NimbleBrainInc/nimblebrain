@@ -52,12 +52,7 @@ import type {
   NotificationDeliverTarget,
   NotificationLevel,
 } from "../platform/schemas/notifications.ts";
-import type {
-  EventWakeAck,
-  EventWakeRequest,
-  EventWakeSettlement,
-} from "../platform/tasks/event-trigger.ts";
-import { backoffDelay } from "../platform/tasks/scheduler.ts";
+import { deliveryRetryDelayMs, deliveryRetryOwed } from "../util/delivery-attempts.ts";
 import type { WorkspaceStore } from "../workspace/workspace-store.ts";
 import { notificationInboxUrl } from "../workspace/workspace-url.ts";
 import { type NotificationRoute, readNotificationsConfig, setRouteDisabled } from "./config.ts";
@@ -71,20 +66,6 @@ import {
   notificationPresentation,
 } from "./types.ts";
 
-/**
- * Attempts one tool target gets before the row goes `failed`, and the waits
- * between them.
- *
- * Three attempts spanning five minutes: immediately, a minute later, four
- * minutes after that. Long enough to ride out a connector restart or a brief
- * upstream outage, short enough that an operator watching the ledger after
- * writing a route learns the answer while still watching. Beyond that the
- * failure is not transient and a fourth attempt is a message nobody is waiting
- * for any more.
- */
-export const MAX_ROUTE_ATTEMPTS = 3;
-const ROUTE_RETRY_DELAYS_MS = [60_000, 240_000] as const;
-
 /** How often the loop looks for a retry that has come due. */
 export const RETRY_TICK_MS = 20_000;
 
@@ -96,6 +77,41 @@ interface ResolvedTarget {
   /** Its position in the route's `deliver` list. Half of a ledger row's identity. */
   index: number;
   input?: Record<string, unknown>;
+}
+
+/** One routed notification offered to the task a route names. */
+export interface TaskEventOffer {
+  wsId: string;
+  /** The task the route names. */
+  taskId: string;
+  /**
+   * The route's author, which is also the task's owner: the settings surface
+   * only offers a route the caller's own tasks, and the offer is walled to
+   * that owner, so a task belonging to somebody else is simply not found.
+   */
+  ownerId: string;
+  item: Notification;
+}
+
+/**
+ * The task's answer. Accepted means the task recorded the event durably: the
+ * delivery is done, and the run it joins is the task's own record. A refusal
+ * carries the outcome the task chose.
+ */
+export type TaskEventAnswer =
+  | { accepted: true }
+  | {
+      accepted: false;
+      outcome: Extract<DeliveryOutcome, "skipped" | "denied" | "failed">;
+      classification: string;
+      reason: string;
+    };
+
+/** Where one item's offer to a task ended up. */
+interface TaskEventSettlement {
+  outcome: Extract<DeliveryOutcome, "delivered" | "skipped" | "denied" | "failed">;
+  classification?: string;
+  reason?: string;
 }
 
 /** One outstanding attempt, indexed in memory and authoritative on disk. */
@@ -124,12 +140,10 @@ export interface RouteDispatcherDeps {
   /**
    * The tasks end of a `kind: "agent"` target — the only path from a
    * delivery to an agent run, and injected for the reason `dispatch` is: this
-   * module must not be able to reach a scheduler on its own.
-   *
-   * Absent in a runtime built without tasks, in which case a route naming
-   * one gets a ledger row saying so rather than silence.
+   * module reaches the task only through the runtime. A runtime with no tasks
+   * plugin answers `tasks_unavailable`.
    */
-  wakeTask?: (req: EventWakeRequest) => EventWakeAck;
+  offerToTask: (offer: TaskEventOffer) => Promise<TaskEventAnswer>;
   /**
    * Every workspace with an inbox, for the one-time resume scan.
    *
@@ -243,16 +257,13 @@ export class RouteDispatcher {
       return;
     }
     for (const { item, row } of rows) {
-      // An agent target left `deferred` is a debounce window that died with the
-      // process that opened it. The batch is NOT re-formed: the items that were
-      // in it are unknown (the window is memory, deliberately — it is one run's
-      // input and never definition), and re-firing from what a single row names
-      // would start a run for a fraction of a batch, minutes or hours late, for
-      // events an operator may since have handled. Closed out instead, so the
-      // ledger says the run did not happen rather than leaving a row that
-      // nothing in this process will ever look at again.
+      // An agent target left `deferred` is an offer whose answer died with the
+      // process that made it. It is not offered again: the task may have
+      // recorded it, and a second offer, minutes or hours late, could start a
+      // second run for an event an operator has since handled. Closed out
+      // instead, so the ledger does not hold a row nothing will look at again.
       if (row.kind === "agent") {
-        if (row.outcome === "deferred") this.#closeLostBatch(wsId, item, row);
+        if (row.outcome === "deferred") this.#closeUnansweredOffer(wsId, item, row);
         continue;
       }
       if (row.outcome !== "pending") continue;
@@ -303,8 +314,8 @@ export class RouteDispatcher {
    * to channels they did not ask to be tested.
    *
    * Awaits the tool targets, so a caller that awaits this can read the ledger
-   * immediately. Agent targets are offered into their debounce window and stay
-   * `deferred`, which is the honest answer for a target whose run has not begun.
+   * immediately. Agent targets are offered to their task and stay `deferred`
+   * until it answers.
    */
   async dispatchOne(wsId: string, item: Notification, routeId: string): Promise<void> {
     await this.#enqueue(wsId, async () => {
@@ -362,7 +373,7 @@ export class RouteDispatcher {
           if (!this.#pending.has(key)) {
             this.#pending.set(key, {
               ...entry,
-              dueAt: this.#now() + retryDelayMs(Math.max(entry.attempts, 1)),
+              dueAt: this.#now() + deliveryRetryDelayMs(Math.max(entry.attempts, 1)),
             });
           }
         }
@@ -418,10 +429,10 @@ export class RouteDispatcher {
     const seeded = seedRows(matched, new Date(this.#now()).toISOString());
     if (!this.#writeLedger(wsId, ref, seeded)) return;
 
-    // Agent targets first and without awaiting anything: handing an item to the
-    // tasks source is a synchronous offer into a debounce window, and it
-    // must not queue behind a tool target's minute-long timeout — the whole
-    // point of the window is that a burst arriving together lands in one batch.
+    // Agent targets first and without awaiting them: an offer joins the task's
+    // debounce window, and it must not queue behind a tool target's
+    // minute-long timeout — the whole point of the window is that a burst
+    // arriving together lands in one run.
     for (const { route, target } of matched) {
       if (target.kind !== "agent") continue;
       this.#wake(wsId, item, ref, route, target);
@@ -437,13 +448,9 @@ export class RouteDispatcher {
   // -- an agent target ---------------------------------------------------
 
   /**
-   * Offer one item to the task a route names.
-   *
-   * The seeded row already says `deferred`, so an accepted offer writes
-   * nothing: the item is in a batch and the row is honest about it until the
-   * batch settles. A refusal is terminal and is written straight away, with the
-   * outcome the tasks side chose rather than one derived from its reason
-   * — the same split the tool path has with the unattended dispatch.
+   * Offer one item to the task a route names, and write where it ended up once
+   * the task answers: `delivered` when it took the item, else the outcome it
+   * chose. The seeded row says `deferred` until then.
    */
   #wake(
     wsId: string,
@@ -452,70 +459,51 @@ export class RouteDispatcher {
     route: NotificationRoute,
     target: ResolvedTarget,
   ): void {
-    const wake = this.#deps.wakeTask;
-    let ack: EventWakeAck;
-    try {
-      ack = wake
-        ? wake({
-            wsId,
-            taskId: target.name,
-            // The route's author owns the task: the settings surface only
-            // offers a route the caller's own, and a task is stored under
-            // its owner. So this is the lookup's scope, not just its principal —
-            // a task belonging to somebody else is not found at all.
-            ownerId: route.createdBy,
-            item,
-            settle: (result) => this.#settleWake(wsId, ref, route, target, result),
-          })
-        : {
-            accepted: false,
-            outcome: "denied",
-            classification: "tasks_unavailable",
-            reason: "this runtime has no tasks source, so nothing can be woken",
-          };
-    } catch (err) {
-      ack = {
-        accepted: false,
-        outcome: "failed",
-        classification: "wake_error",
-        reason: errorText(err),
-      };
-    }
-    // Nothing is counted here. The item is in a batch, which is not an outcome
-    // the delivery counter reports — it counts targets that REACHED one, and a
-    // batch that later settles would otherwise move it twice.
-    if (ack.accepted) return;
-    this.#settleWake(wsId, ref, route, target, ack);
+    void this.#deps
+      .offerToTask({
+        wsId,
+        taskId: target.name,
+        // The route's author owns the task: the settings surface only offers a
+        // route the caller's own tasks, and a task is walled to its owner. So
+        // this is the offer's scope, not just its principal.
+        ownerId: route.createdBy,
+        item,
+      })
+      .then(
+        (answer): TaskEventSettlement => (answer.accepted ? { outcome: "delivered" } : answer),
+        (err): TaskEventSettlement => ({
+          outcome: "failed",
+          classification: "offer_error",
+          reason: errorText(err),
+        }),
+      )
+      .then((settled) => this.#settleWake(wsId, ref, route, target, settled));
   }
 
   /**
-   * Write where one item's wake ended up.
-   *
-   * Called once per item: straight away when the offer was refused, or a
-   * debounce window and a run later when the batch it joined settled. Reads the
-   * item back off the store because a settlement arrives long after `#evaluate`
-   * returned, and the emitted event names the item.
+   * Write where one item's offer ended up: once per item, when the task
+   * answered. Reads the item back off the store because the answer arrives
+   * after `#evaluate` returned, and the emitted event names the item.
    */
   #settleWake(
     wsId: string,
     ref: NotificationRef,
     route: NotificationRoute,
     target: ResolvedTarget,
-    result: EventWakeSettlement,
+    result: TaskEventSettlement,
   ): void {
     const row: DeliveryRecord = {
       routeId: route.id,
       target: target.name,
       index: target.index,
       kind: "agent",
-      // The run either started or it did not; there is no second attempt at a
-      // batch, so this counts the one offer that was made.
+      // The task took the item or it did not; there is no second offer, so
+      // this counts the one that was made.
       attempts: 1,
       outcome: result.outcome,
       updatedAt: new Date(this.#now()).toISOString(),
       ...(result.classification ? { classification: result.classification } : {}),
       ...(result.reason ? { lastError: truncateError(result.reason) } : {}),
-      ...(result.runId ? { runId: result.runId } : {}),
     };
     this.#writeLedger(wsId, ref, [row]);
     notificationsDeliveredTotal.inc({ kind: "agent", outcome: result.outcome });
@@ -600,7 +588,7 @@ export class RouteDispatcher {
       ...(result.classification ? { classification: result.classification } : {}),
       ...(result.error ? { lastError: truncateError(result.error) } : {}),
       ...(outcome === "pending"
-        ? { nextAttemptAt: new Date(this.#now() + retryDelayMs(attempts)).toISOString() }
+        ? { nextAttemptAt: new Date(this.#now() + deliveryRetryDelayMs(attempts)).toISOString() }
         : {}),
     };
     this.#writeLedger(wsId, ref, [row]);
@@ -613,7 +601,7 @@ export class RouteDispatcher {
         target: target.name,
         index: target.index,
         attempts,
-        dueAt: this.#now() + retryDelayMs(attempts),
+        dueAt: this.#now() + deliveryRetryDelayMs(attempts),
       };
       this.#pending.set(pendingKeyOf(entry), entry);
       return;
@@ -655,20 +643,22 @@ export class RouteDispatcher {
   }
 
   /**
-   * Close out an agent row whose batch did not survive a restart.
+   * Close out an agent row whose offer to its task had no answer when the
+   * runtime stopped. Not offered again: whether the task recorded it is not
+   * known, and a second offer could start a second run.
    *
-   * `failed` rather than `skipped`: work was owed — the task had accepted
-   * these items — and it did not happen. An operator reading the ledger should
-   * see that, not a row that reads as though nothing was ever due.
+   * `failed` rather than `skipped`: work was owed and may not have happened. An
+   * operator reading the ledger should see that, not a row that reads as
+   * though nothing was ever due.
    */
-  #closeLostBatch(wsId: string, item: Notification, row: DeliveryRecord): void {
+  #closeUnansweredOffer(wsId: string, item: Notification, row: DeliveryRecord): void {
     const closed: DeliveryRecord = {
       ...row,
       outcome: "failed",
-      classification: "batch_not_resumed",
+      classification: "offer_not_answered",
       lastError:
-        "the runtime restarted before this notification's batch reached its task; " +
-        "batches are not re-formed across a restart",
+        "the runtime restarted before the task answered this notification's offer; " +
+        "an offer is not made again across a restart",
       updatedAt: new Date(this.#now()).toISOString(),
     };
     this.#writeLedger(wsId, { source: item.source, eventId: item.envelope.eventId }, [closed]);
@@ -831,9 +821,7 @@ function matchTargets(routes: readonly NotificationRoute[], item: Notification):
  * The ledger rows a match produces, before anything has been attempted.
  *
  * A tool target starts `pending` and due now. An agent target starts
- * `deferred`, which is honest for however long the task's debounce window
- * stays open, and is rewritten when the batch settles — or straight away if the
- * offer was refused. Both carry `updatedAt` from one instant, so the rows for
+ * `deferred` until the task answers the offer, then reads where it ended up. Both carry `updatedAt` from one instant, so the rows for
  * one item share a timestamp rather than drifting across the loop.
  */
 function seedRows(matched: readonly MatchedTarget[], at: string): DeliveryRecord[] {
@@ -846,7 +834,7 @@ function seedRows(matched: readonly MatchedTarget[], at: string): DeliveryRecord
           kind: "agent",
           attempts: 0,
           outcome: "deferred",
-          classification: "awaiting_batch",
+          classification: "awaiting_offer",
           updatedAt: at,
         }
       : {
@@ -902,14 +890,6 @@ function rowIndex(row: DeliveryRecord): number {
 }
 
 /**
- * Where one dispatch result leaves the row.
- *
- * The retry decision is the door's, read rather than re-derived: `denied` is a
- * gate's refusal and retrying changes nothing until configuration does;
- * `skipped` is a dormant author, which comes back on its own; `error` is a
- * call that did not complete and is worth a retry until the budget runs out.
- */
-/**
  * The item's address in the workspace inbox, or `""` when one cannot be built.
  *
  * `webOrigin()` throws on a malformed configured origin — a boot-time
@@ -935,6 +915,15 @@ function inboxUrlFor(wsId: string, item: Notification): string {
   }
 }
 
+/**
+ * Where one dispatch result leaves the row.
+ *
+ * The retry decision is the door's, read rather than re-derived: `denied` is a
+ * gate's refusal and retrying changes nothing until configuration does;
+ * `skipped` is a dormant author, which comes back on its own; `error` is a
+ * call that did not complete and is worth a retry until the budget runs out,
+ * unless the tool marked its error not retryable (`deliveryRetryOwed`).
+ */
 function ledgerOutcome(result: UnattendedDispatchResult, attempts: number): DeliveryOutcome {
   switch (result.outcome) {
     case "ok":
@@ -944,21 +933,8 @@ function ledgerOutcome(result: UnattendedDispatchResult, attempts: number): Deli
     case "skipped":
       return "skipped";
     default:
-      return attempts >= MAX_ROUTE_ATTEMPTS ? "failed" : "pending";
+      return deliveryRetryOwed(result, attempts) ? "pending" : "failed";
   }
-}
-
-/**
- * How long to wait before attempt `attempts + 1`.
- *
- * The ladder is this slice's; the indexing is the scheduler's, reused rather
- * than rewritten. The delays are not: a task backs off toward an hour
- * because a failing schedule should be asked less and less often, while a
- * notification that has not been delivered in five minutes is one nobody is
- * still waiting for.
- */
-function retryDelayMs(attempts: number): number {
-  return backoffDelay(attempts, ROUTE_RETRY_DELAYS_MS);
 }
 
 /** Ledger rows cross to the browser; a tool's error text does not set the size. */

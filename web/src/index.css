@@ -2,12 +2,20 @@
 @import "tw-animate-css";
 @import "shadcn/tailwind.css";
 
-/* Fonts: Hanken Grotesk (display + UI) and Newsreader (agent prose in chat)
-   via Google Fonts, loaded in index.html; JetBrains Mono via Fontsource */
+/* Fonts, all served from the build: Hanken Grotesk (display + UI) and
+   Newsreader (agent prose in chat) declared in fonts.css; JetBrains Mono via
+   Fontsource */
+@import "./fonts.css";
 @import "@fontsource-variable/jetbrains-mono";
 
 /* Brand palette :root/.dark values — generated from src/theme/palette.ts */
 @import "./theme/tokens.generated.css";
+
+/* Tailwind v4 does not scan node_modules, so a class Streamdown emits compiles
+   only when app source also uses it. These are the logical classes Streamdown
+   puts on table headers, table copy/download menus and the image download
+   button; app source uses none of them. Check Streamdown's dist on each bump. */
+@source inline("text-start end-0 end-2 end-4");
 
 @custom-variant dark (&:is(.dark *));
 
@@ -219,24 +227,6 @@
 .presence-assistant-message [data-streamdown="code-block"] {
   font-family: var(--font-mono);
   position: relative;
-}
-
-/* Streamdown ships its code-block copy/download buttons inside a
-   `position: sticky` + `pointer-events-none` wrapper. In layouts with
-   nested scroll containers (chat scroll inside the panel), hit-testing
-   on the wrapper fails and the buttons render but ignore clicks.
-   See https://github.com/vercel/streamdown/issues/494. Pin the action
-   bar with `position: absolute` so clicks land on the buttons. The
-   trade-off is that actions do not stay visible when scrolling past
-   long blocks — acceptable for chat prose. */
-.presence-assistant-message [data-streamdown="code-block"]
-  > div:has(> [data-streamdown="code-block-actions"]) {
-  position: absolute;
-  top: 0.5rem;
-  right: 0.5rem;
-  margin-top: 0;
-  z-index: 1;
-  pointer-events: auto;
 }
 
 /* Tighten streamdown's default block rhythm for chat prose.
@@ -516,6 +506,30 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+/* The plugin a call or skill came from (`PluginLabel`). Ambient, like the
+   subject beside it: muted text with a small icon, never a chip. It yields
+   width before the verb does. */
+.plugin-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  flex-shrink: 1;
+  color: var(--muted-foreground);
+  font-size: var(--font-text-2xs-size);
+  font-weight: 500;
+}
+.plugin-label__name {
+  max-width: 160px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.plugin-label__yours {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
 }
 .turn-pill__row-count {
   color: var(--muted-foreground);

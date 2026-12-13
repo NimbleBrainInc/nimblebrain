@@ -11,7 +11,7 @@
  */
 
 import { requireCredentialStore } from "../../tools/credential-store.ts";
-import { instanceOAuthClient } from "./instance-oauth-clients.ts";
+import { resolveInstanceOAuthClient } from "./instance-oauth-clients.ts";
 import { type ConnectorRef, isInstanceOAuthClientRef } from "./types.ts";
 
 /** Resolved pre-registered OAuth client (Track A), with the secret dereferenced to a string. */
@@ -29,10 +29,11 @@ export type StaticOAuthClient = {
  * Two forms resolve here:
  *  - a client on the ref, whose secret is read from the WORKSPACE credential
  *    store, so it needs `wsId`;
- *  - an instance OAuth client (`instanceClient`), read from the bound instance
- *    config for any owner, workspace or personal. It resolves only when the
- *    ref's URL is the one the catalog publishes for that client, so the operator's
- *    secret is never sent toward a server the catalog did not name.
+ *  - an instance OAuth client (`instanceClient`), read from the instance config
+ *    for any owner, workspace or personal. It resolves only when the ref's URL is
+ *    the one URL the configured catalogs publish for that id, so the operator's
+ *    secret is never sent toward a server the catalogs did not name
+ *    (`resolveInstanceOAuthClient`).
  *
  * Every failure throws. The catalog boundary already enforced that the
  * reference is well-formed, so a miss here means the operator has not seeded
@@ -53,7 +54,8 @@ export async function resolveStaticOAuthClient(opts: {
   if (!client) return undefined;
   const forServer = serverName ? ` for ${serverName}` : "";
   if (isInstanceOAuthClientRef(client)) {
-    return resolveInstanceClient(client.instanceClient, ref.url, forServer);
+    const resolved = await resolveInstanceOAuthClient(client.instanceClient, ref.url);
+    return { clientId: resolved.clientId, clientSecret: resolved.clientSecret };
   }
   const clientSecret = client.clientSecret
     ? await revealWorkspaceSecret(client.clientSecret.key, wsId, serverName, forServer)
@@ -65,28 +67,6 @@ export async function resolveStaticOAuthClient(opts: {
       ? { tokenEndpointAuthMethod: client.tokenEndpointAuthMethod }
       : {}),
   };
-}
-
-/** The instance OAuth client `catalogId`, refused for any URL but the one it is bound to. */
-function resolveInstanceClient(
-  catalogId: string,
-  url: string,
-  forServer: string,
-): StaticOAuthClient {
-  const client = instanceOAuthClient(catalogId);
-  if (!client) {
-    throw new Error(
-      `[connectors] no OAuth client is declared for "${catalogId}"${forServer} — ` +
-        "declare it in connectors.oauthClients and restart",
-    );
-  }
-  if (client.url !== url) {
-    throw new Error(
-      `[connectors] the OAuth client for "${catalogId}" serves ${client.url}, ` +
-        `not ${url}${forServer}; reinstall the connector from the catalog`,
-    );
-  }
-  return { clientId: client.clientId, clientSecret: client.clientSecret };
 }
 
 /** A workspace's own client secret, read and revealed (one audit line). */

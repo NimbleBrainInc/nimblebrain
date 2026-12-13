@@ -1,6 +1,7 @@
-import { AlertCircle, Check, ChevronDown, Copy, RotateCcw, Zap } from "lucide-react";
+import { AlertCircle, CalendarClock, Check, ChevronDown, Copy, RotateCcw, Zap } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Streamdown } from "streamdown";
+import { useChatAnswer } from "../context/ChatAnswerContext";
 import type {
   ChatMessage,
   PreparingTool,
@@ -8,11 +9,13 @@ import type {
   StreamingState,
 } from "../hooks/chat-store";
 import { ledgerChanges } from "../lib/ledger-changes";
+import { scheduleThisMessage } from "../lib/schedule-this";
 import { linkSafety, rehypePlugins } from "../lib/streamdown-config";
 import type { DisplayDetail } from "../lib/tool-display";
 import { BlockTimeline } from "./BlockTimeline";
 import { FileAttachment } from "./FileAttachment";
 import { LedgerLine } from "./LedgerLine";
+import { PluginRequestAnswerLine } from "./PluginRequestCard";
 
 function formatTokens(count: number): string {
   if (count >= 1000) return `${(count / 1000).toFixed(1)}k`;
@@ -136,6 +139,28 @@ function CopyButton({ content }: { content: string }) {
       ) : (
         <Copy className="w-3.5 h-3.5" />
       )}
+    </button>
+  );
+}
+
+/**
+ * Turn the person's own request into a scheduled task: sends it back to the
+ * agent as the next message, quoted. Hidden where nothing can send, and off
+ * while a turn runs.
+ */
+function ScheduleThisButton({ request }: { request: string }) {
+  const answer = useChatAnswer();
+  if (!answer || !request.trim()) return null;
+  return (
+    <button
+      type="button"
+      onClick={() => void answer.send(scheduleThisMessage(request))}
+      disabled={!answer.canAnswer}
+      className="p-1 text-muted-foreground hover:text-foreground rounded transition-all disabled:opacity-40"
+      aria-label="Schedule this"
+      title="Schedule this: run it again on a schedule"
+    >
+      <CalendarClock className="w-3.5 h-3.5" />
     </button>
   );
 }
@@ -316,6 +341,16 @@ function StopReasonNotice({ stopReason }: { stopReason: string }) {
 }
 
 /**
+ * Whether resending the turn could succeed. A missing or rejected model key, or
+ * a coding agent's CLI signed out of its subscription, fails the same way until
+ * someone fixes it, so it offers no retry and its message, which says what to
+ * fix, becomes the headline.
+ */
+function retryCanSucceed(msg: ChatMessage): boolean {
+  return msg.errorCode !== "model_auth_failed" && msg.errorCode !== "agent_signed_out";
+}
+
+/**
  * Inline error notice with an optional retry button and a collapsible detail.
  *
  * Without `onRetry` the generic headline would tell the user to try again next
@@ -398,6 +433,7 @@ function AssistantMessage({
           streamingState={streamingState}
           preparingTool={preparingTool ?? null}
           displayDetail={displayDetail}
+          isLatestMessage={isLast}
         />
       ) : (
         // Legacy / pre-block-model conversations: render the serialized message
@@ -426,7 +462,9 @@ function AssistantMessage({
       {/* Stop reason notice */}
       {msg.stopReason && <StopReasonNotice stopReason={msg.stopReason} />}
       {/* Inline error notice */}
-      {msg.error && <ErrorNotice error={msg.error} onRetry={onRetry} />}
+      {msg.error && (
+        <ErrorNotice error={msg.error} onRetry={retryCanSucceed(msg) ? onRetry : undefined} />
+      )}
       {/* Inline app views are rendered within their tool block above */}
     </div>
   );
@@ -454,6 +492,7 @@ function MessageFooter({
       className={`absolute top-full ${msg.role === "user" ? "right-0" : "left-0"} mt-1 flex items-center gap-2 whitespace-nowrap opacity-0 group-hover:opacity-100 metadata-hover transition-opacity duration-200`}
     >
       <CopyButton content={displayContent} />
+      {msg.role === "user" && <ScheduleThisButton request={displayContent} />}
       {showTimestamp && msg.timestamp && (
         <span className="text-3xs text-muted-foreground">{formatRelativeTime(msg.timestamp)}</span>
       )}
@@ -490,6 +529,15 @@ function MessageItem({
   const displayContent = contextMatch ? msg.content.slice(contextMatch[0].length) : msg.content;
   const showTimestamp =
     displayDetail === "verbose" || (displayDetail === "balanced" && !!msg.timestamp);
+
+  // The answer to a plugin request card reads as that answer, under the card.
+  if (msg.role === "user" && msg.pluginRequestAnswer) {
+    return (
+      <div className="flex w-full self-start">
+        <PluginRequestAnswerLine answer={msg.pluginRequestAnswer} />
+      </div>
+    );
+  }
 
   return (
     <div

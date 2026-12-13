@@ -50,7 +50,6 @@ describe("startConnectorSource with a minted fleet connector", () => {
     await expect(
       startConnectorSource(minted, registry, new NoopEventSink(), {
         readCatalog: async () => [],
-        keepRegisteredOnStartFailure: true,
       }),
     ).rejects.toBeInstanceOf(FleetConnectorUnavailableError);
     expect(registry.hasSource(minted.serverName)).toBe(false);
@@ -80,7 +79,6 @@ describe("startConnectorSource with a minted fleet connector", () => {
     await expect(
       startConnectorSource(minted, registry, new NoopEventSink(), {
         readCatalog: async () => catalog,
-        keepRegisteredOnStartFailure: true,
       }),
     ).rejects.toThrow();
     const source = registry.getSource(minted.serverName);

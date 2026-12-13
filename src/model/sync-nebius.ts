@@ -32,6 +32,7 @@
 
 import { writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { DEFAULT_THINKING_EFFORT } from "../engine/types";
 
 const API_URL = "https://api.tokenfactory.nebius.com/v1/models?verbose=true";
@@ -43,7 +44,7 @@ const COMPLETIONS_URL = "https://api.tokenfactory.nebius.com/v1/chat/completions
  * timeout means "not serving", not "slow".
  */
 const PROBE_TIMEOUT_MS = 30_000;
-const OUTPUT_PATH = join(dirname(new URL(import.meta.url).pathname), "catalog-nebius.json");
+const OUTPUT_PATH = join(dirname(fileURLToPath(import.meta.url)), "catalog-nebius.json");
 
 // Nebius publishes no per-model max-output cap; the only hard limit is
 // `max_tokens <= context_length`. Cap output at the platform default, which is
@@ -103,7 +104,6 @@ const CURATED: CuratedModel[] = [
   { id: "Qwen/Qwen3-235B-A22B-Instruct-2507", name: "Qwen3 235B A22B Instruct", family: "qwen" },
   { id: "Qwen/Qwen3.5-397B-A17B", name: "Qwen3.5 397B A17B", family: "qwen" },
   { id: "deepseek-ai/DeepSeek-V4-Flash-0731", name: "DeepSeek V4 Flash", family: "deepseek" },
-  { id: "nvidia/Nemotron-3-Ultra-550b-a55b", name: "Nemotron 3 Ultra", family: "nvidia" },
   { id: "moonshotai/Kimi-K2.6", name: "Kimi K2.6", family: "kimi" },
   { id: "zai-org/GLM-5.3", name: "GLM 5.3", family: "glm" },
 ];

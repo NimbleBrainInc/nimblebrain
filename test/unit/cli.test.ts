@@ -4,6 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadBrand, resolvedBrand } from "../../src/brand/index.ts";
 import { loadConfig } from "../../src/cli/config.ts";
+import { resolveFeatures } from "../../src/config/features.ts";
+import { providersFromEnv } from "../../src/config/model-providers.ts";
 import { ACME_BRAND } from "../helpers/acme-brand.ts";
 
 const testDir = join(tmpdir(), `nimblebrain-cli-unit-${Date.now()}`);
@@ -24,7 +26,8 @@ describe("loadConfig", () => {
     // Create an empty config to verify default values are applied
     const configPath = writeTestConfig("empty-defaults.json", {});
     const config = loadConfig({ config: configPath });
-    expect(config.providers).toBeUndefined();
+    // No provider is assumed: only the keys the environment holds configure one.
+    expect(config.providers).toEqual(providersFromEnv({}, process.env));
     expect(config.models).toBeUndefined();
     expect(config.connectors).toBeUndefined();
     expect(config.skillDirs).toBeUndefined();
@@ -49,13 +52,13 @@ describe("loadConfig", () => {
     expect(config.maxIterations).toBe(15);
   });
 
-  it("carries the tasks block through to the runtime config", () => {
-    const configPath = writeTestConfig("tasks.json", {
-      tasks: { maxConcurrentRuns: 4, maxQueuedRuns: 10, maxRunIterations: 12 },
+  it("carries the runs block through to the runtime config", () => {
+    const configPath = writeTestConfig("runs.json", {
+      runs: { maxConcurrentRuns: 4, maxQueuedRuns: 10, maxRunIterations: 12 },
     });
 
     const config = loadConfig({ config: configPath });
-    expect(config.tasks).toEqual({
+    expect(config.runs).toEqual({
       maxConcurrentRuns: 4,
       maxQueuedRuns: 10,
       maxRunIterations: 12,
@@ -68,7 +71,7 @@ describe("loadConfig", () => {
     // `version` describe the file and configure nothing.
     const schema = JSON.parse(
       require("node:fs").readFileSync(
-        join(import.meta.dir, "../../src/config/nimblebrain-config.schema.json"),
+        join(import.meta.dir, "../../schemas/config/v1/config.schema.json"),
         "utf-8",
       ),
     ) as { properties: Record<string, unknown> };
@@ -94,7 +97,10 @@ describe("loadConfig", () => {
       connectors: {},
       notifications: { poll: { intervalMs: 30000 } },
       execution: { default: "native" },
-      tasks: {},
+      plugins: { tasks: false },
+      catalogs: [],
+      runs: {},
+      workspaces: { deletedRetentionDays: 7 },
       files: {},
       brand: { name: "ACME" },
     };
@@ -106,6 +112,7 @@ describe("loadConfig", () => {
     const config: Record<string, unknown> = { ...loadConfig({ config: configPath }) };
     loadBrand({});
     expect(configurable.filter((k) => config[k] === undefined)).toEqual([]);
+    expect(config.catalogs).toEqual([]);
     expect(config.usage).toEqual({ ledger: { retentionMonths: 6 } });
     expect(config.notifications).toEqual({ poll: { intervalMs: 30000 } });
   });
@@ -153,16 +160,35 @@ describe("loadConfig", () => {
   it("loads features from config file", () => {
     const configPath = writeTestConfig("features.json", {
       features: {
-        catalogSearch: false,
+        toolDiscovery: false,
         workspaceManagement: false,
       },
     });
 
     const config = loadConfig({ config: configPath });
     expect(config.features).toEqual({
-      catalogSearch: false,
+      toolDiscovery: false,
       workspaceManagement: false,
     });
+  });
+
+  // A deployment's config can outlive a flag the runtime no longer has. The
+  // key warns and is ignored, so the config still boots.
+  it("boots a config carrying a removed feature flag, warning on the key", () => {
+    const configPath = writeTestConfig("removed-flag.json", {
+      features: { catalogSearch: false, toolDiscovery: false },
+    });
+    const spy = spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const config = loadConfig({ config: configPath });
+      const warnings = spy.mock.calls.map((c) => c[0] as string);
+      expect(warnings.some((w) => w.includes('Unknown key "catalogSearch"'))).toBe(true);
+      const features = resolveFeatures(config.features);
+      expect(features.toolDiscovery).toBe(false);
+      expect(Object.keys(features)).not.toContain("catalogSearch");
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it("loads maxToolResultSize from config file", () => {
@@ -371,6 +397,53 @@ describe("config validation", () => {
     }
   });
 
+  it("refuses a config that still names the retired tasks block, naming runs", () => {
+    const configPath = writeTestConfig("retired-tasks.json", {
+      tasks: { maxConcurrentRuns: 8, runRetentionDays: 365 },
+    });
+
+    expect(() => loadConfig({ config: configPath })).toThrow(
+      "tasks: `tasks` is now `runs` (maxConcurrentRuns, maxQueuedRuns, maxRunIterations, maxRunInputTokens, maxRunDurationMs, retentionDays); `tasks.runRetentionDays` is now `runs.retentionDays`",
+    );
+  });
+
+  it("refuses a runs.retentionDays out of range at load", () => {
+    for (const retentionDays of [0, -1, 1.5, 36_501, "90"]) {
+      const configPath = writeTestConfig("retention-out-of-range.json", {
+        runs: { retentionDays },
+      });
+      expect(() => loadConfig({ config: configPath })).toThrow("/runs/retentionDays");
+    }
+    const configPath = writeTestConfig("retention.json", { runs: { retentionDays: 1 } });
+    expect(loadConfig({ config: configPath }).runs?.retentionDays).toBe(1);
+  });
+
+  it("refuses the retired tasks block alongside an unknown key, which still only warns", () => {
+    const configPath = writeTestConfig("retired-tasks-and-unknown.json", {
+      tasks: {},
+      unknownField: true,
+    });
+
+    expect(() => loadConfig({ config: configPath })).toThrow(`Invalid config in ${configPath}`);
+  });
+
+  it("boots on an unrelated unknown key beside runs", () => {
+    const configPath = writeTestConfig("runs-and-unknown.json", {
+      runs: { maxConcurrentRuns: 3 },
+      someFutureKey: { enabled: true },
+    });
+
+    const spy = spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const config = loadConfig({ config: configPath });
+      expect(config.runs).toEqual({ maxConcurrentRuns: 3 });
+      const warnings = spy.mock.calls.map((c) => c[0] as string);
+      expect(warnings.some((w) => w.includes("someFutureKey"))).toBe(true);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it("passes validation on a full valid config", () => {
     const configPath = writeTestConfig("valid-full.json", {
       providers: { anthropic: { apiKey: "sk-test" } },
@@ -467,5 +540,16 @@ describe("package.json", () => {
     expect(pkg.scripts).toHaveProperty("dev:api");
     expect(pkg.scripts).toHaveProperty("dev:web");
     expect(pkg.scripts).toHaveProperty("start");
+  });
+
+  it("every --config a script passes names a file in the checkout", async () => {
+    const pkg = await Bun.file("package.json").json();
+    const missing = Object.entries(pkg.scripts as Record<string, string>).flatMap(([name, cmd]) =>
+      [...cmd.matchAll(/(?:--config|-c)\s+(\S+)/g)]
+        .map((m) => m[1])
+        .filter((path) => !existsSync(path))
+        .map((path) => `${name}: ${path}`),
+    );
+    expect(missing).toEqual([]);
   });
 });

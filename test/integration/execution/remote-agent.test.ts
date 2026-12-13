@@ -9,10 +9,12 @@ import { createNimbleBrainAgentDriver } from "../../../src/execution/acp/drivers
 import { createHttpConnection } from "../../../src/execution/acp/http-connection.ts";
 import type { ResolvedRun } from "../../../src/execution/types.ts";
 import { DEV_IDENTITY } from "../../../src/identity/providers/dev.ts";
+import { MODEL_GATEWAY_BUDGET_ACCOUNT } from "../../../src/model/gateway-refusal.ts";
 import { publicOrigin } from "../../../src/oauth/public-origin.ts";
 import { RunDeadlineExceededError } from "../../../src/runtime/errors.ts";
 import { createRunKey, parseRunKeyRing, type RunKey } from "../../../src/runtime/run-key.ts";
 import { Runtime } from "../../../src/runtime/runtime.ts";
+import { rejectionOf } from "../../helpers/acp/rejection.ts";
 import { type ServedWorker, startWorker } from "../../helpers/acp/worker.ts";
 import { devProvider } from "../../helpers/dev-provider.ts";
 import { type FakeAnthropic, startFakeAnthropic } from "../../helpers/fake-anthropic.ts";
@@ -147,13 +149,15 @@ describe("an external runtime over the network", () => {
       }),
     );
     const events: EngineEvent[] = [];
-    await expect(
-      runtime.execute(resolvedRun("run_stranger"), {
-        tools: lookupRouter([]),
-        events: { emit: (e) => events.push(e) },
-        billSummary: () => {},
-      }),
-    ).rejects.toThrow();
+    expect(
+      await rejectionOf(
+        runtime.execute(resolvedRun("run_stranger"), {
+          tools: lookupRouter([]),
+          events: { emit: (e) => events.push(e) },
+          billSummary: () => {},
+        }),
+      ),
+    ).toBeInstanceOf(Error);
     expect(events.filter((e) => e.type === "run.error")).toHaveLength(1);
   });
 
@@ -214,7 +218,7 @@ describe("an external runtime over the network", () => {
       await reached;
       controller.abort();
 
-      await expect(execution).rejects.toBeDefined();
+      expect(await rejectionOf(execution)).toBeDefined();
       const settled = await Promise.race([
         aborted.then(() => true),
         Bun.sleep(3_000).then(() => false),
@@ -268,9 +272,14 @@ describe("the door, with the worker configured in execution", () => {
     });
     expect(result.response.length).toBeGreaterThan(0);
 
-    const [authorization] = gateway.authorizations.slice(before);
-    const token = authorization?.replace(/^Bearer /, "") ?? "";
-    const claims = JSON.parse(Buffer.from(token.split(".")[1] ?? "", "base64url").toString());
+    // The turn's credential, not the per-call one the first turn's title
+    // (which runs beside it on the native engine) is minted: the turn's lasts
+    // the run's longest allowed duration.
+    const decoded = gateway.authorizations.slice(before).map((authorization) => {
+      const token = authorization.replace(/^Bearer /, "");
+      return JSON.parse(Buffer.from(token.split(".")[1] ?? "", "base64url").toString());
+    });
+    const claims = decoded.find((c) => c.exp - c.iat >= 600) ?? decoded[0];
     expect(claims).toMatchObject({
       iss: publicOrigin(),
       aud: "model-gateway",
@@ -356,9 +365,9 @@ describe("the door, holding a credentialed chat turn to the installation's longe
 
   test("ends a stalled turn at the limit with RunDeadlineExceededError", async () => {
     // The configured ceiling's floor is 10s; a shorter one keeps the test fast.
-    const tasks = runtime.getTasksConfig();
-    const ceiling = spyOn(runtime, "getTasksConfig").mockReturnValue({
-      ...tasks,
+    const runs = runtime.getRunsConfig();
+    const ceiling = spyOn(runtime, "getRunsConfig").mockReturnValue({
+      ...runs,
       maxRunDurationMs: 1_000,
     });
     try {
@@ -368,8 +377,10 @@ describe("the door, holding a credentialed chat turn to the installation's longe
         workspaceId: TEST_WORKSPACE_ID,
         identity: makeIdentity({ id: "usr_dev", email: "dev@example.com", orgRole: "admin" }),
       });
-      await expect(turn).rejects.toBeInstanceOf(RunDeadlineExceededError);
-      await expect(turn).rejects.toThrow("reached its 1s limit (tasks.maxRunDurationMs)");
+      expect(await rejectionOf(turn)).toBeInstanceOf(RunDeadlineExceededError);
+      expect(await rejectionOf(turn)).toMatchObject({
+        message: expect.stringContaining("reached its 1s limit (runs.maxRunDurationMs)"),
+      });
       expect(Date.now() - started).toBeGreaterThanOrEqual(1_000);
     } finally {
       ceiling.mockRestore();
@@ -615,9 +626,9 @@ describe("the door, when the gateway stops a run at its grant", () => {
     expect(result.spendAccountId).toBe("acct:batch");
   });
 
-  test("tells a grant the run's own cap set as the cap", async () => {
+  test("tells a grant the run's own cap set as the cap, refused by the gateway", async () => {
     const { result } = await runTask(runtime, { maxRunInputTokens: 5_000 });
     expect(result.stopReason).toBe("max_input_tokens");
-    expect(result.spendAccountId).toBeUndefined();
+    expect(result.spendAccountId).toBe(MODEL_GATEWAY_BUDGET_ACCOUNT);
   });
 });

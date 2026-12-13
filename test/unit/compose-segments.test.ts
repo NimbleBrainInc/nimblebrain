@@ -1,10 +1,13 @@
 import { describe, expect, it } from "bun:test";
 import {
   type AppStateInfo,
+  type ComposeMode,
   composeSystemSegments,
   type FocusedAppInfo,
   type Layer3SkillEntry,
   type PromptAppInfo,
+  RUNTIME_CONTEXT_NOTE,
+  TASK_IDENTITY,
   type UserPrefs,
   type WorkspaceContext,
 } from "../../src/prompt/compose.ts";
@@ -101,7 +104,9 @@ describe("composeSystemSegments", () => {
     expect(stableSystem).not.toContain("## Current App State");
     expect(stableSystem).not.toContain("## Active App");
     expect(stableSystem).not.toContain("<skill-instructions>");
-    expect(stableSystem).not.toContain("<runtime-context>");
+    // The cached block names the tag in one stable line, but holds no head.
+    expect(stableSystem).not.toContain("</runtime-context>");
+    expect(stableSystem).toContain(RUNTIME_CONTEXT_NOTE);
     // Stable-prefix ordering preserved (identity → apps).
     expect(stableSystem.indexOf("I am Nira.")).toBeLessThan(
       stableSystem.indexOf("## Installed Apps"),
@@ -206,15 +211,16 @@ describe("composeSystemSegments — skill catalog layer", () => {
     expect(layer?.id).toBe("nb:skill-catalog");
   });
 
-  it("renders one line per skill, in the given (sorted) order, with the activation move", () => {
+  it("renders one line per skill, in the given (sorted) order, and nothing else", () => {
     const { stableSystem } = withCatalog(skillCatalog);
     expect(stableSystem).toContain("- deep-research — Multi-step research workflow");
     expect(stableSystem).toContain("- invoice-runbook");
     expect(stableSystem.indexOf("- deep-research")).toBeLessThan(
       stableSystem.indexOf("- invoice-runbook"),
     );
-    // The closing paragraph teaches the activation tool by name.
-    expect(stableSystem).toContain("`nb__use_skill`");
+    // How to load one is nb__use_skill's description to say.
+    const layer = withCatalog(skillCatalog).layers.find((l) => l.kind === "skill_catalog");
+    expect(layer?.text).not.toContain("nb__use_skill");
   });
 
   it("sits after the Skills section and before Installed Apps", () => {
@@ -251,5 +257,44 @@ describe("composeSystemSegments — skill catalog layer", () => {
     expect(line.length).toBeLessThanOrEqual("- huge — ".length + 1024);
     expect(line).toContain("x".repeat(1024));
     expect(line).not.toContain("x".repeat(1025));
+  });
+});
+
+describe("composeSystemSegments — task mode shares the chat prefix", () => {
+  /** A task run's inputs: no matched skill, focused app, or app state. */
+  function run(mode: ComposeMode, contextSkills: Skill[]) {
+    return composeSystemSegments(
+      contextSkills,
+      null,
+      apps,
+      undefined,
+      undefined,
+      prefs,
+      false,
+      ws,
+      layer3,
+      mode,
+      skillCatalog,
+    );
+  }
+
+  it("a task and a chat in the same workspace have byte-identical stable segments", () => {
+    for (const skills of [[ctx("soul", 0, "I am Nira."), ctx("voice", 50, "Speak plainly.")], []]) {
+      expect(run("task", skills).stableSystem).toBe(run("chat", skills).stableSystem);
+    }
+  });
+
+  it("carries TASK_IDENTITY in the volatile head in task mode only, ahead of the date", () => {
+    const skills = [ctx("soul", 0, "I am Nira.")];
+    const task = run("task", skills);
+    const chat = run("chat", skills);
+    expect(task.stableSystem).not.toContain(TASK_IDENTITY);
+    expect(task.volatileHead).toContain(TASK_IDENTITY);
+    expect(task.volatileHead.indexOf(TASK_IDENTITY)).toBeLessThan(
+      task.volatileHead.indexOf("## Current Date"),
+    );
+    expect(chat.volatileHead).not.toContain(TASK_IDENTITY);
+    expect(chat.stableSystem).not.toContain(TASK_IDENTITY);
+    expect(task.layers.find((l) => l.kind === "task_identity")?.segment).toBe("volatile");
   });
 });

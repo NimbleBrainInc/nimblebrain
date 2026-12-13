@@ -1,6 +1,16 @@
 import { isIP } from "node:net";
 import { createMiddleware } from "hono/factory";
+import { canonicalOrigins, webOrigin } from "../../oauth/public-origin.ts";
 import { apiError } from "../types.ts";
+
+/**
+ * The origins a browser page may call this server's tool doors from: this
+ * deployment's own (canonical and web) and the CORS allowlist. Shared by `/mcp`
+ * and the `/v1` tool-call routes, so the two doors trust the same pages.
+ */
+export function trustedBrowserOrigins(allowedOrigins: ReadonlySet<string> | null): Set<string> {
+  return new Set([...canonicalOrigins(), webOrigin(), ...(allowedOrigins ?? [])]);
+}
 
 /**
  * Refuse a request whose `Origin` this server does not trust, with `403`.
@@ -44,6 +54,16 @@ function isTrustedOrigin(
     return false;
   }
   if (url.origin !== origin || url.host !== host?.toLowerCase()) return false;
-  const hostname = url.hostname.replace(/^\[(.*)\]$/, "$1");
-  return hostname === "localhost" || isIP(hostname) !== 0;
+  return isLocalAddressHostname(url.hostname);
+}
+
+/**
+ * Whether a URL's hostname is `localhost` or an IP literal (IPv6 in brackets,
+ * as `URL` gives it): an address the browser connects to as written, so a page
+ * served under that name is this server's own. Any other name resolves through
+ * DNS, and only configuration can say it names this server.
+ */
+export function isLocalAddressHostname(hostname: string): boolean {
+  const bare = hostname.replace(/^\[(.*)\]$/, "$1");
+  return bare === "localhost" || isIP(bare) !== 0;
 }

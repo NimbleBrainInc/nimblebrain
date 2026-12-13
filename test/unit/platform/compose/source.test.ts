@@ -13,8 +13,11 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { NoopEventSink } from "../../../../src/adapters/noop-events.ts";
-import type { EventSourcedConversationStore } from "../../../../src/conversation/event-sourced-store.ts";
-import type { Conversation, ConversationEvent } from "../../../../src/conversation/types.ts";
+import type {
+  Conversation,
+  ConversationEvent,
+  ConversationEventStore,
+} from "../../../../src/conversation/types.ts";
 import type { ToolResult, ToolSchema } from "../../../../src/engine/types.ts";
 import { ADMIT_ALL } from "../../../../src/permissions/admin-tools.ts";
 import { createComposeSource } from "../../../../src/platform/compose/source.ts";
@@ -82,7 +85,7 @@ function recordedEvents(): ConversationEvent[] {
     },
     {
       ts: "2026-09-01T00:00:00.001Z",
-      type: "context.assembled",
+      type: "ai.nimblebrain.context.assembled",
       runId: RUN_ID,
       sources: [
         { kind: "system_prompt", tokens: 400 },
@@ -105,21 +108,29 @@ interface LiveWorkspace {
 
 const EMPTY_WORKSPACE: LiveWorkspace = { apps: [], skills: [], tools: [] };
 
+/** Every conversation lookup the source made, as (workspace, conversation, owner). */
+let lookups: Array<[string, string, string]> = [];
+
 function makeRuntime(live: LiveWorkspace = EMPTY_WORKSPACE): Runtime {
-  const store = stub<EventSourcedConversationStore>({
+  const store = stub<ConversationEventStore>({
     load: async (id: string) => stub<Conversation>({ id }),
     readEvents: async (id: string) => (id === CONV_ID ? recordedEvents() : []),
   });
   return stub<Runtime>({
     getCurrentIdentity: () => makeIdentity({ id: "usr_test" }),
     requireWorkspaceId: () => WS_ID,
-    resolveConversationStore: async () => store,
+    resolveConversationStore: async (wsId: string, convId: string, ownerId: string) => {
+      lookups.push([wsId, convId, ownerId]);
+      return store;
+    },
     getWorkspaceStore: () => stub<WorkspaceStore>({ get: async () => null }),
     loadConversationSkills: () => live.skills,
     loadConnectorSkillCandidates: () => [],
     buildAppsList: async () => live.apps,
     getRegistryForWorkspace: () => stub<ToolRegistry>({ availableTools: async () => live.tools }),
     connectorAdmission: async () => ADMIT_ALL,
+    promptPrefsFor: async () => ({ displayName: "", timezone: "UTC", locale: "en-US" }),
+    chatPromotesTools: () => true,
   });
 }
 
@@ -136,6 +147,7 @@ function succeeded<T extends object>(result: ToolResult): T {
 }
 
 beforeEach(async () => {
+  lookups = [];
   workDir = mkdtempSync(join(tmpdir(), "nb-compose-test-"));
   skillPath = join(workDir, "draft-rules.md");
   writeFileSync(skillPath, `---\nname: draft-rules\ndescription: Drafting\n---\n\n${SKILL_BODY}\n`);
@@ -230,6 +242,8 @@ describe("compose__effective_context", () => {
     expect(composed.totalTokens).toBe(400);
     const [layer] = composed.layers;
     expect(layer?.subItems?.map((s) => s.metadata?.hashStatus)).toEqual(["match", "missing"]);
+    // The conversation is looked for only in the request's workspace, as the caller's.
+    expect(lookups).toEqual([[WS_ID, CONV_ID, "usr_test"]]);
   });
 
   test("historical mode keeps a connector's recorded skills under its filter", async () => {

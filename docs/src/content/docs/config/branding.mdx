@@ -17,9 +17,9 @@ This page is the reference for every key. To brand a deployment step by step (pr
 |---|---|
 | The agent's identity line ("You are a helpful assistant powered by …") | `name` |
 | OAuth consent screens at connector vendors (dynamic client registration) | `name`, `homepageUrl`, `logo.raster` |
-| The OAuth "You're in." success page and the OAuth error pages | `name`, `colors` |
+| The OAuth error pages | `name` |
 | Connector-tool error messages | `name` |
-| The logo on the sign-in page and in the expanded sidebar | `logo.light`, `logo.dark` |
+| The logo on the screen shown on the way to sign-in and in the expanded sidebar | `logo.light`, `logo.dark` |
 | The logo in the collapsed sidebar | `logo.mark` |
 | The browser tab title | `name` |
 | The favicon | `favicon` |
@@ -50,7 +50,7 @@ Wire identifiers do not change: MCP client and server names, the `nb__` tool nam
 | `colors` | `object` | Color roles: `primary`, `ring`, `highlight`, `sidebar`. See [Colors](#colors). |
 | `fonts` | `object` | Typeface overrides for the `sans`, `heading` and `reading` roles. See [Fonts](#fonts). |
 
-Every URL is absolute (`http://` or `https://`) and must resolve. A set URL that returns 404 renders a broken image, not the default artwork, so publish assets before you reference them.
+Every URL is absolute (`http://` or `https://`) and must resolve, from a host the web UI may load images from: your own origin, `static.nimblebrain.ai`, or one listed in `NB_IMG_SRC` ([Web UI headers](/deploy/security/#web-ui-headers)). A set URL that returns 404 renders a broken image, not the default artwork, so publish assets before you reference them.
 
 When `name` is set, OAuth registration sends only your values: without a `homepageUrl` no `client_uri` is sent, and without a `logo.raster` no `logo_uri` is sent. NimbleBrain's are never sent on your behalf.
 
@@ -155,7 +155,7 @@ The runtime serves the validated block as a script at `GET /v1/brand.js`, unauth
 window.__NB_BRAND__ = {"name":"ACME","defaultTheme":"light"};
 ```
 
-The web client loads it with a plain `<script>` before its bundle, so the brand is in place before the first paint. It is public because the sign-in page shows the brand before anyone has signed in, and nothing in it is private. Without a `brand` block it assigns `{}`.
+The web client loads it with a plain `<script>` before its bundle, so the brand is in place before the first paint. It is public because the screen shown on the way to sign-in carries the brand before anyone has signed in, and nothing in it is private. Without a `brand` block it assigns `{}`.
 
 The served block is the configured one, holding only the keys on this page. A key the schema does not define is reported as an unknown key at startup and ignored; it is never served.
 

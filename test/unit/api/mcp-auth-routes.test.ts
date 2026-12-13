@@ -4,11 +4,11 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Hono } from "hono";
-import { securityHeaders } from "../../../src/api/middleware/security-headers.ts";
 import { mcpAuthRoutes } from "../../../src/api/routes/mcp-auth.ts";
 import type { ApiErrorBody, OAuthInitiateResponse } from "../../../src/api/schemas/responses.ts";
 import type { AppContext, AppEnv } from "../../../src/api/types.ts";
 import {
+  ConnectorAlreadyConnectedError,
   ConnectorBusyError,
   type ConnectorLifecycleManager,
 } from "../../../src/connectors/runtime/lifecycle.ts";
@@ -16,17 +16,25 @@ import type { ConnectorInstance } from "../../../src/connectors/runtime/types.ts
 import { IdentityConnectorStore } from "../../../src/identity/connector-store.ts";
 import { FIRST_PARTY_GRANT, type IdentityProvider } from "../../../src/identity/provider.ts";
 import { DEV_IDENTITY } from "../../../src/identity/providers/dev.ts";
+import { mintBrowserBinding } from "../../../src/oauth/flow-binding.ts";
 import { log } from "../../../src/observability/log.ts";
 import type { Runtime } from "../../../src/runtime/runtime.ts";
 import {
   _clearAll,
   type AuthorizationResponse,
+  addBrowserBinding,
   DEFAULT_FLOW_TTL_MS,
+  type FlowOwner,
+  flowBrowserBindings,
+  MAX_FLOW_BINDINGS,
   OAuthFlowRefusedError,
+  peekFlow,
   register as registerFlow,
   resolveWithCode,
+  setFlowReturnWorkspace,
 } from "../../../src/tools/oauth-flow-registry.ts";
 import type { WorkspaceStore } from "../../../src/workspace/workspace-store.ts";
+import { assertConversationInWorkspaceOver } from "../../helpers/conversation-ownership.ts";
 import { readJson } from "../../helpers/http.ts";
 import { stub } from "../../helpers/stub.ts";
 import { makeWorkspace } from "../../helpers/test-workspace.ts";
@@ -59,9 +67,53 @@ const DEV_AUTH = {
 const INITIATE_PATH = `/v1/workspaces/${WS_ID}/mcp-auth/initiate`;
 const WS_OWNER = { kind: "workspace", wsId: WS_ID } as const;
 const USER_ID = "usr_test";
+/** Another workspace the test user belongs to. */
+const WS_OTHER = "ws_00000000000000ab";
+/** The test user's conversation in `WS_ID`. */
+const MY_CONV = "conv_00000000000000a1";
+/** Another member's conversation in `WS_ID`. */
+const THEIR_CONV = "conv_00000000000000b2";
+/** The test user's conversation in `WS_OTHER`. */
+const OTHER_WS_CONV = "conv_00000000000000c3";
 
 function sha256Hex(input: string): string {
   return createHash("sha256").update(input).digest("hex");
+}
+
+/** Bind a fresh browser to the pending flow for `state`, as an initiate does; returns its Cookie header. */
+function boundCookie(state: string): string {
+  const binding = mintBrowserBinding();
+  if (!addBrowserBinding(state, binding.bindingHash)) throw new Error(`no flow for ${state}`);
+  return `__Host-nb_oauth_state=${binding.cookieValue}`;
+}
+
+/** A cookie built from the callback URL alone: the sha256 of its state. Admits nothing. */
+function forgedCookie(state: string): string {
+  return `__Host-nb_oauth_state=${sha256Hex(state)}`;
+}
+
+/**
+ * Assert an initiate response bound its browser to the flow for `state`: the
+ * cookie is a random value (not derivable from the state) whose hash the flow
+ * recorded. Returns the Cookie header that browser sends on the callback.
+ */
+function expectBoundTo(res: Response, state: string): string {
+  const value =
+    /^__Host-nb_oauth_state=([^;]*)/.exec(res.headers.get("Set-Cookie") ?? "")?.[1] ?? "";
+  expect(value).toMatch(/^[0-9a-f]{64}$/);
+  expect(value).not.toBe(sha256Hex(state));
+  expect(flowBrowserBindings(state)?.has(sha256Hex(value))).toBe(true);
+  return `__Host-nb_oauth_state=${value}`;
+}
+
+/**
+ * Register the flow a captured authorization URL names, as the real provider
+ * does before it reports the URL. A flow already pending for that state is the
+ * one being handed out again, and is kept.
+ */
+function registerFlowFor(url: string | null, owner: FlowOwner, serverName: string): void {
+  const state = url ? new URL(url).searchParams.get("state") : null;
+  if (state && !peekFlow(state)) registerFlow(state, owner, serverName).catch(() => {});
 }
 
 interface StubLifecycle {
@@ -73,6 +125,8 @@ interface StubLifecycle {
    *  `null` ⇒ connected without an interactive flow (already authenticated).
    *  Key: "serverName|userId". */
   identityAuthUrls: Map<string, string | null>;
+  /** Whether a start registers the flow its URL names, as the real provider does. Default true. */
+  registersFlows: boolean;
   getInstance(serverName: string, wsId: string): ConnectorInstance | null;
   startAuth(
     serverName: string,
@@ -91,10 +145,11 @@ function makeStubLifecycle(): StubLifecycle {
   const authUrls = new Map<string, string | null>();
   const identityAuthUrls = new Map<string, string | null>();
   const instances = new Map<string, Partial<ConnectorInstance>>();
-  return {
+  const lifecycle: StubLifecycle = {
     authUrls,
     identityAuthUrls,
     instances,
+    registersFlows: true,
     getInstance(serverName, wsId) {
       const instance = instances.get(`${serverName}|${wsId}`);
       return instance ? stub<ConnectorInstance>(instance) : null;
@@ -102,21 +157,26 @@ function makeStubLifecycle(): StubLifecycle {
     async startAuth(serverName, wsId, principalId) {
       const key = `${serverName}|${wsId}|${principalId}`;
       if (!authUrls.has(key)) throw new Error(`stub: no canned URL for ${key}`);
-      return { authorizationUrl: authUrls.get(key) ?? null };
+      const authorizationUrl = authUrls.get(key) ?? null;
+      if (lifecycle.registersFlows) {
+        registerFlowFor(authorizationUrl, { kind: "workspace", wsId }, serverName);
+      }
+      return { authorizationUrl };
     },
     async startIdentityAuth(serverName, userId) {
       const key = `${serverName}|${userId}`;
       if (!identityAuthUrls.has(key)) throw new Error(`stub: no canned identity URL for ${key}`);
-      return { authorizationUrl: identityAuthUrls.get(key) ?? null };
+      const authorizationUrl = identityAuthUrls.get(key) ?? null;
+      if (lifecycle.registersFlows) {
+        registerFlowFor(authorizationUrl, { kind: "user", userId }, serverName);
+      }
+      return { authorizationUrl };
     },
   };
+  return lifecycle;
 }
 
-function makeApp(
-  lifecycle: StubLifecycle,
-  secureCookies = false,
-  workDir = "/tmp/nb-test",
-): Hono<AppEnv> {
+function makeApp(lifecycle: StubLifecycle, workDir = "/tmp/nb-test"): Hono<AppEnv> {
   const ctx = stub<AppContext>({
     runtime: stub<Runtime>({
       getLifecycle: () => stub<ConnectorLifecycleManager>(lifecycle),
@@ -124,15 +184,25 @@ function makeApp(
       getAllowInsecureRemotes: () => false,
       // The route's owner resolution, fixed to the test user.
       resolveRequestUserId: () => USER_ID,
+      assertConversationInWorkspace: assertConversationInWorkspaceOver([
+        { wsId: WS_ID, ownerId: USER_ID, conversationId: MY_CONV },
+        { wsId: WS_ID, ownerId: DEV_USER_ID, conversationId: THEIR_CONV },
+        { wsId: WS_OTHER, ownerId: USER_ID, conversationId: OTHER_WS_CONV },
+      ]),
     }),
     authOptions: DEV_AUTH,
     workspaceStore: stub<WorkspaceStore>({
       get: async (id: string) =>
-        id === WS_ID
-          ? makeWorkspace({ id, members: [{ userId: DEV_USER_ID, role: "admin" }] })
+        id === WS_ID || id === WS_OTHER
+          ? makeWorkspace({
+              id,
+              members: [
+                { userId: DEV_USER_ID, role: "admin" },
+                { userId: USER_ID, role: "member" },
+              ],
+            })
           : null,
     }),
-    secureCookies,
   });
 
   const app = new Hono<AppEnv>();
@@ -147,6 +217,10 @@ describe("POST /v1/workspaces/:wsId/mcp-auth/initiate", () => {
   beforeEach(() => {
     lifecycle = makeStubLifecycle();
     app = makeApp(lifecycle);
+  });
+
+  afterEach(() => {
+    _clearAll();
   });
 
   test("sets session-bound state cookie and returns the authorization URL", async () => {
@@ -167,28 +241,47 @@ describe("POST /v1/workspaces/:wsId/mcp-auth/initiate", () => {
 
     const setCookie = res.headers.get("Set-Cookie");
     expect(setCookie).not.toBeNull();
-    expect(setCookie!).toContain(`nb_oauth_state=${sha256Hex(state)}`);
+    expectBoundTo(res, state);
     expect(setCookie!).toContain("HttpOnly");
     expect(setCookie!).toContain("SameSite=Lax");
-    expect(setCookie!).toContain("Path=/v1/mcp-auth/callback");
+    expect(setCookie!).toStartWith("__Host-nb_oauth_state=");
+    expect(setCookie!).toContain("Path=/;");
+    expect(setCookie!).not.toContain("Domain");
     expect(setCookie!).toContain("Max-Age=900");
-    // secureCookies=false → no Secure flag
-    expect(setCookie!).not.toContain("Secure");
+    expect(setCookie!).toEndWith("Secure");
   });
 
-  test("adds Secure flag when secureCookies is set", async () => {
+  test("the callback admits only the __Host- cookie, not the same value under the bare name", async () => {
+    const state = "secure-host-state";
     lifecycle.instances.set(`granola|${WS_ID}`, { oauthScope: "workspace" });
-    lifecycle.authUrls.set(`granola|${WS_ID}|_workspace`, "https://granola.test/auth?state=s");
-    const prodApp = makeApp(lifecycle, /* secureCookies */ true);
-
-    const res = await prodApp.request(`http://api.example.com${INITIATE_PATH}`, {
+    lifecycle.authUrls.set(
+      `granola|${WS_ID}|_workspace`,
+      `https://granola.test/auth?state=${state}`,
+    );
+    const init = await app.request(`http://api.example.com${INITIATE_PATH}`, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ serverName: "granola" }),
     });
+    const value = /^__Host-nb_oauth_state=([0-9a-f]{64});/.exec(
+      init.headers.get("Set-Cookie") ?? "",
+    )?.[1];
+    expect(value).toBeDefined();
+    const callbackUrl = `http://api.example.com/v1/mcp-auth/callback?code=c&state=${state}`;
 
-    expect(res.status).toBe(200);
-    expect(res.headers.get("Set-Cookie")!).toContain("Secure");
+    // The same value under the bare name is not the flow cookie.
+    const bare = await app.request(callbackUrl, {
+      headers: { cookie: `nb_oauth_state=${value}` },
+    });
+    expect(bare.status).toBe(400);
+
+    const res = await app.request(callbackUrl, {
+      headers: { cookie: `__Host-nb_oauth_state=${value}` },
+    });
+    expect(res.status).toBe(302);
+    expect(res.headers.get("Set-Cookie")).toBe(
+      "__Host-nb_oauth_state=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0; Secure",
+    );
   });
 
   test("returns { authorizationUrl: null } and no cookie when connected without interactive auth (#679)", async () => {
@@ -207,6 +300,24 @@ describe("POST /v1/workspaces/:wsId/mcp-auth/initiate", () => {
     expect(res.status).toBe(200);
     const body = await readJson<OAuthInitiateResponse>(res);
     expect(body.authorizationUrl).toBeNull();
+    expect(res.headers.get("Set-Cookie")).toBeNull();
+  });
+
+  test("returns 409 without a cookie when the workspace connector is already connected", async () => {
+    lifecycle.instances.set(`granola|${WS_ID}`, { oauthScope: "workspace" });
+    spyOn(lifecycle, "startAuth").mockRejectedValue(new ConnectorAlreadyConnectedError("granola"));
+
+    const res = await app.request(`http://localhost${INITIATE_PATH}`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ serverName: "granola" }),
+    });
+
+    expect(res.status).toBe(409);
+    expect(await readJson<ApiErrorBody>(res)).toMatchObject({
+      error: "connector_already_connected",
+      message: "This connector is already connected. Sign out before connecting another account.",
+    });
     expect(res.headers.get("Set-Cookie")).toBeNull();
   });
 
@@ -315,29 +426,27 @@ describe("GET /v1/mcp-auth/callback", () => {
     // rejection if the assertion path bails before consuming flowPromise.
     flowPromise.catch(() => {});
 
-    const cookie = `nb_oauth_state=${sha256Hex(state)}`;
+    const cookie = boundCookie(state);
     const res = await app.request(
       `http://localhost/v1/mcp-auth/callback?code=auth-code-1&state=${state}`,
       { headers: { cookie } },
     );
 
-    expect(res.status).toBe(200);
+    // Redirect straight back to the workspace-scoped connectors page for the
+    // workspace the flow was initiated in, naming the connector that connected
+    // so the page can confirm it. The callback renders no page of its own.
+    expect(res.status).toBe(302);
     expect(res.headers.get("Cache-Control")).toBe("no-store");
-    const html = await res.text();
-    expect(html).toContain("Authorization complete");
-
-    // Redirect back to the workspace-scoped connectors page for the
-    // workspace the flow was initiated in (WS_ID = "ws_0076759dbbe19fcc" → slug
-    // "test"). The pre-scoping `/settings/workspace/connectors` path is
-    // gone — landing there 404s now that connectors live under `/w/<slug>`.
-    expect(html).toContain("/w/0076759dbbe19fcc/settings/connectors");
-    expect(html).not.toContain("/settings/workspace/connectors");
+    const location = res.headers.get("Location") ?? "";
+    expect(location).toEndWith("/w/0076759dbbe19fcc/plugins?connected=granola&owner=workspace");
+    expect(await res.text()).toBe("");
 
     // Cookie cleared: Max-Age=0
     const setCookie = res.headers.get("Set-Cookie");
     expect(setCookie).not.toBeNull();
-    expect(setCookie!).toContain("nb_oauth_state=");
-    expect(setCookie!).toContain("Max-Age=0");
+    expect(setCookie!).toBe(
+      "__Host-nb_oauth_state=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0; Secure",
+    );
 
     // Flow resolved with the code we sent
     await expect(flowPromise).resolves.toEqual({ code: "auth-code-1" });
@@ -348,69 +457,18 @@ describe("GET /v1/mcp-auth/callback", () => {
     const flowPromise = registerFlow(state, WS_OWNER, "notion");
     flowPromise.catch(() => {});
 
-    const cookie = `nb_oauth_state=${sha256Hex(state)}`;
+    const cookie = boundCookie(state);
     const iss = encodeURIComponent("https://mcp.example.com");
     const res = await app.request(
       `http://localhost/v1/mcp-auth/callback?code=auth-code-1&state=${state}&iss=${iss}`,
       { headers: { cookie } },
     );
 
-    expect(res.status).toBe(200);
+    expect(res.status).toBe(302);
     await expect(flowPromise).resolves.toEqual({
       code: "auth-code-1",
       iss: "https://mcp.example.com",
     });
-  });
-
-  test("success page CSP allowlists the inline <style> by sha256, and survives the platform default-CSP middleware", async () => {
-    // The platform default CSP is `default-src 'none'`, which blocks the
-    // success page's inline `<style>`. The route therefore must set its
-    // own CSP, and the security-headers middleware must respect it (per
-    // its `if (!c.res.headers.has(...)) set` precedent). This test wires
-    // the real middleware in front of the route and verifies both.
-    const ctx = stub<AppContext>({
-      runtime: stub<Runtime>({
-        getLifecycle: () => stub<ConnectorLifecycleManager>(lifecycle),
-        getWorkDir: () => "/tmp/nb-test",
-        getAllowInsecureRemotes: () => false,
-      }),
-      authOptions: DEV_AUTH,
-      workspaceStore: stub<WorkspaceStore>({}),
-      secureCookies: false,
-    });
-    const wrapped = new Hono<AppEnv>();
-    wrapped.use("*", securityHeaders());
-    wrapped.use("*", async (c, next) => {
-      c.set("workspaceId", WS_ID);
-      await next();
-    });
-    wrapped.route("/", mcpAuthRoutes(ctx));
-
-    const state = "csp-state";
-    const flowPromise = registerFlow(state, WS_OWNER, "granola");
-    flowPromise.catch(() => {});
-    const cookie = `nb_oauth_state=${sha256Hex(state)}`;
-    const res = await wrapped.request(
-      `http://localhost/v1/mcp-auth/callback?code=auth-code-csp&state=${state}`,
-      { headers: { cookie } },
-    );
-    expect(res.status).toBe(200);
-    const html = await res.text();
-    const csp = res.headers.get("Content-Security-Policy");
-    expect(csp).not.toBeNull();
-    // The route-level CSP — not the platform default — must be on the
-    // response. If this flips back to `default-src 'none'` with no
-    // style-src, the success page renders unstyled.
-    expect(csp!).toContain("style-src 'sha256-");
-    // Extract the inline style block from the served HTML and verify the
-    // CSP allowlists exactly its sha256. This pins the hash and the
-    // served bytes together: any drift (template edit without re-running
-    // tests) fails here before it ships as an unstyled page in prod.
-    const styleMatch = html.match(/<style>([\s\S]*?)<\/style>/);
-    expect(styleMatch).not.toBeNull();
-    const servedStyleHash = createHash("sha256").update(styleMatch![1]).digest("base64");
-    expect(csp!).toContain(`'sha256-${servedStyleHash}'`);
-    await expect(flowPromise).resolves.toEqual({ code: "auth-code-csp" });
   });
 
   test("missing cookie → 400 session mismatch, flow NOT resolved", async () => {
@@ -442,7 +500,7 @@ describe("GET /v1/mcp-auth/callback", () => {
 
     // Cookie is sha256(some-other-state), not sha256(state) — the timing-safe
     // comparison must reject.
-    const wrongCookie = `nb_oauth_state=${sha256Hex("some-other-state")}`;
+    const wrongCookie = `__Host-nb_oauth_state=${sha256Hex("some-other-state")}`;
     const res = await app.request(`http://localhost/v1/mcp-auth/callback?code=c&state=${state}`, {
       headers: { cookie: wrongCookie },
     });
@@ -460,7 +518,7 @@ describe("GET /v1/mcp-auth/callback", () => {
     // Race window: cookie matches, but the registry never had this state
     // (or it timed out). Surface as 404, not 200 — we never resolved a flow.
     const state = "ghost-state";
-    const cookie = `nb_oauth_state=${sha256Hex(state)}`;
+    const cookie = `__Host-nb_oauth_state=${mintBrowserBinding().cookieValue}`;
 
     const res = await app.request(`http://localhost/v1/mcp-auth/callback?code=c&state=${state}`, {
       headers: { cookie },
@@ -504,7 +562,7 @@ describe("GET /v1/mcp-auth/callback — invalid_scope falls back to the connecto
   let app: Hono<AppEnv>;
   const state = "fallback-state";
   const fallbackUrl = `https://vendor.test/authorize?state=${state}&scope=mcp&client_id=cid`;
-  const cookie = `nb_oauth_state=${sha256Hex(state)}`;
+  let cookie: string;
   const refused = `http://localhost/v1/mcp-auth/callback?error=invalid_scope&state=${state}`;
   let used: number;
   let flow: Promise<AuthorizationResponse>;
@@ -517,6 +575,7 @@ describe("GET /v1/mcp-auth/callback — invalid_scope falls back to the connecto
       onUse: () => used++,
     });
     flow.catch(() => {});
+    cookie = boundCookie(state);
   });
 
   afterEach(() => {
@@ -556,7 +615,6 @@ describe("GET /v1/mcp-auth/callback — a refusal ends the flow (#1433)", () => 
   // Connect on a personal connector answers 409 until the timer fires.
   let app: Hono<AppEnv>;
   const state = "refused-state-abcdef";
-  const cookie = `nb_oauth_state=${sha256Hex(state)}`;
   const denied = `http://localhost/v1/mcp-auth/callback?error=access_denied&state=${state}`;
 
   beforeEach(() => {
@@ -567,9 +625,10 @@ describe("GET /v1/mcp-auth/callback — a refusal ends the flow (#1433)", () => 
     _clearAll();
   });
 
-  test("a refusal from the session that began the flow rejects it at once", async () => {
+  test("a refusal from the browser that began the flow rejects it at once", async () => {
     const flow = registerFlow(state, WS_OWNER, "granola");
     flow.catch(() => {});
+    const cookie = boundCookie(state);
 
     const res = await app.request(denied, { headers: { cookie } });
 
@@ -584,23 +643,26 @@ describe("GET /v1/mcp-auth/callback — a refusal ends the flow (#1433)", () => 
     expect(resolveWithCode(state, "late-code")).toBe(false);
   });
 
-  test("a refusal without the session's state cookie leaves the flow pending", async () => {
+  test("a refusal from a browser the flow did not bind leaves the flow pending", async () => {
     const flow = registerFlow(state, WS_OWNER, "granola");
     flow.catch(() => {});
+    boundCookie(state);
 
     const noCookie = await app.request(denied);
     const wrongCookie = await app.request(denied, {
-      headers: { cookie: `nb_oauth_state=${sha256Hex("another-state")}` },
+      headers: { cookie: `__Host-nb_oauth_state=${sha256Hex("another-state")}` },
     });
+    const fromUrl = await app.request(denied, { headers: { cookie: forgedCookie(state) } });
 
     expect(noCookie.status).toBe(400);
     expect(wrongCookie.status).toBe(400);
+    expect(fromUrl.status).toBe(400);
     expect(resolveWithCode(state, "auth-code-1")).toBe(true);
     await expect(flow).resolves.toEqual({ code: "auth-code-1" });
   });
 
   test("a refusal that names no flow still answers 400", async () => {
-    const unknown = await app.request(denied, { headers: { cookie } });
+    const unknown = await app.request(denied, { headers: { cookie: forgedCookie(state) } });
     const stateless = await app.request(
       "http://localhost/v1/mcp-auth/callback?error=access_denied",
     );
@@ -616,6 +678,7 @@ describe("GET /v1/mcp-auth/callback — a refusal ends the flow (#1433)", () => 
       onUse: () => used++,
     });
     flow.catch(() => {});
+    const cookie = boundCookie(state);
     const refused = `http://localhost/v1/mcp-auth/callback?error=invalid_scope&state=${state}`;
 
     // The first refusal takes the fallback and keeps the flow.
@@ -661,7 +724,7 @@ describe("GET /v1/mcp-auth/callback — outcome logging (#1244)", () => {
     flowPromise.catch(() => {});
 
     await app.request(`http://localhost/v1/mcp-auth/callback?code=the-code&state=${state}`, {
-      headers: { cookie: `nb_oauth_state=${sha256Hex(state)}` },
+      headers: { cookie: boundCookie(state) },
     });
 
     expect(warn).not.toHaveBeenCalled();
@@ -677,7 +740,7 @@ describe("GET /v1/mcp-auth/callback — outcome logging (#1244)", () => {
   test("a callback for an unknown/expired flow logs outcome=unknown_flow at warn", async () => {
     const state = "ghost-state-123456";
     await app.request(`http://localhost/v1/mcp-auth/callback?code=c&state=${state}`, {
-      headers: { cookie: `nb_oauth_state=${sha256Hex(state)}` },
+      headers: { cookie: forgedCookie(state) },
     });
 
     expect(info).not.toHaveBeenCalled();
@@ -695,7 +758,7 @@ describe("GET /v1/mcp-auth/callback — outcome logging (#1244)", () => {
 
     warn.mockClear();
     await app.request(`http://localhost/v1/mcp-auth/callback?code=c&state=${state}`, {
-      headers: { cookie: `nb_oauth_state=${sha256Hex("a-different-state")}` },
+      headers: { cookie: `__Host-nb_oauth_state=${sha256Hex("a-different-state")}` },
     });
     expect(loggedFields()).toMatchObject({ outcome: "cookie_mismatch", binding: "mismatched" });
   });
@@ -711,8 +774,8 @@ describe("GET /v1/mcp-auth/callback — outcome logging (#1244)", () => {
   test("a refusal from the flow's session logs the flow id and whether it ended a flow", async () => {
     const state = "refused-state-abcdef";
     const refusal = `http://localhost/v1/mcp-auth/callback?error=access_denied&state=${state}`;
-    const headers = { cookie: `nb_oauth_state=${sha256Hex(state)}` };
     registerFlow(state, WS_OWNER, "granola").catch(() => {});
+    const headers = { cookie: boundCookie(state) };
 
     await app.request(refusal, { headers });
     expect(loggedFields()).toMatchObject({
@@ -745,7 +808,7 @@ describe("GET /v1/mcp-auth/callback — outcome logging (#1244)", () => {
     const state = "secret-state-value-do-not-log";
     registerFlow(state, WS_OWNER, "granola").catch(() => {});
     await app.request(`http://localhost/v1/mcp-auth/callback?code=secret-code&state=${state}`, {
-      headers: { cookie: `nb_oauth_state=${sha256Hex(state)}` },
+      headers: { cookie: boundCookie(state) },
     });
 
     const serialized = JSON.stringify([...info.mock.calls, ...warn.mock.calls]);
@@ -756,6 +819,10 @@ describe("GET /v1/mcp-auth/callback — outcome logging (#1244)", () => {
 });
 
 describe("GET /v1/mcp-auth/callback — the line a deployed pod actually writes", () => {
+  afterEach(() => {
+    _clearAll();
+  });
+
   // The outcome tests above spy on `log.warn`, which observes the call *before*
   // the JSON sink's key-denylist redactor runs. That gap is real: a field named
   // `cookie` reads correctly in pretty dev output and arrives as "[redacted]"
@@ -764,6 +831,7 @@ describe("GET /v1/mcp-auth/callback — the line a deployed pod actually writes"
   test("the session-binding field survives redaction in JSON mode", async () => {
     const app = makeApp(makeStubLifecycle());
     const state = "json-sink-state-1";
+    registerFlow(state, WS_OWNER, "granola").catch(() => {});
 
     const saved = process.env.NB_LOG_FORMAT;
     process.env.NB_LOG_FORMAT = "json";
@@ -794,6 +862,115 @@ describe("GET /v1/mcp-auth/callback — the line a deployed pod actually writes"
     expect(rec.binding).toBe("absent");
     // Any key the denylist matches would land here as "[redacted]".
     expect(line).not.toContain("[redacted]");
+  });
+});
+
+describe("browser binding: the callback completes only in a browser an initiate bound", () => {
+  let app: Hono<AppEnv>;
+  let lifecycle: StubLifecycle;
+  let workDir: string;
+  const state = "pending-workspace-state";
+  const authUrl = `https://granola.test/authorize?state=${state}&client_id=cid`;
+  const callback = (code: string) =>
+    `http://localhost/v1/mcp-auth/callback?code=${code}&state=${state}`;
+
+  beforeEach(() => {
+    workDir = mkdtempSync(join(tmpdir(), "nb-mcp-auth-binding-"));
+    lifecycle = makeStubLifecycle();
+    lifecycle.instances.set(`granola|${WS_ID}`, { oauthScope: "workspace" });
+    lifecycle.authUrls.set(`granola|${WS_ID}|_workspace`, authUrl);
+    app = makeApp(lifecycle, workDir);
+  });
+
+  afterEach(() => {
+    _clearAll();
+    rmSync(workDir, { recursive: true, force: true });
+  });
+
+  async function initiate(): Promise<Response> {
+    return app.request(`http://localhost${INITIATE_PATH}`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ serverName: "granola" }),
+    });
+  }
+
+  test("a cookie computed from the URL's state is refused, and the flow stays pending", async () => {
+    // Someone who learns only the authorization URL (it carries `state`) and
+    // never ran an initiate cannot build an admitted cookie from it.
+    const pending = registerFlow(state, { kind: "user", userId: "usr_victim" }, "granola");
+    pending.catch(() => {});
+    boundCookie(state);
+
+    const res = await app.request(callback("ATTACKER_CODE"), {
+      headers: { cookie: forgedCookie(state) },
+    });
+
+    expect(res.status).toBe(400);
+    expect(await res.text()).toContain("Authorization session mismatch");
+    expect(resolveWithCode(state, "own-code")).toBe(true);
+    await expect(pending).resolves.toEqual({ code: "own-code" });
+  });
+
+  test("a second initiate on a pending workspace flow gets its own cookie, and either completes it once", async () => {
+    const first = await initiate();
+    const second = await initiate();
+    expect(first.status).toBe(200);
+    expect(second.status).toBe(200);
+    const firstCookie = expectBoundTo(first, state);
+    const secondCookie = expectBoundTo(second, state);
+    expect(secondCookie).not.toBe(firstCookie);
+    expect(flowBrowserBindings(state)?.size).toBe(2);
+
+    // The second browser arrives first and completes the flow.
+    expect(
+      (await app.request(callback("code-2"), { headers: { cookie: secondCookie } })).status,
+    ).toBe(302);
+    // The flow is gone, so the first browser's return finds nothing to complete.
+    const late = await app.request(callback("code-1"), { headers: { cookie: firstCookie } });
+    expect(late.status).toBe(404);
+    expect(await late.text()).toContain("Unknown or expired");
+  });
+
+  test("a personal sign-in handed out again issues a cookie that completes it", async () => {
+    await new IdentityConnectorStore({ workDir }).add(USER_ID, {
+      url: "https://granola.test/mcp",
+      serverName: "granola",
+      ui: null,
+    });
+    lifecycle.identityAuthUrls.set(`granola|${USER_ID}`, authUrl);
+    const start = () =>
+      app.request("http://localhost/v1/mcp-auth/initiate-identity", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ serverName: "granola" }),
+      });
+
+    expectBoundTo(await start(), state); // the tab the person closed
+    const resumed = expectBoundTo(await start(), state);
+
+    const res = await app.request(callback("code-1"), { headers: { cookie: resumed } });
+    expect(res.status).toBe(302);
+    expect(res.headers.get("Location") ?? "").toEndWith(
+      "/profile/connectors?connected=granola&owner=person",
+    );
+  });
+
+  test("an initiate whose flow is no longer pending sets no cookie and answers 500", async () => {
+    lifecycle.registersFlows = false;
+    const res = await initiate();
+    expect(res.status).toBe(500);
+    expect((await readJson<ApiErrorBody>(res)).error).toBe("auth_start_failed");
+    expect(res.headers.get("Set-Cookie")).toBeNull();
+  });
+
+  test("a flow keeps at most MAX_FLOW_BINDINGS bindings, dropping the oldest", async () => {
+    registerFlow(state, WS_OWNER, "granola").catch(() => {});
+    const oldest = boundCookie(state);
+    for (let i = 0; i < MAX_FLOW_BINDINGS; i++) boundCookie(state);
+    expect(flowBrowserBindings(state)?.size).toBe(MAX_FLOW_BINDINGS);
+    const res = await app.request(callback("c"), { headers: { cookie: oldest } });
+    expect(res.status).toBe(400);
   });
 });
 
@@ -863,11 +1040,9 @@ describe("bouncer mode: state envelope wrap on initiate / unwrap on callback", (
     expect(wireState).not.toBe(innerState);
     expect(wireState!.startsWith("v1.")).toBe(true);
 
-    // The cookie is keyed on the INNER state — the existing CSRF check
-    // on /callback compares the cookie hash to the unwrapped inner.
-    const setCookie = res.headers.get("Set-Cookie");
-    expect(setCookie).not.toBeNull();
-    expect(setCookie!).toContain(`nb_oauth_state=${sha256Hex(innerState)}`);
+    // The browser is bound to the flow keyed on the INNER state, which the
+    // callback recovers by unwrapping the envelope.
+    expectBoundTo(res, innerState);
   });
 
   test("an invalid_scope callback's fallback carries the state re-wrapped for the bouncer", async () => {
@@ -882,7 +1057,7 @@ describe("bouncer mode: state envelope wrap on initiate / unwrap on callback", (
 
     const res = await app.request(
       `http://localhost/v1/mcp-auth/callback?error=invalid_scope&state=${encodeURIComponent(wireState)}`,
-      { headers: { cookie: `nb_oauth_state=${sha256Hex(innerState)}` } },
+      { headers: { cookie: boundCookie(innerState) } },
     );
 
     expect(res.status).toBe(302);
@@ -907,13 +1082,13 @@ describe("bouncer mode: state envelope wrap on initiate / unwrap on callback", (
     const flowPromise = registerFlow(innerState, WS_OWNER, "granola");
     flowPromise.catch(() => {});
 
-    const cookie = `nb_oauth_state=${sha256Hex(innerState)}`;
+    const cookie = boundCookie(innerState);
     const res = await app.request(
       `http://localhost/v1/mcp-auth/callback?code=auth-code-1&state=${encodeURIComponent(wireState)}`,
       { headers: { cookie } },
     );
 
-    expect(res.status).toBe(200);
+    expect(res.status).toBe(302);
     await expect(flowPromise).resolves.toEqual({ code: "auth-code-1" });
   });
 
@@ -1000,7 +1175,7 @@ describe("POST /v1/mcp-auth/initiate-identity", () => {
   beforeEach(() => {
     workDir = mkdtempSync(join(tmpdir(), "nb-mcp-auth-identity-"));
     lifecycle = makeStubLifecycle();
-    app = makeApp(lifecycle, false, workDir);
+    app = makeApp(lifecycle, workDir);
   });
 
   afterEach(() => {
@@ -1028,10 +1203,125 @@ describe("POST /v1/mcp-auth/initiate-identity", () => {
 
     expect(res.status).toBe(200);
     expect((await readJson<OAuthInitiateResponse>(res)).authorizationUrl).toContain("/authorize");
-    const setCookie = res.headers.get("Set-Cookie");
-    expect(setCookie).not.toBeNull();
-    expect(setCookie!).toContain(`nb_oauth_state=${sha256Hex(state)}`);
-    expect(setCookie!).toContain("Path=/v1/mcp-auth/callback");
+    expectBoundTo(res, state);
+    expect(res.headers.get("Set-Cookie") ?? "").toContain("Path=/;");
+  });
+
+  test("a returnWorkspaceId the caller belongs to is recorded on the flow", async () => {
+    await new IdentityConnectorStore({ workDir }).add(USER_ID, {
+      url: "https://granola.test/mcp",
+      serverName: "granola",
+      ui: null,
+    });
+    const state = "identity-state-return";
+    lifecycle.identityAuthUrls.set(
+      `granola|${USER_ID}`,
+      `https://granola.test/authorize?state=${state}&client_id=cid`,
+    );
+
+    const res = await app.request("http://localhost/v1/mcp-auth/initiate-identity", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ serverName: "granola", returnWorkspaceId: WS_ID }),
+    });
+
+    expect(res.status).toBe(200);
+    expect(peekFlow(state)?.returnWsId).toBe(WS_ID);
+  });
+
+  test("a returnWorkspaceId the caller does not belong to is refused, and no flow starts", async () => {
+    await new IdentityConnectorStore({ workDir }).add(USER_ID, {
+      url: "https://granola.test/mcp",
+      serverName: "granola",
+      ui: null,
+    });
+    lifecycle.identityAuthUrls.set(
+      `granola|${USER_ID}`,
+      "https://granola.test/authorize?state=never&client_id=cid",
+    );
+
+    for (const returnWorkspaceId of ["ws_00000000000000ff", "not-a-workspace", 7]) {
+      const res = await app.request("http://localhost/v1/mcp-auth/initiate-identity", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ serverName: "granola", returnWorkspaceId }),
+      });
+      expect(res.status).toBe(404);
+      expect(res.headers.get("Set-Cookie")).toBeNull();
+    }
+  });
+
+  test("a returnConversationId the caller owns in returnWorkspaceId is recorded on the flow", async () => {
+    await new IdentityConnectorStore({ workDir }).add(USER_ID, {
+      url: "https://granola.test/mcp",
+      serverName: "granola",
+      ui: null,
+    });
+    const state = "identity-state-return-chat";
+    lifecycle.identityAuthUrls.set(
+      `granola|${USER_ID}`,
+      `https://granola.test/authorize?state=${state}&client_id=cid`,
+    );
+    registerFlow(state, { kind: "user", userId: USER_ID }, "granola").catch(() => {});
+
+    const res = await app.request("http://localhost/v1/mcp-auth/initiate-identity", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        serverName: "granola",
+        returnWorkspaceId: WS_ID,
+        returnConversationId: MY_CONV,
+      }),
+    });
+
+    expect(res.status).toBe(200);
+    expect(peekFlow(state)).toMatchObject({ returnWsId: WS_ID, returnConversationId: MY_CONV });
+    // The conversation never rides in the authorization URL.
+    expect((await readJson<OAuthInitiateResponse>(res)).authorizationUrl).not.toContain(MY_CONV);
+  });
+
+  test("a returnConversationId that is not the caller's in returnWorkspaceId is refused like a workspace, with no flow started", async () => {
+    await new IdentityConnectorStore({ workDir }).add(USER_ID, {
+      url: "https://granola.test/mcp",
+      serverName: "granola",
+      ui: null,
+    });
+    let started = 0;
+    lifecycle.startIdentityAuth = async () => {
+      started++;
+      return { authorizationUrl: "https://granola.test/authorize?state=never" };
+    };
+
+    const cases: Array<{ name: string; body: Record<string, unknown> }> = [
+      {
+        name: "another member's",
+        body: { returnWorkspaceId: WS_ID, returnConversationId: THEIR_CONV },
+      },
+      {
+        name: "in another workspace",
+        body: { returnWorkspaceId: WS_ID, returnConversationId: OTHER_WS_CONV },
+      },
+      { name: "malformed", body: { returnWorkspaceId: WS_ID, returnConversationId: "../conv" } },
+      { name: "not a string", body: { returnWorkspaceId: WS_ID, returnConversationId: 7 } },
+      { name: "with no workspace", body: { returnConversationId: MY_CONV } },
+    ];
+    const workspaceRefusal = await app.request("http://localhost/v1/mcp-auth/initiate-identity", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ serverName: "granola", returnWorkspaceId: "ws_00000000000000ff" }),
+    });
+    const expected = await readJson<ApiErrorBody>(workspaceRefusal);
+    for (const { name, body } of cases) {
+      const res = await app.request("http://localhost/v1/mcp-auth/initiate-identity", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ serverName: "granola", ...body }),
+      });
+      expect(res.status, name).toBe(404);
+      expect(await readJson<ApiErrorBody>(res), name).toEqual(expected);
+      expect(res.headers.get("Set-Cookie"), name).toBeNull();
+    }
+    expect(started).toBe(0);
   });
 
   test("connected without interactive auth → { authorizationUrl: null } and no cookie (#679)", async () => {
@@ -1103,6 +1393,43 @@ describe("GET /v1/mcp-auth/callback — owner-aware redirect", () => {
     _clearAll();
   });
 
+  test("a user-owned flow started from a workspace returns to that workspace's Plugins page", async () => {
+    const state = "user-owned-return-state";
+    const flowPromise = registerFlow(state, { kind: "user", userId: USER_ID }, "granola");
+    flowPromise.catch(() => {});
+    setFlowReturnWorkspace(state, WS_ID);
+
+    const res = await app.request(
+      `http://localhost/v1/mcp-auth/callback?code=code-1&state=${state}`,
+      { headers: { cookie: boundCookie(state) } },
+    );
+
+    expect(res.status).toBe(302);
+    expect(res.headers.get("Location") ?? "").toEndWith(
+      "/w/0076759dbbe19fcc/plugins?connected=granola&owner=person",
+    );
+    await expect(flowPromise).resolves.toEqual({ code: "code-1" });
+  });
+
+  test("a user-owned flow started from a conversation reopens it on the Plugins page", async () => {
+    const state = "user-owned-return-chat-state";
+    const flowPromise = registerFlow(state, { kind: "user", userId: USER_ID }, "granola");
+    flowPromise.catch(() => {});
+    setFlowReturnWorkspace(state, WS_ID, MY_CONV);
+
+    const res = await app.request(
+      `http://localhost/v1/mcp-auth/callback?code=code-1&state=${state}&chat=conv_ffffffffffffffff`,
+      { headers: { cookie: boundCookie(state) } },
+    );
+
+    expect(res.status).toBe(302);
+    // The conversation comes from the flow, never from the callback's query.
+    expect(res.headers.get("Location") ?? "").toEndWith(
+      `/w/0076759dbbe19fcc/plugins?connected=granola&owner=person&chat=${MY_CONV}`,
+    );
+    await expect(flowPromise).resolves.toEqual({ code: "code-1" });
+  });
+
   test("a user-owned flow lands the user on /profile/connectors (not a workspace page)", async () => {
     const state = "user-owned-state";
     const flowPromise = registerFlow(state, { kind: "user", userId: USER_ID }, "granola");
@@ -1110,14 +1437,14 @@ describe("GET /v1/mcp-auth/callback — owner-aware redirect", () => {
 
     const res = await app.request(
       `http://localhost/v1/mcp-auth/callback?code=code-1&state=${state}`,
-      { headers: { cookie: `nb_oauth_state=${sha256Hex(state)}` } },
+      { headers: { cookie: boundCookie(state) } },
     );
 
-    expect(res.status).toBe(200);
-    const html = await res.text();
-    expect(html).toContain("/profile/connectors");
+    expect(res.status).toBe(302);
+    const location = res.headers.get("Location") ?? "";
+    expect(location).toEndWith("/profile/connectors?connected=granola&owner=person");
     // Never a workspace-scoped page for a personal connector.
-    expect(html).not.toContain("/w/");
+    expect(location).not.toContain("/w/");
     await expect(flowPromise).resolves.toEqual({ code: "code-1" });
   });
 });

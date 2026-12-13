@@ -25,7 +25,7 @@ import { join } from "node:path";
 import type { LanguageModelV4, LanguageModelV4CallOptions } from "@ai-sdk/provider";
 import { Server } from "@modelcontextprotocol/server";
 import { NoopEventSink } from "../../src/adapters/noop-events.ts";
-import { reconstructMessages } from "../../src/conversation/event-reconstructor.ts";
+import { reconstructMessages } from "../../src/history/event-reconstructor.ts";
 import { DEV_IDENTITY } from "../../src/identity/providers/dev.ts";
 import { log } from "../../src/observability/log.ts";
 import { Runtime } from "../../src/runtime/runtime.ts";
@@ -197,7 +197,11 @@ describe("connector-skill adapter — end-to-end", () => {
     });
 
     // Pull the conversation store and read the skills.loaded event.
-    const store = await runtime.resolveConversationStore(chat.conversationId);
+    const store = await runtime.resolveConversationStore(
+      TEST_WORKSPACE_ID,
+      chat.conversationId,
+      DEV_IDENTITY.id,
+    );
     const events = await store!.readEvents(chat.conversationId);
     const skillsLoaded = firstStoredEvent(events, "skills.loaded");
     expect(skillsLoaded).toBeDefined();
@@ -224,7 +228,11 @@ describe("connector-skill adapter — end-to-end", () => {
       allowedTools: ["ai-nimblebrain-test-mcp__doit"],
     });
 
-    const store = await runtime.resolveConversationStore(chat.conversationId);
+    const store = await runtime.resolveConversationStore(
+      TEST_WORKSPACE_ID,
+      chat.conversationId,
+      DEV_IDENTITY.id,
+    );
     const events = await store!.readEvents(chat.conversationId);
     const skillsLoaded = firstStoredEvent(events, "skills.loaded");
     expect(skillsLoaded).toBeDefined();
@@ -263,7 +271,11 @@ describe("connector-skill adapter — end-to-end", () => {
       allowedTools: [],
     });
 
-    const store = await runtime.resolveConversationStore(chat.conversationId);
+    const store = await runtime.resolveConversationStore(
+      TEST_WORKSPACE_ID,
+      chat.conversationId,
+      DEV_IDENTITY.id,
+    );
     const events = await store!.readEvents(chat.conversationId);
     const skillsLoaded = firstStoredEvent(events, "skills.loaded");
     expect(skillsLoaded).toBeDefined();
@@ -427,7 +439,11 @@ describe("connector-skill adapter — mid-turn tool promotion", () => {
       allowedTools: ["nb__manage_tools"],
     });
 
-    const store = await promoRuntime.resolveConversationStore(chat.conversationId);
+    const store = await promoRuntime.resolveConversationStore(
+      TEST_WORKSPACE_ID,
+      chat.conversationId,
+      DEV_IDENTITY.id,
+    );
     const events = await store!.readEvents(chat.conversationId);
 
     // Precondition: the connector skill did NOT load at turn start.
@@ -443,7 +459,7 @@ describe("connector-skill adapter — mid-turn tool promotion", () => {
 
     // The connector skill surfaced via the connector-skill channel ON PROMOTION —
     // this is the exact regression the fix closes.
-    const injected = firstStoredEvent(events, "connector.skill.injected");
+    const injected = firstStoredEvent(events, "ai.nimblebrain.connector.skill.injected");
     expect(injected).toBeDefined();
     expect(injected?.skillName).toBe("connector:ai-nimblebrain-test-mcp:test");
     expect(injected?.skillBody).toContain("How to use the test server");
@@ -623,7 +639,11 @@ describe("connector-skill adapter — honors declared loading-strategy", () => {
     // It rides the always-on context channel, so it is reported in `skills.loaded`
     // as an always-on entry (`loadedBy: "always"`, layer 0). The Context Ledger
     // surfaces it as workspace/connector context the user configured.
-    const store = await multiRuntime.resolveConversationStore(chat.conversationId);
+    const store = await multiRuntime.resolveConversationStore(
+      TEST_WORKSPACE_ID,
+      chat.conversationId,
+      DEV_IDENTITY.id,
+    );
     const events = await store!.readEvents(chat.conversationId);
     const skillsLoaded = firstStoredEvent(events, "skills.loaded");
     const always = skillsLoaded?.skills.find((s) => s.id === "skill://always-guide/SKILL.md");
@@ -646,7 +666,11 @@ describe("connector-skill adapter — honors declared loading-strategy", () => {
     expect(prompt).toContain("ALWAYS_ON_WORKFLOW_MARKER");
     expect(prompt).not.toContain("DYNAMIC_USAGE_MARKER");
 
-    const store = await multiRuntime.resolveConversationStore(chat.conversationId);
+    const store = await multiRuntime.resolveConversationStore(
+      TEST_WORKSPACE_ID,
+      chat.conversationId,
+      DEV_IDENTITY.id,
+    );
     const events = await store!.readEvents(chat.conversationId);
     const skillsLoaded = firstStoredEvent(events, "skills.loaded");
     // Only the always skill is recorded at turn start.
@@ -780,20 +804,42 @@ describe("connector-skill adapter — unmatched tool-affinity", () => {
         .getDataPath(CONNECTOR_SKILLS_SUBDIR),
       serverName: OVERLAY_SERVER,
       overlayBody: `${affinitySkill("pages-usage", ["create_page"])}\n\nConfirm the parent page.`,
-      source: "connector:pages@v0.1.0",
+      source: "plugin:pages@nimblebrain:pages-usage",
       now: "2026-01-01T00:00:00.000Z",
     });
-    await affinityRuntime.getLifecycle().seedInstance(
-      OVERLAY_SERVER,
-      OVERLAY_SERVER,
+    // The plugin's record lists the skill bound to the connection.
+    await affinityRuntime.getPluginRecords().put(
+      { kind: "workspace", wsId: TEST_WORKSPACE_ID },
       {
-        url: servers[1]!.url,
-        serverName: OVERLAY_SERVER,
-        skillsLock: [{ identity: "pages", version: "v0.1.0", sha: "a1" }],
+        address: "pages@nimblebrain",
+        digest: `sha256:${"d".repeat(64)}`,
+        type: "application/agent-plugins+zip",
+        installedAt: "2026-01-01T00:00:00.000Z",
+        connectors: [
+          {
+            key: "pages",
+            name: "ai.nimblebrain/overlaid-mcp",
+            server: {
+              name: "ai.nimblebrain/overlaid-mcp",
+              description: "Pages",
+              version: "1.0.0",
+              remotes: [{ type: "streamable-http", url: servers[1]!.url }],
+            },
+          },
+        ],
+        skills: [{ name: "pages-usage", server: "pages", sha: "a1" }],
+        starters: [],
       },
-      undefined,
-      TEST_WORKSPACE_ID,
     );
+    await affinityRuntime
+      .getLifecycle()
+      .seedInstance(
+        OVERLAY_SERVER,
+        OVERLAY_SERVER,
+        { url: servers[1]!.url, serverName: OVERLAY_SERVER, installedBy: "pages@nimblebrain" },
+        undefined,
+        TEST_WORKSPACE_ID,
+      );
   });
 
   afterAll(async () => {
@@ -857,7 +903,11 @@ describe("connector-skill adapter — unmatched tool-affinity", () => {
         message: "go",
         allowedTools: [`${AFFINITY_SERVER}__${tool}`],
       });
-      const store = await affinityRuntime.resolveConversationStore(chat.conversationId);
+      const store = await affinityRuntime.resolveConversationStore(
+        TEST_WORKSPACE_ID,
+        chat.conversationId,
+        DEV_IDENTITY.id,
+      );
       const events = await store!.readEvents(chat.conversationId);
       const loaded = firstStoredEvent(events, "skills.loaded");
       expect(loaded?.skills.map((s) => s.id) ?? []).not.toContain("skill://reference/SKILL.md");

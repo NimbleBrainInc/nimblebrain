@@ -8,16 +8,18 @@
  * `_meta["ai.nimblebrain/connector"].auth === "dcr"`, and runs the
  * full DCR flow end-to-end against each vendor:
  *
- *   1. Reachability — `HEAD <remotes[0].url>`. Anything non-network-error
- *      counts; vendors return 200 / 401 / 405 depending on auth state.
- *      DNS failure / timeout / 5xx = the URL is dead.
- *   2. RFC 9728 protected-resource metadata — `GET <connector-origin>/
- *      .well-known/oauth-protected-resource`. Optional but preferred;
- *      yields the authorization-server origin(s).
- *   3. RFC 8414 authorization-server metadata — `GET <as-origin>/
- *      .well-known/oauth-authorization-server`. Must yield JSON with
- *      `registration_endpoint` (RFC 7591) for the catalog claim of
- *      `auth: "dcr"` to be truthful.
+ *   1. Reachability — `HEAD <remotes[0].url>`. Vendors return 200 / 401 /
+ *      405 depending on auth state. DNS failure / timeout / 5xx = the URL is
+ *      dead, and so is 404 / 410 when a GET and a POST confirm it (a retired
+ *      endpoint, such as an SSE URL a vendor moved to /mcp).
+ *   2 + 3. OAuth discovery, exactly as sign-in does it — the MCP SDK's
+ *      `discoverOAuthServerInfo`, which a connector's `auth()` calls: the
+ *      protected-resource metadata the server's 401 names (RFC 9728, else
+ *      its well-known locations), then the authorization server's RFC 8414
+ *      or OpenID Connect metadata, each at its path-aware location. It must
+ *      yield a `registration_endpoint` (RFC 7591) for the catalog claim of
+ *      `auth: "dcr"` to be truthful. A narrower chain than sign-in's fails
+ *      vendors that sign in fine.
  *   4. **DCR registration probe** — POST a synthetic client to the
  *      `registration_endpoint` with the redirect URI given as the second
  *      argument.
@@ -54,6 +56,14 @@
  * OAuth app for the workspace) is workspace-state, not catalog-rot.
  */
 
+import { randomBytes } from "node:crypto";
+import {
+  type AuthorizationServerMetadata,
+  discoverOAuthServerInfo,
+  extractWWWAuthenticateParams,
+  type FetchLike,
+  startAuthorization,
+} from "@modelcontextprotocol/client";
 import { readCatalogServers } from "../src/connectors/catalog/read.ts";
 import {
   getNimbleBrainConnectorMeta,
@@ -85,7 +95,7 @@ function parseRedirectUri(raw: string | undefined): string | null {
   }
 }
 
-interface CheckResult {
+export interface CheckResult {
   name: string;
   url: string;
   pass: boolean;
@@ -93,6 +103,8 @@ interface CheckResult {
   registrationEndpoint?: string;
   authorizationEndpoint?: string;
   failureReason?: string;
+  /** Set on a pass whose last step could not be observed, with the reason. */
+  unverified?: string;
 }
 
 /**
@@ -143,11 +155,7 @@ async function main(): Promise<void> {
   console.log(`${pad("ENTRY", colName)}  ${pad("URL", colUrl)}  STATUS`);
   console.log("─".repeat(colName + colUrl + 18));
   for (const r of results) {
-    const icon = r.pass ? "✓" : "✗";
-    const status = r.pass
-      ? `${icon} ok (DCR + authorize end-to-end)`
-      : `${icon} FAIL — ${r.failureReason}`;
-    console.log(`${pad(r.name, colName)}  ${pad(r.url, colUrl)}  ${status}`);
+    console.log(`${pad(r.name, colName)}  ${pad(r.url, colUrl)}  ${formatStatus(r)}`);
   }
 
   const failed = results.filter((r) => !r.pass);
@@ -163,7 +171,15 @@ async function main(): Promise<void> {
   console.log(`✓ All ${results.length} DCR entries pass.`);
 }
 
-async function checkEntry(s: ServerDetail, redirectUri: string): Promise<CheckResult> {
+/** The report's STATUS column for one entry. Exported for the offline unit test. */
+export function formatStatus(r: CheckResult): string {
+  if (!r.pass) return `✗ FAIL — ${r.failureReason}`;
+  if (r.unverified) return `⚠ ok (DCR registered; ${r.unverified})`;
+  return "✓ ok (DCR + authorize end-to-end)";
+}
+
+/** Run the five probe steps against one entry. Exported for the offline unit test. */
+export async function checkEntry(s: ServerDetail, redirectUri: string): Promise<CheckResult> {
   const url = s.remotes![0]!.url;
   const result: CheckResult = {
     name: s.name,
@@ -179,20 +195,10 @@ async function checkEntry(s: ServerDetail, redirectUri: string): Promise<CheckRe
     return result;
   }
 
-  // 2 + 3. OAuth metadata discovery — same chain as
-  // workspace-oauth-provider.discoverAuthorizationServerOrigins.
-  const connectorOrigin = new URL(url).origin;
-  const asOrigins = await discoverAuthorizationServerOrigins(connectorOrigin);
-
-  let asMetadata: { registration_endpoint: string; authorization_endpoint?: string } | null = null;
-  for (const asOrigin of asOrigins) {
-    const m = await fetchAsMetadata(`${asOrigin}/.well-known/oauth-authorization-server`);
-    if (m) {
-      asMetadata = m;
-      break;
-    }
-  }
-  if (!asMetadata) {
+  // 2 + 3. OAuth discovery, as sign-in does it.
+  const discovered = await discoverAuthServer(url);
+  const asMetadata = discovered?.metadata;
+  if (!discovered || typeof asMetadata?.registration_endpoint !== "string") {
     result.failureReason = "no AS metadata advertised registration_endpoint (RFC 7591)";
     return result;
   }
@@ -217,95 +223,154 @@ async function checkEntry(s: ServerDetail, redirectUri: string): Promise<CheckRe
     result.pass = true;
     return result;
   }
-  const authResult = await probeAuthorize(
-    asMetadata.authorization_endpoint,
-    regResult.clientId,
-    redirectUri,
-  );
+  const authResult = await probeAuthorize(discovered, regResult.clientId, redirectUri);
   if (!authResult.ok) {
     result.failureReason = `/authorize rejected our redirect URI: ${authResult.message}`;
     return result;
   }
 
   result.pass = true;
+  if (authResult.challenged) {
+    result.unverified = "/authorize is behind a bot challenge, so the redirect check is unverified";
+  }
   return result;
 }
+
+/**
+ * Whether a response is a bot-management challenge rather than the vendor's own
+ * answer. Cloudflare marks every challenge it serves with `cf-mitigated: challenge`.
+ * A challenge says nothing about our redirect URI: a person's browser passes it and
+ * reaches the vendor's page, while a script never can.
+ */
+export function isBotChallenge(res: Response): boolean {
+  return res.headers.get("cf-mitigated")?.toLowerCase() === "challenge";
+}
+
+/**
+ * Statuses that say the endpoint no longer exists. A HEAD alone is not trusted for
+ * them: a server that routes only the methods MCP uses can answer HEAD with 404 at a
+ * live endpoint, so a GET confirms before the entry fails. Neither is a GET: it opens
+ * the optional event stream, and a server without one can answer it 404 while serving
+ * the POST every MCP message uses, so an `initialize` POST has the last word.
+ */
+const GONE_STATUSES = new Set([404, 410]);
+
+/** An `initialize` request, what a client's first POST carries. */
+const INITIALIZE_BODY = JSON.stringify({
+  jsonrpc: "2.0",
+  id: 1,
+  method: "initialize",
+  params: {
+    protocolVersion: "2025-06-18",
+    capabilities: {},
+    clientInfo: { name: "nimblebrain-catalog-probe", version: "1.0.0" },
+  },
+});
 
 async function probeReachable(
   url: string,
 ): Promise<{ ok: boolean; status?: number; error?: string }> {
-  try {
+  const statusOf = async (method: "HEAD" | "GET" | "POST"): Promise<number> => {
     const res = await fetch(url, {
-      method: "HEAD",
+      method,
+      ...(method === "POST" && {
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json, text/event-stream",
+        },
+        body: INITIALIZE_BODY,
+      }),
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
       redirect: "manual",
     });
-    if (res.status >= 500) {
-      return { ok: false, status: res.status };
-    }
-    return { ok: true, status: res.status };
+    // Only the status matters; an SSE endpoint's body would stream until the timeout.
+    await res.body?.cancel();
+    return res.status;
+  };
+  let status: number | undefined;
+  try {
+    status = await statusOf("HEAD");
   } catch {
+    status = undefined;
+  }
+  if (status === undefined || GONE_STATUSES.has(status)) {
     try {
-      const res = await fetch(url, {
-        method: "GET",
-        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-        redirect: "manual",
-      });
-      if (res.status >= 500) return { ok: false, status: res.status };
-      return { ok: true, status: res.status };
-    } catch (err2) {
-      return { ok: false, error: err2 instanceof Error ? err2.message : String(err2) };
+      status = await statusOf("GET");
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
     }
   }
+  if (GONE_STATUSES.has(status)) {
+    try {
+      status = await statusOf("POST");
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+  return { ok: status < 500 && !GONE_STATUSES.has(status), status };
 }
 
-async function discoverAuthorizationServerOrigins(connectorOrigin: string): Promise<string[]> {
-  const origins = new Set<string>();
+/** `fetch` with the probe's per-request timeout, for the SDK's discovery calls. */
+const timedFetch: FetchLike = (input, init) =>
+  fetch(input, { ...init, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
+
+/** What a connector's sign-in learns from discovery, and the probe reuses. */
+interface Discovered {
+  authorizationServerUrl: string;
+  metadata: AuthorizationServerMetadata;
+  /** The RFC 8707 resource sign-in names: the protected-resource metadata's, when it has one. */
+  resource?: string;
+  /** The scope the server's 401 asks for, else the scopes its metadata advertises. */
+  scope?: string;
+}
+
+/**
+ * Discovery the way a connector's sign-in does it: the MCP SDK's
+ * `discoverOAuthServerInfo`, the call `auth()` makes, given the
+ * `resource_metadata` URL the server's 401 names. Undefined when it finds no
+ * authorization-server metadata.
+ */
+async function discoverAuthServer(url: string): Promise<Discovered | undefined> {
+  let challenge: ReturnType<typeof extractWWWAuthenticateParams> = {};
   try {
-    const prMetadataUrl = `${connectorOrigin}/.well-known/oauth-protected-resource`;
-    const res = await fetch(prMetadataUrl, {
-      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    const res = await timedFetch(url, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "initialize",
+        params: {
+          protocolVersion: "2025-06-18",
+          capabilities: {},
+          clientInfo: { name: "check-catalog-dcr", version: "1" },
+        },
+      }),
     });
-    if (res.ok) {
-      const body = (await res.json()) as { authorization_servers?: unknown };
-      if (Array.isArray(body.authorization_servers)) {
-        for (const entry of body.authorization_servers) {
-          if (typeof entry !== "string") continue;
-          try {
-            origins.add(new URL(entry).origin);
-          } catch {
-            // malformed AS entry — ignore
-          }
-        }
-      }
-    }
+    challenge = extractWWWAuthenticateParams(res);
+    await res.body?.cancel();
   } catch {
-    // RFC 9728 not advertised — connector origin fallback below covers it.
+    // No 401 to read: discovery falls back to the well-known locations.
   }
-  origins.add(connectorOrigin);
-  return [...origins];
-}
-
-async function fetchAsMetadata(
-  metaUrl: string,
-): Promise<{ registration_endpoint: string; authorization_endpoint?: string } | null> {
   try {
-    const res = await fetch(metaUrl, {
-      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    const info = await discoverOAuthServerInfo(url, {
+      resourceMetadataUrl: challenge.resourceMetadataUrl,
+      fetchFn: timedFetch,
     });
-    if (!res.ok) return null;
-    const body = (await res.json()) as {
-      registration_endpoint?: unknown;
-      authorization_endpoint?: unknown;
-    };
-    if (typeof body.registration_endpoint !== "string") return null;
+    if (!info.authorizationServerMetadata) return undefined;
+    const advertised = info.resourceMetadata?.scopes_supported?.join(" ");
+    const scope = challenge.scope || advertised || undefined;
     return {
-      registration_endpoint: body.registration_endpoint,
-      authorization_endpoint:
-        typeof body.authorization_endpoint === "string" ? body.authorization_endpoint : undefined,
+      authorizationServerUrl: info.authorizationServerUrl,
+      metadata: info.authorizationServerMetadata,
+      ...(info.resourceMetadata?.resource ? { resource: info.resourceMetadata.resource } : {}),
+      ...(scope ? { scope } : {}),
     };
   } catch {
-    return null;
+    return undefined;
   }
 }
 
@@ -357,28 +422,29 @@ async function probeDcrRegistration(
 }
 
 /**
- * GET the authorization endpoint with a synthetic state + PKCE pair.
- * A spec-compliant vendor will redirect us to a login page (302/303)
- * or render one inline (200). A vendor with a parallel host
- * allowlist returns 4xx with a "redirect URI ... not allowed" body.
+ * GET the authorization request sign-in would send: built by the MCP SDK's
+ * `startAuthorization`, as `auth()` builds it, with the discovered `resource` and
+ * scope and a real PKCE pair. A spec-compliant vendor redirects to a login page
+ * (302/303) or renders one (200). A vendor with a parallel host allowlist returns
+ * 4xx with a "redirect URI ... not allowed" body.
  */
 async function probeAuthorize(
-  authorizationEndpoint: string,
+  discovered: Discovered,
   clientId: string,
   redirectUri: string,
-): Promise<{ ok: true } | { ok: false; message: string }> {
-  // PKCE challenge — `code_challenge_method=S256` of an arbitrary
-  // verifier. Some vendors require it; supplying it never hurts.
-  const url = new URL(authorizationEndpoint);
-  url.searchParams.set("response_type", "code");
-  url.searchParams.set("client_id", clientId);
-  url.searchParams.set("redirect_uri", redirectUri);
-  url.searchParams.set("scope", "");
-  url.searchParams.set("state", "probe");
-  url.searchParams.set("code_challenge", "Wph4LpxPDcXGKQQjkmFwIyMu5ZKLXEUW2Bn7sV3vqYU");
-  url.searchParams.set("code_challenge_method", "S256");
-
+): Promise<{ ok: true; challenged?: boolean } | { ok: false; message: string }> {
   try {
+    const { authorizationUrl: url } = await startAuthorization(discovered.authorizationServerUrl, {
+      metadata: discovered.metadata,
+      clientInformation: { client_id: clientId },
+      redirectUrl: redirectUri,
+      // The shape sign-in sends (`WorkspaceOAuthProvider.state()`): 32 random bytes,
+      // base64url. Some vendors reject a short state as missing, which would fail
+      // an entry real sign-in reaches.
+      state: randomBytes(32).toString("base64url"),
+      ...(discovered.scope ? { scope: discovered.scope } : {}),
+      ...(discovered.resource ? { resource: discovered.resource } : {}),
+    });
     const res = await fetch(url.toString(), {
       method: "GET",
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
@@ -386,6 +452,9 @@ async function probeAuthorize(
     });
     // 2xx (login page) or 3xx (redirect to vendor login) = pass.
     if (res.status < 400) return { ok: true };
+    // The vendor never saw the request, so this is not a rejection. Registration
+    // already accepted the redirect URI, which is the step most allowlists check.
+    if (isBotChallenge(res)) return { ok: true, challenged: true };
     const body = (await res.text()).slice(0, 200).replace(/\s+/g, " ").trim();
     return { ok: false, message: `HTTP ${res.status}: ${body}` };
   } catch (err) {

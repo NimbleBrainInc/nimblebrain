@@ -143,11 +143,14 @@ export interface UnattendedDispatchResult {
  */
 export interface UnattendedDispatchRuntime extends OrchestratorRuntime {
   /**
-   * True if `principalId` may CURRENTLY act in `wsId`. The production `Runtime`
+   * True if `principalId` may CURRENTLY act in `wsId`: a current member whose
+   * user is not deactivated. The production `Runtime`
    * satisfies this with the same method behind the conversation-resume gate and
    * the scheduled-run gate, so all three answer one question one way.
    */
   isPrincipalWorkspaceMember(wsId: string, principalId: string): Promise<boolean>;
+  /** Whether a bound contract's document marks this tool `unattended: "refused"`. */
+  isUnattendedRefused(wireName: string): boolean;
   /** Where the `audit.unattended_dispatch` line goes. */
   getEventSink(): EventSink;
 }
@@ -202,20 +205,21 @@ export async function dispatchUnattended(
   };
 
   // Gate 1 — membership, before the registry is touched. A principal who has
-  // left the workspace is SKIPPED: the configuration that named them is not
-  // wrong, it is dormant, and it comes back to life if they are re-added.
+  // left the workspace, or whose user is deactivated, is SKIPPED: the
+  // configuration that named them is not wrong, it is dormant, and it comes
+  // back to life if they are re-added or restored.
   if (!(await runtime.isPrincipalWorkspaceMember(opts.workspaceId, opts.principalId))) {
     return audit({
       outcome: "skipped",
       classification: "owner_not_member",
-      error: `principal "${opts.principalId}" is not a member of workspace "${opts.workspaceId}"`,
+      error: `principal "${opts.principalId}" is not an active member of workspace "${opts.workspaceId}"`,
     });
   }
 
   // Gate 2 — the name. Checked before routing so the answer is the policy's,
   // not a source-specific error raised three layers down once the tool has
   // already been resolved.
-  if (isUnattendedForbiddenTool(opts.tool)) {
+  if (isUnattendedForbiddenTool(opts.tool, (name) => runtime.isUnattendedRefused(name))) {
     return audit({
       outcome: "denied",
       classification: "tool_not_allowed",
@@ -261,7 +265,7 @@ export async function dispatchUnattended(
         // it, which is the right authority for a call nobody is watching.
         identity: { id: opts.principalId } as UserIdentity,
         workspaceId: opts.workspaceId,
-        // Bars the task-authoring surface at the sources themselves, so
+        // Refused-unattended tools are barred at the sources themselves, so
         // the wall holds below anything this door checks by name.
         unattended: true,
       },

@@ -43,7 +43,7 @@ class CountingProvider extends TestAuthAdapter {
 /**
  * The routes that answer without credentials, as `METHOD path` from the route
  * table: discovery, the run key set a gateway verifies with, health, the brand
- * the sign-in page paints, metrics, the sign-in flow, the OAuth callbacks a
+ * the sign-in page paints, metrics and the job list (in-cluster only), the sign-in flow, the OAuth callbacks a
  * vendor's browser returns to, hook deliveries, and bare `/mcp` (refused with 404 before auth). Every other route
  * in the table authenticates.
  */
@@ -184,7 +184,8 @@ describe("every route in the table", () => {
       "POST /v1/workspaces/:wsId/chat/start",
       "POST /v1/workspaces/:wsId/tools/call",
       "POST /v1/workspaces/:wsId/resources/read",
-      "GET /v1/conversations/:id/events",
+      "GET /v1/workspaces/:wsId/conversations/:id/events",
+      "POST /v1/workspaces/:wsId/conversations/:id/cancel",
       "ALL /mcp/:wsId",
       // Mounted after bootstrap, chat, tools and resources.
       "GET /v1/events",

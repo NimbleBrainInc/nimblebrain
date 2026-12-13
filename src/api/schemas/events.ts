@@ -2,7 +2,7 @@
 // The events the two SSE streams send to a client, by stream.
 //
 // `WorkspaceStreamEvents` is `GET /v1/events`; `ConversationStreamEvents` is
-// `GET /v1/conversations/:id/events`. Each maps an
+// `GET /v1/workspaces/:wsId/conversations/:id/events`. Each maps an
 // SSE `event:` name to its `data:` payload.
 //
 // Each catalog is also the stream's allowlist: an engine event reaches a client
@@ -98,9 +98,15 @@ export interface ConnectorUninstalledEvent {
   wsId: string;
 }
 
-/** A remote connector's connection changed state for one principal. */
-export interface ConnectionStateChangedEvent {
+/** A person's personal connector was turned on or off in a workspace. Sent to that person only. */
+export interface ConnectorGrantChangedEvent {
+  userId: string;
+  serverName: string;
   wsId: string;
+  granted: boolean;
+}
+
+interface ConnectionStateChangedFields {
   serverName: string;
   connectorName: string;
   principalId: string;
@@ -108,6 +114,15 @@ export interface ConnectionStateChangedEvent {
   authorizationUrl?: string;
   lastError?: string;
 }
+
+/**
+ * A remote connector's connection changed state for one principal. Names exactly
+ * one owner: a workspace (`wsId`), or a person (`userId`) for their own plugin,
+ * sent to that person only.
+ */
+export type ConnectionStateChangedEvent =
+  | (ConnectionStateChangedFields & { wsId: string })
+  | (ConnectionStateChangedFields & { userId: string });
 
 interface ServerNotificationFields {
   /** The bare server name, an iframe's `data-app`. */
@@ -182,6 +197,7 @@ export interface WorkspaceStreamEvents {
   heartbeat: HeartbeatEvent;
   "connector.installed": ConnectorInstalledEvent;
   "connector.uninstalled": ConnectorUninstalledEvent;
+  "connector.grant_changed": ConnectorGrantChangedEvent;
   "connection.state_changed": ConnectionStateChangedEvent;
   "server.notification": ServerNotificationEvent;
   "conversation.title": ConversationTitleEvent;
@@ -192,7 +208,7 @@ export interface WorkspaceStreamEvents {
   "notification.delivery_failed": NotificationDeliveryFailedEvent;
 }
 
-// ── GET /v1/conversations/:id/events ────────────────────────────────────────
+// ── GET /v1/workspaces/:wsId/conversations/:id/events ────────────────────────
 
 /** The first frame of every subscription. */
 export interface SubscribedEvent {
@@ -206,6 +222,12 @@ export interface SubscribedEvent {
 export interface UserMessageEvent {
   content: string;
   userId?: string;
+  /**
+   * Set when the message answers a plugin request card: the shape of
+   * `PluginRequestAnswer` (`src/platform/schemas/plugins.ts`), restated
+   * because these wire types import nothing outside this folder.
+   */
+  pluginRequestAnswer?: { serverName: string; answer: "use" | "not_now" };
   /** Set on a frame a peer tab broadcast; absent from a turn's own replay. */
   displayName?: string;
   timestamp: string;
@@ -216,7 +238,14 @@ export type CancelledEvent = Record<string, never>;
 
 /** The turn failed. */
 export interface StreamErrorEvent {
-  /** Machine-readable error code. */
+  /**
+   * Machine-readable error code: `model_auth_failed` when the native engine
+   * called a model provider directly and its API key is missing or rejected
+   * (retrying cannot succeed), `buffer_overflow` when the turn hit the per-run
+   * event cap, `agent_unreachable` when the runtime's agent worker did not
+   * answer, `agent_<code>` for a failure the agent classified (such as
+   * `agent_signed_out`, which retrying cannot fix), `engine_error` otherwise.
+   */
   error: string;
   message: string;
 }
@@ -249,6 +278,8 @@ export interface ToolStartEvent {
   /** The tool's inline `ui://` binding, when it has one. */
   resourceUri?: string;
   input: Record<string, unknown>;
+  /** The model called it through `nb__call_tool`; `name` and `input` are the tool it called. */
+  unwrapped?: true;
 }
 
 /** A tool's raw result, sent when the tool has an inline UI binding. */
@@ -273,8 +304,12 @@ export interface ToolDoneEvent {
   supervisorTripped?: true;
   trippedTool?: string;
   consecutiveRepeats?: number;
-  /** The call did not run; it waits for guidance the model has not read yet. */
+  /** The call did not run; it waits for guidance or instructions the model has not read yet. */
   held?: true;
+  /** Why it was held; absent when it waits for skill guidance. */
+  heldReason?: "tool_schema_pending";
+  /** The tool whose instructions the result carries, and their hash. */
+  schemaRead?: { name: string; hash: string };
   /** The workspace the call ran in. */
   workspaceId?: string;
 }
@@ -308,7 +343,7 @@ export type TurnFrame = "user.message" | "done" | "cancelled" | "error";
 /** The stream's control frames, which carry no turn content. */
 export type ControlFrame = "subscribed" | "heartbeat";
 
-/** Every event `GET /v1/conversations/:id/events` sends, by SSE event name. */
+/** Every event `GET /v1/workspaces/:wsId/conversations/:id/events` sends, by SSE event name. */
 export interface ConversationStreamEvents {
   subscribed: SubscribedEvent;
   heartbeat: HeartbeatEvent;

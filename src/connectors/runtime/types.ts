@@ -29,8 +29,33 @@ export interface PlacementDeclaration {
   icon?: string;
   /** Route path. Registers as /app/<path> (or "/" for Home). Works in sidebar and main slots. */
   route?: string;
-  /** Size hint for the slot renderer. */
-  size?: "compact" | "full" | "auto";
+}
+
+/**
+ * A delivery a server offers: one call of one of its own tools that a scheduled
+ * task can make after each completed run to send its result somewhere (CONTRACT.md
+ * §5.9 of the tasks contract). It grants nothing: the host shows it to a person as
+ * a switch on a task's page, and only their switch writes it into the task's
+ * `deliver` and `allowedTools`.
+ *
+ * `tool` is a bare name on THIS server. The host qualifies it with the server's
+ * own name, so an offer can never name another server's tool.
+ */
+export interface DeliveryOfferDeclaration {
+  /** Unique among this server's offers; lowercase letters, digits, `-` and `_`. */
+  id: string;
+  /** What it does, in a person's words: "Email me the result". */
+  label: string;
+  /** The bare name of the tool on this server that delivers. */
+  tool: string;
+  /**
+   * The tool's arguments. Its strings may use `{{task}}`, `{{headline}}`,
+   * `{{output}}` and `{{link}}`, which are filled in per run, and no other
+   * `{{name}}`.
+   */
+  input?: Record<string, unknown>;
+  /** A sentence more, when the label needs one. */
+  description?: string;
 }
 
 /** Resolved placement entry — PlacementDeclaration + the server it belongs to. */
@@ -93,18 +118,29 @@ export interface RemoteTransportConfig {
 }
 
 /**
- * One materialized connector-skill overlay bound to a connector. Recorded on
- * the connector's `ConnectorRef.skillsLock` at install so the dedupe path can tell a
- * connector HAS a curated overlay (skip its `skill://<name>/SKILL.md`), and so the binding
- * is auditable. Cleanup on uninstall is keyed on `serverName` (it removes the
- * whole `connector-skills/<server>/` dir), not on these entries.
+ * One skill a catalog install bound to a connector before installed-plugin
+ * records existed (ADR-0068), as that install recorded it on
+ * `ConnectorRef.skillsLock`. Nothing writes one now. Boot adoption
+ * (`src/tools/plugin-adopt.ts`) reads `plugin` and `server` as the
+ * connector's catalog provenance and drops the lock when it adopts the
+ * connector into a plugin; nothing else reads it.
+ *
+ * A lock written while skills came from the connector-skills repo carries
+ * `identity` instead of `plugin`/`server`/`skill`/`digest`, so it is no
+ * provenance and its connector is never adopted.
  */
 export interface ConnectorSkillLockEntry {
-  /** Overlay identity used for the lookup (e.g. `gmail`). */
-  identity: string;
-  /** Pinned overlay-repo version the overlay was fetched at. */
+  /** The plugin carrying the skill, as `name@catalog` (`gmail@nimblebrain`). */
+  plugin?: string;
+  /** Registry name of the server the skill is bound to (`com.google/gmail`). */
+  server?: string;
+  /** The skill's name in its plugin. */
+  skill?: string;
+  /** The catalog pin the skill was resolved at. */
   version: string;
-  /** sha256 (hex) of the fetched overlay body — tamper-evidence. */
+  /** sha256 (hex) of the plugin archive the skill was read from. */
+  digest?: string;
+  /** sha256 (hex) of the SKILL.md. */
   sha: string;
 }
 
@@ -123,7 +159,7 @@ export type ConnectorRef = {
   serverName: string;
   transport?: RemoteTransportConfig;
   ui?: ConnectorUiMeta | null;
-  /** Materialized connector-skill overlays bound to this connector. */
+  /** A pre-record catalog install's binding, read only as provenance by boot adoption. */
   skillsLock?: ConnectorSkillLockEntry[];
   /**
    * OAuth identity scope for this URL connector. `"workspace"` is the
@@ -209,7 +245,36 @@ export type ConnectorRef = {
    * nothing.
    */
   recordSources?: string[];
+  /**
+   * How to show a connector no catalog entry names, from the server's own
+   * Server Card at a `direct-url` install (ADR-0065). Advisory and
+   * display-only: a catalog entry naming the connector wins, and a title the
+   * live connection reports wins over this one.
+   */
+  display?: ConnectorDisplay;
+  /**
+   * The plugin (`name@catalog`) whose install created this connection
+   * (ADR-0077). Absent on a connection its owner added. A plugin install
+   * resumes a connection only when a plugin created it, and never takes over
+   * one without this mark, whatever its URL; a plugin uninstall never removes
+   * one without it.
+   */
+  installedBy?: string;
+  /**
+   * `"owner"` on a connection its owner added (by URL, or as a workspace's
+   * connector row), stamped by every path that does. A plugin never adopts,
+   * takes over or removes a connection with this mark. A connection with
+   * neither this nor `installedBy` was made before either was recorded.
+   */
+  addedBy?: "owner";
 };
+
+/** A connector's self-description, stored for display. See `ConnectorRef.display`. */
+export interface ConnectorDisplay {
+  title?: string;
+  description?: string;
+  iconUrl?: string;
+}
 
 /**
  * The brokered coordinates a `ConnectorRef` carries — who brokered this install,
@@ -289,7 +354,12 @@ export function oauthClientSecretRef(
   return client && !isInstanceOAuthClientRef(client) ? client.clientSecret : undefined;
 }
 
-/** Host manifest metadata at _meta["ai.nimblebrain/host"]. */
+/**
+ * Host manifest metadata at _meta["ai.nimblebrain/host"], as the runtime reads
+ * it: camelCase, from `normalizeHostMeta` (`src/connectors/catalog/host-meta.ts`).
+ * Every key here is a property of `schemas/host/v1/host.schema.json`;
+ * `test/unit/host-manifest-schema-drift.test.ts` holds the two in step.
+ */
 export interface HostManifestMeta {
   /**
    * Contract major version, written `"1.0"`. It changes only on a breaking
@@ -298,16 +368,16 @@ export interface HostManifestMeta {
    * dropped at the catalog boundary (`validateServerDetailSafety`). Any `1.x`
    * is major 1.
    */
-  host_version: string;
-  // No `name`, `icon`, `category` or `primaryView`: a connector's display
-  // identity is its catalog entry's core `title` and `icons`, and its views are
-  // its placements. A block that still carries them validates (unknown keys are
-  // ignored) and nothing reads them.
+  hostVersion: string;
+  // No `name`, `icon`, `category`, `primaryView` or `briefing`: a connector's
+  // display identity is its catalog entry's core `title` and `icons`, and its
+  // views are its placements. A block that still carries them validates
+  // (unknown keys are ignored) and nothing reads them.
   placements?: PlacementDeclaration[];
   /**
    * Inbound event streams this server accepts, one per vendor. The runtime
    * mints a capability URL per `(workspace, connector, vendor)` at install and
-   * hands it to the declared `register_tool`; deliveries to that URL are
+   * hands it to the declared `registerTool`; deliveries to that URL are
    * forwarded verbatim to the declared `route` on this same server.
    *
    * This is the ENTIRE vendor-specific configuration the runtime ever holds —
@@ -343,16 +413,24 @@ export interface HostManifestMeta {
    * in the bound workspace, with no org-admin bypass. See
    * `src/permissions/admin-tools.ts`.
    */
-  admin_tools?: string[];
+  adminTools?: string[];
   /**
    * Whether the host reads resources for this server through its tools'
    * declared arguments (`ai.nimblebrain/resource-arguments`, ADR-0058), from
    * other connectors in the workspace; without it the host reads none. `true` grants it
    * in every workspace that installs the server, narrowed or revoked per
    * workspace by `ConnectorRef.recordSources`. Read from the operator-trusted
-   * catalog only, like {@link admin_tools}: the grant is the operator's.
+   * catalog only, like {@link adminTools}: the grant is the operator's.
    */
-  record_arguments?: boolean;
+  recordArguments?: boolean;
+  /**
+   * The deliveries this server offers a scheduled task's results
+   * ({@link DeliveryOfferDeclaration}). Grants nothing, like
+   * {@link notifications}: a person turns one on for a task, and that write
+   * records their run consent for the tool. Read from the catalog entry today;
+   * a malformed offer is dropped, the rest kept.
+   */
+  deliveries?: DeliveryOfferDeclaration[];
 }
 
 /** Runtime tracking for an installed connector. One per source. */

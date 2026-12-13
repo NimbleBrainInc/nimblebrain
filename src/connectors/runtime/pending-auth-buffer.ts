@@ -79,3 +79,27 @@ export function setConnectionRunningHandler(handler: ConnectionRunningHandler | 
 export function notifyConnectionRunning(wsId: string, serverName: string): void {
   if (runningHandler) runningHandler(wsId, serverName);
 }
+
+// A retained source that a restart reconnects (`HealthMonitor`, or an inline
+// recovery on a tool call) tells the lifecycle through this path, so the
+// connection a failed start recorded `dead` reads `running` once it heals.
+// Separate from the running handler above because the two promote different
+// states: a first start ends a sign-in (`pending_auth` → `running`), while a
+// restart only revives a connection that failed (`dead` → `running`) and must
+// leave one waiting on the user's Reconnect where it is.
+
+type SourceRecoveredHandler = (wsId: string, serverName: string) => void;
+let recoveredHandler: SourceRecoveredHandler | null = null;
+
+/** Wire the lifecycle's source-recovered notification. Called once from `Runtime.start`. */
+export function setSourceRecoveredHandler(handler: SourceRecoveredHandler | null): void {
+  recoveredHandler = handler;
+}
+
+/**
+ * A workspace source's restart reconnected. No-op if no handler is wired
+ * (early boot, unit tests).
+ */
+export function notifySourceRecovered(wsId: string, serverName: string): void {
+  if (recoveredHandler) recoveredHandler(wsId, serverName);
+}

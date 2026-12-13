@@ -15,7 +15,7 @@ NimbleBrain reads environment variables for model provider keys, server binding,
 
 ### Model providers
 
-A provider's API key can be supplied here or in `nimblebrain.json` under `providers.<name>.apiKey`. When the config field is omitted, the AI SDK falls back to the standard provider env var below.
+A provider's API key can be supplied here or in `nimblebrain.json` under `providers.<name>.apiKey`. When the config field is omitted, the AI SDK falls back to the standard provider env var below. With no `providers` block in `nimblebrain.json`, each variable that is set configures its provider; with one, a variable configures nothing for a provider the block does not name ([`providers`](/config/nimblebrain-json/#providers)).
 
 | Variable | Required | Default | Description |
 |----------|----------|---------|-------------|
@@ -23,8 +23,29 @@ A provider's API key can be supplied here or in `nimblebrain.json` under `provid
 | `OPENAI_API_KEY` | For OpenAI models | — | OpenAI API key. Also settable via `providers.openai.apiKey`. |
 | `GOOGLE_GENERATIVE_AI_API_KEY` | For Google models | — | Google Gemini API key (the AI SDK's standard Google var). Also settable via `providers.google.apiKey`. |
 | `GREENPT_API_KEY` | For GreenPT models | — | GreenPT API key. Also settable via `providers.greenpt.apiKey`. |
+| `CLOUDFLARE_API_KEY` | For Cloudflare Workers AI models | — | Cloudflare API token with the Workers AI permission. Also settable via `providers.cloudflare.apiKey`. |
+| `CLOUDFLARE_ACCOUNT_ID` | For Cloudflare Workers AI models | — | The Cloudflare account Workers AI runs under. Also settable via `providers.cloudflare.accountId`. |
 | `NEBIUS_API_KEY` | For Nebius models | — | Nebius Token Factory API key. Also settable via `providers.nebius.apiKey`. |
 | `XAI_API_KEY` | For xAI models | — | xAI (Grok) API key. Also settable via `providers.xai.apiKey`. |
+
+### Local model server
+
+Set by `npx nimblebrain` when you choose a local model, and passed through by the release's `docker-compose.yml`. With `NB_LOCAL_MODEL_URL` set, the runtime builds [`providers.local`](/config/nimblebrain-json/#a-local-model-server) and points the `default` and `fast` slots at the model, unless `nimblebrain.json` sets them itself. A hosted provider stays configured beside it only when its key is set.
+
+| Variable | Required | Default | Description |
+|----------|----------|---------|-------------|
+| `NB_LOCAL_MODEL_URL` | No | — | The model server's OpenAI-compatible endpoint, e.g. `http://host.docker.internal:11434/v1`. |
+| `NB_LOCAL_MODEL` | With `NB_LOCAL_MODEL_URL` | — | The model's id on that server. The runtime refuses to start without it. |
+| `NB_LOCAL_MODEL_CONTEXT` | No | `32768` | The context window the server allocates, in tokens. |
+
+### Agent runtime
+
+Set by `npx nimblebrain use`, and passed through by the release's `docker-compose.yml`. With both set, the runtime adds that agent runtime to [`execution.runtimes`](/config/nimblebrain-json/#execution) and makes it the default, unless `nimblebrain.json` sets `execution` itself (then the file wins, with a warning). The runtime accepts these drivers only under the `dev` adapter in [`instance.json`](/config/instance-json/). See [Run on your subscription](/config/subscriptions/).
+
+| Variable | Required | Default | Description |
+|----------|----------|---------|-------------|
+| `NB_AGENT_RUNTIME` | No | — | `claude-code` or `codex`: the coding agent whose CLI runs each turn on your subscription. The runtime refuses to start with any other value, or with only one of the pair set. |
+| `NB_AGENT_RUNTIME_URL` | With `NB_AGENT_RUNTIME` | — | The worker's ACP endpoint as the runtime reaches it, e.g. `http://host.docker.internal:27290/acp`. |
 
 ### Runtime & server
 
@@ -33,16 +54,17 @@ A provider's API key can be supplied here or in `nimblebrain.json` under `provid
 | `NB_WORK_DIR` | No | `~/.nimblebrain` | Working directory for runtime state (conversations, logs, workspaces). Does **not** drive config-file discovery — see [config resolution](/config/nimblebrain-json/#config-resolution). |
 | `PORT` | No | `27247` | HTTP server port. **Wins over** the `--port` CLI flag when both are set. |
 | `NB_HOST` | No | `127.0.0.1` | Address the HTTP server listens on. The default accepts connections from this machine only; `0.0.0.0` listens on every IPv4 interface (the Docker image sets it), and `::` on IPv6 as well. **Wins over** `http.host` in `nimblebrain.json`. |
-| `ALLOWED_ORIGINS` | No | — | Comma-separated additional CORS origins. The canonical origins (platform host, custom domain) are already trusted; this is for extra origins. |
+| `NB_HOST_LOOPBACK` | No | — | A hostname that reaches the host machine from inside a container (the release Compose file sets it to `host.docker.internal`). Ignored, with a warning, unless [`instance.json`](/config/instance-json/) uses the `dev` adapter, so it has no effect on a deployed instance. On a local install it lets `manage_connectors` add a server by its loopback URL (`direct-url`), admits plain `http` to `localhost`, `127.0.0.1` and `::1` as [`allowInsecureRemotes`](/config/nimblebrain-json/) does, and dials such a URL at this host with the URL's own `Host` header. The stored URL is kept as typed; private ranges and cloud-metadata hosts stay refused. |
+| `ALLOWED_ORIGINS` | No | — | Comma-separated additional CORS origins. The canonical origins (platform host, custom domain) are already trusted; this is for extra origins. Under the `dev` adapter, also the hosts the server answers besides loopback. |
+| `NB_TIMEZONE` | No | `UTC` | The default IANA timezone for people's profiles. A person's effective timezone is their profile's `timezone` when it is set, else this, else UTC; it is what the agent is told and the zone "today" is read in. Never written to a profile, so a person's own choice wins and a change here reaches everyone who has not chosen. An unknown name logs a warning and uses UTC. Read once at startup. |
 | `NB_CHAT_RATE_LIMIT` | No | `20` | Chat requests per minute per identity. |
 | `NB_TOOL_RATE_LIMIT` | No | `600` | Tool calls per minute per identity. |
 | `NB_MCP_RATE_LIMIT` | No | `300` | `/mcp` JSON-RPC requests per minute per identity. |
-| `NB_TIMEZONE` | No | `Pacific/Honolulu` | Default IANA timezone for time-aware features (e.g. task schedules) when an identity has no timezone preference. |
-| `NB_MAX_PARALLEL_TOOL_CALLS_PER_SOURCE` | No | `6` | Most tool calls the agent dispatches to any **one** source at a time. A turn touching several connectors still fans out across them — only the depth against a single source is capped — so this bounds how loud the runtime can be toward one server, not overall throughput. Raise it for fast local servers; lower it for a fragile upstream. Zero, negative, fractional-below-1, and unparseable values fall back to the default: removing the bound is never the intended reading. Read once at startup. Scoped per source **per agent run**, which is a ceiling rather than a guarantee: concurrent runs each get their own budget, so the worst case against one server is roughly `concurrent runs x this value`, not this value. Size it with that multiple in mind. |
+| `NB_MAX_PARALLEL_TOOL_CALLS_PER_SOURCE` | No | `6` | Most tool calls the agent dispatches to any **one** source at a time. Only consecutive read-only calls run together (any other call runs alone, in the model's order), so the cap applies within such a run of reads. A run of reads touching several connectors still fans out across them — only the depth against a single source is capped — so this bounds how loud the runtime can be toward one server, not overall throughput. Raise it for fast local servers; lower it for a fragile upstream. Zero, negative, fractional-below-1, and unparseable values fall back to the default: removing the bound is never the intended reading. Read once at startup. Scoped per source **per agent run**, which is a ceiling rather than a guarantee: concurrent runs each get their own budget, so the worst case against one server is roughly `concurrent runs x this value`, not this value. Size it with that multiple in mind. |
 | `NB_CONNECTOR_START_CONCURRENCY` | No | `4` | How many connectors the boot loop starts in parallel, across every workspace. The default keeps peak memory and CPU bounded on a small pod while capturing most of the serial→parallel win; raise it when a deployment has many fast connectors and boot time matters, set it to `1` for a sequential start. Values below 1 and unparseable values fall back to the default. Read once at startup. |
 | `NB_CONNECTION_REVALIDATE_INTERVAL_SECONDS` | No | `300` | Sweep interval for the connection-revalidation monitor, which re-checks connectors whose upstream credential can lapse without a transport 401 (e.g. Composio). Provider-agnostic. Blank, non-positive, or unparseable values fall back to the default. Capped at `1789569` (~20.7 days), the largest interval the runtime can schedule; a higher value logs a warning and uses the cap. To stop the sweep entirely set `connectors.providers.composio.monitorEnabled: false` rather than a very large interval. |
 
-When one of the chat, tool, or MCP request limits is exceeded, the API returns `429` with a `Retry-After` header containing the seconds remaining in that caller's fixed one-minute window, rounded up.
+Each rate limit is a token bucket: an identity may spend its whole minute's allowance at once, then earns it back steadily over the minute. A caller a little over the rate is slowed to the rate rather than refused until the minute ends. A refused request gets `429` with `Retry-After` naming the seconds until the next request is admitted.
 
 ### Public origin and callbacks
 
@@ -60,7 +82,7 @@ The platform builds every outward-facing URL (OAuth callbacks, post-login landin
 
 | Variable | Required | Default | Description |
 |----------|----------|---------|-------------|
-| `NB_CURATED_CATALOG_DIR` | No | in-image example | The connector catalog — a directory of `ServerDetail` YAML/JSON files (the intended use, hence the name), or a single such file. Every `*.yaml`/`*.yml`/`*.json` in it is read in sorted filename order and re-read on each lookup, so editing a mounted ConfigMap takes effect without a restart. Replaces `src/connectors/catalog/curated/` wholesale. This is where `auth: static` and brokered (`composio`, `smithery`) entries belong; the in-image example is DCR-only. See [Connectors Catalog](/config/connectors-catalog/). |
+| `NB_PLUGIN_CATALOG_URL` | No | `https://catalog.nimblebrain.ai` | The base URL of the default catalog. With no [`catalogs`](/config/connectors-catalog/#catalogs-what-browse-lists) in the config, the instance reads the AI Catalog at `<url>/.well-known/ai-catalog.json`, live. Any other catalog, and any pin, is set in `catalogs`. |
 
 ### Secrets
 
@@ -127,9 +149,10 @@ Release is taken from the runtime's existing `NB_VERSION` → `NB_BUILD_SHA` (no
 
 | Variable | Required | Default | Description |
 |----------|----------|---------|-------------|
-| `NB_TELEMETRY_DISABLED` | No | — | Set to `1` to disable anonymous usage telemetry. |
-| `DO_NOT_TRACK` | No | — | Standard opt-out signal. Set to `1` to disable telemetry. Equivalent to `NB_TELEMETRY_DISABLED=1`. |
-| `POSTHOG_API_KEY` | No | — | Override the built-in PostHog key. Rarely needed. |
+| `DO_NOT_TRACK` | No | — | Set to `1` to turn anonymous usage telemetry off. No one is asked. |
+| `POSTHOG_API_KEY` | No | — | Where telemetry goes. Unset ⇒ nowhere, so no one is asked and nothing is sent. |
+| `NB_TELEMETRY_ID` | No | — | The install's anonymous ID (a UUID). `npx nimblebrain` sets it so its own events and the runtime's count as one install. Unset ⇒ a random ID kept in `.telemetry-id`. |
+| `NB_TELEMETRY_CONSENT` | No | — | `on` or `off`: an answer a person gave an installer before the runtime first ran. An answer recorded in the runtime wins over it. |
 
 ### Web client (runtime config)
 
@@ -142,7 +165,9 @@ The web UI is a static build, so it cannot read pod env from JS. Instead Caddy s
 | `NB_SENTRY_ENV` | No | — | Sentry `environment` label (e.g. `staging`, `production`). |
 | `NB_SENTRY_TRACES_SAMPLE_RATE` | No | `0` | Performance-trace sample rate, `0`–`1`. |
 | `NB_POSTHOG_KEY` | No | — | PostHog write-only key for web analytics. |
-| `NB_POSTHOG_ENABLED` | No | `false` | Set `true` to enable web analytics (also requires a key). |
+| `NB_POSTHOG_ENABLED` | No | `false` | Set `true` to allow web analytics (also requires a key). The client still sends nothing until the runtime reports a yes. |
+| `NB_IMG_SRC` | No | — | Extra image hosts for the UI's `img-src`, space-separated (`https://cdn.example.com`). Set it when brand logos, favicon or catalog icons are on a host other than your own origin and `static.nimblebrain.ai`. Sent as a response header, not in `/config.js`. See [Web UI headers](/deploy/security/#web-ui-headers). |
+| `NB_NOINDEX` | No | `false` | Set `true` to send `X-Robots-Tag: noindex, nofollow` on every response, so a private deployment stays out of search and AI crawler indexes even for a crawler that ignores `robots.txt`. Serve a `Disallow: /` `robots.txt` in front of it as well. |
 
 Sentry tags every event with `tenant_id` (from `NB_TENANT_ID`), `workspace_id`, and an opaque `user.id` — never email, display name, prompts, or tool content. For local development, the same values can be supplied to `bun run dev` as `VITE_*` fallbacks (see `.env.example`).
 
@@ -176,7 +201,7 @@ Sets the working directory where NimbleBrain stores runtime state.
 export NB_WORK_DIR=/data/nimblebrain
 ```
 
-The working directory contains `workspaces/<wsId>/` (which holds each workspace's conversations, files, and tasks), `users/<userId>/`, `logs/`, and `cache/`.
+The working directory contains `workspaces/<wsId>/` (each workspace's record, skills, connector data, notifications and secrets), `plugin-data/<plugin>/` (each plugin's data: conversations, files and tasks among them), `users/<userId>/`, `logs/`, and `cache/`.
 
 `NB_WORK_DIR` sets the `workDir` runtime value (where state lives). It does **not** select which `nimblebrain.json` is loaded — config-file discovery is driven by `--config`, a project-local `.nimblebrain/`, and the command's default workdir. See [config resolution](/config/nimblebrain-json/#config-resolution).
 
@@ -190,21 +215,22 @@ export ALLOWED_ORIGINS=https://app.example.com,https://admin.example.com
 
 Separate multiple origins with commas. Whitespace around each origin is trimmed.
 
-The same list decides which browser origins may call `/mcp/<workspaceId>`. See [browser origins](/deploy/security/#browser-origins-at-mcpwsid).
+Under the `dev` adapter, which has no sign-in, the server answers only requests addressed to a loopback or configured host, and a host named here counts as configured. List the origin you open a `dev` instance at when it is a hostname, such as a LAN name: `ALLOWED_ORIGINS=http://nimblebrain.lan:27246`. See [Security](/deploy/security/#addressed-hosts-without-sign-in).
+
+The same list decides which browser origins may call `/mcp/<workspaceId>` and the `/v1` tool-call routes the web UI uses. See [browser origins](/deploy/security/#browser-origins).
 
 ## Telemetry variables
 
-Either variable disables anonymous telemetry:
+`DO_NOT_TRACK=1` turns anonymous telemetry off and stops anyone from being asked (see [Telemetry](/using/telemetry/) for who decides otherwise):
 
 ```bash
-export NB_TELEMETRY_DISABLED=1
 export DO_NOT_TRACK=1
 ```
 
 `DO_NOT_TRACK` follows the [Console Do Not Track](https://consoledonottrack.com/) standard. You can also disable telemetry via `telemetry.enabled: false` in `nimblebrain.json`.
 
 <Aside type="tip">
-  Environment variables are checked before the config file, so `NB_TELEMETRY_DISABLED` or `DO_NOT_TRACK` turn telemetry off regardless of what `nimblebrain.json` says.
+  Environment variables are checked before the config file, so `DO_NOT_TRACK` turns telemetry off regardless of what `nimblebrain.json` says.
 </Aside>
 
 ## Precedence summary
@@ -218,7 +244,7 @@ When the same setting can be configured in multiple places, this is the resoluti
 | Listen address | `NB_HOST` | — | `http.host` | `127.0.0.1` |
 | Public origin | `NB_PUBLIC_ORIGIN` | — | derived from host facts | `http://localhost:27247` |
 | Anthropic key | `ANTHROPIC_API_KEY` | — | `providers.anthropic.apiKey` | — |
-| Telemetry | `NB_TELEMETRY_DISABLED` / `DO_NOT_TRACK` | — | `telemetry.enabled` | Enabled |
+| Telemetry | `DO_NOT_TRACK` | — | `telemetry.enabled` | Enabled |
 
 ## Example: production environment
 
@@ -231,7 +257,7 @@ export NB_WORK_DIR=/data/nimblebrain
 # Outside the Docker image, when a proxy on another host connects
 # (the default 127.0.0.1 accepts this machine only).
 # export NB_HOST=0.0.0.0
-export NB_TELEMETRY_DISABLED=1
+export DO_NOT_TRACK=1
 # Composio connectors (only if the catalog uses auth: composio).
 # Per-toolkit ac_… ids are not env vars — declare them in nimblebrain.json
 # under connectors.providers.composio.authConfigs.

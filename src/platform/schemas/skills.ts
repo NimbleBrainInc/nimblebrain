@@ -17,7 +17,7 @@ const SkillStatus = StringEnum(["active", "disabled"] as const, {
 
 const LoadingStrategy = StringEnum(["always", "dynamic"] as const, {
   description:
-    "`always` = always-on context (Layer 0/1); `dynamic` = on-demand (loads via tool-affinity, triggers, or the catalog). Default `dynamic`.",
+    "`always` = always-on context (Layer 0/1); `dynamic` = on-demand (loads via tool-affinity, triggers, or the catalog). Default `dynamic`. Only the user, in Skills settings, makes a skill load on its own (`always`, tool-affinity or triggers).",
 });
 
 // How a `---` block at the head of `body` is treated. The canonical skill
@@ -71,12 +71,13 @@ const ManifestFields = {
   toolAffinity: Type.Optional(
     Type.Array(Type.String(), {
       description:
-        "Tool-name globs (e.g. `gmail__*`); a dynamic skill auto-loads when one is active.",
+        "Tool-name globs (e.g. `gmail__*`); a dynamic skill auto-loads before a matching tool's first call. Set only by the user in Skills settings.",
     }),
   ),
   triggers: Type.Optional(
     Type.Array(Type.String(), {
-      description: "Exact phrases that deterministically activate a dynamic skill.",
+      description:
+        "Exact phrases that deterministically activate a dynamic skill. Set only by the user in Skills settings.",
     }),
   ),
   allowedTools: Type.Optional(
@@ -281,6 +282,26 @@ const IdOnlyInput = Type.Object(
 export const SkillsDeleteInput = IdOnlyInput;
 export type SkillsDeleteInput = Static<typeof SkillsDeleteInput>;
 
+/**
+ * `skills__copy`: make an editable personal (`user`-scope) skill from one the
+ * caller can read, a plugin's managed skill above all, which is read-only.
+ */
+export const SkillsCopyInput = Type.Object(
+  {
+    id: Type.String({ description: "Filesystem path of the skill to copy, from `skills__list`." }),
+    name: Type.Optional(
+      Type.String({
+        pattern: "^[a-z0-9]+(-[a-z0-9]+)*$",
+        maxLength: 64,
+        description:
+          "Name of the copy (lowercase letters, digits, single hyphens). Defaults to the original's file name.",
+      }),
+    ),
+  },
+  { required: ["id"] },
+);
+export type SkillsCopyInput = Static<typeof SkillsCopyInput>;
+
 export const SkillsSetStatusInput = Type.Object(
   {
     id: Type.String({ description: "Filesystem path returned by `skills__list`." }),
@@ -291,6 +312,25 @@ export const SkillsSetStatusInput = Type.Object(
   { required: ["id", "status"] },
 );
 export type SkillsSetStatusInput = Static<typeof SkillsSetStatusInput>;
+
+/**
+ * `skills__set_here`: turn one of the caller's own (`user`-scope) skills on or
+ * off in the workspace the call is made in (ADR-0072). Not a field on `update`:
+ * `update` edits the skill file, which is the same in every workspace, while
+ * this writes the person's own per-workspace record and needs a workspace.
+ */
+export const SkillsSetHereInput = Type.Object(
+  {
+    id: Type.String({
+      description: "Filesystem path of one of your own (`user`-scope) skills, from `skills__list`.",
+    }),
+    on: Type.Boolean({
+      description: "`true` applies the skill in this workspace, `false` turns it off here.",
+    }),
+  },
+  { required: ["id", "on"] },
+);
+export type SkillsSetHereInput = Static<typeof SkillsSetHereInput>;
 
 /**
  * The mute pair takes a skill NAME, not a path. `IdOnlyInput`'s description
@@ -321,11 +361,7 @@ export type SkillsDeactivateInput = Static<typeof SkillsDeactivateInput>;
 // valid-name list on a miss.
 export const UseSkillInput = Type.Object(
   {
-    name: Type.String({
-      minLength: 1,
-      description:
-        "Skill name exactly as listed in the Skill Catalog section of your instructions.",
-    }),
+    name: Type.String({ minLength: 1 }),
   },
   { required: ["name"] },
 );
@@ -397,6 +433,12 @@ export const SkillSummary = Type.Object({
   triggers: Type.Optional(Type.Array(Type.String())),
   priority: Type.Optional(Type.Number()),
   loading: Type.Optional(SkillLoading),
+  /**
+   * On a `user`-scope skill listed for a workspace: whether it applies there.
+   * `false` when its owner turned it off in that workspace (ADR-0072). Absent
+   * for other scopes and when the request names no workspace.
+   */
+  onHere: Type.Optional(Type.Boolean()),
 });
 export type SkillSummary = Static<typeof SkillSummary>;
 
@@ -524,6 +566,24 @@ export const SkillsDeleteOutput = Type.Object({
   scope: Type.String(),
 });
 export type SkillsDeleteOutput = Static<typeof SkillsDeleteOutput>;
+
+/** `skills__copy`: the personal skill written, and the one it was copied from. */
+export const SkillsCopyOutput = Type.Object({
+  id: Type.String(),
+  name: Type.String(),
+  scope: Type.String(),
+  copiedFrom: Type.String(),
+});
+export type SkillsCopyOutput = Static<typeof SkillsCopyOutput>;
+
+/** `skills__set_here`: whether the caller's own skill applies in this workspace. */
+export const SkillsSetHereOutput = Type.Object({
+  id: Type.String(),
+  name: Type.String(),
+  workspaceId: Type.String(),
+  onHere: Type.Boolean(),
+});
+export type SkillsSetHereOutput = Static<typeof SkillsSetHereOutput>;
 
 /** `skills__activate` / `skills__deactivate`: a mute that holds for this conversation only. */
 export const SkillsActivationOutput = Type.Object({

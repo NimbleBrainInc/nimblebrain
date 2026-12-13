@@ -29,14 +29,37 @@ function summarize({ promoted, released }: BatchResult): string {
   return lines.join("\n");
 }
 
+/**
+ * What to say instead of "not found" for a name that is one of the caller's own
+ * plugins turned off here, or null to keep the generic answer
+ * (`ungrantedPluginGuidance`, `src/tools/plugin-request.ts`).
+ */
+export type PluginGuidanceFn = (toolName: string) => Promise<string | null>;
+
+/** Each `not_found` add that names the caller's plugin off here, told how to ask for it. */
+async function explainMissing(
+  promoted: ToolPromotionResult[],
+  guidanceFor: PluginGuidanceFn | undefined,
+): Promise<ToolPromotionResult[]> {
+  if (!guidanceFor) return promoted;
+  return Promise.all(
+    promoted.map(async (r) => {
+      if (r.ok || r.reason !== "not_found") return r;
+      const guidance = await guidanceFor(r.toolName);
+      return guidance ? { ...r, message: guidance } : r;
+    }),
+  );
+}
+
 export function createManageToolsToolDefs(
   toolPromotionCtx?: ToolPromotionControls,
+  pluginGuidance?: PluginGuidanceFn,
 ): InProcessTool[] {
   return [
     typedTool({
       name: "manage_tools",
       description:
-        "Patch your active tool list in one call. Pass `add` to promote discovered tools (after nb__search) so they become callable, and/or `remove` to release tools you no longer need. Both arrays are optional; supply at least one non-empty array. Per-item results are returned in structuredContent.\n\nA promoted tool's schema reaches you on your next message, so call it there, not in the message that promotes it: arguments written before you see the schema are guesses.\n\nBatch every tool the task needs into one `add` — but promote only tools you actually intend to call. A promoted tool's schema is re-sent on the turns that follow, so carrying a plausible-looking extra from the search results costs tokens and buys nothing. When search returns several candidates for one job, promote the one that fits rather than all of them.",
+        "Patch your active tool list in one call. Pass `add` to promote discovered tools (after nb__search) so they become callable, and/or `remove` to release tools you no longer need. Both arrays are optional; supply at least one non-empty array. Per-item results are returned in structuredContent.\n\nA promoted tool's schema reaches you on your next message, so call it there, not in the message that promotes it: arguments written before you see the schema are guesses.\n\nBatch every tool the task needs into one `add` — but promote only tools you actually intend to call. A promoted tool's schema is re-sent on the turns that follow, so carrying a plausible-looking extra from the search results costs tokens and buys nothing. When search returns several candidates for one job, promote the one that fits rather than all of them. Keep what you promoted while the task goes on; when the user moves to another domain, `remove` the old tools in the same call that adds the new ones.",
       inputSchema: ManageToolsInput,
       handler: async (input): Promise<ToolResult> => {
         const { add = [], remove = [] } = input;
@@ -62,8 +85,9 @@ export function createManageToolsToolDefs(
         const released = remove.map((toolName) => toolPromotionCtx.removeTool(toolName));
         // Sequential, not Promise.all: once the cap is reached the rest are
         // refused, so the adds must land in the order the model listed them.
-        const promoted: ToolPromotionResult[] = [];
-        for (const toolName of add) promoted.push(await toolPromotionCtx.addTool(toolName));
+        const added: ToolPromotionResult[] = [];
+        for (const toolName of add) added.push(await toolPromotionCtx.addTool(toolName));
+        const promoted = await explainMissing(added, pluginGuidance);
         const batch: BatchResult = { promoted, released };
         return {
           content: textContent(summarize(batch)),

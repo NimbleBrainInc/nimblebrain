@@ -3,12 +3,12 @@
  *
  * The run is owned by the runtime, not by any HTTP connection. A mobile
  * client that locks its screen / backgrounds the tab / hits a network blip
- * tears down its `/v1/conversations/:id/events` stream, but the engine loop
+ * tears down its `/v1/workspaces/:wsId/conversations/:id/events` stream, but the engine loop
  * keeps running, persists its result, and stays available to a reconnecting
  * subscriber. This is the "leave and come back and it loaded" contract: after
  * the viewer disconnects, the conversation still ends in `run.done` with the
  * assistant's response persisted, and no `run.error` is written. Only
- * `/v1/conversations/:id/cancel` stops a turn.
+ * `/v1/workspaces/:wsId/conversations/:id/cancel` stops a turn.
  */
 
 import { afterEach, describe, expect, test } from "bun:test";
@@ -22,6 +22,9 @@ import { Runtime } from "../../src/runtime/runtime.ts";
 import { devProvider } from "../helpers/dev-provider.ts";
 import { createMockModel } from "../helpers/mock-model.ts";
 import { provisionTestWorkspace, TEST_WORKSPACE_ID } from "../helpers/test-workspace.ts";
+
+/** The scope the dev identity's turns in the test workspace run in. */
+const SCOPE = { workspaceId: TEST_WORKSPACE_ID, ownerId: DEV_IDENTITY.id };
 
 const SENTINEL = "DETACH_SENTINEL";
 const BACKGROUND_REPLY = "completed in the background after disconnect";
@@ -106,9 +109,12 @@ describe("chat turn — run survives viewer disconnect", () => {
     expect(start.status).toBe(200);
 
     const ac = new AbortController();
-    const res = await fetch(`${baseUrl}/v1/conversations/${convId}/events`, {
-      signal: ac.signal,
-    });
+    const res = await fetch(
+      `${baseUrl}/v1/workspaces/${TEST_WORKSPACE_ID}/conversations/${convId}/events`,
+      {
+        signal: ac.signal,
+      },
+    );
 
     // Read until the run has demonstrably started server-side.
     const reader = res.body!.getReader();
@@ -121,7 +127,7 @@ describe("chat turn — run survives viewer disconnect", () => {
       buffer += decoder.decode(value, { stream: true });
     }
     expect(buffer).toContain("event: chat.start");
-    expect(runtime.isTurnActive(convId)).toBe(true);
+    expect(runtime.isTurnActive(SCOPE, convId)).toBe(true);
 
     // The mobile client drops: abort the request and tear down the reader.
     await reader.cancel().catch(() => {});
@@ -131,11 +137,15 @@ describe("chat turn — run survives viewer disconnect", () => {
     await new Promise((r) => setTimeout(r, 50));
     release();
 
-    await waitFor(() => runtime?.isTurnActive(convId) === false);
-    expect(runtime.isTurnActive(convId)).toBe(false);
+    await waitFor(() => runtime?.isTurnActive(SCOPE, convId) === false);
+    expect(runtime.isTurnActive(SCOPE, convId)).toBe(false);
 
     // Inspect the persisted event log.
-    const store = (await runtime.resolveConversationStore(convId))!;
+    const store = (await runtime.resolveConversationStore(
+      TEST_WORKSPACE_ID,
+      convId,
+      DEV_IDENTITY.id,
+    ))!;
     const events = await store.readEvents(convId);
 
     const runErrors = events.filter((e) => e.type === "run.error");

@@ -4,7 +4,7 @@
 # transitive dep pinned to a version not yet live on the registry). Bun honors
 # the lockfile and builds deterministically, matching the platform Dockerfile.
 # Same bun as CI (test/unit/build-pins.test.ts checks it); Renovate bumps every copy together.
-FROM oven/bun:1.4.3-alpine@sha256:629e17411f1f129dbec3af78d5af9c9f2a937435c80349437206c6b0b7422373 AS build
+FROM oven/bun:1.4.5-alpine@sha256:da816670775f4c2b4e990b6b1847cf5540dcdc721a42033dd331ce7a88ba6a3b AS build
 WORKDIR /app
 COPY package.json bun.lock ./
 RUN bun install --frozen-lockfile
@@ -14,7 +14,7 @@ COPY . .
 # every tenant and environment. The bundle ships clean.
 RUN bun run build
 
-FROM caddy:2-alpine@sha256:6aeddd44c3078b0f9a35206472a11420648a79c184603ef95957d0a20044cb2b
+FROM caddy:2-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
 
 LABEL org.opencontainers.image.title="NimbleBrain Web"
 LABEL org.opencontainers.image.description="Web UI for the NimbleBrain self-hosted platform (Caddy + React SPA)"

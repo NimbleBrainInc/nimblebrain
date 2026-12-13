@@ -51,6 +51,24 @@ export interface RuntimeCapabilities {
    * (ADR-0056).
    */
   usage: "measured" | "reported";
+  /**
+   * The runtime starts a run with the door's surfaced tools (`ResolvedRun.tools`)
+   * and lets the model add a proxied one with `nb__manage_tools`. Without it,
+   * the run gets a fixed list (the kernel tools and `nb__call_tool`) and calls
+   * every other tool it may call through `nb__call_tool`, so its list, and the
+   * agent's cached prompt, never change during a conversation (ADR-0080).
+   */
+  promotesTools: boolean;
+  /**
+   * The model id the runtime's runs are recorded under, for an agent that
+   * brings its own model and its own access to it (a vendor's CLI signed in to
+   * a person's subscription), so the run's model names nothing it calls.
+   * Such a runtime also executes the door's own model work (a title, a
+   * history fold's summary) as runs, because nothing else can spend that
+   * access (`Runtime.completeOnRuntime`). Absent: the runtime calls the run's
+   * model, and the door calls it too.
+   */
+  ownModel?: string;
 }
 
 /**
@@ -70,7 +88,10 @@ export interface ResolvedRun {
    * conversation log, windowed and compacted before any runtime sees it.
    */
   messages: LanguageModelV4Message[];
-  /** The tools surfaced to the model at the start of the run. */
+  /**
+   * The tools the model is sent at the start of the run: the surfaced set when
+   * the runtime promotes, else the fixed list with `nb__call_tool`.
+   */
   tools: ToolSchema[];
   /**
    * The run's model, limits, thinking and cancellation signal, plus the native
@@ -94,6 +115,12 @@ export interface ResolvedRun {
    * run key.
    */
   modelCredential?: string;
+  /**
+   * The door's own model work (a title, a history summary), not a turn: no
+   * tools, one iteration, no conversation (`src/runtime/aux-run.ts`). A
+   * runtime may run it on a cheaper path (a faster model, no tool connection).
+   */
+  internal?: boolean;
 }
 
 /** How a runtime reaches the platform for the length of one run. */
@@ -117,10 +144,26 @@ export interface RunIO {
   billSummary(model: string, usage: TokenUsage, llmMs: number): void;
 }
 
+/** What a runtime's agent says about itself when asked, for a person to read. */
+export interface RuntimeDescription {
+  /** The plan its model calls are billed to (`Claude Max`), when it bills one. */
+  plan?: string;
+  /** The model its turns run on, as a person names it (`Sonnet`), when it chooses its own. */
+  model?: string;
+}
+
 export interface AgentRuntime {
   /** The name `execution.runtimes` gives it. */
   readonly id: string;
+  /** The name a person knows it by (`Claude Code`); absent, its id. */
+  readonly title?: string;
   readonly capabilities: RuntimeCapabilities;
+  /**
+   * Ask the runtime's agent to describe itself, for a runtime whose agent runs
+   * elsewhere. Rejects when the agent does not answer, so the caller can say
+   * so before a run fails on it.
+   */
+  probe?(): Promise<RuntimeDescription>;
   /**
    * Execute one run to its end. Resolves with the run's outcome; rejects on a
    * failure, after emitting `run.error`, and on cancellation after emitting

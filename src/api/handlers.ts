@@ -1,13 +1,10 @@
+import { timingSafeEqual } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { isToolEnabled, isToolVisibleToRole, type ResolvedFeatures } from "../config/features.ts";
 import { CONVERSATION_ID_RE } from "../conversation/types.ts";
 import type { EventSink } from "../engine/types.ts";
-import { humanSize } from "../files/human-size.ts";
-import { ingestFiles, isAllowedMime, type UploadedFile } from "../files/ingest.ts";
-import { resolveMimeType } from "../files/mime.ts";
-import type { FileEntry } from "../files/types.ts";
-import { FILE_ID_RE } from "../files/uri.ts";
+import { FILE_URI_SCHEME } from "../files/uri.ts";
 import {
   ArtifactNotFoundError,
   ArtifactTooLargeError,
@@ -17,9 +14,18 @@ import {
 } from "../host-resources/artifacts/index.ts";
 import type { IdentityProvider, UserIdentity } from "../identity/provider.ts";
 import { RefreshTokenError } from "../identity/provider.ts";
+import {
+  LOGIN_COOKIE,
+  REFRESH_COOKIE,
+  readSignInCookie,
+  SESSION_COOKIE,
+  signInCookie,
+} from "../identity/session-cookies.ts";
 import { getAvailableModels } from "../model/catalog.ts";
 import { ModelNotQualifiedError } from "../model/model-id.ts";
+import { publicOrigin } from "../oauth/public-origin.ts";
 import { log } from "../observability/log.ts";
+import { resolveGrantedPersonalConnector } from "../orchestrator/index.ts";
 import {
   ConversationAccessDeniedError,
   ConversationCorruptedError,
@@ -31,7 +37,9 @@ import { type RequestContext, runWithRequestContext } from "../runtime/request-c
 import type { Runtime } from "../runtime/runtime.ts";
 import type { ChatRequest } from "../runtime/types.ts";
 import { coerceInputForSchema } from "../tools/coerce-input.ts";
+import { isPersonalConnectorName, personalConnectorServerName } from "../tools/identity-sources.ts";
 import { parseNamespacedSourceName } from "../tools/namespace.ts";
+import { preferenceDefaults } from "../tools/preferences.ts";
 import type { ToolRegistry } from "../tools/registry.ts";
 import type { ResourceData, ToolSource } from "../tools/types.ts";
 import { validateToolInput } from "../tools/validate-input.ts";
@@ -41,9 +49,15 @@ import { splitInnerToolName } from "../util/tool-name.ts";
 import { ensureUserWorkspace } from "../workspace/provisioning.ts";
 import type { WorkspaceStore } from "../workspace/workspace-store.ts";
 import type { SseEventManager } from "./events.ts";
+import {
+  filesDisabledResponse,
+  handleUpload,
+  readFileResource,
+  readMultipart,
+  takeInTurnAttachments,
+} from "./file-doors.ts";
 import { mcpResourceUrl } from "./mcp-resource.ts";
 import { artifactResolutionsTotal } from "./metrics.ts";
-import { DEFAULT_CSP } from "./middleware/security-headers.ts";
 import type {
   AuthOkResponse,
   BootstrapResponse,
@@ -55,7 +69,6 @@ import type {
   ResourceContents,
   ShellResponse,
   ToolCallResponse,
-  UploadResourceResponse,
 } from "./schemas/responses.ts";
 import { ChatRequestBody, ToolCallRequestEnvelope } from "./schemas/rest.ts";
 import { validateAgainst } from "./schemas/validate.ts";
@@ -82,8 +95,6 @@ function mapChatTurnError(err: unknown): Response | null {
   if (err instanceof ConversationAccessDeniedError) {
     return conversationAccessDeniedResponse(err.conversationId);
   }
-  // Both chat doors can surface this: `store.load` throws it on an
-  // ownerless conversation file. 422 rather than a raw 500.
   if (err instanceof ConversationCorruptedError) {
     return conversationCorruptedResponse(err);
   }
@@ -116,17 +127,17 @@ function runInProgressResponse(conversationId: string): Response {
  * Handle POST /v1/workspaces/:wsId/chat/start — kick off a detached, server-authoritative turn
  * and return the conversation id immediately. The turn runs to completion on
  * the server regardless of this request's lifecycle (closing the tab does NOT
- * cancel it). Clients watch the turn via GET /v1/conversations/:id/events,
+ * cancel it). Clients watch the turn via
+ * GET /v1/workspaces/:wsId/conversations/:id/events,
  * which replays the in-flight turn then tails live.
  */
 export async function handleChatStart(
   request: Request,
   runtime: Runtime,
-  features: ResolvedFeatures,
   identity: UserIdentity | undefined,
   workspaceId: string,
 ): Promise<Response> {
-  const parsed = await parseChatBody(request, runtime, features, identity, workspaceId);
+  const parsed = await parseChatBody(request, runtime, identity, workspaceId);
   if (parsed instanceof Response) return parsed;
   try {
     const { conversationId } = await runtime.startTurn(parsed);
@@ -142,14 +153,17 @@ export async function handleChatStart(
 }
 
 /**
- * Handle POST /v1/conversations/:id/cancel — the explicit Stop button. The
- * ONLY thing that aborts generation; client disconnect does not. Ownership is
- * enforced (same posture as the events route).
+ * Handle POST /v1/workspaces/:wsId/conversations/:id/cancel — the explicit
+ * Stop button. The ONLY thing that aborts generation; client disconnect does
+ * not. The conversation is looked for only in the caller's partition of the
+ * workspace in the path (same posture as the events route), so an unknown id,
+ * another owner's conversation, and one in another workspace are all `404`.
  */
 export async function handleChatCancel(
   conversationId: string,
   runtime: Runtime,
-  identity?: UserIdentity,
+  identity: UserIdentity | undefined,
+  workspaceId: string,
 ): Promise<Response> {
   // Reject a malformed id with 400 before it reaches the store, where
   // `validateConversationId` would throw a plain Error that bubbles to a 500.
@@ -161,30 +175,19 @@ export async function handleChatCancel(
   if (!callerId) {
     return apiError(401, "authentication_required", "Authentication required.");
   }
-  const conversation = await runtime.findConversation(conversationId).catch((err) => {
-    if (err instanceof ConversationCorruptedError) return err;
-    throw err;
-  });
-  if (conversation instanceof ConversationCorruptedError) {
-    return apiError(422, "conversation_corrupted", conversation.message, {
-      conversationId: conversation.conversationId,
-      reason: conversation.reason,
+  const conversation = await runtime
+    .findConversation(workspaceId, conversationId, { userId: callerId })
+    .catch((err) => {
+      if (err instanceof ConversationCorruptedError) return err;
+      throw err;
     });
+  if (conversation instanceof ConversationCorruptedError) {
+    return conversationCorruptedResponse(conversation);
   }
   if (!conversation) {
-    return apiError(404, "not_found", "Conversation not found");
+    return conversationNotFoundResponse(conversationId);
   }
-  if (conversation.ownerId !== callerId) {
-    return apiError(
-      403,
-      "conversation_access_denied",
-      "You do not have access to this conversation.",
-      {
-        conversationId,
-      },
-    );
-  }
-  const cancelled = runtime.cancelTurn(conversationId);
+  const cancelled = runtime.cancelTurn({ workspaceId, ownerId: callerId }, conversationId);
   return json<ChatCancelResponse>({ cancelled });
 }
 
@@ -194,20 +197,21 @@ function conversationNotFoundResponse(conversationId: string): Response {
 
 /**
  * Refuse a `conversationId` that is not one of the caller's conversations in
- * the workspace in the URL, or null when absent or found. The runtime refuses
+ * the workspace in the URL (`404`), or one the conversations plugin cannot read
+ * (`422`), or null when absent or found. The runtime refuses
  * the same ids; asking here first makes the answer an HTTP 404 on every chat
  * route (the stream route would otherwise carry it as an error frame) and keeps
  * a refused chat or upload from storing its files.
  */
-function refuseConversationOutsideWorkspace(
+async function refuseConversationOutsideWorkspace(
   runtime: Runtime,
   conversationId: string | undefined,
   workspaceId: string,
   identity: UserIdentity | undefined,
-): Response | null {
+): Promise<Response | null> {
   if (!conversationId) return null;
   try {
-    runtime.assertConversationInWorkspace(
+    await runtime.assertConversationInWorkspace(
       conversationId,
       workspaceId,
       runtime.resolveRequestUserId(identity),
@@ -217,6 +221,7 @@ function refuseConversationOutsideWorkspace(
     if (err instanceof ConversationNotFoundError) {
       return conversationNotFoundResponse(err.conversationId);
     }
+    if (err instanceof ConversationCorruptedError) return conversationCorruptedResponse(err);
     throw err;
   }
 }
@@ -230,15 +235,14 @@ function conversationAccessDeniedResponse(conversationId: string): Response {
   );
 }
 
-function conversationCorruptedResponse(err: ConversationCorruptedError): Response {
-  // 422 (Unprocessable Entity) over 500: the request is well-formed
-  // but the server-side state can't process it until an operator
-  // runs the migration. Surfacing the migration command in the
-  // message gives the operator the next step instead of a stack
-  // trace in the logs.
+/**
+ * The answer to a conversation the conversations plugin cannot read: 422 over
+ * 500, since the request is well-formed and the stored conversation is what
+ * cannot serve it. Every conversation route answers it the same way.
+ */
+export function conversationCorruptedResponse(err: ConversationCorruptedError): Response {
   return apiError(422, "conversation_corrupted", err.message, {
     conversationId: err.conversationId,
-    reason: err.reason,
   });
 }
 
@@ -314,12 +318,54 @@ async function serveIdentityAppResource(
   });
 }
 
+/** The one answer for an app the caller cannot reach here, whatever the reason. */
+function appUnavailable(appName: string): Response {
+  return apiError(
+    403,
+    "workspace_access_denied",
+    `App "${appName}" is not available in this workspace`,
+    { app: appName },
+  );
+}
+
+/**
+ * Serve a ui:// resource from the caller's own granted personal connector,
+ * already resolved by `resolveGrantedPersonalConnector`. "primary" resolves to
+ * the first placement the connector's source declares.
+ */
+async function servePersonalAppResource(
+  runtime: Runtime,
+  appName: string,
+  resourcePath: string,
+  source: ToolSource,
+): Promise<Response> {
+  let resolvedPath = resourcePath;
+  if (resourcePath === "primary") {
+    const primaryUri = resolveSourcePrimaryResourceUri(source);
+    if (primaryUri) resolvedPath = primaryUri.replace(/^ui:\/\//, "");
+  }
+  const resource = await runtime.readPersonalAppResource(
+    source,
+    personalConnectorServerName(appName),
+    resolvedPath,
+  );
+  if (resource === null) {
+    return apiError(404, "resource_not_found", `Resource "ui://${resourcePath}" not found`, {
+      resource: `ui://${resourcePath}`,
+    });
+  }
+  return json<ReadResourceResponse>({
+    contents: [buildResourceEnvelopeEntry(`ui://${resolvedPath}`, resource)],
+  });
+}
+
 /** Handle GET /v1/workspaces/:wsId/apps/:name/resources/:path — fetch a ui:// resource. */
 export async function handleResourceProxy(
   appName: string,
   resourcePath: string,
   runtime: Runtime,
   workspaceId: string,
+  identityId?: string,
 ): Promise<Response> {
   // Dev mode: redirect to local Vite dev server when --app flag is active.
   // Applies to both identity and workspace apps, so it runs first.
@@ -340,6 +386,25 @@ export async function handleResourceProxy(
     return serveIdentityAppResource(runtime, appName, resourcePath, identitySource);
   }
 
+  // A `my_` name is the caller's own personal app, resolved through the
+  // identity door with the grant check the tool router applies, and read over
+  // that connection with its owner's credentials. It never falls through to the
+  // workspace registry, so a workspace app of the same server never answers it.
+  // Not held, not granted here, or another member's: the same answer as an app
+  // this workspace lacks, so the route reveals nothing about what exists.
+  if (isPersonalConnectorName(appName)) {
+    const personal = identityId
+      ? await resolveGrantedPersonalConnector({
+          identityId,
+          sourceName: appName,
+          workspaceId,
+          runtime,
+        })
+      : undefined;
+    if (!personal) return appUnavailable(appName);
+    return servePersonalAppResource(runtime, appName, resourcePath, personal);
+  }
+
   // Workspace apps resolve in the workspace in the URL (membership-checked by
   // `requireWorkspace`). Both platform built-ins and user-installed connectors
   // are MCP servers reachable through the workspace registry; registry
@@ -351,12 +416,7 @@ export async function handleResourceProxy(
   const sourceName = appName;
   const wsRegistry = await runtime.ensureWorkspaceRegistry(wsId);
   if (!(await workspaceSourceAvailable(runtime, wsRegistry, wsId, sourceName))) {
-    return apiError(
-      403,
-      "workspace_access_denied",
-      `App "${appName}" is not available in this workspace`,
-      { app: appName },
-    );
+    return appUnavailable(appName);
   }
 
   let resolvedPath = resourcePath;
@@ -553,6 +613,45 @@ async function readIdentitySourceResource(
 }
 
 /**
+ * POST …/resources/read for a `my_` server: the caller's own personal connector
+ * granted to the workspace in the URL, read over that connection. Not held,
+ * not granted here, or another member's: the answer a server this workspace
+ * lacks gets.
+ */
+async function readPersonalServerResource(
+  runtime: Runtime,
+  server: string,
+  uri: string,
+  options: { workspaceId: string; identity?: UserIdentity },
+): Promise<Response> {
+  const personal = options.identity?.id
+    ? await resolveGrantedPersonalConnector({
+        identityId: options.identity.id,
+        sourceName: server,
+        workspaceId: options.workspaceId,
+        runtime,
+      })
+    : undefined;
+  if (!personal) {
+    return apiError(
+      403,
+      "workspace_access_denied",
+      `Server "${server}" is not available in this workspace`,
+      { server },
+    );
+  }
+  const resource = await runtime.readPersonalAppResource(
+    personal,
+    personalConnectorServerName(server),
+    uri,
+  );
+  if (resource === null) {
+    return apiError(404, "resource_not_found", `Resource "${uri}" not found`, { server, uri });
+  }
+  return json<ReadResourceResponse>({ contents: [buildResourceEnvelopeEntry(uri, resource)] });
+}
+
+/**
  * Handle POST /v1/workspaces/:wsId/resources/read — MCP resources/read proxy.
  *
  * Body: { server, uri }
@@ -584,6 +683,13 @@ export async function handleReadResource(
     return readArtifactResource(uri, options.workspaceId);
   }
 
+  // `files://` is the host's to answer, whichever server the read names: the
+  // files plugin never serves one (CONTRACT.md §5). Resolved as `host` with the
+  // caller's own workspace and owner; absent and another owner's read alike.
+  if (uri.startsWith(`${FILE_URI_SCHEME}://`)) {
+    return readFilesUriResource(runtime, uri, options);
+  }
+
   if (!server || typeof server !== "string") {
     return apiError(400, "bad_request", "'server' is required");
   }
@@ -594,6 +700,12 @@ export async function handleReadResource(
   // workspace-owned, so the read resolves in the workspace in the URL.
   if (runtime.getIdentitySource(server)) {
     return readIdentitySourceResource(runtime, server, uri, options);
+  }
+
+  // A `my_` server is the caller's own granted personal connector, read over
+  // that connection; never the workspace's server of the same name.
+  if (isPersonalConnectorName(server)) {
+    return readPersonalServerResource(runtime, server, uri, options);
   }
 
   // The source resolves in the workspace in the URL, and nowhere else.
@@ -632,6 +744,29 @@ export async function handleReadResource(
   }
 
   return json<ReadResourceResponse>({ contents: [buildResourceEnvelopeEntry(uri, resource)] });
+}
+
+/** A `files://` read at the REST door: the body through `resolve`, or the miss as an error. */
+async function readFilesUriResource(
+  runtime: Runtime,
+  uri: string,
+  options: { workspaceId: string; identity?: UserIdentity },
+): Promise<Response> {
+  const read = await readFileResource(runtime, uri, {
+    workspaceId: options.workspaceId,
+    ownerId: runtime.resolveRequestUserId(options.identity),
+  });
+  if (read === "disabled") return filesDisabledResponse();
+  if (read === "too_large") {
+    return apiError(413, "payload_too_large", "The file is too large to read whole", { uri });
+  }
+  if (read === "unavailable") {
+    return apiError(502, "file_unavailable", "The file could not be read", { uri });
+  }
+  if (read === "not_found") {
+    return apiError(404, "resource_not_found", `Resource "${uri}" not found`, { uri });
+  }
+  return json<ReadResourceResponse>({ contents: [buildResourceEnvelopeEntry(uri, read)] });
 }
 
 /** Parse + validate a POST …/tools/call envelope, or return an error Response. */
@@ -750,12 +885,16 @@ async function validateRestToolInput(
     }
     return { ok: true, coercedArgs };
   } catch {
+    // The source could not list its tools (down, or restarting past the wait):
+    // the tool may well exist, so the caller may retry.
     return {
       ok: false,
-      response: apiError(404, "tool_not_found", `Tool "${tool}" not found on server "${server}"`, {
-        server,
-        tool,
-      }),
+      response: apiError(
+        503,
+        "source_unavailable",
+        `Server "${server}" is not available; try again`,
+        { server, tool },
+      ),
     };
   }
 }
@@ -951,6 +1090,18 @@ export async function handleToolCall(
   // Emit bridge.tool.done after execution (durable event sink)
   emitBridgeToolDone(eventSink, toolName, callId, !result.isError, ms, identity, eventWorkspaceId);
 
+  // The host's facts (whether a turn is running, a conversation's bound model)
+  // are the kernel's to add in its own REST answer; the contract's outputs
+  // carry none.
+  if (identitySource && identity?.id) {
+    result = await runtime.withRestHostFacts(
+      server,
+      splitInnerToolName(toolName).bareToolName,
+      result,
+      { workspaceId, ownerId: identity.id },
+    );
+  }
+
   // No refresh signal goes out from here. This is the MCP App Bridge proxy,
   // whose traffic is mostly reads; a view learns of a write only when the app's
   // server announces it (`src/tools/server-notifications.ts`).
@@ -1014,7 +1165,8 @@ export async function handleIdentityToolCall(
   const t0 = performance.now();
   let result: Awaited<ReturnType<ToolSource["execute"]>>;
   try {
-    result = await runWithRequestContext({ identity: identity ?? null }, () =>
+    // This door is the first-party web shell's, as the workspace door is.
+    result = await runWithRequestContext({ identity: identity ?? null, shellCall: true }, () =>
       source.execute(splitInnerToolName(toolName).bareToolName, validated.coercedArgs),
     );
   } catch (err) {
@@ -1059,7 +1211,6 @@ function fileLimits(config: ReturnType<Runtime["getFilesConfig"]>): FileLimits {
 export async function handleBootstrap(
   runtime: Runtime,
   identity?: UserIdentity,
-  features?: ResolvedFeatures,
 ): Promise<Response> {
   if (!identity) {
     return apiError(401, "authentication_required", "Authentication is required");
@@ -1085,6 +1236,7 @@ export async function handleBootstrap(
   const maxIterations = runtime.getMaxIterations();
   const maxInputTokens = runtime.getMaxInputTokens();
   const maxOutputTokens = runtime.getMaxOutputTokens();
+  const runsOn = await runtime.describeRuntimeWithOwnModel();
 
   return json<BootstrapResponse>({
     user: {
@@ -1093,6 +1245,7 @@ export async function handleBootstrap(
       displayName: identity.displayName,
       orgRole: identity.orgRole,
       preferences: identity.preferences,
+      preferenceDefaults: preferenceDefaults(runtime),
     },
     workspaces: userWorkspaces.map((ws) => ({
       id: ws.id,
@@ -1106,6 +1259,7 @@ export async function handleBootstrap(
       unread: runtime.getNotificationStore(ws.id).unreadCount(),
     })),
     config: {
+      chat: runtime.isChatEnabled(),
       models,
       configuredProviders,
       // The composer needs both of these before its first paint, and the
@@ -1117,10 +1271,11 @@ export async function handleBootstrap(
       maxIterations,
       maxInputTokens,
       maxOutputTokens,
+      ...(runsOn ? { runsOn } : {}),
       // Attachment limits, so the composer states them before a send rather
-      // than after a refusal. Absent when file context is off: there is no
-      // attachment to limit.
-      ...(features?.fileContext ? { files: fileLimits(runtime.getFilesConfig()) } : {}),
+      // than after a refusal. Absent when files are off (no plugin implements
+      // the files contract): there is no attachment to limit.
+      ...(runtime.isFilesEnabled() ? { files: fileLimits(runtime.getFilesConfig()) } : {}),
     },
     version: VERSION,
     buildSha: process.env.NB_BUILD_SHA || null,
@@ -1188,33 +1343,45 @@ export async function handleLogout(
     }
   }
   const res = json<AuthOkResponse>({ ok: true });
-  // Clear nb_session for both SameSite modes (covers Strict and Lax)
-  res.headers.append("Set-Cookie", "nb_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0");
-  res.headers.append("Set-Cookie", "nb_session=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0");
-  // Clear the provider refresh token
-  res.headers.append("Set-Cookie", "nb_refresh=; HttpOnly; SameSite=Lax; Path=/v1/auth; Max-Age=0");
+  res.headers.append("Set-Cookie", signInCookie(SESSION_COOKIE, "", 0));
+  res.headers.append("Set-Cookie", signInCookie(REFRESH_COOKIE, "", 0));
   return res;
 }
 
-// ── OAuth flow state (server-side, in-memory) ───────────────────
+// ── Sign-in flow state (in the browser that started it) ─────────
 
-interface PendingAuth {
-  codeVerifier: string;
-  createdAt: number;
+/** Matches the identity provider's authorization-code lifetime. */
+const LOGIN_FLOW_MAX_AGE_S = 600;
+/** Query marker on the redirect to the canonical authorize URL, so it is followed at most once. */
+const CANONICAL_MARKER = "canonical";
+
+/**
+ * Read the sign-in flow (`<state>.<verifier>`) from the login cookie, or null
+ * when absent or malformed. The server keeps no per-flow state: any process can
+ * finish a flow, and a callback opened in a browser that did not start the flow
+ * has no cookie and is refused.
+ */
+function readLoginFlowCookie(request: Request): { state: string; verifier: string } | null {
+  const value = readSignInCookie(request, LOGIN_COOKIE);
+  if (value === null) return null;
+  const [state, verifier, ...rest] = value.split(".");
+  if (!state || !verifier || rest.length > 0) return null;
+  return { state, verifier };
 }
 
-/** Server-side store for pending OAuth flows. Keyed by state parameter. */
-const pendingAuthFlows = new Map<string, PendingAuth>();
-const AUTH_FLOW_TTL_MS = 10 * 60 * 1000; // 10 minutes
+/** Constant-time string equality; unequal lengths compare false. */
+function safeEqual(a: string, b: string): boolean {
+  const ab = Buffer.from(a);
+  const bb = Buffer.from(b);
+  return ab.length === bb.length && timingSafeEqual(ab, bb);
+}
 
-/** Remove expired entries. Called on every authorize/callback. */
-function cleanupPendingFlows(): void {
-  const now = Date.now();
-  for (const [state, flow] of pendingAuthFlows) {
-    if (now - flow.createdAt > AUTH_FLOW_TTL_MS) {
-      pendingAuthFlows.delete(state);
-    }
-  }
+/** A 302 whose headers stay mutable (`Response.redirect` freezes them). */
+function redirectTo(location: string): Response {
+  return new Response(null, {
+    status: 302,
+    headers: { Location: location, "Cache-Control": "no-store" },
+  });
 }
 
 /** Generate a PKCE code_verifier (43-128 chars, URL-safe). */
@@ -1237,13 +1404,20 @@ function base64UrlEncode(bytes: Uint8Array): string {
 }
 
 /**
- * Handle GET /v1/auth/authorize — generate PKCE challenge + CSRF state,
- * store server-side, and redirect to the identity provider.
+ * Handle GET /v1/auth/authorize: generate the PKCE pair and the `state`, hand
+ * both to the browser in the login cookie, and redirect to the identity
+ * provider.
  *
- * Nothing is stored in cookies. The state parameter in the redirect URL
- * is the only client-visible artifact — the code_verifier stays on the server.
+ * The flow runs on the canonical origin, where the callback and the session
+ * cookie live. A request on any other host is first sent to the canonical authorize
+ * URL, or the cookie would land on a host the callback never sees. The marker
+ * on that redirect stops a second hop if the canonical host still does not
+ * match (a proxy rewriting `Host`).
  */
-export async function handleOidcAuthorize(provider: IdentityProvider): Promise<Response> {
+export async function handleOidcAuthorize(
+  request: Request,
+  provider: IdentityProvider,
+): Promise<Response> {
   if (!provider.capabilities.authCodeFlow) {
     return apiError(400, "not_configured", "Auth code flow not configured");
   }
@@ -1252,56 +1426,38 @@ export async function handleOidcAuthorize(provider: IdentityProvider): Promise<R
     return apiError(400, "not_configured", "Auth code flow not configured");
   }
 
-  cleanupPendingFlows();
+  const requestUrl = new URL(request.url);
+  const canonical = publicOrigin();
+  if (
+    requestUrl.host !== new URL(canonical).host &&
+    requestUrl.searchParams.get(CANONICAL_MARKER) !== "1"
+  ) {
+    return redirectTo(`${canonical}/v1/auth/authorize?${CANONICAL_MARKER}=1`);
+  }
 
-  // Generate PKCE pair
   const codeVerifier = generateCodeVerifier();
   const codeChallenge = await computeCodeChallenge(codeVerifier);
+  const stateBytes = new Uint8Array(32);
+  crypto.getRandomValues(stateBytes);
+  const state = base64UrlEncode(stateBytes);
 
-  // Generate state (CSRF token)
-  const state = crypto.randomUUID();
-
-  // Store server-side — only the callback can retrieve it via the state param
-  pendingAuthFlows.set(state, { codeVerifier, createdAt: Date.now() });
-
-  // Build authorization URL with state + PKCE
   const authUrl = new URL(baseAuthUrl);
   authUrl.searchParams.set("state", state);
   authUrl.searchParams.set("code_challenge", codeChallenge);
   authUrl.searchParams.set("code_challenge_method", "S256");
 
-  return Response.redirect(authUrl.toString(), 302);
+  const res = redirectTo(authUrl.toString());
+  res.headers.append(
+    "Set-Cookie",
+    signInCookie(LOGIN_COOKIE, `${state}.${codeVerifier}`, LOGIN_FLOW_MAX_AGE_S),
+  );
+  return res;
 }
 
-/** Build the `nb_session` Set-Cookie value (adds `Secure` when serving over HTTPS). */
-function sessionCookie(accessToken: string, secure: boolean): string {
-  const parts = [`nb_session=${accessToken}`, "HttpOnly", "SameSite=Lax", "Path=/", "Max-Age=3600"];
-  if (secure) parts.push("Secure");
-  return parts.join("; ");
-}
-
-/** Build the `nb_refresh` Set-Cookie value (adds `Secure` when serving over HTTPS). */
-function refreshCookie(refreshToken: string, secure: boolean): string {
-  const parts = [
-    `nb_refresh=${refreshToken}`,
-    "HttpOnly",
-    "SameSite=Lax",
-    "Path=/v1/auth",
-    "Max-Age=2592000",
-  ];
-  if (secure) parts.push("Secure");
-  return parts.join("; ");
-}
-
-/** Read the `nb_refresh` token from the request Cookie header, or null. */
-function readRefreshCookie(request: Request): string | null {
-  const cookieHeader = request.headers.get("cookie") ?? "";
-  for (const part of cookieHeader.split(";")) {
-    const trimmed = part.trim();
-    if (trimmed.startsWith("nb_refresh=")) return trimmed.slice("nb_refresh=".length);
-  }
-  return null;
-}
+/** The session cookie's lifetime, matching the access token's. */
+const SESSION_MAX_AGE_S = 3600;
+/** The refresh cookie's lifetime. */
+const REFRESH_MAX_AGE_S = 2592000;
 
 /** Map a token-refresh failure to its HTTP response: rejected → 401, transient → 503. */
 function mapOidcRefreshError(err: unknown): Response {
@@ -1331,13 +1487,14 @@ function mapOidcRefreshError(err: unknown): Response {
 }
 
 /**
- * Handle GET /v1/auth/callback — verify state against server-side store,
- * exchange code with PKCE verifier, and set session cookies.
+ * Handle GET /v1/auth/callback: finish the flow only in the browser that
+ * started it. The login cookie's state must equal the returned `state`,
+ * and the code is redeemed with the cookie's verifier. The cookie is single-use:
+ * every answer clears it.
  */
 export async function handleOidcCallback(
   request: Request,
   provider: IdentityProvider,
-  secureCookies: boolean,
   appOrigin?: string,
 ): Promise<Response> {
   if (!provider.capabilities.authCodeFlow || !provider.exchangeCode) {
@@ -1348,52 +1505,56 @@ export async function handleOidcCallback(
   // Where the browser lands on any failure (or success): the caller-supplied app
   // origin, else the request origin.
   const fallbackRedirect = appOrigin ?? url.origin;
+  const flow = readLoginFlowCookie(request);
+  const clearFlow = (res: Response): Response => {
+    res.headers.append("Set-Cookie", signInCookie(LOGIN_COOKIE, "", 0));
+    res.headers.set("Cache-Control", "no-store");
+    return res;
+  };
+  const failed = () => clearFlow(redirectTo(`${fallbackRedirect}?error=auth_failed`));
 
   const code = url.searchParams.get("code");
   if (!code) {
-    return apiError(400, "bad_request", "Missing authorization code");
+    return clearFlow(apiError(400, "bad_request", "Missing authorization code"));
   }
 
-  // Verify state — must match a pending flow in server memory
   const returnedState = url.searchParams.get("state");
   if (!returnedState) {
     log.error("[nimblebrain] OAuth callback missing state parameter");
-    return Response.redirect(`${fallbackRedirect}?error=auth_failed`, 302);
+    return failed();
   }
 
-  cleanupPendingFlows();
-
-  const pendingFlow = pendingAuthFlows.get(returnedState);
-  if (!pendingFlow) {
-    log.error("[nimblebrain] OAuth state mismatch — possible CSRF attack or expired flow");
-    return Response.redirect(`${fallbackRedirect}?error=auth_failed`, 302);
+  if (!flow || !safeEqual(flow.state, returnedState)) {
+    log.error(
+      "[nimblebrain] OAuth callback refused: the flow cookie does not match the returned state",
+      {
+        reason: flow ? "state_mismatch" : "no_flow_cookie",
+      },
+    );
+    return failed();
   }
-
-  // Consume the state — one-time use
-  pendingAuthFlows.delete(returnedState);
 
   try {
     // Exchange code with the PKCE verifier — provider forwards it to the authorization server
-    const result = await provider.exchangeCode(code, pendingFlow.codeVerifier);
+    const result = await provider.exchangeCode(code, flow.verifier);
 
-    const mutableRes = new Response(null, {
-      status: 302,
-      headers: {
-        Location: fallbackRedirect,
-        "Set-Cookie": sessionCookie(result.accessToken, secureCookies),
-      },
-    });
-
+    const res = redirectTo(fallbackRedirect);
+    res.headers.append(
+      "Set-Cookie",
+      signInCookie(SESSION_COOKIE, result.accessToken, SESSION_MAX_AGE_S),
+    );
     if (result.refreshToken) {
-      mutableRes.headers.append("Set-Cookie", refreshCookie(result.refreshToken, secureCookies));
+      res.headers.append(
+        "Set-Cookie",
+        signInCookie(REFRESH_COOKIE, result.refreshToken, REFRESH_MAX_AGE_S),
+      );
     }
-
-    return mutableRes;
+    return clearFlow(res);
   } catch (err) {
     log.error("[nimblebrain] Auth callback failed", {
       error: err instanceof Error ? err.message : String(err),
     });
-    return Response.redirect(`${fallbackRedirect}?error=auth_failed`, 302);
+    return failed();
   }
 }
 
@@ -1401,13 +1562,12 @@ export async function handleOidcCallback(
 export async function handleOidcRefresh(
   request: Request,
   provider: IdentityProvider,
-  secureCookies: boolean,
 ): Promise<Response> {
   if (!provider.capabilities.tokenRefresh || !provider.refreshToken) {
     return apiError(400, "not_configured", "OIDC auth not configured");
   }
 
-  const refreshToken = readRefreshCookie(request);
+  const refreshToken = readSignInCookie(request, REFRESH_COOKIE);
   if (!refreshToken) {
     return apiError(401, "no_refresh_token", "No refresh token");
   }
@@ -1416,90 +1576,22 @@ export async function handleOidcRefresh(
     const result = await provider.refreshToken(refreshToken);
 
     const res = json<AuthOkResponse>({ ok: true });
-    res.headers.set("Set-Cookie", sessionCookie(result.accessToken, secureCookies));
+    res.headers.set(
+      "Set-Cookie",
+      signInCookie(SESSION_COOKIE, result.accessToken, SESSION_MAX_AGE_S),
+    );
 
     if (result.refreshToken) {
-      res.headers.append("Set-Cookie", refreshCookie(result.refreshToken, secureCookies));
+      res.headers.append(
+        "Set-Cookie",
+        signInCookie(REFRESH_COOKIE, result.refreshToken, REFRESH_MAX_AGE_S),
+      );
     }
 
     return res;
   } catch (err) {
     return mapOidcRefreshError(err);
   }
-}
-
-// --- File Serve ---
-
-/** Strip characters that could break or inject Content-Disposition headers. */
-export function sanitizeFilename(name: string): string {
-  // biome-ignore lint/suspicious/noControlCharactersInRegex: a control byte in the name could split or inject the Content-Disposition header, so matching them is the point
-  return name.replace(/["\r\n\x00-\x1f]/g, "_");
-}
-
-/**
- * The policy stored bytes are served under, whatever the operator sets as `NB_CSP`. A stored file
- * is a person's or an agent's upload, served on the shell's origin, so an HTML or SVG file opened
- * directly must never run script there. `sandbox` gives the document an opaque origin with
- * scripts, forms and popups off; the rest is the platform's default policy. An image in an
- * `<img>` and a PDF in the browser's viewer render under it unchanged.
- */
-export const FILE_BYTES_CSP = `sandbox; ${DEFAULT_CSP}`;
-
-/** Handle GET /v1/files/:fileId — serve a stored file by its globally-unique id.
- * Files are workspace-owned, but the id alone addresses them: the file locator
- * resolves the id to its workspace within the caller's OWN owner partitions
- * (`resolveRequestUserId`), and the store reads from `(wsId, ownerId)`. The owner
- * partition is both the gate and the search scope — there is no client-supplied
- * workspace to forge, and a request can only ever reach the caller's own bytes.
- * The route carries no workspace, so a browser `<img src>` or download link
- * can load it; the bare id is sufficient. */
-export async function handleFileServe(
-  fileId: string,
-  runtime: Runtime,
-  features: ResolvedFeatures,
-  identity: UserIdentity | undefined,
-): Promise<Response> {
-  if (!features.fileContext) {
-    return apiError(404, "not_found", "Not found");
-  }
-
-  if (!FILE_ID_RE.test(fileId)) {
-    return apiError(400, "bad_request", "Invalid file ID format");
-  }
-
-  const ownerId = runtime.resolveRequestUserId(identity);
-  const locator = runtime.getFileLocator();
-
-  const readAt = async (wsId: string): Promise<Response | null> => {
-    try {
-      const file = await runtime.getWorkspaceFileStore(wsId, ownerId).readFile(fileId);
-      const safeName = sanitizeFilename(file.filename);
-      return new Response(new Uint8Array(file.data), {
-        headers: {
-          "Content-Type": file.mimeType,
-          "Content-Disposition": `inline; filename="${safeName}"`,
-          "Content-Security-Policy": FILE_BYTES_CSP,
-        },
-      });
-    } catch {
-      return null; // not at this location
-    }
-  };
-
-  // Memo fast-path. A stale hit (file moved/removed out of this process under
-  // `replicas > 1`) self-heals: drop it and fall through to the disk resolve.
-  const cached = locator.peek(ownerId, fileId);
-  if (cached) {
-    const hit = await readAt(cached);
-    if (hit) return hit;
-    locator.forget(ownerId, fileId);
-  }
-
-  // Disk-authoritative: one owner-scoped walk, memoised. Absent ⇒ 404 (a pure
-  // miss walks once and stops — no retry, since there's nothing to heal).
-  const wsId = await locator.resolve(ownerId, fileId);
-  if (!wsId) return apiError(404, "not_found", "File not found");
-  return (await readAt(wsId)) ?? apiError(404, "not_found", "File not found");
 }
 
 // --- Chat Body Parsing ---
@@ -1511,16 +1603,12 @@ export async function handleFileServe(
 async function parseChatBody(
   request: Request,
   runtime: Runtime,
-  features: ResolvedFeatures,
   identity: UserIdentity | undefined,
   workspaceId: string,
 ): Promise<ChatRequest | Response> {
   const contentType = request.headers.get("content-type") ?? "";
 
   if (contentType.includes("multipart/form-data")) {
-    if (!features.fileContext) {
-      return apiError(415, "unsupported_media_type", "File uploads are not enabled");
-    }
     return parseMultipartChatBody(request, runtime, identity, workspaceId);
   }
 
@@ -1534,7 +1622,7 @@ async function parseChatBody(
   }
   const parsed = body as ChatRequestBody;
 
-  const outside = refuseConversationOutsideWorkspace(
+  const outside = await refuseConversationOutsideWorkspace(
     runtime,
     parsed.conversationId,
     workspaceId,
@@ -1552,36 +1640,13 @@ async function parseChatBody(
     ...(parsed.conversationId !== undefined ? { conversationId: parsed.conversationId } : {}),
     ...(parsed.model !== undefined ? { model: parsed.model } : {}),
     ...(parsed.appContext !== undefined ? { appContext: parsed.appContext } : {}),
-    ...(parsed.metadata !== undefined ? { metadata: parsed.metadata } : {}),
     ...(parsed.allowedTools !== undefined ? { allowedTools: parsed.allowedTools } : {}),
+    ...(parsed.pluginRequestAnswer !== undefined
+      ? { pluginRequestAnswer: parsed.pluginRequestAnswer }
+      : {}),
     workspaceId,
     ...(identity ? { identity } : {}),
   };
-}
-
-/** Form-data as produced by `Request.formData()` (avoids naming the DOM-less `FormData` global). */
-type MultipartForm = Awaited<ReturnType<Request["formData"]>>;
-
-/**
- * Collect uploaded files from a chat multipart body. FormDataEntryValue is
- * `string | File` in Bun, so a part that is not a string is a `File`.
- */
-async function collectMultipartChatFiles(formData: MultipartForm): Promise<UploadedFile[]> {
-  const uploadedFiles: UploadedFile[] = [];
-  for (const [_key, value] of formData.entries()) {
-    if (typeof value === "string") continue;
-    if (typeof value.arrayBuffer !== "function") continue;
-    const buffer = Buffer.from(await value.arrayBuffer());
-    uploadedFiles.push({
-      data: buffer,
-      filename: value.name || "unnamed",
-      // Browsers leave the part's Content-Type empty for extensions they
-      // don't recognise (.typ etc.); recover a text type from the filename
-      // so the file isn't stored as opaque binary. See resolveMimeType.
-      mimeType: resolveMimeType(value.name, value.type),
-    });
-  }
-  return uploadedFiles;
 }
 
 /** Parse the optional `appContext` JSON field: value, undefined (absent), or an error Response. */
@@ -1597,8 +1662,8 @@ function parseMultipartAppContext(
 }
 
 /**
- * Reject a malformed multipart `conversationId` (400) before it reaches store
- * path-building / ingestFiles. The JSON surface gets this from the
+ * Reject a malformed multipart `conversationId` (400) before it reaches the
+ * intake or the conversation store. The JSON surface gets this from the
  * ChatRequestBody schema pattern; multipart parses raw, so validate the same
  * canonical `conv_<16 hex>` shape here. Null when absent or valid.
  */
@@ -1637,8 +1702,10 @@ function multipartChatRequestBase(
 }
 
 /**
- * Parse a multipart/form-data chat request with file uploads.
- * Extracts message, optional fields, and uploaded files.
+ * Parse a multipart/form-data chat request with file uploads: the message and
+ * its fields, then the turn's files through the one intake, all or none
+ * (`file-doors.ts`). Each file part is spooled as it streams and removed when
+ * the intake is done.
  */
 async function parseMultipartChatBody(
   request: Request,
@@ -1646,41 +1713,33 @@ async function parseMultipartChatBody(
   identity: UserIdentity | undefined,
   workspaceId: string,
 ): Promise<ChatRequest | Response> {
-  let formData: MultipartForm;
+  const config = runtime.getFilesConfig();
+  // With files off, a file part is counted and never written, and refused below.
+  const parsed = await readMultipart(request, runtime, {
+    maxFiles: runtime.isFilesEnabled() ? config.maxFilesPerMessage : 0,
+  });
+  if (parsed instanceof Response) return parsed;
   try {
-    formData = await request.formData();
-  } catch {
-    return apiError(400, "bad_request", "Invalid multipart form data");
-  }
+    const message = parsed.fields.get("message") ?? "";
+    const conversationId = parsed.fields.get("conversationId");
+    const badConversationId = invalidMultipartConversationId(conversationId);
+    if (badConversationId) return badConversationId;
+    const convId = conversationId || undefined;
+    const outside = await refuseConversationOutsideWorkspace(
+      runtime,
+      convId,
+      workspaceId,
+      identity,
+    );
+    if (outside) return outside;
+    const model = parsed.fields.get("model");
+    const appContext = parseMultipartAppContext(parsed.fields.get("appContext"));
+    if (appContext instanceof Response) return appContext;
 
-  const messageRaw = formData.get("message");
-  // Allow empty/missing message when files are attached (validated after file collection)
-  const message = typeof messageRaw === "string" ? messageRaw : "";
-
-  const conversationId = formData.get("conversationId");
-  const badConversationId = invalidMultipartConversationId(conversationId);
-  if (badConversationId) return badConversationId;
-  // The real conversation id, or undefined when the chat doesn't exist yet
-  // (`runtime.chat()` stamps the id later; `ingestFiles` gets a "pending"
-  // placeholder for the FileEntry until then).
-  const convId = (typeof conversationId === "string" && conversationId) || undefined;
-  const outside = refuseConversationOutsideWorkspace(runtime, convId, workspaceId, identity);
-  if (outside) return outside;
-  const model = formData.get("model");
-
-  const appContext = parseMultipartAppContext(formData.get("appContext"));
-  if (appContext instanceof Response) return appContext;
-
-  const uploadedFiles = await collectMultipartChatFiles(formData);
-
-  // Require either a non-empty message or at least one uploaded file
-  if (!message && uploadedFiles.length === 0) {
-    return apiError(400, "bad_request", "message or file attachment is required");
-  }
-
-  // If no files, treat as a plain text request (no ingest needed).
-  if (uploadedFiles.length === 0) {
-    return multipartChatRequestBase(
+    if (!message && parsed.files.length === 0) {
+      return apiError(400, "bad_request", "message or file attachment is required");
+    }
+    const base = multipartChatRequestBase(
       message,
       conversationId,
       model,
@@ -1688,34 +1747,24 @@ async function parseMultipartChatBody(
       workspaceId,
       identity,
     );
-  }
+    if (parsed.files.length === 0) return base;
+    if (!runtime.isFilesEnabled()) return filesDisabledResponse();
 
-  // Ingest files: validate, store, extract text, build content parts. Files are
-  // workspace-owned and land in the workspace in the URL — the one the turn runs
-  // in, so the partition `runtime.chat()` reads from when it rehydrates.
-  const uploadOwner = runtime.resolveRequestUserId(identity);
-  const wsId = workspaceId;
-  const store = runtime.getWorkspaceFileStore(wsId, uploadOwner);
-  const filesConfig = runtime.getFilesConfig();
-  const ingestResult = await ingestFiles(
-    uploadedFiles,
-    convId ?? "pending",
-    store,
-    filesConfig,
-    wsId,
-    uploadOwner,
-  );
-
-  if (ingestResult.errors.length > 0) {
-    return apiError(400, "file_upload_error", "File upload failed", {
-      errors: ingestResult.errors,
+    const attached = await takeInTurnAttachments(runtime, parsed, {
+      workspaceId,
+      identity,
+      ...(convId ? { conversationId: convId } : {}),
     });
+    if (attached instanceof Response) return attached;
+    return {
+      ...base,
+      ...(attached.newConversationId ? { newConversationId: attached.newConversationId } : {}),
+      contentParts: attached.contentParts,
+      fileRefs: attached.fileRefs,
+    };
+  } finally {
+    await parsed.dispose();
   }
-  return {
-    ...multipartChatRequestBase(message, conversationId, model, appContext, workspaceId, identity),
-    contentParts: ingestResult.contentParts,
-    fileRefs: ingestResult.fileRefs,
-  };
 }
 
 // --- Helpers ---
@@ -1733,196 +1782,24 @@ async function parseJsonBody(request: Request): Promise<Record<string, unknown> 
 }
 
 /**
- * Collect uploaded files from a resource-upload multipart body. Files MUST be
- * sent under the `file` or `files` key; other non-string entries (e.g. a Blob
- * accidentally appended under `tags`) are ignored rather than silently treated
- * as uploads. Returns an error Response on a malformed part.
- */
-async function collectResourceUploads(formData: MultipartForm): Promise<UploadedFile[] | Response> {
-  const uploads: UploadedFile[] = [];
-  try {
-    for (const [key, value] of formData.entries()) {
-      if (typeof value === "string") continue;
-      if (key !== "file" && key !== "files") continue;
-      if (typeof value.arrayBuffer !== "function") continue;
-      uploads.push({
-        data: Buffer.from(await value.arrayBuffer()),
-        filename: value.name || "unnamed",
-        // Recover a text type from the filename when the browser sent no
-        // usable Content-Type (see resolveMimeType) — same recovery as the
-        // chat-multipart path.
-        mimeType: resolveMimeType(value.name, value.type),
-      });
-    }
-  } catch {
-    return apiError(400, "bad_request", "Malformed file entry in multipart body");
-  }
-  return uploads;
-}
-
-/** Parse the optional `tags` field as a JSON array of strings ([] when absent), or an error Response. */
-function parseResourceUploadTags(raw: unknown): string[] | Response {
-  if (typeof raw !== "string" || !raw) return [];
-  try {
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed) || !parsed.every((t) => typeof t === "string")) {
-      return apiError(400, "bad_request", "tags must be a JSON array of strings");
-    }
-    return parsed;
-  } catch {
-    return apiError(400, "bad_request", "tags must be a valid JSON array");
-  }
-}
-
-/** A multipart text field as a non-empty string, or null. */
-function optionalStringField(raw: unknown): string | null {
-  return typeof raw === "string" && raw ? raw : null;
-}
-
-/** Validate size/MIME, store, and register each upload; returns the saved entries + per-file rejection reasons. */
-async function persistResourceUploads(
-  uploads: UploadedFile[],
-  config: ReturnType<Runtime["getFilesConfig"]>,
-  store: ReturnType<Runtime["getWorkspaceFileStore"]>,
-  meta: {
-    tags: string[];
-    description: string | null;
-    conversationId: string | null;
-    uploadOwner: string;
-    wsId: string;
-  },
-): Promise<{ entries: FileEntry[]; errors: string[] }> {
-  const entries: FileEntry[] = [];
-  const errors: string[] = [];
-  for (const file of uploads) {
-    if (file.data.length > config.maxFileSize) {
-      errors.push(
-        `File "${file.filename}" (${humanSize(file.data.length)}) exceeds per-file limit of ${humanSize(config.maxFileSize)}`,
-      );
-      continue;
-    }
-    if (!isAllowedMime(file.mimeType)) {
-      errors.push(`File "${file.filename}" has disallowed type: ${file.mimeType}`);
-      continue;
-    }
-    const saved = await store.saveFile(file.data, file.filename, file.mimeType);
-    const entry: FileEntry = {
-      id: saved.id,
-      filename: file.filename,
-      mimeType: file.mimeType,
-      size: saved.size,
-      tags: meta.tags,
-      source: "app",
-      conversationId: meta.conversationId,
-      createdAt: new Date().toISOString(),
-      description: meta.description,
-      // Stamp the resolved workspace/owner the bytes physically landed in (the
-      // conversation's authoritative workspace) — advisory denormalisation that
-      // lets the upload response report where the file lives.
-      ownerId: meta.uploadOwner,
-      workspaceId: meta.wsId,
-    };
-    await store.appendRegistry(entry);
-    entries.push(entry);
-  }
-  return { entries, errors };
-}
-
-/**
- * Files one store upload may carry. An upload adds files to the workspace store
- * and makes no chat message, so `maxFilesPerMessage` (a bound on one model
- * turn's attachments) does not apply; bytes are bounded by `maxTotalSize`, and
- * this caps the per-file writes a request of many tiny parts can cause.
- */
-const MAX_FILES_PER_UPLOAD = 100;
-
-/**
- * Handle POST /v1/workspaces/:wsId/resources — multipart file upload to the workspace
- * file store. Stores each uploaded file, registers it, returns the
- * resulting FileEntry list. This is the byte-transport entry point used
- * by the bridge's `ai.nimblebrain/request-file` flow so the iframe never has
- * to base64-encode bytes into a tool-call argument.
- *
- * Workspace isolation comes from `workspaceId` (the workspace in the URL) flowing into
- * `getWorkspaceFileStore` — bytes physically land under that workspace's own
- * `files/<ownerId>/` partition.
+ * Handle POST /v1/workspaces/:wsId/resources — the multipart upload of the REST
+ * door, which the app bridge's `ai.nimblebrain/request-file` and
+ * `ai.nimblebrain/upload-files` use, so the iframe never base64-encodes bytes
+ * into a tool-call argument. Each file is taken in, or refused, on its own,
+ * into the caller's files in the workspace in the URL (`file-doors.ts`).
  */
 export async function handleResourceUpload(
   request: Request,
   runtime: Runtime,
-  features: ResolvedFeatures,
   identity: UserIdentity | undefined,
   workspaceId: string,
 ): Promise<Response> {
-  if (!features.fileContext) {
-    return apiError(404, "not_found", "Not found");
-  }
-
-  let formData: MultipartForm;
-  try {
-    formData = await request.formData();
-  } catch {
-    return apiError(400, "bad_request", "Invalid multipart form data");
-  }
-
-  const uploads = await collectResourceUploads(formData);
-  if (uploads instanceof Response) return uploads;
-
-  if (uploads.length === 0) {
-    return apiError(400, "bad_request", "No files in request (use the 'file' or 'files' field)");
-  }
-
-  const config = runtime.getFilesConfig();
-  if (uploads.length > MAX_FILES_PER_UPLOAD) {
-    return apiError(
-      413,
-      "payload_too_large",
-      `Too many files: ${uploads.length} in one upload; the limit is ${MAX_FILES_PER_UPLOAD}.`,
-      { count: uploads.length, limit: MAX_FILES_PER_UPLOAD },
-    );
-  }
-  const totalSize = uploads.reduce((s, f) => s + f.data.length, 0);
-  if (totalSize > config.maxTotalSize) {
-    return apiError(
-      413,
-      "payload_too_large",
-      `Upload is ${humanSize(totalSize)}; the limit is ${humanSize(config.maxTotalSize)} per upload.`,
-      { size: totalSize, limit: config.maxTotalSize },
-    );
-  }
-
-  // Optional metadata applied to every uploaded file. The picker flow sends
-  // none of these today; they exist so future callers (agent tools, drag-drop
-  // with tag) don't need a follow-up tool call.
-  const tags = parseResourceUploadTags(formData.get("tags"));
-  if (tags instanceof Response) return tags;
-  const description = optionalStringField(formData.get("description"));
-  const conversationId = optionalStringField(formData.get("conversationId"));
-
-  // A conversation named here is tagged on the files, so it must be one of the
-  // caller's conversations in this workspace — the same rule the chat door keeps.
-  const outside = refuseConversationOutsideWorkspace(
-    runtime,
-    conversationId ?? undefined,
+  return handleUpload(request, runtime, {
     workspaceId,
     identity,
-  );
-  if (outside) return outside;
-
-  const uploadOwner = runtime.resolveRequestUserId(identity);
-  const wsId = workspaceId;
-  const store = runtime.getWorkspaceFileStore(wsId, uploadOwner);
-
-  const { entries, errors } = await persistResourceUploads(uploads, config, store, {
-    tags,
-    description,
-    conversationId,
-    uploadOwner,
-    wsId,
+    // A conversation named here is stamped on the files, so it must be one of
+    // the caller's conversations in this workspace, the rule the chat door keeps.
+    refuseConversation: (conversationId) =>
+      refuseConversationOutsideWorkspace(runtime, conversationId, workspaceId, identity),
   });
-
-  if (entries.length === 0) {
-    return apiError(400, "file_upload_error", "All uploads were rejected", { errors });
-  }
-  return json<UploadResourceResponse>({ files: entries, ...(errors.length > 0 ? { errors } : {}) });
 }

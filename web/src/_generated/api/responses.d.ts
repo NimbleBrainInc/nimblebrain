@@ -25,6 +25,16 @@ export interface UserPreferences {
         default?: string;
     };
 }
+/**
+ * Mirrors `PreferenceDefaults` (`src/platform/schemas/preferences.ts`): what
+ * each preference resolves to for a person who has not set it.
+ */
+export interface PreferenceDefaults {
+    timezone: string;
+    locale: string;
+    theme: "system" | "light" | "dark";
+    model: string;
+}
 /** Mirrors `ModelSlots` (`src/runtime/types.ts`). */
 export interface ModelSlots {
     default: string;
@@ -90,27 +100,25 @@ export interface PlacementEntry {
     icon?: string;
     /** Route path. Registers as /app/<path>. */
     route?: string;
-    size?: "compact" | "full" | "auto";
     /** Workspace this placement belongs to (absent = global). */
     wsId?: string;
 }
-/** Mirrors `FileEntry` (`src/files/types.ts`). */
-export interface FileEntry {
+/** A file's record as the files contract answers it. Mirrors `FileRecord` (`src/files/types.ts`). */
+export interface FileRecord {
     id: string;
     filename: string;
     mimeType: string;
+    /** Known values: `image`, `document`, `data`, `font`, `other`. */
+    kind: string;
     size: number;
     tags: string[];
-    source: "chat" | "agent" | "app" | "manual";
+    /** Known values: `chat`, `agent`, `app`, `manual`. */
+    source: string;
     conversationId: string | null;
-    runId?: string | null;
+    runId: string | null;
     createdAt: string;
     description: string | null;
-    folderId?: string | null;
-    ownerId?: string;
-    workspaceId?: string;
-    deleted?: true;
-    deletedAt?: string;
+    folderId: string | null;
 }
 /** The limits a chat message's attachments are held to. */
 export interface FileLimits {
@@ -202,13 +210,30 @@ export interface BootstrapWorkspace {
      */
     unread: number;
 }
+/** The runtime every turn runs on, when it brings its own model (`config.runsOn`). */
+export interface RunsOnInfo {
+    id: string;
+    /** The name a person knows it by (`Claude Code`). */
+    title: string;
+    /** The plan it bills (`Claude Max`), when its agent said. */
+    plan?: string;
+    /** The model its turns run on (`Sonnet`), when its agent said. */
+    model?: string;
+    /** Whether its agent answered when the bootstrap asked. */
+    reachable: boolean;
+    /** When it did not: what is wrong and what to do. */
+    problem?: string;
+}
 export interface BootstrapResponse {
     user: {
         id: string;
         email: string;
         displayName: string;
         orgRole: OrgRole;
+        /** What the person has set; a preference they have not set is absent. */
         preferences: UserPreferences;
+        /** What each preference they have not set falls back to. */
+        preferenceDefaults: PreferenceDefaults;
     };
     /**
      * Every workspace the caller is a member of; never empty. Which one to open
@@ -216,6 +241,12 @@ export interface BootstrapResponse {
      */
     workspaces: BootstrapWorkspace[];
     config: {
+        /**
+         * Whether this instance offers chat: true exactly when a plugin implements
+         * the conversations contract. When false every chat route answers
+         * `404 chat_disabled`, and the shell shows no chat surface.
+         */
+        chat: boolean;
         models: ModelSlots;
         configuredProviders: string[];
         /** What the caller's next conversation will be created with. */
@@ -227,11 +258,21 @@ export interface BootstrapResponse {
         maxOutputTokens: number;
         /** Attachment limits; absent when file context is off. */
         files?: FileLimits;
+        /**
+         * The runtime every turn runs on, when it brings its own model (a coding
+         * agent's CLI on the person's subscription): the composer names it instead
+         * of offering models no turn would use. Absent when turns run on the
+         * models listed here.
+         */
+        runsOn?: RunsOnInfo;
     };
     version: string;
     buildSha: string | null;
 }
-/** A finished chat turn: the `done` frame of `GET /v1/conversations/:id/events`. */
+/**
+ * A finished chat turn: the `done` frame of
+ * `GET /v1/workspaces/:wsId/conversations/:id/events`.
+ */
 export interface ChatResponse {
     response: string;
     conversationId: string;
@@ -276,7 +317,7 @@ export interface ReadResourceResponse {
     _meta?: Record<string, unknown>;
 }
 export interface UploadResourceResponse {
-    files: FileEntry[];
+    files: FileRecord[];
     /** One message per file that was refused; absent when none was. */
     errors?: string[];
 }

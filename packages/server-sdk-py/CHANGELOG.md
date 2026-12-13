@@ -2,6 +2,57 @@
 
 ## [Unreleased]
 
+### Added
+
+- `host_context(ctx)` reads the host context a call carries (`params._meta["ai.nimblebrain/context"]`) as a `HostContext`: the principal, workspace, owner, conversation, run, `unattended`, the host's `now` and the `contract_version` the host binds the server under. It accepts exactly what the `host-context/v1` schema accepts and reads anything else as `None`. `read_host_context(meta)`, `is_host`, `Principal` and `HOST_CONTEXT_META_KEY` come with it. `contract_version_met(own, context)` says whether a server at its contract version meets the call's, and `VERSION_UNSUPPORTED` is the `data.code` of the `-32602` refusal of one it does not. See [Host context](https://docs.nimblebrain.ai/server-sdk/host-context/).
+- `SecurityContext.user` is the verified person a request acts for (`VerifiedUser`: `id`, `email`), read by `security_context_from_edge_headers` from the edge's `x-user-id` and `x-user-email`, and `None` when the token names no one. It is the context's one user identity. `require_verified_user(ctx)` returns it or raises `UserRequiredError` (`auth_required`). The email is left out of `repr` and never bound to a log line. See [Data](https://docs.nimblebrain.ai/server-sdk/data/#the-person-a-request-acts-for).
+
+### Changed
+
+- `security_context_from_edge_headers` sets `user_id` to the verified person's id (`ctx.user.id`), and `None` when the token names no one.
+- A surfaced `not_found`, `conflict` and `forbidden` error is logged at `WARNING` rather than `ERROR`, as `bad_input` already was. `auth_required` and every other code stay at `ERROR`. `service_errors_total` is unchanged. See [Errors](https://docs.nimblebrain.ai/server-sdk/errors/).
+
+### Deprecated
+
+- `security_context_from_edge_headers(user_header=...)`: it read `user_id` from a header the edge does not verify. Read `ctx.user`. Passing it warns, and it is removed in 0.11.
+
+## [0.9.1]
+
+### Fixed
+
+- `host(ctx).read` and `.list` send their request on the stream of the tool call they serve. The host answers host-resources requests only there, for the user that call was made for, and refuses one on the connection's standalone stream with `-32003`. See [Host Resources](https://docs.nimblebrain.ai/extensions/host-resources/).
+
+## [0.9.0]
+
+### Changed
+
+- A Server Card's host block carries `hostVersion`, the camelCase key the host reads. See [Server Card](https://docs.nimblebrain.ai/server-sdk/server-card/).
+
+### Deprecated
+
+- `Placement.size`: the shell never read it, and the host schema no longer has it. A placement that sets it gets a `DeprecationWarning`, and the card leaves it out. It is removed in 0.10.
+
+## [0.8.1]
+
+### Changed
+
+- `add_server_card(title=...)` also reports the title as the server's `serverInfo.title`: in the `initialize` result, and in the `serverInfo` stamp of the 2026-07-28 `server/discover` result. A client that reads only the handshake shows the title instead of the reverse-DNS name. A title the server already reports there through its own middleware is kept.
+
+## [0.8.0]
+
+### Added
+
+- `add_server_card` serves the server's MCP Server Card (SEP-2127) at `<mcp-path>/server-card`, built from its name, version, website and icons plus a declared title, description and `ai.nimblebrain/host` placements; a local NimbleBrain reads it when the server is added by URL. See [Server Card](https://docs.nimblebrain.ai/server-sdk/server-card/).
+- `Placement`, `HOST_META_KEY`, `SERVER_CARD_MEDIA_TYPE` and `SERVER_CARD_SCHEMA`.
+
+## [0.7.2]
+
+### Fixed
+
+- A logged exception that is, or was caused by, a database error no longer carries row data. Its traceback keeps every frame and class with each message withheld, since Postgres's `DETAIL` and SQLAlchemy's `[parameters: ...]` both carry the row's values. The line adds `db_error`: SQLSTATE, constraint, table, column and schema. `[observability]` still needs no database package.
+- An exported span records a database error, inside an exception group too, with its type only: no message, no stacktrace (a message line can imitate a frame), and no `str(exc)` in its status. The frames are on the log line.
+- `[db]`: `SecuredDatabase` builds its engine with `hide_parameters=True`, so a database error's text names the statement but never its bound values.
+
 ## [0.7.1]
 
 ### Fixed

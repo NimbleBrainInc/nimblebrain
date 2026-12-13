@@ -13,6 +13,7 @@ import { useTheme } from "../context/ThemeContext";
 import { useWorkspaceContext } from "../context/WorkspaceContext";
 import { useAppDisplayName } from "../hooks/useAppDisplayName";
 import { useHostContextSync } from "../hooks/useHostContextSync";
+import type { DeliveryOffer } from "../lib/delivery-offers";
 import { shellOpenCallbacks } from "../lib/open-app";
 import type { PlacementEntry } from "../types";
 import { buildSizedHtml, DEFAULT_CONTENT_HEIGHT, RUNAWAY_HEIGHT_GUARD } from "./content-height";
@@ -54,6 +55,12 @@ interface SlotRendererProps {
    * entry has loaded.
    */
   allowedTools?: readonly string[];
+  /**
+   * The deliveries the workspace's connectors offer the viewer, sent as the
+   * `deliveries` host-context key. Set only by an app page whose app is in
+   * `DELIVERIES_APPS` (`AppWithChat`); left unset on every other mount.
+   */
+  deliveries?: readonly DeliveryOffer[];
   /**
    * Size each iframe to its content instead of filling the container. For a
    * placement in a flow layout (a page section), where `height: 100%` has no
@@ -192,6 +199,7 @@ export function SlotRenderer({
   target,
   canManage,
   allowedTools,
+  deliveries,
   fitContent = false,
 }: SlotRendererProps) {
   const containerRef = useRef<HTMLDivElement>(null);
@@ -218,6 +226,8 @@ export function SlotRenderer({
   const uploadLimits = useFileLimits();
   const uploadLimitsRef = useRef(uploadLimits);
   uploadLimitsRef.current = uploadLimits;
+  const deliveriesRef = useRef(deliveries);
+  deliveriesRef.current = deliveries;
 
   // Keep callbacks in refs so the iframe-mounting effect doesn't re-run
   // when callback identity changes (e.g. during chat streaming).
@@ -281,7 +291,12 @@ export function SlotRenderer({
     const bridgeCallbacks: BridgeCallbacks = {
       onChat: (...args) => onChatRef.current?.(...args),
       getHostExtensions: () =>
-        buildHostExtensions(workspaceRef.current, connectorRef.current, uploadLimitsRef.current),
+        buildHostExtensions(
+          workspaceRef.current,
+          connectorRef.current,
+          uploadLimitsRef.current,
+          deliveriesRef.current,
+        ),
       getUploadLimits: () => uploadLimitsRef.current,
       ...shellOpenCallbacks,
     };
@@ -358,7 +373,14 @@ export function SlotRenderer({
   // Iframes stay mounted across a theme, workspace or role change; apps that
   // observe `useHostContext()` (or `useTheme()`) re-render and refetch
   // workspace-scoped data without losing local state.
-  useHostContextSync(() => bridgesRef.current, mode, activeWorkspace, connector, uploadLimits);
+  useHostContextSync(
+    () => bridgesRef.current,
+    mode,
+    activeWorkspace,
+    connector,
+    uploadLimits,
+    deliveries,
+  );
 
   if (filtered.length === 0) return null;
 

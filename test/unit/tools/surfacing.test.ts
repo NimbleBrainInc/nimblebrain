@@ -3,8 +3,9 @@ import type { ToolSchema } from "../../../src/engine/types.ts";
 import { DEFAULT_MAX_DIRECT_TOOLS } from "../../../src/limits.ts";
 import type { PromptAppInfo } from "../../../src/prompt/compose.ts";
 import { composeSystemPrompt } from "../../../src/prompt/compose.ts";
+import { runToolSurface } from "../../../src/runtime/runtime.ts";
 import type { Skill } from "../../../src/skills/types.ts";
-import { surfaceTools } from "../../../src/tools/surfacing.ts";
+import { callToolSurface, suggestedTools, surfaceTools } from "../../../src/tools/surfacing.ts";
 
 // --- Helpers ---
 
@@ -13,7 +14,7 @@ function makeTool(name: string): ToolSchema {
 }
 
 function makeSystemTools(count = 4): ToolSchema[] {
-  const names = ["nb__search", "nb__use_skill", "nb__status", "nb__set_preferences"];
+  const names = ["nb__search", "nb__use_skill", "nb__status", "nb__manage_tools"];
   return names.slice(0, count).map(makeTool);
 }
 
@@ -362,33 +363,36 @@ describe("composeSystemPrompt — apps injection", () => {
 // and every promote mutates the tools block ahead of the messages — busting
 // the conversation's cached prefix. Keeping them direct keeps the prefix stable.
 
-describe("surfaceTools — kernel identity tools always direct", () => {
-  it("Tier 2: identity-source tools surface direct alongside nb__, connector tools proxy", () => {
-    const system = makeSystemTools(4); // nb__*
-    const identity = [
+describe("surfaceTools — direct kernel tools are the named hot set", () => {
+  it("Tier 2: nb__open_app is direct, so a turn can show what it is asked to", () => {
+    const all = [...makeSystemTools(4), makeTool("nb__open_app"), ...makeAppTools("todos", 46)];
+    const result = surfaceTools(all, null);
+    expect(result.direct.map((t) => t.name)).toContain("nb__open_app");
+  });
+
+  it("Tier 2: identity tools are proxied with the connectors, the files tools included", () => {
+    const system = makeSystemTools(4); // all four are in the direct set
+    const cold = [
       makeTool("files__read"),
+      makeTool("files__create"),
+      makeTool("files__list"),
       makeTool("files__search"),
       makeTool("conversations__search"),
       makeTool("tasks__create"),
+      makeTool("nb__set_preferences"),
     ];
-    const app = makeAppTools("todos", 40); // non-kernel connector tools
-    const all = [...system, ...identity, ...app];
+    const app = makeAppTools("todos", 40);
+    const all = [...system, ...cold, ...app];
 
     const result = surfaceTools(all, null);
 
     const directNames = new Set(result.direct.map((t) => t.name));
-    expect(result.direct).toHaveLength(system.length + identity.length);
-    for (const t of [...system, ...identity]) {
-      expect(directNames.has(t.name)).toBe(true);
-    }
-    for (const t of app) {
-      expect(directNames.has(t.name)).toBe(false);
-    }
+    expect(result.direct).toHaveLength(system.length);
+    for (const t of system) expect(directNames.has(t.name)).toBe(true);
+    for (const t of [...cold, ...app]) expect(directNames.has(t.name)).toBe(false);
   });
 
   it("Tier 2: a source that only resembles an identity source is still proxied", () => {
-    // Guards the exact-source match: `filesystem__*` / `fileshare__*` are NOT
-    // the `files` identity source — a prefix check would wrongly promote them.
     const system = makeSystemTools(4);
     const lookalikes = [makeTool("filesystem__list"), makeTool("fileshare__get")];
     const app = makeAppTools("todos", 40);
@@ -397,31 +401,50 @@ describe("surfaceTools — kernel identity tools always direct", () => {
     const result = surfaceTools(all, null);
 
     const directNames = new Set(result.direct.map((t) => t.name));
-    for (const t of lookalikes) {
-      expect(directNames.has(t.name)).toBe(false);
-    }
-    expect(result.direct).toHaveLength(4); // only nb__*
+    for (const t of lookalikes) expect(directNames.has(t.name)).toBe(false);
+    expect(result.direct).toHaveLength(4);
   });
 
-  it("Tier 3: identity tools stay direct even when a skill glob doesn't name them", () => {
+  it("Tier 3: a skill's allowed-tools brings cold kernel tools in; hot ones stay", () => {
     const system = makeSystemTools(4);
-    const identity = [makeTool("files__read"), makeTool("conversations__search")];
-    const tasks = makeAppTools("todos", 10);
-    const weather = makeAppTools("weather", 10);
-    const all = [...system, ...identity, ...tasks, ...weather];
-    const skill = makeSkill({ allowedTools: ["todos__*"] });
+    const tasks = [makeTool("tasks__create"), makeTool("tasks__list"), makeTool("tasks__delete")];
+    const app = makeAppTools("weather", 40);
+    const all = [...system, ...tasks, ...app];
+    const skill = makeSkill({ allowedTools: ["tasks__create", "tasks__list"] });
 
     const result = surfaceTools(all, skill);
 
     const directNames = new Set(result.direct.map((t) => t.name));
-    // 4 nb__ + 2 identity + 10 tasks = 16 direct; 10 weather proxied.
-    expect(result.direct).toHaveLength(16);
-    for (const t of identity) {
-      expect(directNames.has(t.name)).toBe(true);
-    }
-    for (const t of weather) {
-      expect(directNames.has(t.name)).toBe(false);
-    }
+    expect(result.direct).toHaveLength(4 + 2);
+    expect(directNames.has("tasks__create")).toBe(true);
+    expect(directNames.has("tasks__delete")).toBe(false);
+  });
+});
+
+describe("surfaceTools — carried tools", () => {
+  it("a tool the conversation already called stays direct, after the turn's own set", () => {
+    const system = makeSystemTools(4);
+    const app = makeAppTools("todos", 40);
+    const all = [...system, ...app];
+
+    const first = surfaceTools(all, null);
+    const later = surfaceTools(all, null, { carriedTools: ["todos__tool_7"] });
+
+    expect(later.direct.map((t) => t.name)).toEqual([
+      ...first.direct.map((t) => t.name),
+      "todos__tool_7",
+    ]);
+    expect(later.proxied.some((t) => t.name === "todos__tool_7")).toBe(false);
+  });
+
+  it("a carried tool that is already direct, or not visible, adds nothing", () => {
+    const system = makeSystemTools(4);
+    const app = makeAppTools("todos", 40);
+    const all = [...system, ...app];
+
+    const result = surfaceTools(all, null, { carriedTools: ["nb__search", "gone__tool"] });
+
+    expect(result.direct).toHaveLength(4);
   });
 });
 
@@ -524,5 +547,126 @@ describe("surfaceTools — ui.visibility filtering", () => {
 
     expect(result.direct).toHaveLength(4); // app-only excluded
     expect(result.proxied).toHaveLength(0); // app-only not proxied either
+  });
+});
+
+describe("callToolSurface", () => {
+  const all = [...makeSystemTools(), ...makeAppTools("crm", 50), ...makeAppTools("mail", 5)];
+
+  it("is the kernel tools and the call tool, never nb__manage_tools or an app tool", () => {
+    const names = callToolSurface(all).map((t) => t.name);
+    expect(names).toContain("nb__call_tool");
+    expect(names).not.toContain("nb__manage_tools");
+    expect(names.some((n) => n.startsWith("crm__"))).toBe(false);
+  });
+
+  it("is the same list whatever the focus, the matched skill or the earlier calls", () => {
+    // It takes none of them, so they cannot change it; the per-turn names do.
+    const served = callToolSurface(all);
+    const skill = makeSkill({ allowedTools: ["mail__*"] });
+    expect(suggestedTools(all, skill, "crm", served)).toContain("mail__tool_0");
+    expect(suggestedTools(all, null, "crm", served)).toContain("crm__tool_0");
+    expect(callToolSurface(all)).toEqual(served);
+  });
+
+  it("a promoting run never gets the call tool", () => {
+    const { direct, proxied } = surfaceTools(all, null);
+    expect([...direct, ...proxied].map((t) => t.name)).not.toContain("nb__call_tool");
+  });
+});
+
+describe("files tools are reached on demand", () => {
+  const filesTools = ["files__read", "files__create", "files__list", "files__search"].map(makeTool);
+  const all = [...makeSystemTools(), ...filesTools, ...makeAppTools("crm", 50)];
+  const surface = (promotesTools: boolean, hasFiles: boolean, carriedTools: string[] = []) =>
+    runToolSurface(all, null, {
+      focusedServerName: undefined,
+      requestAllowedTools: undefined,
+      carriedTools,
+      hasFiles,
+      promotesTools,
+    });
+  const names = (tools: ToolSchema[]) => tools.map((t) => t.name);
+
+  it("a conversation without an attachment sends no files tool on either runtime", () => {
+    expect(names(surface(true, false).tools).some((n) => n.startsWith("files__"))).toBe(false);
+    const worker = surface(false, false);
+    expect(names(worker.tools).some((n) => n.startsWith("files__"))).toBe(false);
+    expect(worker.callTool?.suggested).toEqual([]);
+  });
+
+  it("native: an attachment keeps files__read direct, after the turn's own set", () => {
+    const before = names(surface(true, false).tools);
+    const after = names(surface(true, true).tools);
+    expect(after).toEqual([...before, "files__read"]);
+    // Later turns carry other calls too; files__read stays.
+    expect(names(surface(true, true, ["crm__tool_3"]).tools)).toContain("files__read");
+  });
+
+  it("workers: an attachment names files__read in the per-turn head, and the list stays the same", () => {
+    const without = surface(false, false);
+    const withFiles = surface(false, true);
+    expect(JSON.stringify(withFiles.tools)).toBe(JSON.stringify(without.tools));
+    expect(withFiles.callTool?.suggested).toEqual(["files__read"]);
+  });
+
+  it("a native task that names the files tools gets them direct", () => {
+    // Every nb__ tool the kernel ships, so the count is a real one.
+    const nb = [
+      "nb__search",
+      "nb__use_skill",
+      "nb__status",
+      "nb__manage_tools",
+      "nb__request_plugin",
+      "nb__open_app",
+      "nb__set_preferences",
+      "nb__read_resource",
+      "nb__list_artifacts",
+      "nb__read_artifact",
+    ].map(makeTool);
+    const files = [
+      "files__read",
+      "files__create",
+      "files__list",
+      "files__search",
+      "files__info",
+      "files__move",
+      "files__tag",
+      "files__delete",
+      "files__create_folder",
+      "files__update_folder",
+      "files__delete_folder",
+      "files__read_pdf_pages",
+    ].map(makeTool);
+    const tools = [...nb, ...files, ...makeAppTools("crm", 50)];
+    const { direct } = surfaceTools(tools, null, { requestAllowedTools: ["files__*"] });
+    for (const t of files) expect(names(direct)).toContain(t.name);
+  });
+});
+
+describe("callToolSurface — a task's own allowedTools", () => {
+  const all = [
+    ...makeSystemTools(),
+    makeTool("files__read"),
+    makeTool("files__create"),
+    ...makeAppTools("crm", 50),
+  ];
+
+  it("keeps the tools the task names in its fixed list", () => {
+    const listed = callToolSurface(all, { requestAllowedTools: ["files__*"] }).map((t) => t.name);
+    expect(listed).toContain("files__read");
+    expect(listed).toContain("files__create");
+    expect(listed.some((n) => n.startsWith("crm__"))).toBe(false);
+    expect(listed).toContain("nb__call_tool");
+  });
+
+  it("lists none of them when they would pass the direct-tool budget", () => {
+    const listed = callToolSurface(all, { requestAllowedTools: ["crm__*"] }).map((t) => t.name);
+    expect(listed.some((n) => n.startsWith("crm__"))).toBe(false);
+  });
+
+  it("a chat with no allowedTools lists no app or files tool", () => {
+    const listed = callToolSurface(all).map((t) => t.name);
+    expect(listed.some((n) => n.startsWith("files__") || n.startsWith("crm__"))).toBe(false);
   });
 });

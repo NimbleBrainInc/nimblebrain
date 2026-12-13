@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 # The pinned frontend provides `COPY --parents`, used below for the UI build layer.
-FROM python:3.13-slim@sha256:7c61056e61ac89e852de05f3dc6fa51a6dd2181797bceed46aa725dd7cb2cd3b AS base
+FROM python:3.13-slim@sha256:e48f59cdba69a3cbd9ed2cf0f348d90d45a8d350d98134cf1070bc106ee9ed90 AS base
 
 LABEL org.opencontainers.image.title="NimbleBrain"
 LABEL org.opencontainers.image.description="Open-source runtime that runs agents and MCP apps on your systems, with any model"
@@ -15,9 +15,9 @@ LABEL org.opencontainers.image.licenses="Apache-2.0"
 # newest. BUN_VERSION must equal ci.yml's (test/unit/build-pins.test.ts checks it);
 # Renovate bumps every copy together.
 # renovate: datasource=github-releases depName=oven-sh/bun extractVersion=^bun-v(?<version>.+)$
-ARG BUN_VERSION=1.4.3
+ARG BUN_VERSION=1.4.5
 # renovate: datasource=node-version depName=node
-ARG NODE_VERSION=24.21.0
+ARG NODE_VERSION=24.22.3
 RUN apt-get update && apt-get install -y --no-install-recommends \
     curl unzip git ca-certificates gnupg \
     && curl -fsSL https://deb.nodesource.com/setup_24.x | bash - \
@@ -33,7 +33,9 @@ WORKDIR /app
 COPY package.json bun.lock ./
 RUN bun install --frozen-lockfile --production --ignore-scripts
 
-# Build every platform app UI (`src/platform/*/ui`) — each is its own
+# Build every app UI — the platform apps' (`src/platform/*/ui`) and the
+# built-in plugins' screens (`packages/conversations/ui`, `packages/tasks/ui`,
+# `packages/files/ui`). Each is its own
 # single-file Vite app and must build in the container because dist/ is
 # gitignored. Only the UI directories are copied for this step, ahead of the
 # rest of src/: each UI builds from its own directory alone, so a change
@@ -48,10 +50,10 @@ RUN bun install --frozen-lockfile --production --ignore-scripts
 # so any single app's failure fails the whole RUN (a bare `wait` would mask
 # a nonzero exit). Each subshell tags its own failure with the app's UI path so
 # the culprit is greppable even though parallel output is interleaved.
-COPY --chown=1000:1000 --parents src/platform/*/ui/ ./
+COPY --chown=1000:1000 --parents src/platform/*/ui/ packages/conversations/ui/ packages/tasks/ui/ packages/files/ui/ ./
 RUN set -e; \
     pids=""; \
-    for ui in src/platform/*/ui; do \
+    for ui in src/platform/*/ui packages/conversations/ui packages/tasks/ui packages/files/ui; do \
       [ -f "$ui/package.json" ] || continue; \
       ( cd "$ui" && bun install --frozen-lockfile && bun run build && rm -rf node_modules \
         || { echo "ERROR: platform app UI build failed: $ui" >&2; exit 1; } ) & \
@@ -60,6 +62,18 @@ RUN set -e; \
     for p in $pids; do wait "$p"; done
 
 COPY --chown=1000:1000 src/ src/
+# The built-in plugins (ADR-0076): the conversations and tasks plugins the
+# runtime starts by default and the files plugin, whose servers run from their
+# source over stdio, and the server SDK they build on. Copied over the screens
+# built above; their dist/ is not in the build context.
+COPY --chown=1000:1000 packages/server-sdk/ packages/server-sdk/
+COPY --chown=1000:1000 packages/conversations/ packages/conversations/
+COPY --chown=1000:1000 packages/tasks/ packages/tasks/
+COPY --chown=1000:1000 packages/files/ packages/files/
+# The published schemas the runtime validates against: nimblebrain.json
+# against schemas/config/v1/config.schema.json, and the plugin extension schema
+# and the contract documents the plugin loader reads.
+COPY --chown=1000:1000 schemas/ schemas/
 # The palette and contrast modules the brand loader imports (`src/brand/`).
 COPY --chown=1000:1000 web/src/theme/ web/src/theme/
 COPY --chown=1000:1000 scripts/ scripts/

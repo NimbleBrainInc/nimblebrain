@@ -71,7 +71,7 @@ export function tokenEstimateCorrection(
   for (let index = start.index + 1; index < events.length; index++) {
     const event = events[index];
     if (!event) continue;
-    if (event.type === "context.assembled" && event.runId === start.event.runId) {
+    if (event.type === "ai.nimblebrain.context.assembled" && event.runId === start.event.runId) {
       context ??= event;
     }
     if (event.type === "llm.response" && event.runId === start.event.runId) {

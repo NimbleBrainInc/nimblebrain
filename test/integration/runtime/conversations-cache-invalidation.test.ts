@@ -1,16 +1,17 @@
 /**
- * The cross-workspace conversation caches (the locator, and via the same hook the
- * conversations-tool index) must invalidate on every write AND on workspace
- * archive-delete — otherwise list views freeze on update / ghost on delete, and
- * a resume could re-create a deleted workspace's directory.
+ * Conversation list views must follow every write AND a workspace delete —
+ * otherwise they freeze on update / ghost on delete. Deleting a workspace
+ * purges its conversations through the conversations plugin
+ * (`delete_workspace`), and nothing reads them back into existence.
  */
 
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { existsSync, mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { workspaceConversationsDir } from "../../../src/conversation/paths.ts";
+import { runWithRequestContext } from "../../../src/runtime/request-context.ts";
 import { Runtime } from "../../../src/runtime/runtime.ts";
+import { ownerConversationsDir } from "../../helpers/conversation-store.ts";
 import { devProvider } from "../../helpers/dev-provider.ts";
 import { createEchoModel } from "../../helpers/echo-model.ts";
 import { makeIdentity } from "../../helpers/identity.ts";
@@ -41,7 +42,7 @@ afterAll(async () => {
   if (existsSync(workDir)) rmSync(workDir, { recursive: true });
 });
 
-test("an append refreshes the locator summary (list is not frozen)", async () => {
+test("an append refreshes the listed summary (list is not frozen)", async () => {
   const r = await runtime.chat({ message: "first", workspaceId: wsId, identity: ALICE });
   convId = r.conversationId;
 
@@ -59,26 +60,27 @@ test("an append refreshes the locator summary (list is not frozen)", async () =>
 
   list = await runtime.listConversations(wsId, {}, { userId: ALICE.id });
   expect(list.totalCount).toBe(1);
-  // The summary advanced — the locator re-read the file rather than serving a
-  // frozen entry. (Pre-fix it was create/delete-fresh only.)
+  // The summary advanced — the list re-read the file rather than serving a
+  // frozen entry.
   expect(list.conversations[0]?.messageCount ?? 0).toBeGreaterThan(afterTurn1);
 });
 
-test("workspace delete clears its conversations from the list (no ghost) and does not re-create the workspace", async () => {
+test("a workspace purge clears its conversations from the list (no ghost) and does not re-create the workspace", async () => {
   // Sanity: the conversation is live and resolvable before the delete.
-  expect(await runtime.resolveConversationStore(convId)).not.toBeNull();
+  expect(await runtime.resolveConversationStore(wsId, convId, ALICE.id)).not.toBeNull();
 
-  await runtime.getWorkspaceStore().delete(wsId);
+  const result = await runWithRequestContext({ identity: ALICE, workspaceId: wsId }, () =>
+    runtime.deleteWorkspace(wsId),
+  );
+  expect(result.deleted).toBe(true);
+  expect((await runtime.purgeWorkspace(wsId)).purged).toBe(true);
 
-  // The locator invalidated (via the membership-change hook), so a rebuild no
-  // longer lists the archived workspace's conversation.
+  // The purged workspace's conversation is no longer listed.
   const list = await runtime.listConversations(wsId, {}, { userId: ALICE.id });
   expect(list.conversations.find((c) => c.id === convId)).toBeUndefined();
 
-  // resolveConversationStore returns null instead of constructing a store at the
-  // archived path (whose constructor would mkdir it back into existence).
-  expect(await runtime.resolveConversationStore(convId)).toBeNull();
+  expect(await runtime.resolveConversationStore(wsId, convId, ALICE.id)).toBeNull();
 
-  // The workspace's conversation dir was NOT re-created under workspaces/.
-  expect(existsSync(workspaceConversationsDir(workDir, wsId, ALICE.id))).toBe(false);
+  // The plugin's storage for the workspace is gone, and no read made it again.
+  expect(existsSync(ownerConversationsDir(workDir, wsId, ALICE.id))).toBe(false);
 });

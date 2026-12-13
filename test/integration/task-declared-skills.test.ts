@@ -131,7 +131,8 @@ let unreadableServer: RemoteMcpFixture;
 async function createWorkspaceSkill(manifest: Record<string, unknown>, body: string) {
   const registry = runtime.getRegistryForWorkspace(TEST_WORKSPACE_ID);
   const created = await runWithRequestContext(
-    { identity: DEV_IDENTITY, workspaceId: TEST_WORKSPACE_ID },
+    // The Skills settings page's REST door, where an always-on skill is written.
+    { identity: DEV_IDENTITY, workspaceId: TEST_WORKSPACE_ID, shellCall: true },
     () =>
       registry.execute({
         id: `create-${String(manifest.name)}`,
@@ -212,7 +213,7 @@ describe("a task's declared skills", () => {
     expect(first).toContain(RUNBOOK_MARKER);
     // A declared bound skill composes once, by its declaration.
     expect(occurrences(first, BOUND_MARKER)).toBe(1);
-    expect(first).toContain("load it with `nb__use_skill`");
+    expect(first).toContain("## Skill Catalog");
     // The bound skill was declared, so its tool's first call is not held for it.
     expect(prompts.some((p) => promptText(p).includes(`Not run: ${RECORD}`))).toBe(false);
     expect(executed).toBe(1);

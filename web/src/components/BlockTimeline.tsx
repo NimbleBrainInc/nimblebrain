@@ -33,6 +33,8 @@
 import { AlertCircle, Check, Copy, Loader2 } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useMemo, useState } from "react";
 import { Streamdown } from "streamdown";
+import type { Plugin } from "../_generated/platform-schemas/plugins";
+import { useChatPlugins } from "../context/ChatPluginsContext";
 import type {
   ContentBlock,
   PreparingTool,
@@ -42,7 +44,8 @@ import type {
 import { useMinDisplayTime, type VisualStatus } from "../hooks/useMinDisplayTime";
 import { isDocumentArtifact } from "../lib/artifact-kind";
 import { formatDuration, stripServerPrefix } from "../lib/format";
-import { isPersonalConnectorAppName } from "../lib/namespaced-tool";
+import { pluginForCall, sharedPlugin } from "../lib/plugin-attribution";
+import { requestedPluginName } from "../lib/plugin-request";
 import { linkSafety, rehypePlugins } from "../lib/streamdown-config";
 import {
   aggregateGroup,
@@ -56,6 +59,8 @@ import { ArtifactChip } from "./ArtifactChip";
 import { ArtifactView } from "./ArtifactView";
 import { Disclosure, DisclosureChevron } from "./Disclosure";
 import { InlineAppView } from "./InlineAppView";
+import { PluginLabel } from "./PluginLabel";
+import { PluginRequestCard } from "./PluginRequestCard";
 import { ResourceLinkView } from "./ResourceLinkView";
 
 /** True for the host-resolved `artifact://` scheme (capability output read from
@@ -181,6 +186,8 @@ interface BlockTimelineProps {
   streamingState: StreamingState;
   preparingTool: PreparingTool | null;
   displayDetail: DisplayDetail;
+  /** True for the newest message in the conversation: only its cards take an answer. */
+  isLatestMessage?: boolean;
 }
 
 export function BlockTimeline({
@@ -189,8 +196,16 @@ export function BlockTimeline({
   streamingState,
   preparingTool,
   displayDetail,
+  isLatestMessage = false,
 }: BlockTimelineProps) {
   const items = useMemo(() => foldBlocks(blocks), [blocks]);
+  const linksByCall = useMemo(
+    () =>
+      firstLinksByCall(
+        items.flatMap((item) => (item.kind === "activity" ? collectToolCalls(item.rows) : [])),
+      ),
+    [items],
+  );
 
   return (
     <>
@@ -220,7 +235,11 @@ export function BlockTimeline({
               isReasoningTailStreaming={isTailDelta && lastRow(item.rows)?.kind === "reasoning"}
               displayDetail={displayDetail}
             />
-            <ToolWidgets calls={collectToolCalls(item.rows)} />
+            <ToolWidgets
+              calls={collectToolCalls(item.rows)}
+              linksByCall={linksByCall}
+              isLatestMessage={isLatestMessage}
+            />
           </div>
         );
       })}
@@ -355,6 +374,11 @@ function ActivityChip({ rows, isReasoningTailStreaming, displayDetail }: Activit
   );
   const descriptions = useMemo(() => smoothedCalls.map(describeCall), [smoothedCalls]);
   const group = useMemo(() => aggregateGroup(descriptions), [descriptions]);
+  const plugins = useChatPlugins();
+  const plugin = useMemo(
+    () => (allCalls.length > 0 ? sharedPlugin(allCalls, plugins) : undefined),
+    [allCalls, plugins],
+  );
 
   if (displayDetail === "quiet") return null;
 
@@ -374,17 +398,18 @@ function ActivityChip({ rows, isReasoningTailStreaming, displayDetail }: Activit
       glyph={<HeadIcon tone={tone} />}
       body={
         isSingleRow ? (
-          <SingleRowBody row={smoothedRows[0]} />
+          <SingleRowBody row={smoothedRows[0]} shownPluginId={plugin?.id} />
         ) : (
           smoothedRows.map((row, idx) => (
             // biome-ignore lint/suspicious/noArrayIndexKey: a segment's rows come from append-only blocks, so rows are only added at the end
-            <ActivityRowView key={`row:${idx}`} row={row} />
+            <ActivityRowView key={`row:${idx}`} row={row} chipPluginId={plugin?.id} />
           ))
         )
       }
     >
       <span className="turn-pill__label">{head.label}</span>
       {head.subject && <span className="turn-pill__row-subject">· {head.subject}</span>}
+      {plugin && <PluginLabel plugin={plugin} />}
       {head.countSuffix > 1 && <span className="turn-pill__row-count">×{head.countSuffix}</span>}
       {tone !== "running" && head.totalMs != null && (
         <span className="turn-pill__ms">· {formatDuration(head.totalMs)}</span>
@@ -481,7 +506,8 @@ function formatGroupLabel(
 /** Render one segment-body row when there's only ONE row — skip the
  *  nested row chrome and render the content directly. Click-to-expand is
  *  already provided by the chip head. */
-function SingleRowBody({ row }: { row: ActivityRow }) {
+function SingleRowBody({ row, shownPluginId }: { row: ActivityRow; shownPluginId?: string }) {
+  const plugins = useChatPlugins();
   if (row.kind === "reasoning") {
     return (
       <div className="turn-pill__reasoning-wrap">
@@ -495,7 +521,13 @@ function SingleRowBody({ row }: { row: ActivityRow }) {
       {row.calls.length === 1 ? (
         <ToolCallDetail item={describeCall(row.calls[0])} />
       ) : (
-        row.calls.map((c) => <ToolCallRow key={c.id} item={describeCall(c)} />)
+        row.calls.map((c) => (
+          <ToolCallRow
+            key={c.id}
+            item={describeCall(c)}
+            plugin={callPluginLabel(c, plugins, shownPluginId)}
+          />
+        ))
       )}
     </div>
   );
@@ -504,9 +536,9 @@ function SingleRowBody({ row }: { row: ActivityRow }) {
 /** Render one row in a multi-row segment body — each row is its own
  *  expandable mini-section so the user can drill into reasoning text or
  *  per-call detail without losing the surrounding context. */
-function ActivityRowView({ row }: { row: ActivityRow }) {
+function ActivityRowView({ row, chipPluginId }: { row: ActivityRow; chipPluginId?: string }) {
   if (row.kind === "reasoning") return <ReasoningRow text={row.text} />;
-  return <ToolRow calls={row.calls} />;
+  return <ToolRow calls={row.calls} chipPluginId={chipPluginId} />;
 }
 
 function ReasoningRow({ text }: { text: string }) {
@@ -530,7 +562,14 @@ function ReasoningRow({ text }: { text: string }) {
   );
 }
 
-function ToolRow({ calls }: { calls: ReadonlyArray<ToolCallDisplay> }) {
+/** `chipPluginId`: the plugin the chip head already names, which a row does not repeat. */
+function ToolRow({
+  calls,
+  chipPluginId,
+}: {
+  calls: ReadonlyArray<ToolCallDisplay>;
+  chipPluginId?: string;
+}) {
   const [open, setOpen] = useState(false);
   const toggle = useCallback(() => setOpen((v) => !v), []);
   const descriptions = useMemo(() => calls.map(describeCall), [calls]);
@@ -538,12 +577,15 @@ function ToolRow({ calls }: { calls: ReadonlyArray<ToolCallDisplay> }) {
   const { label, showCountSuffix } = formatGroupLabel(group, {
     running: group.tone === "running",
   });
+  const plugins = useChatPlugins();
+  const plugin = useMemo(() => sharedPlugin(calls, plugins), [calls, plugins]);
   return (
     <div className="turn-pill__row" data-tone={group.tone} data-open={open}>
       <button type="button" onClick={toggle} className="turn-pill__row-head" aria-expanded={open}>
         <RowIcon tone={group.tone} />
         <span className="turn-pill__row-name">{label}</span>
         {group.subject && <span className="turn-pill__row-subject">· {group.subject}</span>}
+        {plugin && plugin.id !== chipPluginId && <PluginLabel plugin={plugin} />}
         {showCountSuffix && <span className="turn-pill__row-count">×{group.count}</span>}
         {group.tone !== "running" && group.totalMs != null && (
           <span className="turn-pill__row-ms">· {formatDuration(group.totalMs)}</span>
@@ -555,7 +597,13 @@ function ToolRow({ calls }: { calls: ReadonlyArray<ToolCallDisplay> }) {
           {descriptions.length === 1 ? (
             <ToolCallDetail item={descriptions[0]} />
           ) : (
-            descriptions.map((d) => <ToolCallRow key={d.id} item={d} />)
+            descriptions.map((d, i) => (
+              <ToolCallRow
+                key={d.id}
+                item={d}
+                plugin={callPluginLabel(calls[i], plugins, plugin?.id ?? chipPluginId)}
+              />
+            ))
           )}
         </div>
       )}
@@ -563,7 +611,20 @@ function ToolRow({ calls }: { calls: ReadonlyArray<ToolCallDisplay> }) {
   );
 }
 
-function ToolCallRow({ item }: { item: ToolDescription }) {
+/**
+ * The plugin to label one call with inside a group of mixed calls: its own,
+ * unless a head above it already names that plugin.
+ */
+function callPluginLabel(
+  call: ToolCallDisplay | undefined,
+  plugins: readonly Plugin[],
+  shownPluginId: string | undefined,
+): Plugin | undefined {
+  const plugin = call ? pluginForCall(call, plugins) : undefined;
+  return plugin && plugin.id !== shownPluginId ? plugin : undefined;
+}
+
+function ToolCallRow({ item, plugin }: { item: ToolDescription; plugin?: Plugin }) {
   const [open, setOpen] = useState(false);
   const toggle = useCallback(() => setOpen((v) => !v), []);
   const hasDetail = item.input.length > 0 || item.resultText != null || item.errorText != null;
@@ -582,6 +643,7 @@ function ToolCallRow({ item }: { item: ToolDescription }) {
             still needs to identify itself; just a dot + duration tells the
             reader nothing about what ran. */}
         <span className="turn-pill__call-summary">{item.summary ?? item.name}</span>
+        {plugin && <PluginLabel plugin={plugin} />}
         {item.tone !== "running" && item.durationMs != null && (
           <span className="turn-pill__call-ms">{formatDuration(item.durationMs)}</span>
         )}
@@ -699,36 +761,63 @@ function CopyButton({ content }: { content: string }) {
 // Tool widgets (inline app views + resource-link cards)
 // ─────────────────────────────────────────────────────────────────────────────
 
-function ToolWidgets({ calls }: { calls: ReadonlyArray<ToolCallDisplay> }) {
-  // A personal connector mounts no iframe. Its `ui://` read would resolve
-  // through the WORKSPACE registry (`GET /v1/workspaces/:wsId/apps/:name/resources/*` tries the
-  // kernel identity sources, then that registry — a connector is in neither), so
-  // a same-named workspace app would answer and its bridge would dispatch on the
-  // workspace's credentials. Excluded here rather than left to 404: the marked
-  // name is unresolvable by construction, so there is nothing to render.
-  const widgets = calls.filter(
-    (tc) =>
-      tc.resourceUri &&
-      tc.status === "done" &&
-      tc.appName &&
-      !isPersonalConnectorAppName(tc.appName),
-  );
-  // Same marker exclusion as `widgets` above. A personal connector has no app
-  // surface to resolve against — `/v1/workspaces/:wsId/apps/<name>/resources/*` searches the
-  // workspace registry, which a `my_`-marked name can never match — so a link
-  // rendered here previews a 404. Fail-closed either way, but a broken tile is
-  // worse than no tile.
+type ResourceLinks = NonNullable<ToolCallDisplay["resourceLinks"]>;
+
+/**
+ * The resource links each call in a turn shows: a link whose source and URI an
+ * earlier call in the turn already showed is left out, so one file named by
+ * several calls (`files__create`, then `files__info`) shows once. A URI is only
+ * an identity within its source, so the same URI from two sources shows twice.
+ */
+function firstLinksByCall(calls: ReadonlyArray<ToolCallDisplay>): Map<string, ResourceLinks> {
+  const shown = new Set<string>();
+  const out = new Map<string, ResourceLinks>();
+  for (const tc of calls) {
+    if (tc.status !== "done" || !tc.appName || !tc.resourceLinks) continue;
+    const source = tc.appName;
+    out.set(
+      tc.id,
+      tc.resourceLinks.filter((link) => {
+        const key = JSON.stringify([source, link.uri]);
+        if (shown.has(key)) return false;
+        shown.add(key);
+        return true;
+      }),
+    );
+  }
+  return out;
+}
+
+function ToolWidgets({
+  calls,
+  linksByCall,
+  isLatestMessage,
+}: {
+  calls: ReadonlyArray<ToolCallDisplay>;
+  /** The links each call shows, decided across the whole turn. */
+  linksByCall: ReadonlyMap<string, ResourceLinks>;
+  isLatestMessage: boolean;
+}) {
+  // A request for one of the person's own plugins, answered in a card.
+  const pluginRequests = calls.flatMap((tc) => {
+    const serverName = requestedPluginName(tc);
+    return serverName ? [{ id: tc.id, serverName }] : [];
+  });
+  // A personal connector's view mounts under its marked name (`my_<server>`):
+  // the resource routes and the bridge's `/mcp` calls resolve that name to the
+  // caller's own granted connection, never the workspace's server of the same
+  // name, so it renders like any other app.
+  const widgets = calls.filter((tc) => tc.resourceUri && tc.status === "done" && tc.appName);
   const resourceLinkCalls = calls.filter(
-    (tc) =>
-      tc.status === "done" &&
-      tc.appName &&
-      !isPersonalConnectorAppName(tc.appName) &&
-      tc.resourceLinks &&
-      tc.resourceLinks.length > 0,
+    (tc) => tc.status === "done" && tc.appName && tc.resourceLinks && tc.resourceLinks.length > 0,
   );
-  if (widgets.length === 0 && resourceLinkCalls.length === 0) return null;
+  if (widgets.length === 0 && resourceLinkCalls.length === 0 && pluginRequests.length === 0)
+    return null;
   return (
     <>
+      {pluginRequests.map((r) => (
+        <PluginRequestCard key={r.id} serverName={r.serverName} isLatestMessage={isLatestMessage} />
+      ))}
       {widgets.map((tc) => (
         // Pass the full ui:// URI through — InlineAppView strips the scheme
         // and forwards everything after as the resource path. Never drop the
@@ -743,7 +832,7 @@ function ToolWidgets({ calls }: { calls: ReadonlyArray<ToolCallDisplay> }) {
         />
       ))}
       {resourceLinkCalls.flatMap((tc) =>
-        tc.resourceLinks!.map((link) =>
+        (linksByCall.get(tc.id) ?? []).map((link) =>
           // `artifact://` is the host-resolved capability-output scheme: the
           // host reads it from the data plane as the viewing user (RLS) and the
           // bytes are UNTRUSTED. Route it through ArtifactView → the sanitizing

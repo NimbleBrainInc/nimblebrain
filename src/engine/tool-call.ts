@@ -10,10 +10,18 @@ import { log } from "../observability/log.ts";
 import { coerceInputForSchema } from "../tools/coerce-input.ts";
 import { validateToolInput } from "../tools/validate-input.ts";
 import { estimateContentSize, type ResourceLinkInfo, textContent } from "./content-helpers.ts";
-import type { ToolDonePayload } from "./schemas/events.ts";
+import type { SchemaRead, ToolDonePayload } from "./schemas/events.ts";
 import type { SupervisorVerdict } from "./supervisor.ts";
 import type { ToolResult, ToolSchema } from "./types.ts";
 import { formatUnknownArgumentsError, unknownArgumentNames } from "./unknown-tool-args.ts";
+
+/**
+ * `structuredContent.reason` of a call rejected for its arguments before
+ * anything ran: an unknown argument name or a value the schema refuses. The
+ * same code a connector's error envelope carries for its own rejection (see
+ * {@link errorReasonField}), so a consumer reads one value either way.
+ */
+export const INVALID_TOOL_INPUT = "bad_input";
 
 /**
  * Coerce a model tool call's input against its declared schema, then validate it.
@@ -41,6 +49,7 @@ export function coerceAndValidateToolInput(
       errorResult: {
         content: textContent(formatUnknownArgumentsError(toolSchema.name, unknown, schema)),
         isError: true,
+        structuredContent: { reason: INVALID_TOOL_INPUT },
       },
     };
   }
@@ -52,10 +61,31 @@ export function coerceAndValidateToolInput(
       errorResult: {
         content: textContent(`Invalid tool input: ${validation.error}`),
         isError: true,
+        structuredContent: { reason: INVALID_TOOL_INPUT },
       },
     };
   }
   return { input: coerced };
+}
+
+/**
+ * The failure reason a tool error result states, as `ToolCallRecord.errorReason`.
+ *
+ * Two shapes carry one: `structuredContent.reason` (the orchestrator's routing
+ * classes, the engine's own holds and rejections) and the error envelope a
+ * connector on the platform error contract returns, `structuredContent.error`
+ * with a string `code` (`bad_input`, `upstream_unavailable`, …). `reason` wins
+ * when both are present. Empty when the result states neither.
+ */
+export function errorReasonField(result: ToolResult): { errorReason?: string } {
+  const structured = result.structuredContent;
+  if (typeof structured?.reason === "string") return { errorReason: structured.reason };
+  const envelope = structured?.error;
+  if (envelope !== null && typeof envelope === "object" && !Array.isArray(envelope)) {
+    const code = (envelope as { code?: unknown }).code;
+    if (typeof code === "string") return { errorReason: code };
+  }
+  return {};
 }
 
 /**
@@ -100,6 +130,8 @@ export function buildToolDoneData(params: {
   resourceLinks: ResourceLinkInfo[];
   verdict: SupervisorVerdict;
   held?: true;
+  heldReason?: ToolDonePayload["heldReason"];
+  schemaRead?: SchemaRead;
 }): ToolDonePayload {
   const {
     runId,
@@ -114,6 +146,8 @@ export function buildToolDoneData(params: {
     resourceLinks,
     verdict,
     held,
+    heldReason,
+    schemaRead,
   } = params;
   return {
     runId,
@@ -127,6 +161,8 @@ export function buildToolDoneData(params: {
     result: resourceUri ? finalResult : undefined,
     ...(resourceLinks.length > 0 ? { resourceLinks } : {}),
     ...(held ? { held } : {}),
+    ...(heldReason ? { heldReason } : {}),
+    ...(schemaRead ? { schemaRead } : {}),
     ...(verdict.type === "synth"
       ? {
           supervisorTripped: true,

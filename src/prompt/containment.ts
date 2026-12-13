@@ -28,7 +28,7 @@ export type ContainmentTag =
   | "activated-skill"
   | "skill-instructions"
   | "run-input"
-  | "judge-feedback"
+  | "run-note"
   | "host-instructions"
   | "conversation-history";
 

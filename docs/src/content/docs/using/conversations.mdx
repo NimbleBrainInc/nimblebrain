@@ -5,7 +5,7 @@ description: Persistence, history, resuming, and storage for NimbleBrain convers
 
 import { Aside } from '@astrojs/starlight/components';
 
-NimbleBrain automatically persists every conversation. Each conversation is stored as a JSONL file owned by the user who created it, and you can resume, rename, fork, and delete conversations through the web UI or CLI.
+NimbleBrain automatically persists every conversation. Each conversation is stored as a JSONL file owned by the user who created it, and you can resume, rename, and delete conversations through the web UI or CLI.
 
 ## Where conversations live
 
@@ -18,7 +18,7 @@ Conversations are **partitioned by workspace** and authorized by their owner. Ev
 The path is the authority: `workspaces/<wsId>/conversations/<ownerId>/<convId>.jsonl`. The owner (`ownerId`) is the single authorization principal — only they can read or resume the conversation — while the workspace (`workspaceId`) is where it is stored and which tools the agent could reach when a turn ran.
 
 <Aside type="note">
-Conversation IDs follow the pattern `conv_` followed by 16 hex characters (for example `conv_a1b2c3d4e5f67890`). They are generated from a UUIDv4 with the dashes stripped.
+Conversation IDs follow the pattern `conv_` followed by 16 lowercase hex characters (for example `conv_a1b2c3d4e5f67890`), the `conversation_id` grammar the [conversations contract](https://schemas.nimblebrain.ai/contracts/conversations/v1/contract.json) publishes. An ID is unique within its workspace, across all of its members.
 </Aside>
 
 ## Storage format
@@ -36,26 +36,31 @@ Conversations are stored as append-only JSONL (JSON Lines) files using event sou
   "createdAt": "2026-03-25T10:30:00.000Z",
   "updatedAt": "2026-03-25T10:42:00.000Z",
   "title": "Weekly meeting summary",
-  "lastModel": "anthropic:claude-sonnet-4-6",
+  "lastModel": "anthropic:claude-sonnet-5-5",
   "ownerId": "user_abc123"
 }
 ```
 
-Each conversation has exactly one owner (`ownerId`), the single authorization principal. Line 1 names no workspace: the conversation's directory supplies its workspace binding. Token totals and cost are **not** stored in line 1 — they are derived at read time by scanning `llm.response` events, which avoids drift between a cached total and what re-aggregating the events would produce.
+Each conversation has exactly one owner (`ownerId`), the single authorization principal. Line 1 names no workspace: the conversation's directory supplies its workspace binding. It names no model either: the runtime records the model a conversation is bound to as its first event, `ai.nimblebrain.model.bound`. Token totals and cost are **not** stored in line 1 — they are derived at read time by scanning `llm.response` events, which avoids drift between a cached total and what re-aggregating the events would produce.
 
 ### Events (lines 2+)
 
-Events are appended chronologically. Key event types:
+Events are appended chronologically. The conversations contract publishes the types a conversation's views read, its **event vocabulary**, each with the fields they read:
 
 | Event | Description |
 |-------|-------------|
 | `user.message` | A user sent a message |
 | `run.start` | The agent engine started processing |
 | `llm.response` | The model returned a response (token counts, model, content) |
+| `aux.usage` | Token usage of a model call outside a turn, such as titling |
 | `tool.start` | A tool call began |
 | `tool.done` | A tool call completed (result, latency) |
+| `skills.loaded` | The skills composed into the turn's prompt |
 | `run.done` | The agent engine finished processing |
 | `run.error` | The agent engine encountered an error |
+| `metadata.title` | The conversation was titled; the last one is its title |
+
+The runtime stores types of its own too (`ai.nimblebrain.model.bound`, `ai.nimblebrain.history.compacted`, `ai.nimblebrain.context.assembled`, …); the conversation's views ignore any type outside the vocabulary. The vocabulary only ever adds unprefixed `<noun>.<verb>` names, so every type a writer stores of its own MUST carry a reverse-DNS prefix. A turn whose last run has no `run.done` or `run.error` is still open: the web app shows it as generating while the runtime runs it, and as interrupted once nothing does.
 
 Example user message event:
 
@@ -90,7 +95,7 @@ A conversation resumes **only in its own workspace** — the one it was born in.
 
 ## Auto-titling
 
-NimbleBrain generates a conversation title automatically after the first assistant response. The title is stored in the metadata line of the JSONL file and shown in the web UI sidebar and conversation list.
+NimbleBrain generates a conversation title automatically after the first assistant response. The title is stored as a `metadata.title` event and shown in the web UI sidebar and conversation list. You or the agent can rename a conversation with `conversations__update`; a [scheduled task](/using/tasks)'s run cannot, since no person is present to see the change.
 
 ## Starting fresh
 
@@ -110,7 +115,7 @@ For long-running conversations, NimbleBrain compacts older history to keep the c
 
 The runtime summarizes earlier turns once a conversation grows large, preserving the gist while freeing room for new context. Set the flag to `false` and the full event history is replayed every turn instead.
 
-Your own messages are kept **verbatim** through compaction, not folded into the summary. Instructions and corrections you give ("use this format, not that one") are the highest-value part of a long conversation, so they survive every compaction — including repeated ones — for the life of the conversation. The summary compacts the assistant and tool activity around them. Retention is bounded, so it never undoes the compaction; on an unusually long steering session the oldest of your messages may be elided (a marker shows when this happens), keeping the most recent guidance intact. The full, un-summarized history is always available in the conversation export and fork.
+Your own messages are kept **verbatim** through compaction, not folded into the summary. Instructions and corrections you give ("use this format, not that one") are the highest-value part of a long conversation, so they survive every compaction — including repeated ones — for the life of the conversation. The summary compacts the assistant and tool activity around them. Retention is bounded, so it never undoes the compaction; on an unusually long steering session the oldest of your messages may be elided (a marker shows when this happens), keeping the most recent guidance intact. The full, un-summarized history is always available in the conversation export.
 
 If the first message and the latest message or tool-call/result group cannot fit in the model's context window, the provider may reject the turn. NimbleBrain then reports that the turn cannot fit instead of retrying the same required messages. Choose a model with a larger context window, shorten the first message, or reduce the latest tool output.
 

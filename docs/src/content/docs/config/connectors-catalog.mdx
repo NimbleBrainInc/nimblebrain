@@ -1,29 +1,113 @@
 ---
 title: Connectors Catalog
-description: How to curate the connectors that appear on the Settings → Connectors page.
+description: How to curate the connectors that appear on the Browse plugins page.
 ---
 
 import { Aside, Code, Tabs, TabItem } from '@astrojs/starlight/components';
 
-The Settings → Connectors **Browse** list is the **catalog**: one directory of [`ServerDetail`](https://github.com/modelcontextprotocol/registry) files — the shape the upstream MCP registry publishes — read, validated, and projected into the rows a workspace can install from.
+The **Plugins → Browse plugins** list is built from **catalogs**: [AI Catalog](https://ai-catalog.io/spec/) listings the operator names in [`catalogs`](#catalogs-what-browse-lists). Each listed item is a row, addressed `name@catalog` (`ahrefs@nimblebrain`). Browse reads the listings only; it never opens a plugin archive.
 
-Only an entry advertising a `remotes[]` endpoint is installable: the runtime connects to remote MCP servers and does not acquire, verify, or execute downloadable `packages[]`. An entry offering only packages is dropped from Browse with a logged reason.
+Installing a row installs a **plugin**: the item at the row's address, from that item's own artifact. The runtime fetches the entry's `url` once and installs only bytes that match its `digest` (an entry carrying its artifact inline as `data` is verified over the data's [canonical JSON form](https://www.rfc-editor.org/rfc/rfc8785)). An artifact that does not match is refused and nothing is installed. Each server's record, a [`ServerDetail`](https://github.com/modelcontextprotocol/registry), comes from the archive (`ai.nimblebrain/servers/<key>.json`) and decides the connector: URL, auth, transport, scopes, and authorization parameters; the listing's own fields grant nothing. A plugin that runs a `stdio` server is refused: the runtime connects to remote MCP servers and does not acquire, verify, or execute downloadable code. A connector or a skill listed on its own installs the same way, as a one-item plugin.
 
-## Where the catalog lives
+The install is recorded on its owner (the workspace, or the person for a [personal install](/using/personal-connectors/)): the address, the digest it was installed at, and exactly the connectors, skills and conversation starters it produced. Uninstalling removes exactly those. A connector two installed plugins use stays until the last of them is removed. A digest that moves in an `available` listing is an update an admin applies: the plugin's page says its catalog has an update and offers **Update** (`update_plugin`). Until then the plugin runs exactly as installed, including the icon, views and delivery offers its connectors' records declared at install; a `required` catalog's items are updated by the runtime itself ([Required catalogs](#required-catalogs)). When an update changes how one of the plugin's connectors is reached or signed in to (its URL, scopes or OAuth client), the connector moves to the new settings and has to be connected again. A connector you added yourself is never taken over by a plugin, even one naming the same server at the same URL: the install is refused until you remove it. Adding a server by its URL is a separate capability, available only on a local install (`npx nimblebrain`), and never becomes a plugin.
 
-[`NB_CURATED_CATALOG_DIR`](/config/environment/) names a directory. Every `*.yaml`, `*.yml`, and `*.json` in it is read in sorted filename order and aggregated into one catalog; unset, the runtime falls back to the minimal DCR-only example baked into the image so a fresh install is not empty.
+## Catalogs: what Browse lists
 
-Splitting curation across files is the intended shape, not a workaround — `curated.yaml`, `composio.yaml`, and one per gateway keep unrelated curation in separate reviewable files that still roll up to a single list. Each file is validated on its own, so a diagnostic names the file it came from, and a file that cannot be read or parsed is reported without emptying the rest of the catalog. Two files carrying the same server id resolve first-file-wins.
+`catalogs` in `nimblebrain.json` lists the catalogs this instance offers, side by side:
 
-The directory is re-read on every lookup, so editing a mounted ConfigMap takes effect without restarting the pod.
+```json
+{
+  "catalogs": [
+    { "source": "https://catalog.example-vendor.com/ai-catalog.json",
+      "policy": "required", "sha256": "…" },
+    { "source": "https://catalog.nimblebrain.ai/.well-known/ai-catalog.json", "policy": "available" },
+    { "source": "/etc/nimblebrain/catalogs/local", "policy": "available" }
+  ]
+}
+```
 
-<Aside type="note">
-  **Filling the directory is not the runtime's job.** A GitOps ConfigMap, an operator with a text editor, or a job that mirrors some upstream index all do the same thing: write `ServerDetail` files. That is the whole extension point — pointing the platform at a second source of connectors means writing files into this directory, not configuring the runtime.
-</Aside>
+| Field | Meaning |
+|---|---|
+| `source` | An `https` URL of an AI Catalog document (`http` only to a loopback host), or a path you mount: a file holding one, or a directory holding `ai-catalog.json` or `.well-known/ai-catalog.json`. A relative path resolves against the config file's directory. |
+| `policy` | `available` offers the items to install. `required` installs every item into every workspace (see [Required catalogs](#required-catalogs)). |
+| `sha256` | Pins the listing's bytes. Bytes that do not match are refused and logged, and the last good copy is kept. A pinned listing is read once and never refreshed. **A `required` catalog must be pinned**: the config is refused at load without one. |
+| `name` | The catalog part of an item's address. Default: from the source, the domain label before the last (`nimblebrain` for `catalog.nimblebrain.ai`) or a path's last segment (`local`). Two catalogs that derive one name are refused until one sets `name`. |
+| `refreshMinutes` | How often an unpinned listing is read again. Default 15. |
+
+With no `catalogs` key, the instance reads NimbleBrain's catalog at `<NB_PLUGIN_CATALOG_URL>/.well-known/ai-catalog.json` ([catalog.nimblebrain.ai](https://catalog.nimblebrain.ai/.well-known/ai-catalog.json) by default). An empty list reads no listings, so Browse lists nothing. Only the seed config sets it; the override file cannot.
+
+Each listing is:
+
+- **Validated.** A document that is not an AI Catalog this runtime reads (no `specVersion` of major `0`, no `entries`) is refused whole. One bad entry (no `identifier` or `type`, not exactly one of `url` and `data`, a digest weaker than SHA-256, an `extensions["ai.nimblebrain"]` that fails the [catalog-entry extension schema](https://schemas.nimblebrain.ai/catalog-entry-extension/v1/catalog-entry-extension.schema.json), a non-http(s) icon, a name another entry has) is dropped and logged, and the rest load.
+- **Cached.** The last good copy is kept in the work directory (`cache/catalogs/`), so a restart needs no network.
+- **Refreshed.** An unpinned listing is read again once its interval passes, behind the copy Browse already shows.
+- **Never fatal.** When a listing cannot be read, the copy in memory is kept, else the cached copy is read, else that catalog lists nothing and Browse shows the error. A failed read is retried within a minute.
+
+### What a row shows
+
+A row is one listing entry: its `displayName`, `description` and `tags`, and from `extensions["ai.nimblebrain"]` its `iconUrl` and `category`. Its status comes from the auth its server declares in the extension's `servers`:
+
+| Server `auth` | Row |
+|---|---|
+| `dcr`, `none`, `provider` | Ready to install. |
+| `static` | **Set up** until the workspace has the OAuth client the connector needs, which a workspace admin adds. |
+| a broker id (`composio`, `smithery`) | Ready when this instance [configures that broker](/config/connector-providers/); hidden otherwise, since it could never install here. |
+
+The same server listed by two catalogs is a row under each, with no precedence between them. To prefer one catalog's item, leave it out of the other.
+
+Every row's status comes from its listing alone, and Browse never opens an artifact. A connector listed on its own (a bare connector, below) carries its whole server record inline, so its row also carries everything the record says: a static entry's OAuth app portal and secret key, a broker's fields, secret headers. A plugin entry's listing names only its server's auth, so for any auth but `dcr` and `none` its row is marked `setupFromArtifact`. When an admin opens its set-up or installs it, `manage_connectors get_setup` reads those details from that one plugin's verified artifact (its `ai.nimblebrain/servers/<key>.json`), once, cached by digest. `set_oauth_client` takes the row's `address` the same way, so a plugin's OAuth client can be set up before it is installed. An entry Browse cannot show (no server or several, or a type it cannot install) is logged once per read; it still installs by its address.
+
+### When an item leaves its catalog
+
+| Catalog | Item removed from it, or the catalog removed from `catalogs` |
+|---|---|
+| `available` | Stays installed. The plugin list shows it as no longer offered, and it cannot be updated; an admin removes it when they choose. |
+| `required` | Uninstalled from every workspace by the required reconcile. |
+
+An entry the listing drops as invalid has not left its catalog. While any entry of a listing is invalid, nothing from that catalog shows as no longer offered or is uninstalled, and an installed item whose entry is invalid stays as it is; the catalog's valid entries install and update as usual.
+
+## Required catalogs
+
+A `required` catalog's items are in every workspace, including each workspace created later, and nobody can remove one there. The runtime keeps that true itself: at startup, when a workspace is created, and every five minutes it installs each item the catalog lists into every workspace that lacks it (a few workspaces at a time), updates one whose digest the pin moved, and uninstalls one the catalog no longer lists. A required catalog that cannot be read changes nothing until it can be. One whose listing has an invalid entry removes nothing until the listing is clean. Nothing has to be run by hand, and a pass with nothing to do fetches nothing.
+
+- **Pinned.** A required catalog must carry `sha256`, so what every workspace receives changes only when you move the pin and restart.
+- **Workspaces only.** A required item belongs to each workspace. Nobody installs one for themselves, since they already have it in each of their workspaces.
+- **Cannot be removed.** Uninstalling a required item, by its address or by one of its connectors, is refused with `REQUIRED`; the plugin page offers no Remove. To take an item away, drop it from the catalog; to keep it but let workspaces remove it, set the catalog's policy to `available`.
+- **Sign-in is still each workspace's.** An item whose server signs in with OAuth is installed as a connection awaiting sign-in: it is on the Plugins page with **Connect**, and a workspace admin signs it in for that workspace. Nobody is signed in on another's behalf. An `auth: static` server needs its OAuth client before it can be installed at all, so declare an [instance OAuth client](#an-oauth-client-for-the-whole-instance) for it, or it waits until each workspace sets one up.
+- **One failure stays one failure.** An item that cannot be installed in a workspace (a connector added by hand under its name, a missing OAuth client) is logged once and tried again on the next pass; every other item and workspace goes ahead.
+
+## Path catalogs
+
+A `catalogs` entry whose `source` is a path reads an AI Catalog listing from a file or directory you mount, beside every other catalog. It is how a deployment offers servers a public catalog cannot carry: `auth: static` entries that need your OAuth app, brokered toolkits (`composio`, `smithery`), a fleet service, a server you are developing. Unpinned, it is read again every `refreshMinutes`, so an edit to a mounted ConfigMap reaches Browse within that interval without a restart; pinned, it is read once.
+
+### A bare connector
+
+A server listed on its own is an entry of type `application/vnd.nimblebrain.server+json` whose `data` is the server's `ServerDetail` record and whose `digest` is `sha256:` and the hex SHA-256 of that record's [canonical JSON form](https://www.rfc-editor.org/rfc/rfc8785). Install verifies the record against the digest and connects from it, exactly as it connects a plugin's server. A connector installed before plugins existed also reads its record here.
+
+### Converting a connector list
+
+The connector-list format below (`{servers: [...]}` files) is what you author; the runtime reads only AI Catalog listings. Convert a directory or file of them into a listing of bare connectors:
+
+```bash
+bun run catalog:convert ./connectors /etc/nimblebrain/catalogs/local --publisher acme.example
+# writes /etc/nimblebrain/catalogs/local/ai-catalog.json
+```
+
+Each server becomes one entry named by its server name (`io.acme.support/mcp` is `io-acme-support-mcp@local` when the catalog is named `local`), with its title, description, icon, category and tags as the row's display. The conversion is strict: an entry the runtime would drop fails it, every problem is printed, and nothing is written. Mount the written directory and add it to `catalogs`:
+
+```json
+{ "source": "/etc/nimblebrain/catalogs/local", "policy": "available" }
+```
+
+## Where the connector list lives
+
+The connector list holds the server records an installed connector reads (its display, host UI, OAuth client setup, `adminTools`). It reads, first per server name: the owner's installed plugins' records, then every configured listing's [bare connectors](#a-bare-connector), then, for a connector no plugin installed, the record in the one listed plugin that serves its server at the connector's URL (read from that plugin's verified archive, once, and never making the connector the plugin's). Nothing else: the runtime reads no `connectors.yaml` and compiles no list or pin into the image. A connector no record supplies and no listing names reads no catalog record, and keeps working as a plain connector.
+
+To offer your own connectors, list them in a catalog: publish an AI Catalog, or [convert a connector list](#converting-a-connector-list) into a path catalog, and add it to `catalogs`.
 
 ## Adding a new OAuth connector
 
-Add the entry to your deployment's catalog directory — the one [`NB_CURATED_CATALOG_DIR`](/config/environment/#connectors-catalog) points at. (`src/connectors/catalog/curated/example.yaml` is the in-image example: DCR-only, handy for local dev, and replaced wholesale in any real deployment.) Either way the file is a list of upstream `ServerDetail` records; platform-specific fields live under the reverse-DNS extension key `_meta["ai.nimblebrain/connector"]`.
+Add the entry to your deployment's connector list and [convert it](#converting-a-connector-list) into the path catalog you mount. The list is a set of upstream `ServerDetail` records; platform-specific fields live under the reverse-DNS extension key `_meta["ai.nimblebrain/connector"]`.
 
 ### 1. Pick the auth flow
 
@@ -35,15 +119,15 @@ The kinds and what each asks of a *user* are documented once, in [Connectors →
 - **`provider`** names a credential provider that supplies the transport credential server-side, with no user or OAuth client. Two things use it: the platform's own connectors, whose credential the runtime mints against the fleet authorizer, and a **gateway** you hold one account key for — see [gateway endpoints](#auth-provider-for-a-gateway-endpoint) below.
 
 <Aside type="caution">
-  The in-image catalog (`src/connectors/catalog/curated/`) ships **DCR entries only** — it exists so a fresh install has a non-empty Browse with nothing to configure. Everything else, including `auth: static` and brokered entries, belongs in the directory `NB_CURATED_CATALOG_DIR` points at.
+  NimbleBrain's catalog lists DCR, brokered and `auth: static` plugins. A brokered one shows only where this instance configures its broker, and a static one asks a workspace admin for an OAuth client first, unless the instance declares one. A server only your deployment can offer (your own OAuth app, a fleet service) belongs in your own [path catalog](#path-catalogs).
 </Aside>
 
 <Aside type="caution" title="A brokered entry must be in your catalog">
   Installing a brokered connector spends your platform's broker credential to
-  create a connection on your account, so the install re-resolves the entry's
-  provider block from **your** catalog by id and discards whatever the caller
-  sent. A brokered entry the catalog does not publish is refused — which means a
-  brokered connector reaches your users only through `NB_CURATED_CATALOG_DIR`.
+  create a connection on your account. Like every install, it is built from
+  **your** catalog's entry for the id, and an id the catalog does not publish is
+  refused — which means a brokered connector reaches your users only through
+  a catalog you publish or mount.
 </Aside>
 
 ### 2. Add the YAML entry
@@ -64,7 +148,8 @@ servers:
       ai.nimblebrain/connector:
         defaultScope: workspace
         auth: dcr
-        tags: [issues, project-mgmt]
+        category: "Projects & tasks"
+        tags: [tickets, bugs]
 ```
 
 For `auth: composio`, include a `composio` block with the toolkit slug and (strongly recommended) a curated tool allowlist:
@@ -76,7 +161,7 @@ servers:
     description: Read, send, and draft mail
     version: "1.0.0"
     icons:
-      - src: https://static.nimblebrain.ai/icons/gmail.png
+      - src: https://static.nimblebrain.ai/logos/gmail/light.svg
         sizes: ["any"]
     remotes:
       - type: streamable-http
@@ -127,7 +212,7 @@ servers:
     description: Tasks, projects, and team workflows
     version: "1.0.0"
     icons:
-      - src: https://static.nimblebrain.ai/icons/asana.png
+      - src: https://static.nimblebrain.ai/logos/asana/light.svg
         sizes: ["any"]
     remotes:
       - type: streamable-http
@@ -162,7 +247,7 @@ NimbleBrain-specific fields under `_meta["ai.nimblebrain/connector"]`:
 | Field | Required | Description |
 |-------|----------|-------------|
 | `defaultScope` | recommended | `"workspace"` (shared identity) or `"user"` (per-user account). Defaults to `workspace`. `auth: composio` is workspace-scope only, and `auth: smithery` installs into a workspace only. |
-| `auth` | required for `remotes[]` | `"dcr"`, `"static"` or `"provider"` (the runtime-native kinds), or the id of a configured brokered provider — `"composio"` / `"smithery"` today. See [auth kinds](/using/connectors/#the-auth-kinds). Defaults to `dcr`. A brokered entry carries that provider's config **under a key of the same name** (`composio:`, `smithery:`), which is how the platform hands a provider its own coordinates without knowing their shape. |
+| `auth` | required for `remotes[]` | `"dcr"`, `"static"` or `"provider"` (the runtime-native kinds), or the id of a configured brokered provider — `"composio"` / `"smithery"` today. See [auth kinds](/using/connectors/#the-auth-kinds). Defaults to `dcr`. An entry that names `dcr` or `static` and binds no `secretHeaders` always signs in, even when the server answers discovery and tool listing without a token; one that leaves `auth` out may connect without signing in. A brokered entry carries that provider's config **under a key of the same name** (`composio:`, `smithery:`), which is how the platform hands a provider its own coordinates without knowing their shape. |
 | `requiredScopes` | no | OAuth scopes the connection requests. When set, they are exactly the scopes on the authorize request, even where the server advertises more — use it to hold a connector to a narrower grant (read-only, no deletes). Pinning `offline_access` also asks for consent. A `dcr` client is still registered with the scopes the server advertises, so pin only scopes from that set against a server that enforces registered scope. The pin also blocks step-up: a tool the server refuses for insufficient scope fails, and on a connection holding no refresh token it sends the connector to reauthorization, where reconnecting grants the same pin. Omit it to request the scopes the server names in its challenge or advertises; a server that names none gets no `scope` at all. |
 | `additionalAuthorizationParams` | no | Extra authorize-URL params (e.g. Google's `access_type: offline`). Reserved keys (`client_id`, `state`, `redirect_uri`, `response_type`, `code_challenge`, `code_challenge_method`, `scope`, etc.) are rejected. |
 | `inBandAuthErrors` | no | Text the server puts in a tool error when it rejects the access token without a 401. A matching error is handled like a 401: refresh once and retry, else the connection asks to reconnect. See [Servers that reject a token without a 401](#servers-that-reject-a-token-without-a-401). |
@@ -170,9 +255,15 @@ NimbleBrain-specific fields under `_meta["ai.nimblebrain/connector"]`:
 | `secretHeaders` | no, `auth: provider` only | Header name → `{ ref: credential, key, label?, help? }`, for a connection that must present the *workspace's* own secret as well as its own credential. Resolved on every request at that workspace's scope. Only references are accepted — a literal is refused at install, naming the header. The install dialog asks the user for each value, using `label` / `help` when the entry sets them and a label derived from the key's last segment otherwise; both are display-only and never reach the transport. Nothing carries the field on any other auth kind, where it is silently ignored. See [per-workspace credentials](/config/secrets/#when-the-connection-also-has-to-say-who-is-calling). |
 | `composio` | required when `auth: composio` | `{ toolkit, tools?, authScheme?, fields? }`. `toolkit` is Composio's slug for the upstream, and doubles as the key your deployment's [`connectors.providers.composio.authConfigs`](/gateways/composio/#3-create-one-auth-config-per-toolkit-in-composio) is looked up under — the catalog itself carries no deployment-specific ids. `tools` is an optional allowlist of upstream tool names — strongly recommended to keep agent context bounded. `authScheme` defaults to `OAUTH2` (the redirect flow); set it to `API_KEY` for toolkits that authenticate by key (see below). `fields` is required for `API_KEY` — the inputs collected from the user at connect. |
 | `account` | no | `{ tool, arguments?, field }`. How to ask the service which account a connection is signed in as, when its sign-in does not say. See [Showing the connected account](#showing-the-connected-account). |
-| `tags` | no | Strings used for filter / search in the Browse page. |
+| `category` | no | The job the connector does, as the text to show (`"Sales & support"`). Browse offers a filter of the categories your entries name, and shows an entry's category on its page; an entry without one is listed as usual, and a catalog that names fewer than two categories shows no filter. Any text is accepted: the runtime keeps no list of categories. |
+| `tags` | no | Search keywords: words a person might type that the title and description do not already contain (`crm`, `wiki`, `invoices`). Browse search matches them, but never shows them. |
 | `interactive` | no | Sets the "Interactive" badge. |
 | `docsUrl` | no | Connector-specific docs link surfaced on the Configure page. Must be http(s). |
+| `personal` | ignored | Accepted so an older catalog still loads, and has no effect. Whether a person can install a connector follows from its `auth` (see below). |
+
+#### Who can install a connector
+
+Any entry installs into a workspace. An entry is also offered for [personal install](/using/personal-connectors/) when its auth can hold a credential that belongs to one person: `dcr`; a brokered provider that runs an interactive sign-in (`composio`); or `static` with an [OAuth client for the whole instance](#an-oauth-client-for-the-whole-instance). `provider`, `smithery`, and `static` with only a workspace's own client sign in with a credential the operator or the workspace holds, so they install into a workspace only. The catalog has no field to restrict a connector to workspace install.
 
 ### auth: provider for a gateway endpoint
 
@@ -196,7 +287,7 @@ servers:
         tags: [search]
 ```
 
-`providerAuth` is copied verbatim into the connector's transport at install. The install path re-reads the entry from the operator-published catalog first and refuses a `provider`-auth install it cannot verify there, so a workspace admin cannot forge an entry that spends your account key against an endpoint of their choosing.
+`providerAuth` is copied verbatim into the connector's transport at install. The install builds the connector from the operator-published catalog's entry for the id, never from the caller's copy, so a workspace admin cannot forge an entry that spends your account key against an endpoint of their choosing.
 
 The provider name must match one registered on the platform. Registering one is a small addition beside the built-in credential providers; `src/connectors/providers/smithery/transport-credential.ts` is the closest model.
 
@@ -207,6 +298,10 @@ The provider name must match one registered on the platform. Registering one is 
 A `minted` connector is the exception to the verbatim copy: it mints with the `providerAuth` its catalog entry declares **now**, re-read every time the connector starts. Editing an entry's `providerAuth` therefore reaches existing installs at their next start. Removing the entry, moving its URL, or a catalog the runtime cannot read leaves those installs in place but unable to start. An install stores no copy of a `minted` entry's `config`; one an older install stored is never used as a fallback.
 
 Every workspace installing such an entry shares the one key, so the gateway sees a single caller. You get no per-workspace attribution and no independent revocation. Where a vendor offers a brokered path as well, prefer it.
+
+#### The person a minted token names
+
+A `minted` connector's token names the workspace, and also the person a call acts for when it acts for one: the signed-in person in a chat, or the owner of a scheduled task's run, by id and email. The authorizer decides which audiences receive the person, and a service that acts only for a person refuses a call that names none. Work the runtime shares across the workspace names no one: the handshake, listings, skill discovery and the notification outbox. A person whose email is not printable ASCII without spaces cannot be named, since the service receives the email in an HTTP header: their calls name no one, and the runtime logs a warning with their id. The email is never logged. The token proves that your runtime named the person, not that the person may do what the service does. Services read the person with the [Server SDK](/server-sdk/data/#the-person-a-request-acts-for).
 
 ### auth: composio with API keys
 
@@ -330,11 +425,11 @@ The Set up modal in the UI shows the resolved redirect URI with a Copy button so
 bun run dev
 ```
 
-The new entry appears on Settings → Connectors → Browse. Walk through the install:
+The new entry appears on **Plugins → Browse plugins**. Walk through the install:
 
-1. Click **Install** on the new connector.
-2. (For static-auth) Click **Set up** in the workspace admin modal, paste `client_id` + `client_secret`, save.
-3. Click **Connect**, complete the vendor's consent flow.
+1. Click the new connector, then **Install** at the top of its page.
+2. (For static-auth) The first install asks for the OAuth client: paste `client_id` + `client_secret`, then **Save and install**.
+3. Complete the vendor's consent flow.
 4. Open the connector detail page. The status pill should read **Ready** and the tools list populates.
 
 If anything is off, check the API server logs for `[static-source]` / `[connector-directory]` warnings — invalid entries are dropped with a logged reason.
@@ -343,7 +438,7 @@ To replace a static-auth connector's OAuth client, open its detail page and edit
 
 ## Catalog file format
 
-Each file in the catalog directory is a YAML or JSON document with one of these shapes:
+A connector list, the input to [`catalog:convert`](#converting-a-connector-list), is a file or a directory of files, each a YAML or JSON document with one of these shapes:
 
 ```yaml
 servers:
@@ -369,21 +464,22 @@ metadata:
   name: nimblebrain-connectors-catalog
   namespace: nimblebrain
 data:
-  acme-catalog.yaml: |
-    servers:
-      - name: io.acme.support/mcp
-        title: Acme Support
-        description: Internal support tooling
-        version: "1.0.0"
-        icons:
-          - src: https://static.acme.example/icons/support.png
-        remotes:
-          - type: streamable-http
-            url: https://mcp.acme.example/support
-        _meta:
-          ai.nimblebrain/connector:
-            defaultScope: workspace
-            auth: dcr
+  # bun run catalog:convert acme-catalog.yaml out/ --publisher acme.example
+  ai-catalog.json: |
+    {
+      "specVersion": "0.9",
+      "host": { "displayName": "acme.example", "identifier": "acme.example" },
+      "entries": [
+        {
+          "identifier": "urn:air:acme.example:io-acme-support-mcp:server",
+          "displayName": "Acme Support",
+          "description": "Internal support tooling",
+          "type": "application/vnd.nimblebrain.server+json",
+          "data": { "name": "io.acme.support/mcp", "title": "Acme Support", "…": "…" },
+          "digest": "sha256:…"
+        }
+      ]
+    }
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -394,12 +490,9 @@ spec:
     spec:
       containers:
         - name: api
-          env:
-            - name: NB_CURATED_CATALOG_DIR
-              value: /etc/nimblebrain/connectors
           volumeMounts:
             - name: connectors-catalog
-              mountPath: /etc/nimblebrain/connectors
+              mountPath: /etc/nimblebrain/catalogs/local
               readOnly: true
       volumes:
         - name: connectors-catalog
@@ -407,7 +500,7 @@ spec:
             name: nimblebrain-connectors-catalog
 ```
 
-Mount as many keys into that directory as curation needs — each becomes one catalog file. Because the directory is re-read on every lookup, updating the ConfigMap changes Browse without restarting the pod.
+The ConfigMap holds the converted listing under the key `ai-catalog.json` (`bun run catalog:convert` writes it), and `nimblebrain.json` names the mount: `{ "source": "/etc/nimblebrain/catalogs/local", "policy": "available" }`. An unpinned path catalog is read again every `refreshMinutes`, so updating the ConfigMap changes Browse without restarting the pod.
 
 ### Validation
 
@@ -424,9 +517,9 @@ Every `ServerDetail` is validated when its file is read and again when the catal
 | `refused — its server name "<slug>" is also the server name of "<id>"` | Two names slugify to one server name (`a.b/c` and `a/b.c` are both `a-b-c`), so neither loads. Rename one. Logged as an error. |
 | `not installable: needs a \`remotes\` entry` | The entry advertises only `packages[]`. This runtime connects to remote MCP servers; give the entry a `remotes[]` URL. |
 
-An entry's grants — its host UI, `hooks` delivery and its outbox — apply only to an installed connector at the entry's `remotes[0].url` (a brokered connector: the provider and entry its broker recorded); a connector that only shares the entry's server name gets none of them. Its restriction, `admin_tools`, applies to every connector under its server name. Changing an entry's URL therefore takes its grants from every existing install until it is reinstalled.
+An entry's grants — its host UI, `hooks` delivery and its outbox — apply only to an installed connector at the entry's `remotes[0].url` (a brokered connector: the provider and entry its broker recorded); a connector that only shares the entry's server name gets none of them. Its restriction, `adminTools`, applies to every connector under its server name. Changing an entry's URL therefore takes its grants from every existing install until it is reinstalled.
 
-When the top-level shape is bad (not a list or `{servers: [...]}`, malformed YAML), the whole override is rejected and the bundled catalog is used. The startup logs name the file path and the parse error.
+When a file's top-level shape is bad (not a list or `{servers: [...]}`, malformed YAML), that file contributes nothing and the rest still load. The startup logs name the file path and the parse error.
 
 ### Checking a catalog before you ship it
 
@@ -444,7 +537,7 @@ It reports every entry that would be dropped — by the source's schema and dedu
   connectors/platform.yaml[4:io.example/mcp] dropped — invalid ServerDetail: /description must NOT have more than 100 characters
 ```
 
-Offline and deterministic, unlike the DCR probe below, so it is cheap enough to gate every catalog change. `bun run check:catalog-schema` runs it over the catalog bundled with the image as part of `bun run verify`; a deployment whose catalog lives in `NB_CURATED_CATALOG_DIR` should run it against that directory in the repo that owns it.
+Offline and deterministic, unlike the DCR probe below, so it is cheap enough to gate every catalog change. `bun run check:catalog-schema` runs it over the plugins demo catalog as part of `bun run verify`; the repo that owns a connector list (a published catalog's, or the one a deployment converts into its path catalog) should run it against that list.
 
 ## Catalog rot detection
 
@@ -456,18 +549,18 @@ bun run scripts/check-catalog-dcr.ts <catalog-file-or-dir> <redirect-uri>
 
 `<redirect-uri>` is the `https` MCP OAuth callback your deployment registers with vendors, such as `https://nb.example.com/v1/mcp-auth/callback`. It is required because vendors check it against their own redirect-host allowlists, so only the real callback gives a truthful result.
 
-Steps 1–4 are the discovery chain the production OAuth provider uses; steps 5 and 6 then exercise the flow for real against the vendor.
+Steps 2–4 are the discovery a connector's sign-in runs (the MCP SDK's own, the same calls), and steps 5 and 6 then exercise the flow for real against the vendor, so the check fails only what a real connect would.
 
-1. **Reachability** — `HEAD <remotes[0].url>`.
-2. **RFC 9728** — `GET <connector-origin>/.well-known/oauth-protected-resource` to discover the authorization server origin.
-3. **RFC 8414** — `GET <as-origin>/.well-known/oauth-authorization-server` against each candidate AS origin (RFC 9728 advertised, plus the connector origin as fallback).
-4. **RFC 7591** — the AS metadata document must include `registration_endpoint`.
+1. **Reachability** — `HEAD <remotes[0].url>`. A network error or 5xx fails it, and a 404 or 410 that a `GET` and an `initialize` `POST` both confirm: a vendor that retires an endpoint, such as an SSE URL moved to `/mcp`, answers 410 Gone.
+2. **RFC 9728** — the protected-resource metadata the server's 401 names in `resource_metadata`, or else its well-known locations, path-aware first. It names the authorization server.
+3. **RFC 8414 or OpenID Connect** — that authorization server's metadata, at its path-aware locations first. A vendor that publishes it under the server's path, or only as OpenID Connect discovery, passes as it does at sign-in.
+4. **RFC 7591** — that metadata must include `registration_endpoint`.
 5. **DCR registration** — POST a synthetic client to the `registration_endpoint` with that redirect URI. Catches vendors that advertise DCR but enforce a redirect-URI host allowlist (Intercom, Vercel).
-6. **Authorize** — `GET` the `authorization_endpoint` with that `client_id` and the same redirect URI. Catches vendors that accept the registration but reject the redirect URI one step later (Canva).
+6. **Authorize** — `GET` the authorization request sign-in would send, built by the same SDK call: that `client_id`, the same redirect URI, PKCE, and the `resource` and scope discovery found. Catches vendors that accept the registration but reject the redirect URI one step later (Canva).
 
-An entry passes only if every step succeeds; step 6 is skipped when the AS advertises no `authorization_endpoint`. Steps 5 and 6 are what catch "DCR theater" — a vendor that ships the RFC 7591 endpoints but enforces a parallel host allowlist the spec is meant to make obsolete, which discovery alone reports as healthy.
+An entry passes only if every step succeeds; step 6 is skipped when the AS advertises no `authorization_endpoint`. When step 6 meets a bot challenge (Cloudflare's `cf-mitigated: challenge`) instead of the vendor's answer, the entry passes marked ⚠ unverified: a script cannot pass the challenge, a person's browser can, and step 5 has already accepted the redirect URI. Steps 5 and 6 are what catch "DCR theater" — a vendor that ships the RFC 7591 endpoints but enforces a parallel host allowlist the spec is meant to make obsolete, which discovery alone reports as healthy.
 
-In this repo it is a **manual CLI** — deliberately, since the catalog it needs to check is deployment config living in the directory `NB_CURATED_CATALOG_DIR` points at, not in the image. The automated gate runs in the deploy repo alongside that real catalog, so a vendor going down or dropping DCR support breaks the catalog's own PR. It is not part of `bun run verify`, which stays offline.
+In this repo it is a **manual CLI** — deliberately, since the catalog it needs to check is deployment config, the connector list a deployment converts into its path catalog, not in the image. The automated gate runs in the deploy repo alongside that real catalog, so a vendor going down or dropping DCR support breaks the catalog's own PR. It is not part of `bun run verify`, which stays offline.
 
 ## Where the secrets live
 
@@ -478,12 +571,12 @@ Both are keyed by the connector's reverse-DNS `name` (e.g. `io.asana/mcp`), not 
 Both are set through the UI:
 
 ```
-Settings → Connectors → <connector> → Set up
+Plugins → <connector> → Set up
 ```
 
 The modal writes the public `client_id` into `workspace.json → oauthClients[<id>].clientId` and stores the `client_secret` in the workspace credential store under `oauthClientSetup.clientSecretKey`. There is no flag-based headless command for an OAuth client secret — use the Set up modal (or the `manage_connectors` tool action it calls).
 
-The two halves go together. Uninstalling the last connector in the workspace that uses the client removes both the `oauthClients` record and the `client_secret`, and the uninstall result lists the secret's key with the connector's other removed secrets. The entry then shows **Set up** again, so a reinstall asks for the client id and secret. While another installed connector still uses the app, uninstalling keeps both.
+The two halves go together. Uninstalling the last connector in the workspace that uses the client removes both the `oauthClients` record and the `client_secret`, and the uninstall result lists the secret's key with the connector's other removed secrets. A reinstall then asks for the client id and secret again. While another installed connector still uses the app, uninstalling keeps both.
 
 ### An OAuth client for the whole instance
 
@@ -504,24 +597,25 @@ When the vendor relationship belongs to the deployment rather than to each works
 
 The key is the catalog id of an `auth: static` entry. `clientSecret` takes a literal or an [instance-scope reference](/config/secrets/#instance-scope); left out, it is read from `<CATALOG_ID>_CLIENT_SECRET`, the id upper-cased with each run of other characters turned into `_` (`COM_EXAMPLE_MCP_CLIENT_SECRET` here). With an instance OAuth client declared:
 
-- The entry installs in every workspace with no **Set up** step, and **Set up** is refused for it. A workspace's own record for that id is ignored.
-- It can be a [personal connector](/using/personal-connectors/), so each person signs in with their own account. Flag the entry `personal: true` to offer it there.
-- The installed connector names the client and copies neither its id nor its secret, so changing either is a config change and a restart. Connectors already installed with a workspace's own Set up keep using it.
-- The client is used only for the URL the catalog publishes for its id. A connector at any other URL fails to connect rather than send the secret elsewhere.
+- The entry installs in every workspace without asking for an OAuth client, and setting a workspace's own client for it is refused. A workspace's own record for that id is ignored.
+- It is offered as a [personal connector](/using/personal-connectors/) too, so each person can sign in with their own account.
+- The installed connector names the client and copies neither its id nor its secret, so changing either is a config change and a restart. Connectors already installed with a workspace's own client keep using it.
+- The client is used only for the one URL the configured catalogs publish for its id, whether a catalog carries the server inline or inside a plugin. A connector at any other URL fails to connect rather than send the secret elsewhere. The check runs at every install and connect, so a catalog that moves the server moves the client with it.
+- It fails closed. When no configured catalog publishes the id as `auth: static`, a publication cannot be read, a catalog's latest read failed (even when an older copy of it is kept), or two catalogs publish it at different URLs, the client serves nothing: installs are refused and connections fail, each naming the reason.
 
-Startup fails when a declared client has no `clientId` or no secret. An id the catalog does not publish as `auth: static` is logged and unused.
+Startup fails when a declared client has no `clientId` or no secret. It reads no catalog, so an unreachable catalog does not stop the instance.
 
 ## Migrating from a pre-alignment install
 
 Operators upgrading from a release before the `ServerDetail` alignment landed should be aware of these one-time migrations:
 
-- **`NB_CATALOG_PATH` and `NB_STDIO_CATALOG_PATH` removed.** Point `NB_CURATED_CATALOG_DIR` at a directory of `ServerDetail` YAML / JSON files.
+- **The catalog directory variables removed.** Convert the directory of `ServerDetail` YAML / JSON files with `bun run catalog:convert` and mount the listing it writes as a [path catalog](#path-catalogs).
 - **Catalog id format.** A catalog listing's `id` (and `InstalledConnector.catalogId`) is now the reverse-DNS `ServerDetail.name` (`io.asana/mcp`) instead of a bare slug (`asana`). Catalog-keyed state — `workspace.json#oauthClients[<id>]` and the matching `<clientSecretKey>` credential entries — must be rekeyed to the reverse-DNS form before existing static-auth connectors will resolve. There's no auto-migration; rekey workspace by workspace through the admin Connectors UI.
 - **Connector `serverName` slug.** A catalog install persists a slugified canonical reverse-DNS form (`com-canva-mcp`), and every connector entry carries its `serverName`.
 - **`packages[]`-only entries are not installable.** The runtime does not acquire or spawn a server's code, so a catalog entry advertising only `packages[]` never appears in Browse. Publish the server behind a URL and give the entry a `remotes[]` endpoint.
 
 ## Related
 
-- [Environment Variables](/config/environment/) — `NB_PUBLIC_ORIGIN`, `NB_CURATED_CATALOG_DIR`.
+- [Environment Variables](/config/environment/) — `NB_PUBLIC_ORIGIN`, `NB_PLUGIN_CATALOG_URL`.
 - [Workspace JSON](/config/workspace-json/) — `oauthClients`, `connectorsAllowList`.
 - [Credentials](/config/credentials/) — where a connector's credentials live and who can read them.

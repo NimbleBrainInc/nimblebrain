@@ -17,11 +17,14 @@
  *
  * Operational contract (an external SaaS on a timer inside the runtime
  * process — it must degrade nothing):
+ *   - Runs as the scheduler job `connections.revalidate`, exclusive: two
+ *     processes sweeping would double the calls against one provider account.
  *   - Bounded fan-out (concurrency cap), never `Promise.all` over the whole set.
- *   - Jittered interval + random startup offset (one provider key is shared
- *     across all tenant pods — avoid a synchronized thundering herd).
- *   - Skip-if-still-running so a slow sweep can't stack.
- *   - Per-sweep try/catch so one bad sweep never kills the timer.
+ *   - ±20% jitter on the interval and a random first run within one interval
+ *     (one provider key is shared across all tenant pods — avoid a
+ *     synchronized thundering herd). The scheduler keeps sweeps from
+ *     overlapping and holds a sweep to one interval, aborting its probes.
+ *   - Per-sweep try/catch so one bad sweep is logged, not counted as a crash.
  *   - Anti-flap: N consecutive `credential_lost` before a flip; `indeterminate`
  *     (any API error/timeout) is a no-op that preserves the streak; `live`
  *     resets it.
@@ -31,11 +34,13 @@
  *
  * Multi-replica note: at `replicas: 1` (the only supported topology today)
  * per-pod re-validation is correct — each pod owns its connections' in-memory
- * state. At `replicas > 1` this needs leader election (per-tenant Redis lease)
- * + the clustered RunBus; see "Running more than one replica" in `src/api/AGENTS.md`.
+ * state. At `replicas > 1` the job's `exclusive` needs the Leases provider, and
+ * the flips need the clustered RunBus; see "Running more than one replica" in
+ * `src/api/AGENTS.md`.
  */
 
 import { log } from "../../observability/log.ts";
+import type { JobHandle, Scheduler } from "../../scheduling/types.ts";
 import { brokeredRef } from "./brokered.ts";
 import type { ConnectionHealthProbe, ConnectionLiveness, ProbeTarget } from "./connection-probe.ts";
 import type { ConnectorLifecycleManager } from "./lifecycle.ts";
@@ -45,18 +50,8 @@ const DEFAULT_INTERVAL_MS = 300_000; // 5 min
 const DEFAULT_CONCURRENCY = 8;
 /** Consecutive `credential_lost` verdicts required before flipping to reauth. */
 const FLIP_THRESHOLD = 2;
-/** ±fraction jitter applied to every interval (and the startup offset). */
+/** ±fraction jitter applied to every interval. */
 const JITTER_FRACTION = 0.2;
-/** `setTimeout` holds its delay in a signed 32-bit int. A larger delay is not
- *  clamped to this ceiling — the runtime silently substitutes 1ms, which would
- *  turn a very long configured interval into a hot loop. */
-const MAX_SETTIMEOUT_DELAY_MS = 2_147_483_647;
-/** Ceiling on the sweep interval (~20.7 days), leaving jitter's upper tail room
- *  under `MAX_SETTIMEOUT_DELAY_MS`. Capping the interval rather than each delay
- *  keeps both schedule points genuinely random: a cap applied per-delay would
- *  pin every reschedule to the same ceiling value and synchronize the pods this
- *  loop's jitter exists to spread out. */
-const MAX_INTERVAL_MS = Math.floor(MAX_SETTIMEOUT_DELAY_MS / (1 + JITTER_FRACTION));
 /** Circuit breaker: a sweep that would flip more than max(ABS, FRACTION×checked)
  *  connections is treated as an upstream fault — abort, flip nothing. */
 const FLAP_BREAKER_ABS = 5;
@@ -96,9 +91,6 @@ export class ConnectionRevalidator {
   private readonly concurrency: number;
   /** key `serverName|wsId|principalId` → consecutive credential_lost count. */
   private readonly degradedStreak = new Map<string, number>();
-  private timer: ReturnType<typeof setTimeout> | null = null;
-  private sweeping = false;
-  private stopped = false;
 
   constructor(
     private readonly lifecycle: ConnectorLifecycleManager,
@@ -106,66 +98,35 @@ export class ConnectionRevalidator {
     opts: RevalidatorOptions = {},
   ) {
     this.probes = new Map(probes.map((p) => [p.providerId, p]));
-    const requestedMs = opts.intervalMs ?? DEFAULT_INTERVAL_MS;
-    this.intervalMs = Math.min(requestedMs, MAX_INTERVAL_MS);
-    if (requestedMs > MAX_INTERVAL_MS) {
-      // The operator's number is unreachable, so say so rather than let the
-      // startup line report a cadence the loop will not keep.
-      log.warn(
-        `[connection-revalidator] interval ${Math.round(requestedMs / 1000)}s exceeds the ` +
-          // Floor, not round: the advertised value has to be one the loop will
-          // actually accept if the operator sets it.
-          `${Math.floor(MAX_INTERVAL_MS / 1000)}s maximum (setTimeout's 32-bit delay limit); ` +
-          "using the maximum. To stop the sweep entirely, disable the monitor.",
-      );
-    }
+    this.intervalMs = opts.intervalMs ?? DEFAULT_INTERVAL_MS;
     this.concurrency = Math.max(1, opts.concurrency ?? DEFAULT_CONCURRENCY);
   }
 
-  /** Start the loop. No-op when no probes are registered (e.g. Composio not
-   *  configured) — the loop is dormant, not merely idle. */
-  start(): void {
-    if (this.timer || this.probes.size === 0) return;
+  /**
+   * Register the sweep on `scheduler`, or nothing (null) when no probes are
+   * registered (e.g. Composio not configured): the loop is dormant, not merely
+   * idle. Cancel the returned handle to stop it.
+   */
+  schedule(scheduler: Scheduler): JobHandle | null {
+    if (this.probes.size === 0) return null;
     log.info(
       `[connection-revalidator] starting (interval=${Math.floor(this.intervalMs / 1000)}s, ` +
         `providers=${[...this.probes.keys()].join(",")})`,
     );
-    // Random first offset within one interval so pods don't align on boot.
-    this.scheduleNext(Math.random() * this.intervalMs);
+    return scheduler.register({
+      name: "connections.revalidate",
+      every: this.intervalMs,
+      jitter: JITTER_FRACTION,
+      // A random first offset within one interval, so pods don't align on boot.
+      atBoot: { delayMs: 0, spreadMs: this.intervalMs },
+      deadlineMs: this.intervalMs,
+      exclusive: true,
+      run: ({ signal }) => this.sweep(signal),
+    });
   }
 
-  stop(): void {
-    this.stopped = true;
-    if (this.timer) {
-      clearTimeout(this.timer);
-      this.timer = null;
-    }
-  }
-
-  /** Both delays that reach here are bounded by `MAX_INTERVAL_MS`: the startup
-   *  offset is a fraction of the interval, and `jitter` widens it by at most
-   *  `JITTER_FRACTION`. So neither can overflow `setTimeout`'s 32-bit delay. */
-  private scheduleNext(delayMs: number): void {
-    if (this.stopped) return;
-    this.timer = setTimeout(() => {
-      void this.sweep().finally(() => this.scheduleNext(this.jitter(this.intervalMs)));
-    }, delayMs);
-  }
-
-  /** ±JITTER_FRACTION around `ms`. (Runtime code — `Math.random` is allowed
-   *  here; the restriction is only on deterministic workflow scripts.) */
-  private jitter(ms: number): number {
-    const delta = ms * JITTER_FRACTION;
-    return ms - delta + Math.random() * 2 * delta;
-  }
-
-  /** One re-validation pass. Public for tests; the timer calls it. */
+  /** One re-validation pass. Public for tests; the job calls it. */
   async sweep(signal?: AbortSignal): Promise<void> {
-    if (this.sweeping) {
-      log.debug("mcp", "[connection-revalidator] previous sweep still running — skipping tick");
-      return;
-    }
-    this.sweeping = true;
     const startedAt = Date.now();
     try {
       const targets = this.collectTargets();
@@ -181,12 +142,9 @@ export class ConnectionRevalidator {
           `durationMs=${Date.now() - startedAt}`,
       );
     } catch (err) {
-      // A sweep must never kill the timer.
       log.warn(
         `[connection-revalidator] sweep failed: ${err instanceof Error ? err.message : String(err)}`,
       );
-    } finally {
-      this.sweeping = false;
     }
   }
 
@@ -350,8 +308,7 @@ function streakKey(t: ProbeTarget): string {
   return `${t.serverName}|${t.wsId}|${t.principalId}`;
 }
 
-/** An AbortSignal that never fires — for the timer-driven sweep (cancellation
- *  is handled by `stop()` clearing the timer, not mid-sweep abort). */
+/** An AbortSignal that never fires — for a sweep called with none (tests). */
 function neverAbort(): AbortSignal {
   return new AbortController().signal;
 }

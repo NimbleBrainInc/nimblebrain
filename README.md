@@ -31,7 +31,7 @@ Open `http://localhost:27246` in your browser. The runtime does not start withou
 
 To build from source instead of pulling (e.g. when developing against local changes), run `docker compose up --build`.
 
-**Apple Silicon and other arm64 hosts:** the published images are `linux/amd64` only, so the pull finds no arm64 image and `docker compose up` builds both images from source instead. The first build takes about six minutes. It needs the Docker buildx plugin, which Docker Desktop and OrbStack include; check with `docker buildx version`. Without buildx, Compose falls back to the classic builder, which stops at `COPY --parents` with "no source files were specified".
+**Apple Silicon and other arm64 hosts:** the images are published for `linux/amd64` and `linux/arm64`, so `docker compose up` pulls a native image on either.
 
 ### Option 2: Local development
 
@@ -99,20 +99,21 @@ docker compose config    # Validate compose file
 
 All endpoints require authentication (Bearer token or session cookie) unless noted. Auth is configured via `instance.json` — see the identity system docs.
 
-A route that acts on a workspace names it in its path, `/v1/workspaces/:wsId/…`, and admits only a member of it: a malformed, unknown or non-member id gets `404 workspace_error`. Every other route acts on the caller, or on a conversation or file its own id locates, and names no workspace ([ADR-0037](./adr/0037-a-workspace-is-addressed-by-url-on-every-surface.md)). The path is the only way to name a workspace: a `ws_<id>-` qualified server, app or tool name is refused with `400`, and a `conversationId` on a chat or upload must be one of the caller's conversations in the path's workspace, or the request gets `404 conversation_not_found`, the same answer as for an id that does not exist.
+A route that acts on a workspace names it in its path, `/v1/workspaces/:wsId/…`, and admits only a member of it: a malformed, unknown or non-member id gets `404 workspace_error`. Every other route acts on the caller, or on a file its own id locates, and names no workspace ([ADR-0037](./adr/0037-a-workspace-is-addressed-by-url-on-every-surface.md)). The path is the only way to name a workspace: a `ws_<id>-` qualified server, app or tool name is refused with `400`, and a `conversationId` on a chat or upload must be one of the caller's conversations in the path's workspace, or the request gets `404 conversation_not_found`, the same answer as for an id that does not exist.
 
 | Method | Path | Auth | Description |
 |--------|------|------|-------------|
 | GET | /v1/health | No | Health check |
 | GET | /v1/bootstrap | Yes | Bootstrap workspace context (user, workspaces, shell config) |
 | POST | /v1/workspaces/:wsId/chat/start | Yes | Start a turn that runs to completion on the server |
-| POST | /v1/conversations/:id/cancel | Yes | Stop a conversation's in-flight turn |
+| GET | /v1/workspaces/:wsId/conversations/:id/events | Yes | Watch a conversation's turns (SSE) |
+| POST | /v1/workspaces/:wsId/conversations/:id/cancel | Yes | Stop a conversation's in-flight turn |
 | GET | /v1/workspaces/:wsId/apps/:name/resources/:path | Yes | Fetch app UI resource |
 | POST | /v1/workspaces/:wsId/tools/call | Yes | Direct tool invocation |
 | POST | /v1/workspaces/:wsId/resources/read | Yes | Read an MCP resource |
 | POST | /v1/workspaces/:wsId/resources | Yes | Upload files (multipart) |
+| GET | /v1/workspaces/:wsId/files/:fileId | Yes | Serve a stored file (one `Range` honoured) |
 | GET | /v1/workspaces/:wsId/shell | Yes | Shell configuration (placements, endpoints) |
-| GET | /v1/files/:fileId | Yes | Serve uploaded file (the id locates its workspace) |
 | GET | /v1/events | Yes | SSE workspace event stream |
 | GET | /v1/auth/authorize | No | OAuth authorization redirect |
 | GET | /v1/auth/callback | No | OAuth callback handler |
@@ -145,6 +146,7 @@ All system tools are prefixed with `nb__` (the `nb` source name + `__` separator
 | `nb__read_resource` | Read a resource from an installed app's MCP server: a `skill://` or `ui://` resource, or one of the app's records by URI |
 | `nb__set_preferences` | Set user preferences (name, timezone, theme) |
 | `nb__manage_tools` | Promote/release tools in the active set |
+| `nb__call_tool` | Call a tool that is not in the tool list, for an agent whose tool list cannot change (the first call reads the tool's schema; see ADR-0080) |
 
 Additional internal tools (UI-only, hidden from LLM) are listed in [Architecture Reference](#internal-system-tools-ui-only-hidden-from-llm).
 
@@ -183,7 +185,7 @@ supply-chain review lives where a server is built and published, not in a proces
 that also holds tenant credentials. Every connector is aggregated into the same
 unified tool namespace by the `ToolRegistry`.
 
-No connectors are installed by default. Platform apps (conversations, files, usage, tasks, and the rest) are built in as in-process MCP sources (see `src/platform/`). Install connectors from the connectors catalog. Tool visibility follows the tiered surfacing rules described under [Tiered Tool Surfacing](#tiered-tool-surfacing).
+No connectors are installed by default. Conversations and scheduled tasks are built-in plugins the runtime starts by default (`packages/conversations`, `packages/tasks`); the other platform apps (files, usage, and the rest) are built in as in-process MCP sources (see `src/platform/`). Install connectors from the connectors catalog. Tool visibility follows the tiered surfacing rules described under [Tiered Tool Surfacing](#tiered-tool-surfacing).
 
 ## Configuration
 
@@ -200,7 +202,7 @@ Create a `nimblebrain.json` in your working directory. A minimal file:
 
 ```json
 {
-  "$schema": "https://schemas.nimblebrain.ai/v1/nimblebrain-config.schema.json",
+  "$schema": "https://schemas.nimblebrain.ai/config/v1/config.schema.json",
   "version": "1"
 }
 ```
@@ -209,10 +211,10 @@ A fully specified example:
 
 ```json
 {
-  "$schema": "https://schemas.nimblebrain.ai/v1/nimblebrain-config.schema.json",
+  "$schema": "https://schemas.nimblebrain.ai/config/v1/config.schema.json",
   "version": "1",
   "models": {
-    "default":   "anthropic:claude-sonnet-4-6",
+    "default":   "anthropic:claude-sonnet-5-5",
     "fast":      "anthropic:claude-haiku-4-5-20251001"
   },
   "providers": {
@@ -221,17 +223,16 @@ A fully specified example:
   },
   "http":      { "port": 27247, "host": "127.0.0.1" },
   "logging":   { "dir": "~/.nimblebrain/logs", "level": "normal", "retentionDays": 30 },
-  "store":     { "type": "jsonl", "dir": "~/.nimblebrain/conversations" },
-  "telemetry": { "enabled": true },
+  "telemetry": { "enabled": false },
   "files":     { "maxFileSize": 26214400, "maxFilesPerMessage": 10 },
-  "features":  { "catalogSearch": true },
+  "features":  { "toolDiscovery": true },
   "maxIterations": 25,
   "maxInputTokens": 500000,
   "workDir": "~/.nimblebrain"
 }
 ```
 
-**Model slots.** `models` takes two named slots — `default` (every chat turn) and `fast` (titles, the home briefing, and both history folds). Each is a `provider:model-id` string. `providers` supplies per-provider API keys when you want to mix providers across slots. A slot left unset resolves to the built-in default model, `anthropic:claude-sonnet-4-6`.
+**Model slots.** `models` takes two named slots — `default` (every chat turn) and `fast` (titles, the home briefing, and both history folds). Each is a `provider:model-id` string. `providers` supplies per-provider API keys when you want to mix providers across slots. A slot left unset resolves to the default model of a configured provider, so an install keyed for any one provider works without naming a model; with none configured, or behind a model gateway, it is `anthropic:claude-sonnet-5-5`.
 
 **Feature flags.** All default to `true`. Disable a flag to remove the capability entirely — the tool is unregistered, not visible to the LLM, and `POST /v1/workspaces/:wsId/tools/call` returns 403. See [Feature Flags](#feature-flags) for the full set.
 
@@ -294,6 +295,7 @@ The working directory is set via `NB_WORK_DIR` (see Environment Variables).
 | `OPENAI_API_KEY` | OpenAI API key (when using `openai:*` model slots) |
 | `GOOGLE_GENERATIVE_AI_API_KEY` | Google Gemini API key (when using `google:*` model slots) |
 | `GREENPT_API_KEY` | GreenPT API key (when using `greenpt:*` model slots) |
+| `CLOUDFLARE_API_KEY`, `CLOUDFLARE_ACCOUNT_ID` | Cloudflare API token and account id (when using `cloudflare:*` model slots) |
 | `NEBIUS_API_KEY` | Nebius Token Factory API key (when using `nebius:*` model slots) |
 | `XAI_API_KEY` | xAI API key (when using `xai:*` model slots) |
 
@@ -306,8 +308,8 @@ The working directory is set via `NB_WORK_DIR` (see Environment Variables).
 | `ALLOWED_ORIGINS` | Comma-separated allowed CORS origins (for cookie-based auth) |
 | `NB_CHAT_RATE_LIMIT` | Chat requests per minute per user (default: 20) |
 | `NB_TOOL_RATE_LIMIT` | Tool calls per minute per user (default: 60) |
+| `NB_TIMEZONE` | Default IANA timezone for people whose profile names none (default: `UTC`); a profile's own timezone wins |
 | `NB_CONNECTOR_START_CONCURRENCY` | Max connectors started in parallel at boot (default: 4, set to 1 for sequential) |
-| `NB_TIMEZONE` | Default IANA timezone for time-aware features |
 | `NB_HOST_URL` | Public host URL for OAuth redirects |
 | `NB_HSTS` | `Strict-Transport-Security` value (default: `max-age=31536000; includeSubDomains`). Set to `""` to disable — e.g., when a reverse proxy already emits this header |
 | `NB_CSP` | `Content-Security-Policy` value (default: `default-src 'none'; frame-ancestors 'none'; base-uri 'none'`). Set to `""` to disable |
@@ -317,8 +319,8 @@ The working directory is set via `NB_WORK_DIR` (see Environment Variables).
 | Variable | Purpose |
 |----------|---------|
 | `WORKOS_API_KEY` | WorkOS API key (when `auth.adapter: "workos"` in `instance.json`) |
-| `POSTHOG_API_KEY` | PostHog key for anonymous product telemetry |
-| `NB_TELEMETRY_DISABLED` | Set to `1` to disable telemetry (also `DO_NOT_TRACK=1`) |
+| `POSTHOG_API_KEY` | Where anonymous telemetry goes; nothing is sent until a person says yes |
+| `DO_NOT_TRACK` | Set to `1` to disable telemetry |
 
 ## Programmatic API
 
@@ -347,7 +349,6 @@ interface ChatRequest {
   workspaceId?: string;     // Target workspace
   fileRefs?: FileReference[];  // Attached files for context
   contentParts?: ContentPart[];
-  metadata?: Record<string, unknown>;
 }
 
 interface ChatResult {
@@ -428,11 +429,10 @@ src/
 │   ├── matcher.ts        Two-phase matching (triggers → keywords)
 │   ├── types.ts          Skill, SkillManifest, SkillMetadata
 │   └── core/             Core skills (always injected, e.g. bootstrap.md)
-├── conversation/         Message persistence
-│   ├── event-sourced-store.ts  Event-sourced store (persists engine events)
-│   ├── memory-store.ts   In-memory (ephemeral)
-│   ├── window.ts         History windowing (sliceHistory)
-│   └── types.ts          ConversationStore interface
+├── conversation/         The kernel's conversation store
+│   ├── contract-store.ts The store over the conversations contract, called on its bound plugin
+│   ├── events.ts         What a turn stores: engine events and messages as conversation events
+│   └── types.ts          ConversationEventStore interface
 ├── prompt/               System prompt composition
 │   └── compose.ts        Multi-layer: identity → core skills → apps → skill
 ├── model/                LLM provider management
@@ -489,6 +489,7 @@ When total tools ≤30, all are surfaced directly. Above 30 with no skill matche
 | `nb__set_model_config` | Update model selection and runtime limits (admin only) |
 | `nb__workspace_info` | Workspace metadata, telemetry status |
 | `nb__briefing` | Generate personalized activity briefing (workspace overview) |
+| `nb__conversation_starters` | Conversation starters from the workspace's installed plugins (workspace overview) |
 | `nb__manage_users` | Create, update, delete, or list users (admin only) |
 | `nb__manage_workspaces` | Workspace CRUD + member management (admin only) |
 | `nb__manage_connectors` | Browse, install, configure, and disconnect connectors |
@@ -508,10 +509,13 @@ When total tools ≤30, all are surfaced directly. Above 30 with no skill matche
 
 ### Conversation Storage
 
-- **`InMemoryConversationStore`** — default for programmatic use
-- **`EventSourcedConversationStore`** — the runtime's store: one JSONL file per conversation, a metadata header on line 1 and engine events after it. Append-only after creation. Token totals, cost, and last model derived at read time from `llm.response` events via `deriveUsageMetrics()`. Supports multi-user conversations with ownership, visibility (private/shared), and participant management.
+Conversations are kept by the plugin bound to the conversations contract (`contracts/conversations/CONTRACT.md`), by default the built-in plugin in `packages/conversations`: one JSONL file per conversation under `<workDir>/plugin-data/conversations/`, a header on line 1 and engine events after it, append-only. The runtime writes and reads every turn through the contract (`src/conversation/contract-store.ts`); with no plugin bound (`plugins: { conversations: false }`) chat is off. Each conversation is single-owner and workspace-owned.
 
 User-uploaded files are persisted in the workspace `FileStore` and referenced from `user.message` events as MCP `resource_link` blocks (`{type:"resource_link", uri:"files://<id>", mimeType, name}`) — the conversation log never carries inline bytes. At the `model.doStream` boundary the runtime rehydrates image links to AI SDK V3 `file` parts with bytes loaded from the store, so vision content survives across multi-turn agent loops without inflating the JSONL. Files are also addressable as MCP resources at `files://<id>` (any client can fetch via `resources/read`).
+
+### Task Storage
+
+Scheduled and unattended work is kept by the plugin bound to the tasks contract (`contracts/tasks/CONTRACT.md`), by default the built-in plugin in `packages/tasks`, under `<workDir>/plugin-data/tasks/`. The runtime's run worker (`src/runtime/run-worker.ts`) asks it what is due, runs each run through the run-start door as its owner, and reports how it ended; with no plugin bound (`plugins: { tasks: false }`) there are no tasks.
 
 ### Identity System
 
@@ -543,7 +547,7 @@ Connectors can be installed per-workspace (tracked via `ConnectorInstance.wsId`)
 
 ### HTTP API Internals
 
-**Authentication:** Bearer token via `Authorization` header or HttpOnly session cookie (`nb_session`). Cookie attributes: HttpOnly, SameSite=Lax, Secure in production. Bearer header takes precedence over cookie.
+**Authentication:** Bearer token via `Authorization` header or HttpOnly session cookie (`__Host-nb_session`). Cookie attributes: HttpOnly, SameSite=Lax, Secure, Path=/. Bearer header takes precedence over cookie.
 
 **CORS:** The same under every identity provider: only `ALLOWED_ORIGINS` env var origins, with credentials support; with it unset, same-origin only.
 
@@ -557,9 +561,9 @@ Connectors can be installed per-workspace (tracked via `ConnectorInstance.wsId`)
 
 ### SSE Event Streams
 
-**Workspace-level** (`GET /v1/events`): Events: `connector.installed`, `connector.uninstalled`, `connection.state_changed`, `server.notification`, `conversation.title`, `config.changed`, `skill.created`, `skill.updated`, `skill.deleted`, `bridge.tool.call`, `bridge.tool.done`, `notification.created`, `notification.delivered`, `notification.delivery_failed`, `heartbeat` (30s).
+**Workspace-level** (`GET /v1/events`): Events: `connector.installed`, `connector.uninstalled`, `connector.grant_changed` (to the person whose plugin it is only), `connection.state_changed`, `server.notification`, `conversation.title`, `config.changed`, `skill.created`, `skill.updated`, `skill.deleted`, `bridge.tool.call`, `bridge.tool.done`, `notification.created`, `notification.delivered`, `notification.delivery_failed`, `heartbeat` (30s).
 
-**Per-conversation** (`GET /v1/conversations/:id/events`): For multi-participant chat. Security: `requireAuth` → ownership of the conversation (no workspace). Events: `user.message`, `text.delta`, `tool.start`, `tool.done`, `llm.done`, `done`, `heartbeat`.
+**Per-conversation** (`GET /v1/workspaces/:wsId/conversations/:id/events`): Security: `requireAuth` → membership of the workspace in the path → the caller's own conversation in that workspace; any other conversation is `404 conversation_not_found`. Events: `user.message`, `text.delta`, `tool.start`, `tool.done`, `llm.done`, `done`, `heartbeat`.
 
 ### Web Client Internals
 
@@ -585,15 +589,17 @@ Placements with a `route` field get React Router routes in `App.tsx`. Routes fro
 ### Configuration Reference
 
 **Files:**
-- `nimblebrain.json` — instance config. Validated at startup against `src/config/nimblebrain-config.schema.json` (JSON Schema draft-07, AJV). Unknown keys warn; structural errors throw. Workspace-owned fields (`skillDirs`, `preferences`, `home`) are stripped on load.
+- `nimblebrain.json` — instance config. Validated at startup against `schemas/config/v1/config.schema.json` (JSON Schema draft-07, AJV). Unknown keys warn; structural errors throw. Workspace-owned fields (`skillDirs`, `preferences`, `home`) are stripped on load.
 - `<workDir>/workspaces/<wsId>/workspace.json` — per-workspace config. Owns `connectors`, `skillDirs`, and optional `models` overrides.
 - `<workDir>/instance.json` — the identity provider (`dev`, `oidc`, or `workos` adapter). Required: `serve` refuses to start without it.
 
-**Config resolution** for `nimblebrain.json` (when no `--config` flag):
-1. `--workdir <dir>` → `<dir>/nimblebrain.json`
-2. Otherwise → `./nimblebrain.json` (CWD)
+**Config resolution** for `nimblebrain.json` (`resolveConfigPath` in `src/cli/config.ts`), the first that applies:
+1. `--config` / `-c <path>`
+2. `./.nimblebrain/nimblebrain.json`, when it exists
+3. `<NB_WORK_DIR or ~/.nimblebrain>/nimblebrain.json`
+4. `./nimblebrain.json` (CWD), when the caller passes no default workdir
 
-`NB_WORK_DIR` overrides `workDir` from either the config file or `--workdir`.
+`NB_WORK_DIR` overrides `workDir` from the config file.
 
 #### Connector Entry Fields (in `workspace.json`)
 
@@ -609,19 +615,17 @@ Each entry in `workspace.json → connectors[]` is one remote MCP server:
 
 #### Feature Flags
 
-All default to `true`. What `false` does depends on the flag: most withhold a tool, two narrow one tool's behavior, and one gates no tool at all.
+All default to `true`. What `false` does depends on the flag: most withhold a tool, one narrows a tool's behavior, and one gates no tool at all.
 
 | Flag | Controls | Effect when `false` |
 |------|----------|---------------------|
 | `skillManagement` | Create, edit, delete, and activate skills | `skills__create`, `skills__update`, `skills__delete`, `skills__activate`, `skills__deactivate`, `skills__history`, `skills__restore`, `skills__set_status` are never built |
 | `toolDiscovery` | Tool search | `nb__search` stays; `scope: "tools"` returns an error |
-| `catalogSearch` | Catalog search | `nb__search` stays; `scope: "catalog"` returns an error |
-| `fileContext` | File upload, serving, and context extraction | The file endpoints refuse (404, or 415 on a multipart upload) |
 | `userManagement` | Create, update, and delete users | `nb__manage_users` is not registered |
 | `workspaceManagement` | Workspaces and members | `nb__manage_workspaces` is not registered |
-| `compaction` | Folding the oldest turns of a long conversation into a summary at run start | Full history replays every turn (event-sourced stores only) |
+| `compaction` | Folding the oldest turns of a long conversation into a summary at run start | Full history replays every turn |
 
-**Enforcement.** For the flags that withhold a tool, three layers: (1) the tool is not built into its source at startup, so it reaches no tool list and no dispatcher; (2) `POST /v1/workspaces/:wsId/tools/call` returns `403 feature_disabled`; (3) MCP `tools/list` filters it and `tools/call` returns an error. `toolDiscovery`, `catalogSearch`, and `fileContext` are enforced inside the handler instead — the tool or endpoint is present and refuses. `compaction` gates no call path at all. Tools outside the table (`nb__status`, the read-only platform surfaces, `nb__search` itself) are never gated.
+**Enforcement.** For the flags that withhold a tool, three layers: (1) the tool is not built into its source at startup, so it reaches no tool list and no dispatcher; (2) `POST /v1/workspaces/:wsId/tools/call` returns `403 feature_disabled`; (3) MCP `tools/list` filters it and `tools/call` returns an error. `toolDiscovery` is enforced inside the handler instead — the tool or endpoint is present and refuses. `compaction` gates no call path at all. Tools outside the table (`nb__status`, the read-only platform surfaces, `nb__search` itself) are never gated.
 
 Full reference: [Feature flags](https://docs.nimblebrain.ai/config/features/) on docs.nimblebrain.ai.
 
@@ -670,8 +674,7 @@ These are non-negotiable patterns. Violating them causes production bugs:
 
 | Setting | Value |
 |---------|-------|
-| `models.default` | `anthropic:claude-sonnet-4-6` |
-| `models.fast` | `anthropic:claude-haiku-4-5-20251001` |
+| `models.default`, `models.fast` | the first configured provider's default model (`src/model/default-model.ts`); `anthropic:claude-sonnet-5-5` with none or behind a gateway |
 | Max iterations | 25 (hard cap: 50) |
 | Max input tokens | 500,000 |
 | Max output tokens | the model's catalog output limit (16,384 for a model the catalog lacks) |
@@ -681,7 +684,8 @@ These are non-negotiable patterns. Violating them causes production bugs:
 | Work directory | `~/.nimblebrain` |
 | HTTP port | 27247 |
 | HTTP host | `127.0.0.1` |
-| Conversation store | JSONL in `~/.nimblebrain/conversations/` |
+| Conversation store | the built-in conversations plugin, JSONL in `~/.nimblebrain/plugin-data/conversations/` |
+| Task store | the built-in tasks plugin, in `~/.nimblebrain/plugin-data/tasks/` |
 | Conversation store (programmatic) | In-memory |
 
 ### Dependencies
@@ -705,7 +709,7 @@ These are non-negotiable patterns. Violating them causes production bugs:
 - **`WorkspaceLogSink`** — Workspace-level daily rolling JSONL logs. Only persists workspace events (connector lifecycle, data/config changes, skill/file operations).
 - **`ConsoleEventSink`** — Human-readable stderr for development.
 - **`DebugEventSink`** — Verbose JSON dumps (`--debug`).
-- **`PostHogEventSink`** — Anonymous telemetry. No PII. Opt-out: `telemetry.enabled: false`, `NB_TELEMETRY_DISABLED=1`, or `DO_NOT_TRACK=1`.
+- **`PostHogEventSink`** — Anonymous telemetry, sent only after a person says yes. No PII. Off for a deployment: `telemetry.enabled: false` or `DO_NOT_TRACK=1`.
 
 ## License
 

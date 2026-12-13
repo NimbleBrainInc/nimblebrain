@@ -24,10 +24,12 @@ import { parseAdminToolsDeclaration } from "../../permissions/admin-tools.ts";
 import { validateAdditionalAuthorizationParams } from "../../util/oauth-params.ts";
 import { isHttpUrl } from "../../util/url.ts";
 import { parseAccountLookup } from "./account-lookup.ts";
+import { parseDeliveryOffers } from "./delivery-offers.ts";
+import { getNimbleBrainHostMeta, hostBlockViolation } from "./host-meta.ts";
 import {
   type ComposioConnectorConfig,
   getNimbleBrainConnectorMeta,
-  getNimbleBrainHostMeta,
+  NIMBLEBRAIN_HOST_META_KEY,
   type NimbleBrainConnectorMeta,
   type SecretHeaderRef,
   type ServerDetail,
@@ -85,12 +87,23 @@ function connectorMetaAuthFields(meta: NimbleBrainConnectorMeta | undefined): {
 }
 
 /**
+ * The entry's category, only when it is a non-empty string. The meta block is raw
+ * catalog JSON, so a hand-written catalog can put anything there; anything else is
+ * treated as no category rather than shown.
+ */
+function categoryField(meta: NimbleBrainConnectorMeta | undefined): { category?: string } {
+  const category = typeof meta?.category === "string" ? meta.category.trim() : "";
+  return category ? { category } : {};
+}
+
+/**
  * Source-of-truth for each output field:
  *
  *   - `id`            ← `ServerDetail.name` (reverse-DNS string)
  *   - `name`          ← `ServerDetail.title` ?? `ServerDetail.name`
  *   - `description`   ← `ServerDetail.description`
  *   - `iconUrl`       ← `ServerDetail.icons[0].src` (theme-aware picker is a follow-up)
+ *   - `category`      ← `_meta.ai.nimblebrain/connector.category`, when a non-empty string
  *   - `tags`          ← `_meta.ai.nimblebrain/connector.tags`
  *   - `install`       ← derived from `remotes[]` (remote-oauth)
  *
@@ -110,8 +123,8 @@ export function projectServerDetailToCatalogListing(s: ServerDetail): CatalogLis
     name: s.title ?? s.name,
     description: s.description,
     ...(iconUrl ? { iconUrl } : {}),
+    ...categoryField(meta),
     ...(meta?.tags && meta.tags.length > 0 ? { tags: meta.tags } : {}),
-    ...(meta?.personal === true ? { personal: true } : {}),
     install,
   };
 }
@@ -149,11 +162,12 @@ export function serverDetailToCatalogEntry(s: ServerDetail): ConnectorCatalogEnt
   if (!remote) return null;
   const iconUrl = s.icons?.[0]?.src;
   const meta = getNimbleBrainConnectorMeta(s);
-  const ui = hostMetaToUiMeta(getNimbleBrainHostMeta(s));
-  const hooks = parseHookDeclarations(getNimbleBrainHostMeta(s));
-  const notifications = parseNotificationsDeclaration(getNimbleBrainHostMeta(s));
-  const adminTools = parseAdminToolsDeclaration(getNimbleBrainHostMeta(s), s.name);
-  const recordArguments = getNimbleBrainHostMeta(s)?.record_arguments === true;
+  const host = getNimbleBrainHostMeta(s);
+  const ui = hostMetaToUiMeta(host);
+  const hooks = parseHookDeclarations(host);
+  const notifications = parseNotificationsDeclaration(host);
+  const adminTools = parseAdminToolsDeclaration(host, s.name);
+  const recordArguments = host?.recordArguments === true;
   const account = parseAccountLookup(meta?.account);
   // The "interactive" chip is cosmetic catalog metadata (no runtime behavior). Derive
   // it from whether the connector renders a VALID UI: an explicit connector flag OR a
@@ -170,18 +184,28 @@ export function serverDetailToCatalogEntry(s: ServerDetail): ConnectorCatalogEnt
     ...(iconUrl ? { iconUrl } : {}),
     url: remote.url,
     ...connectorMetaAuthFields(meta),
+    ...(meta?.auth !== undefined ? { authDeclared: true } : {}),
     ...(meta?.inBandAuthErrors?.length ? { inBandAuthErrors: meta.inBandAuthErrors } : {}),
+    ...categoryField(meta),
     ...(meta?.tags ? { tags: meta.tags } : {}),
     ...(interactive ? { interactive: true } : {}),
     ...(meta?.docsUrl ? { docsUrl: meta.docsUrl } : {}),
-    ...(meta?.personal === true ? { personal: true } : {}),
     ...(account ? { account } : {}),
     ...(ui ? { ui } : {}),
     ...(hooks.length > 0 ? { hooks } : {}),
     ...(notifications ? { notifications } : {}),
     ...(adminTools ? { adminTools } : {}),
     ...(recordArguments ? { recordArguments: true as const } : {}),
+    ...deliveriesField(host),
   };
+}
+
+/** The entry's checked delivery offers, as a field only when there is one. */
+function deliveriesField(
+  host: ReturnType<typeof getNimbleBrainHostMeta>,
+): Pick<ConnectorCatalogEntry, "deliveries"> {
+  const deliveries = parseDeliveryOffers(host);
+  return deliveries.length > 0 ? { deliveries } : {};
 }
 
 /**
@@ -207,8 +231,8 @@ export function serverDetailToCatalogEntry(s: ServerDetail): ConnectorCatalogEnt
  *     catalog override OAuth-flow-critical parameters)
  *   - inBandAuthErrors that is not a list of specific-enough strings (a short
  *     fragment would read unrelated failures as a refused credential)
- *   - a host block whose host_version is not major 1 (see
- *     {@link isSupportedHostVersion})
+ *   - a host block that is not an object, or whose hostVersion is not major 1
+ *     (see {@link hostBlockViolation})
  */
 export function validateServerDetailSafety(s: ServerDetail): string | null {
   for (const icon of s.icons ?? []) {
@@ -271,18 +295,5 @@ function oauthClientSetupViolation(meta: NimbleBrainConnectorMeta | undefined): 
 }
 
 function hostVersionViolation(s: ServerDetail): string | null {
-  const host = getNimbleBrainHostMeta(s);
-  if (host === undefined || host === null || isSupportedHostVersion(host.host_version)) return null;
-  return `host_version must be major 1 ("1.0"): ${JSON.stringify(host.host_version)}`;
-}
-
-/**
- * Whether this runtime can read a host block of this `host_version`. Only the
- * major is a contract: blocks are added under major 1 without a bump and are
- * enabled by being present. A different major is a contract this runtime
- * predates, and it would otherwise parse that block as major 1 and ignore what
- * it does not know, so the entry is dropped: it cannot be installed.
- */
-function isSupportedHostVersion(v: unknown): boolean {
-  return typeof v === "string" && /^1(\.\d+)?$/.test(v);
+  return hostBlockViolation(s._meta?.[NIMBLEBRAIN_HOST_META_KEY]);
 }

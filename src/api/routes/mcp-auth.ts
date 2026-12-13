@@ -1,7 +1,9 @@
-import { createHash, timingSafeEqual } from "node:crypto";
 import { type Context, Hono } from "hono";
 import { WORKSPACE_PRINCIPAL_ID } from "../../connectors/runtime/connection.ts";
-import { ConnectorBusyError } from "../../connectors/runtime/lifecycle.ts";
+import {
+  ConnectorAlreadyConnectedError,
+  ConnectorBusyError,
+} from "../../connectors/runtime/lifecycle.ts";
 import { IdentityConnectorStore } from "../../identity/connector-store.ts";
 import { getBouncerMode } from "../../oauth/bouncer-config.ts";
 import {
@@ -10,22 +12,35 @@ import {
   signEnvelope,
   verifyEnvelopeAsTenant,
 } from "../../oauth/envelope.ts";
+import {
+  browserBindingMatches,
+  buildFlowCookie,
+  mintBrowserBinding,
+  readFlowCookie,
+} from "../../oauth/flow-binding.ts";
 import { mcpAuthCallbackUrl } from "../../oauth/mcp-callback-url.ts";
 import { assertFleetIdentityProvisioned } from "../../oauth/tenant-key-mint.ts";
 import { log } from "../../observability/log.ts";
 import {
+  addBrowserBinding,
   type FlowOwner,
-  peekFlowOwner,
+  flowBrowserBindings,
+  peekFlow,
   refuseFlow,
   resolveWithCode,
+  setFlowReturnWorkspace,
   takeScopeFallback,
 } from "../../tools/oauth-flow-registry.ts";
 import { requireAuth } from "../middleware/auth.ts";
 import { requireWorkspace, WORKSPACE_ROUTE_PREFIX } from "../middleware/workspace.ts";
 import type { OAuthInitiateResponse } from "../schemas/responses.ts";
 import { type AppContext, type AppEnv, apiError, json } from "../types.ts";
-import { profileConnectorsUrl, workspaceConnectorsUrl } from "./connectors-redirect.ts";
-import { reinitiateParagraph, successPage } from "./oauth-success-page.ts";
+import {
+  connectorReturnUrl,
+  type ReturnedConnection,
+  resolveReturnTarget,
+} from "./connectors-redirect.ts";
+import { reinitiateParagraph } from "./oauth-error-page.ts";
 
 /**
  * OAuth integration routes for outbound flows where NimbleBrain is the
@@ -35,20 +50,22 @@ import { reinitiateParagraph, successPage } from "./oauth-success-page.ts";
  *
  * - `POST /v1/workspaces/:wsId/mcp-auth/initiate` (workspace-authed):
  *   launches an interactive flow. Looks up the captured authorization URL on
- *   the connector's pending Connection, sets a session-bound `nb_oauth_state`
- *   cookie scoped to the callback path, and returns the URL the client
- *   should navigate the user's browser to. **POST-only** so a malicious
+ *   the connector's pending Connection, binds the caller's browser to the
+ *   flow with a random `nb_oauth_state` cookie, which only this host can set
+ *   (`src/oauth/flow-binding.ts`), and returns the URL the client should
+ *   navigate the user's browser to. **POST-only** so a malicious
  *   `<img>` or prefetch can't trigger a flow, and a browser's write from
  *   another origin is refused (`rejectCrossSiteWrites`, on every route).
  *
  * - `GET /v1/mcp-auth/callback?code&state` (unauthenticated): the return
- *   leg of the OAuth dance. Verifies the `nb_oauth_state` cookie hashes
- *   to the URL-bound `state` (closes the gap where a leaked state value
- *   alone would let an attacker complete a flow on someone else's
- *   account), looks up the pending flow in `oauth-flow-registry` by
- *   state, and resolves it with the code. Stays unauthenticated by
- *   design — the user just came back from the AS and the platform's own
- *   session may not be present in this navigation context.
+ *   leg of the OAuth dance. Looks up the pending flow in
+ *   `oauth-flow-registry` by state and admits the request only when its
+ *   `nb_oauth_state` cookie is one of the bindings an initiate recorded on
+ *   that flow. The cookie never appears in a URL, so a leaked `state`
+ *   alone cannot complete a flow. Then it resolves the flow with the code.
+ *   Stays unauthenticated by design — the user just came back from the AS
+ *   and the platform's own session may not be present in this navigation
+ *   context.
  */
 // The redirect URI the platform registers with remote authorization
 // servers is resolved by the single source of truth in
@@ -90,8 +107,9 @@ export function mcpAuthRoutes(ctx: AppContext) {
     requireAuth(ctx.authOptions),
     requireWorkspace(ctx),
     async (c) => {
-      const serverName = await parseServerName(c);
-      if (serverName instanceof Response) return serverName;
+      const parsed = await parseInitiateBody(c);
+      if (parsed instanceof Response) return parsed;
+      const { serverName } = parsed;
 
       const wsId = c.var.workspaceId;
       const lifecycle = ctx.runtime.getLifecycle();
@@ -114,22 +132,12 @@ export function mcpAuthRoutes(ctx: AppContext) {
       // rather than the old spurious 500 (#679).
       if (started === null) return json<OAuthInitiateResponse>({ authorizationUrl: null });
 
-      // Bind the user's browser session to the SDK-built `state` via a
-      // hashed cookie so a leaked `state` value alone can't let a
-      // different session land tokens; in bouncer mode the outbound URL
-      // carries a signed-envelope wrapping of that same inner state.
+      // In bouncer mode the outbound URL carries a signed-envelope wrapping
+      // of the SDK-built inner `state`; the flow is keyed on the inner one.
       const prepared = prepareAuthorization(started, serverName, wsId);
       if (prepared instanceof Response) return prepared;
       const { authorizationUrl, state } = prepared;
-
-      const stateHash = sha256Hex(state);
-
-      // Cookie scoped to /v1/mcp-auth/callback so it's only sent on the
-      // return leg. HttpOnly + SameSite=Lax matches the existing session
-      // cookie posture; Secure when not on localhost.
-      return json<OAuthInitiateResponse>({ authorizationUrl }, 200, {
-        "Set-Cookie": buildOAuthStateCookie(stateHash, 900, ctx.secureCookies),
-      });
+      return answerWithBinding(state, authorizationUrl, serverName, wsId);
     },
   );
 
@@ -138,13 +146,18 @@ export function mcpAuthRoutes(ctx: AppContext) {
   // the caller's own identity (the "Connect" click from the profile). No
   // workspace — the connector is resolved from the caller's `connectors.json`
   // and its OAuth binds `{type:"user"}`. Same cookie-bound state + callback as
-  // the workspace flow; the callback lands the user on `/profile/connectors`
-  // (the flow's owner is `{kind:"user"}`).
+  // the workspace flow. The callback lands the user on the Plugins page of
+  // `returnWorkspaceId` when the body names one (the sign-in started there),
+  // reopening the chat on `returnConversationId` when it names one too, else on
+  // `/profile/connectors`.
   app.post("/v1/mcp-auth/initiate-identity", requireAuth(ctx.authOptions), async (c) => {
-    const serverName = await parseServerName(c);
-    if (serverName instanceof Response) return serverName;
+    const parsed = await parseInitiateBody(c);
+    if (parsed instanceof Response) return parsed;
+    const { serverName } = parsed;
 
     const userId = ctx.runtime.resolveRequestUserId(c.var.identity);
+    const returnTarget = await resolveReturnTarget(ctx.workspaceStore, ctx.runtime, parsed, userId);
+    if (returnTarget instanceof Response) return returnTarget;
 
     // Not-installed is a client error (404), not a server failure — mirror the
     // workspace `/initiate`'s `getInstance`→404. `startIdentityAuthorization`
@@ -170,10 +183,10 @@ export function mcpAuthRoutes(ctx: AppContext) {
     const prepared = prepareAuthorization(started, serverName, `user:${userId}`);
     if (prepared instanceof Response) return prepared;
     const { authorizationUrl, state } = prepared;
-
-    return json<OAuthInitiateResponse>({ authorizationUrl }, 200, {
-      "Set-Cookie": buildOAuthStateCookie(sha256Hex(state), 900, ctx.secureCookies),
-    });
+    if (returnTarget) {
+      setFlowReturnWorkspace(state, returnTarget.wsId, returnTarget.conversationId);
+    }
+    return answerWithBinding(state, authorizationUrl, serverName, `user:${userId}`);
   });
 
   // ── GET /v1/mcp-auth/callback ─────────────────────────────────────
@@ -209,7 +222,7 @@ export function mcpAuthRoutes(ctx: AppContext) {
     // entry), so we can land the user back on the right page — a workspace
     // connector's settings page vs the user's profile. Synchronous +
     // single-process, so the peek can't race the resolve below.
-    const flowOwner = peekFlowOwner(state);
+    const flow = peekFlow(state);
     if (!resolveWithCode(state, code, iss)) {
       logCallbackOutcome("unknown_flow", { flow: flowId(state) });
       return c.html(
@@ -219,8 +232,8 @@ export function mcpAuthRoutes(ctx: AppContext) {
       );
     }
 
-    logCallbackOutcome("resolved", { flow: flowId(state), owner: flowOwner?.kind });
-    return renderSuccessPage(c, flowOwner, ctx.secureCookies);
+    logCallbackOutcome("resolved", { flow: flowId(state), owner: flow?.owner.kind });
+    return redirectHome(c, flow);
   });
 
   return app;
@@ -234,9 +247,17 @@ export function mcpAuthRoutes(ctx: AppContext) {
 // validation order and every status code / error string are the same
 // as an inline implementation — these only move code, not behavior.
 
-/** Parse the initiate body and validate `serverName` is a non-empty string, else an error Response. */
-async function parseServerName(c: Context<AppEnv>): Promise<string | Response> {
-  let body: { serverName?: unknown };
+/**
+ * Parse an initiate body: `serverName` must be a non-empty string, else an error
+ * Response. `returnWorkspaceId` and `returnConversationId` are passed through
+ * unread; only the personal initiate takes them (`resolveReturnTarget`).
+ */
+async function parseInitiateBody(
+  c: Context<AppEnv>,
+): Promise<
+  { serverName: string; returnWorkspaceId: unknown; returnConversationId: unknown } | Response
+> {
+  let body: { serverName?: unknown; returnWorkspaceId?: unknown; returnConversationId?: unknown };
   try {
     body = await c.req.json();
   } catch {
@@ -246,7 +267,11 @@ async function parseServerName(c: Context<AppEnv>): Promise<string | Response> {
   if (!serverName) {
     return apiError(400, "bad_request", "serverName is required.");
   }
-  return serverName;
+  return {
+    serverName,
+    returnWorkspaceId: body.returnWorkspaceId,
+    returnConversationId: body.returnConversationId,
+  };
 }
 
 /**
@@ -270,6 +295,13 @@ async function startAuthorization(
     });
     return result.authorizationUrl;
   } catch (err) {
+    if (err instanceof ConnectorAlreadyConnectedError) {
+      return apiError(
+        409,
+        "connector_already_connected",
+        "This connector is already connected. Sign out before connecting another account.",
+      );
+    }
     // Don't leak SDK / DNS / TLS details in the response body.
     // Workspace-authed callers, but the surface is wide and the
     // body crosses trust boundaries (proxies, browser dev tools,
@@ -377,17 +409,42 @@ function prepareAuthorization(
   }
 }
 
-/** Serialize the `nb_oauth_state` cookie scoped to the callback path; `Secure` is appended when cookies are secure. */
-function buildOAuthStateCookie(value: string, maxAge: number, secure: boolean): string {
-  const parts = [
-    `nb_oauth_state=${value}`,
-    "HttpOnly",
-    "SameSite=Lax",
-    "Path=/v1/mcp-auth/callback",
-    `Max-Age=${maxAge}`,
-  ];
-  if (secure) parts.push("Secure");
-  return parts.join("; ");
+const OAUTH_STATE_COOKIE = "nb_oauth_state";
+/** Seconds the binding cookie lives: the flow registry's TTL. */
+const BINDING_COOKIE_MAX_AGE = 900;
+
+/** Serialize the `__Host-nb_oauth_state` flow cookie. */
+function buildOAuthStateCookie(value: string, maxAge: number): string {
+  return buildFlowCookie(OAUTH_STATE_COOKIE, value, maxAge);
+}
+
+/**
+ * Bind the caller's browser to the pending flow for `state` and answer the
+ * initiate with the authorization URL and the binding cookie. Every initiate
+ * that hands out the URL mints its own binding, so a second member joining a
+ * pending workspace flow, or a person resuming their own sign-in, gets a
+ * cookie that completes it. A 500 when no flow is pending for `state`: the
+ * provider registers the flow before it reports the URL, so a missing one is
+ * a flow that ended between the two, and the person connects again.
+ */
+function answerWithBinding(
+  state: string,
+  authorizationUrl: string,
+  serverName: string,
+  flowContext: string,
+): Response {
+  const binding = mintBrowserBinding();
+  if (!addBrowserBinding(state, binding.bindingHash)) {
+    log.warn(`[mcp-auth] no pending flow to bind for ${serverName} (${flowContext})`);
+    return apiError(
+      500,
+      "auth_start_failed",
+      "The sign-in ended before it started. Connect again.",
+    );
+  }
+  return json<OAuthInitiateResponse>({ authorizationUrl }, 200, {
+    "Set-Cookie": buildOAuthStateCookie(binding.cookieValue, BINDING_COOKIE_MAX_AGE),
+  });
 }
 
 /**
@@ -433,10 +490,10 @@ function flowId(state: string): string {
  * Log one terminal outcome of the callback.
  *
  * **Never logs `code`, `state`, or the cookie.** An authorization code is a
- * live credential and the full state is the flow's key. The `flow` field is a
- * truncated state prefix: enough to identify a flow across log lines, not
- * enough to be used as one — the cookie binding, not the state, is what admits
- * a callback.
+ * live credential, the full state is the flow's key, and the cookie is the
+ * browser binding that admits a callback. The `flow` field is a truncated
+ * state prefix: enough to identify a flow across log lines, not enough to be
+ * used as one.
  *
  * The handler calls this rather than each helper logging its own refusal, so
  * one read of the route shows every outcome and its level, and a new branch
@@ -494,14 +551,19 @@ function readCallbackParams(
  * start waits on the flow, so a flow left pending holds the connection in
  * "connecting", and a personal connector's Connect at 409, until the TTL.
  *
- * The state is checked like a code's before anything is taken or ended, so a
- * callback without the session's state cookie settles nothing.
+ * The browser binding is checked like a code's before anything is taken or
+ * ended, so a callback from a browser the flow did not bind settles nothing.
  */
 function answerProviderRefusal(c: Context<AppEnv>, refusal: CallbackFailure): Response {
   const error = c.req.query("error") ?? "";
   const wireState = c.req.query("state");
   const flow = wireState ? sessionFlow(c, wireState) : null;
   if (flow === null || isCallbackFailure(flow)) {
+    // No flow pending for the state: the provider's refusal is the diagnosis,
+    // and it ended nothing.
+    if (flow?.outcome === "unknown_flow") {
+      return refuse(refusal, { ...flow.fields, flowEnded: false });
+    }
     // Which check failed is the diagnosis only where the callback asked for
     // something (the fallback); otherwise the provider's refusal is.
     return refuse(flow !== null && error === "invalid_scope" ? flow : refusal);
@@ -517,13 +579,13 @@ function answerProviderRefusal(c: Context<AppEnv>, refusal: CallbackFailure): Re
 }
 
 /**
- * The flow a callback's state names, once the state cookie binds it to this
- * session; otherwise the check that refused it.
+ * The flow a callback's state names, once the request's cookie is one of the
+ * flow's browser bindings; otherwise the check that refused it.
  */
 function sessionFlow(c: Context<AppEnv>, wireState: string): string | CallbackFailure {
   const state = recoverInnerState(c, wireState);
   if (isCallbackFailure(state)) return state;
-  const mismatch = verifyStateCookie(c, state);
+  const mismatch = verifyBrowserBinding(c, state);
   if (mismatch) return { ...mismatch, fields: { ...mismatch.fields, flow: flowId(state) } };
   return state;
 }
@@ -604,16 +666,28 @@ function recoverInnerState(c: Context<AppEnv>, wireState: string): string | Call
   }
 }
 
-/** Reject unless the `nb_oauth_state` cookie is a constant-time match for the state's sha256; returns a refusal on mismatch, else null. */
-function verifyStateCookie(c: Context<AppEnv>, state: string): CallbackFailure | null {
-  // Session-binding check: the cookie set by /initiate must match the
-  // URL state. Without this, a leaked state value (referrer header,
-  // browser history, network log) could let an attacker drop tokens
-  // into someone else's flow. The cookie is a sha256 of state — bound
-  // to the originating session, can't be derived from the URL alone.
-  const expected = sha256Hex(state);
-  const cookieValue = readCookie(c.req.header("cookie"), "nb_oauth_state");
-  if (!cookieValue || !timingSafeEqualHex(cookieValue, expected)) {
+/**
+ * Refuse unless a flow is pending for `state` and the request's
+ * `nb_oauth_state` cookie is one of the browser bindings recorded on it;
+ * null when it is. Nothing in the callback URL can satisfy this: the cookie
+ * value is a random secret an initiate gave this browser, and the flow holds
+ * only its hash.
+ */
+function verifyBrowserBinding(c: Context<AppEnv>, state: string): CallbackFailure | null {
+  const bindings = flowBrowserBindings(state);
+  if (!bindings) {
+    return {
+      outcome: "unknown_flow",
+      response: c.html(
+        "<html><body><h3>Unknown or expired OAuth flow.</h3>" +
+          `${reinitiateParagraph()}</body></html>`,
+        404,
+      ),
+    };
+  }
+  const cookieHeader = c.req.header("cookie");
+  if (!browserBindingMatches(cookieHeader, OAUTH_STATE_COOKIE, bindings)) {
+    const cookieValue = readFlowCookie(cookieHeader, OAUTH_STATE_COOKIE);
     return {
       outcome: "cookie_mismatch",
       // Whether the state cookie was absent or present-but-wrong separates a
@@ -636,65 +710,36 @@ function verifyStateCookie(c: Context<AppEnv>, state: string): CallbackFailure |
   return null;
 }
 
-/** Clear the one-shot state cookie, set the success-page CSP, and return the redirect-home confirmation HTML. */
-function renderSuccessPage(
-  c: Context<AppEnv>,
-  flowOwner: FlowOwner | null,
-  secureCookies: boolean,
-): Response {
-  // Clear the one-shot state cookie so a refresh of this page can't
-  // be used as a replay vector.
-  c.header("Set-Cookie", buildOAuthStateCookie("", 0, secureCookies));
-
-  // Auto-redirect back into NimbleBrain. The user came from here and was
-  // navigated away to the OAuth provider in their existing tab — telling them
-  // to "close this tab" is wrong because they'd lose NimbleBrain entirely. We
-  // bring them home: a workspace connector lands on that workspace's Connectors
-  // page; a personal (identity-owned) connector lands on the profile page.
-  // `flowOwner` is non-null here (resolveWithCode succeeded just above ⟹ the
-  // flow existed when we peeked it); the `?? workspace` fallback is defensive.
-  const returnUrl =
-    flowOwner?.kind === "user"
-      ? profileConnectorsUrl()
-      : workspaceConnectorsUrl(flowOwner?.wsId ?? "");
-  // Override the platform-default CSP (`default-src 'none'`) for this
-  // response only. Without this the page's inline <style> is blocked and
-  // it renders unstyled in any deployment that doesn't override
-  // NB_CSP — i.e. all of them. The hash pins us to exactly the bytes
-  // we serve.
-  const page = successPage("Authorization complete", returnUrl);
-  c.header("Content-Security-Policy", page.csp);
-  return c.html(page.html);
-}
-
-function sha256Hex(input: string): string {
-  return createHash("sha256").update(input).digest("hex");
-}
-
 /**
- * Constant-time hex string comparison via Node's `crypto.timingSafeEqual`.
- * Both inputs must be 64-char sha256 hex; anything else (malformed cookie,
- * wrong length) is rejected up-front so the constant-time compare always
- * runs on equal-length 32-byte buffers.
+ * Clear the one-shot state cookie and send the browser back to the Plugins page
+ * the sign-in started from, naming the connector that connected and whose it
+ * is. The page confirms it; the callback draws nothing, so the confirmation is
+ * in the app's own theme.
  */
-const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
-function timingSafeEqualHex(a: string, b: string): boolean {
-  if (!SHA256_HEX_RE.test(a) || !SHA256_HEX_RE.test(b)) return false;
-  return timingSafeEqual(Buffer.from(a, "hex"), Buffer.from(b, "hex"));
-}
+function redirectHome(
+  c: Context<AppEnv>,
+  flow: {
+    owner: FlowOwner;
+    serverName: string;
+    returnWsId?: string;
+    returnConversationId?: string;
+  } | null,
+): Response {
+  // Clear the one-shot state cookie so the callback URL can't be replayed.
+  c.header("Set-Cookie", buildOAuthStateCookie("", 0));
 
-function readCookie(header: string | undefined, name: string): string | null {
-  if (!header) return null;
-  const parts = header.split(";");
-  for (const part of parts) {
-    const trimmed = part.trim();
-    const eq = trimmed.indexOf("=");
-    if (eq < 0) continue;
-    const k = trimmed.slice(0, eq);
-    const v = trimmed.slice(eq + 1);
-    if (k === name) return v;
-  }
-  return null;
+  // A workspace connector returns to its own workspace; a personal one to the
+  // workspace its sign-in was started from (reopening the conversation it was
+  // started in, if any), else the profile. `flow` is
+  // non-null here (resolveWithCode succeeded just above, so the flow existed
+  // when we peeked it).
+  const owner = flow?.owner;
+  const returnWsId = owner?.kind === "workspace" ? owner.wsId : flow?.returnWsId;
+  const connected: ReturnedConnection | undefined = flow
+    ? { serverName: flow.serverName, owner: owner?.kind === "workspace" ? "workspace" : "person" }
+    : undefined;
+  const returnConversationId = owner?.kind === "workspace" ? undefined : flow?.returnConversationId;
+  return c.redirect(connectorReturnUrl(returnWsId, connected, returnConversationId), 302);
 }
 
 function escapeHtml(s: string): string {

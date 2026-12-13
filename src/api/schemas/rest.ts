@@ -16,6 +16,7 @@
 
 import { type Static, Type } from "@sinclair/typebox";
 import { CONVERSATION_ID_RE } from "../../conversation/types.ts";
+import { PluginRequestAnswer } from "../../platform/schemas/plugins.ts";
 
 // ── /v1/workspaces/:wsId/tools/call ─────────────────────────────────────────
 
@@ -95,11 +96,7 @@ export const ChatRequestBody = Type.Object(
     ),
     contentParts: Type.Optional(Type.Array(ContentPart)),
     fileRefs: Type.Optional(Type.Array(FileReference)),
-    metadata: Type.Optional(
-      Type.Record(Type.String(), Type.Unknown(), {
-        description: "Arbitrary metadata stored in the conversation's first JSONL line.",
-      }),
-    ),
+    pluginRequestAnswer: Type.Optional(PluginRequestAnswer),
     allowedTools: Type.Optional(
       Type.Array(Type.String(), {
         description:
