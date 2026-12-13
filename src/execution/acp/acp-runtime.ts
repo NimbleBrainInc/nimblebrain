@@ -322,6 +322,7 @@ async function openSession(
   const init = await agent.request(acp.methods.agent.initialize, INITIALIZE).catch((err) => {
     throw signal?.aborted ? err : unreachable(runtimeId, driver, err);
   });
+  refuseUnadmitted(runtimeId, driver, init);
   const mcpServers = [
     projectionServer(runtimeId, init.agentCapabilities?.mcpCapabilities, projection, acpServers),
   ];
@@ -433,6 +434,7 @@ async function probeOverAcp(
       .catch((err: unknown) => {
         throw unreachable(runtimeId, driver, err);
       });
+    refuseUnadmitted(runtimeId, driver, init);
     return driver.describe?.(init) ?? {};
   } catch (err) {
     throw err instanceof AgentRuntimeError ? err : unreachable(runtimeId, driver, err);
@@ -447,6 +449,25 @@ async function probeOverAcp(
  * refused it, or the connection broke before an answer. An agent that answered
  * with an error reached us, so that error stands as it is.
  */
+/**
+ * Refuse an agent its driver cannot drive, before any session opens, as the
+ * named error the chat shows. The agent answered, so it is not unreachable.
+ */
+function refuseUnadmitted(
+  runtimeId: string,
+  driver: AcpDriver,
+  init: acp.InitializeResponse,
+): void {
+  const refusal = driver.admit?.(init);
+  if (!refusal) return;
+  const name = driver.title ?? runtimeId;
+  log.warn("[execution] the agent cannot be driven", { runtime: runtimeId, refusal });
+  throw new AgentRuntimeError(
+    "agent_contract_mismatch",
+    `${name} can't run this turn: ${refusal}. Deploy the agent release this runtime was tested with.`,
+  );
+}
+
 function unreachable(runtimeId: string, driver: AcpDriver, err: unknown): unknown {
   if (err instanceof acp.RequestError) return err;
   const name = driver.title ?? runtimeId;

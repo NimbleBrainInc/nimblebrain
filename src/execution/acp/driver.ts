@@ -132,6 +132,12 @@ export interface AcpDriver {
   /** What the agent said about itself at `initialize`, in its own terms (`_meta`). */
   describe?(init: acp.InitializeResponse): { plan?: string; model?: string };
   /**
+   * Why the agent that answered `initialize` cannot be driven (it speaks
+   * another version of what this driver takes beyond ACP), or `undefined`
+   * when it can. A refusal ends the run before any session opens.
+   */
+  admit?(init: acp.InitializeResponse): string | undefined;
+  /**
    * The failure the agent classified in its `session/prompt` error, in its
    * own terms, or `undefined` when the error carries none.
    */
