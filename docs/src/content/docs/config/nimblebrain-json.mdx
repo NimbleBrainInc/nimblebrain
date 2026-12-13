@@ -137,7 +137,7 @@ and the runtime translates.
 |---|---|
 | Anthropic — Opus 4.7/4.8, Sonnet 5, Opus 5 | `thinking: {type: "adaptive"}` + `output_config.effort`, the tier verbatim |
 | Anthropic — up to Sonnet 4.6 | `thinking: {type: "enabled"}` + a `budgetTokens` sized from the tier |
-| OpenAI, and Nebius-hosted open-weight models (Qwen, DeepSeek, Kimi, GLM, Nemotron, gpt-oss) | `reasoningEffort`. Its usable range stops at `high`, so `xhigh` and `max` both land there. On OpenAI, acceptance is also per model — see below |
+| OpenAI, and Nebius-hosted open-weight models (Qwen, DeepSeek, Kimi, GLM, gpt-oss) | `reasoningEffort`. Its usable range stops at `high`, so `xhigh` and `max` both land there. On OpenAI, acceptance is also per model — see below |
 | xAI (Grok) | `reasoningEffort`, tops out at `high`. Acceptance is per model and some Grok models take no effort parameter at all — see below |
 | GreenPT | `reasoningEffort`, tops out at `high`. Acceptance is per model — see [GreenPT](#greenpt) |
 | Cloudflare Workers AI | nothing yet: each model runs at its own default — see [Cloudflare Workers AI](#cloudflare-workers-ai) |
@@ -376,7 +376,7 @@ On `mistral-medium-3.5-128b` the platform's default `medium` is not offered, so 
 
 ### Nebius Token Factory
 
-`nebius` is an OpenAI-compatible gateway for open-weight models (Qwen, DeepSeek, Kimi, GLM, Nemotron, gpt-oss). Configure it like any other provider and reference models with the `nebius:` prefix:
+`nebius` is an OpenAI-compatible gateway for open-weight models (Qwen, DeepSeek, Kimi, GLM, gpt-oss). Configure it like any other provider and reference models with the `nebius:` prefix:
 
 ```json
 {
