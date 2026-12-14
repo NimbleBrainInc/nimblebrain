@@ -379,6 +379,7 @@ describe("a subscription runtime's agent, described and failing", () => {
       }),
     );
     expect(await described.probe?.()).toEqual({
+      agent: { name: "scripted", version: "1" },
       model: "Sonnet",
       models: [
         { id: "anthropic:claude-sonnet-5-5", name: "Claude Sonnet 5.5" },
