@@ -527,6 +527,10 @@ export class McpSource implements ToolSource {
    *  {@link awaitRestartingSource} to tell a source that is restarting from one
    *  that is gone. */
   private downSince: number | null = null;
+  /** When this source's calls began failing in transport while it stayed
+   *  connected (a throttle, a gateway refusing `tools/call`), or null once the
+   *  server answers a call. Read by {@link transportFailureIsBlip}. */
+  private transportFailingSince: number | null = null;
   /** Timings for {@link awaitRestartingSource}. Defaults to
    *  `RESTARTING_SOURCE_WAIT`; overridable so tests run the policy without real
    *  waits. */
@@ -2227,8 +2231,9 @@ export class McpSource implements ToolSource {
         ` cachedTools=${this.cachedTools ? this.cachedTools.length : "null"}`,
     );
 
+    let result: ToolResult;
     try {
-      return await withSpan(
+      result = await withSpan(
         "tool.dispatch",
         {
           "tool.name": toolName,
@@ -2249,7 +2254,7 @@ export class McpSource implements ToolSource {
       // An error that asks the client to change its request is the outside
       // client's to act on, so it goes back to the door as it is.
       if (options?.caller && isClientActionable(err)) throw err;
-      return this.handleExecuteError(
+      result = await this.handleExecuteError(
         err,
         toolName,
         dispatchArgs,
@@ -2259,6 +2264,27 @@ export class McpSource implements ToolSource {
         meta,
       );
     }
+    // Any answer from the server, error or not, ends a run of transport failures.
+    if (result._meta?.[INFRA_ERROR_META_KEY] !== true) this.transportFailingSince = null;
+    return result;
+  }
+
+  /**
+   * Whether a transport failure of this source's calls is still a blip, and so
+   * earns the infrastructure marker. Starts the clock on the first failure of a
+   * run; `execute` stops it on the next call the server answers.
+   *
+   * A failure past the horizon has no in-run remedy, the same rule that leaves
+   * `not started` and `auth-lost` unmarked: a throttle or a gateway that has
+   * refused every call for that long is not going to clear while the model
+   * retries. Unmarked, the loop guard's ordinary strike count withholds the tool.
+   * Measured in time, not calls, so a parallel batch refused by one throttle
+   * stays exempt however wide it is.
+   */
+  private transportFailureIsBlip(): boolean {
+    const now = Date.now();
+    this.transportFailingSince ??= now;
+    return now - this.transportFailingSince < this.restartingSourceWait.horizonMs;
   }
 
   /**
@@ -2406,7 +2432,10 @@ export class McpSource implements ToolSource {
           //
           // The infrastructure marker tells the loop supervisor not to count this
           // toward its strike budget — see `INFRA_ERROR_META_KEY` for why that
-          // matters and why the marker is host-owned.
+          // matters and why the marker is host-owned. It lapses once this
+          // source's calls have failed in transport for longer than a blip
+          // (`transportFailureIsBlip`), so a source that stays connected but
+          // never answers still meets the guard.
           //
           // It requires an allowlisted class AND that the throw is not an
           // `ProtocolError`. That second condition is stated as what it is — a
@@ -2430,7 +2459,8 @@ export class McpSource implements ToolSource {
           const infra =
             INFRA_FAILURE_CLASSES.has(kind) &&
             !(e instanceof ProtocolError) &&
-            !(e instanceof TaskWireError)
+            !(e instanceof TaskWireError) &&
+            this.transportFailureIsBlip()
               ? infraErrorMeta()
               : {};
           if (kind === "rate-limited") {
@@ -3841,7 +3871,9 @@ const RECONNECT_COOLDOWN_MS = 30_000;
 interface RestartingSourceWait {
   /** Longest one call waits for the source to come back. */
   waitMs: number;
-  /** How long after going down a source still counts as restarting. */
+  /** How long after going down a source still counts as restarting, and how
+   *  long its calls may fail in transport before the failures stop earning the
+   *  infrastructure marker ({@link McpSource.transportFailureIsBlip}). */
   horizonMs: number;
   /** Minimum spacing between reconnect attempts made while waiting. */
   retryMs: number;

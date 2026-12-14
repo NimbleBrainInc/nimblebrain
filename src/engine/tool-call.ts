@@ -131,9 +131,7 @@ export function buildToolDoneData(params: {
       ? {
           supervisorTripped: true,
           trippedTool: verdict.trippedTool,
-          ...(verdict.consecutiveRepeats === undefined
-            ? {}
-            : { consecutiveRepeats: verdict.consecutiveRepeats }),
+          consecutiveRepeats: verdict.consecutiveRepeats,
         }
       : {}),
   };
