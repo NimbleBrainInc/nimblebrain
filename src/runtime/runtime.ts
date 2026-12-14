@@ -355,6 +355,7 @@ import {
 } from "../tools/tool-pattern.ts";
 import type { ResourceData, Tool, ToolSource } from "../tools/types.ts";
 import { toToolSchema } from "../tools/types.ts";
+import { isUnattendedForbiddenTool } from "../tools/unattended-policy.ts";
 import { ledgerUsageByRun } from "../usage/aggregate.ts";
 import { callCostUsd, resolveRates } from "../usage/cost.ts";
 import { createProcessLedger, type UsageLedger } from "../usage/ledger.ts";
@@ -1424,7 +1425,7 @@ export class Runtime {
       return (
         (!ctx?.isToolAllowed || ctx.isToolAllowed(tool.name)) &&
         (!ctx?.unattended ||
-          (!isTaskForbiddenIdentityTool(tool.name) && !isTaskForbiddenSkillTool(tool.name))) &&
+          !isUnattendedForbiddenTool(tool.name, (name) => rt.isUnattendedRefused(name))) &&
         isToolEligibleForPromotion(tool, ctx?.identity?.orgRole, features)
       );
     };
