@@ -39,15 +39,18 @@ describe("connecting a coding agent at init", () => {
     const { code } = await run([], m.deps);
     expect(code).toBe(0);
     const at = m.said.indexOf("Connect a coding agent to NimbleBrain?");
-    expect(m.said.slice(at, at + 6)).toEqual([
+    expect(m.said.slice(at, at + 7)).toEqual([
       "Connect a coding agent to NimbleBrain?",
       "It can then use NimbleBrain's tools. It does not change what runs NimbleBrain's own agents.",
       "  1) Claude Code   (installed; also runs NimbleBrain's agents)",
       "  2) Codex         (installed)",
       "  3) Cursor",
-      "  4) None",
+      "  4) Antigravity",
+      "  5) None",
     ]);
-    expect(m.asked.at(-1)).toBe("Choose 1-4, or claude-code, codex, cursor, none [1]: ");
+    expect(m.asked.at(-1)).toBe(
+      "Choose 1-5, or claude-code, codex, cursor, antigravity, none [1]: ",
+    );
     expect(connected(m)).toEqual({ claude: true, codex: false, cursor: false });
   });
 
@@ -55,7 +58,9 @@ describe("connecting a coding agent at init", () => {
     const m = mac({ answers: ["", "2", ""] });
     expect((await run([], m.deps)).code).toBe(0);
     expect(m.said).toContain("  2) Codex         (installed; also runs NimbleBrain's agents)");
-    expect(m.asked.at(-1)).toBe("Choose 1-4, or claude-code, codex, cursor, none [2]: ");
+    expect(m.asked.at(-1)).toBe(
+      "Choose 1-5, or claude-code, codex, cursor, antigravity, none [2]: ",
+    );
     expect(connected(m)).toEqual({ claude: false, codex: true, cursor: false });
   });
 
@@ -63,7 +68,9 @@ describe("connecting a coding agent at init", () => {
     const m = linux("", { files: { [CURSOR]: "{}" } });
     expect((await run([], m.deps)).code).toBe(0);
     expect(m.said).toContain("  1) Cursor        (installed)");
-    expect(m.asked.at(-1)).toBe("Choose 1-4, or cursor, claude-code, codex, none [1]: ");
+    expect(m.asked.at(-1)).toBe(
+      "Choose 1-5, or cursor, claude-code, codex, antigravity, none [1]: ",
+    );
     expect(connected(m)).toEqual({ claude: false, codex: false, cursor: true });
   });
 
@@ -71,7 +78,9 @@ describe("connecting a coding agent at init", () => {
     const m = linux("");
     const { stdout, code } = await run([], m.deps);
     expect(code).toBe(0);
-    expect(m.asked.at(-1)).toBe("Choose 1-4, or claude-code, cursor, codex, none [4]: ");
+    expect(m.asked.at(-1)).toBe(
+      "Choose 1-5, or claude-code, cursor, codex, antigravity, none [5]: ",
+    );
     expect(connected(m)).toEqual({ claude: false, codex: false, cursor: false });
     expect(stdout).not.toContain("can use NimbleBrain's tools");
   });
@@ -88,8 +97,8 @@ describe("connecting a coding agent at init", () => {
       files: { [CURSOR]: "{}" },
     });
     expect((await run([], m.deps)).code).toBe(0);
-    expect(m.said).toContain('"vim" is not one of them. Type a number from 1 to 4, or a name.');
-    expect(m.asked.filter((q) => q.startsWith("Choose 1-4, or cursor"))).toHaveLength(2);
+    expect(m.said).toContain('"vim" is not one of them. Type a number from 1 to 5, or a name.');
+    expect(m.asked.filter((q) => q.startsWith("Choose 1-5, or cursor"))).toHaveLength(2);
     // 2) is Claude Code, after the installed Cursor.
     expect(connected(m)).toEqual({ claude: true, codex: false, cursor: false });
   });
@@ -132,11 +141,17 @@ describe("the agent picker", () => {
 
   test("accepts a number, the name, the label, and short names, in any case", async () => {
     const options = await detectAgents(here(["claude", "codex"]), "claude");
-    expect(options.map((o) => o.agent)).toEqual(["claude-code", "codex", "cursor", "none"]);
+    expect(options.map((o) => o.agent)).toEqual([
+      "claude-code",
+      "codex",
+      "cursor",
+      "antigravity",
+      "none",
+    ]);
     for (const [answer, agent] of [
       ["1", "claude-code"],
       ["3", "cursor"],
-      ["4", "none"],
+      ["5", "none"],
       ["claude-code", "claude-code"],
       ["claude", "claude-code"],
       ["Claude Code", "claude-code"],
@@ -148,7 +163,7 @@ describe("the agent picker", () => {
     ] as const) {
       expect(agentAnswer(answer, options)).toBe(agent);
     }
-    for (const answer of ["0", "5", "vim", "claud", "yes"]) {
+    for (const answer of ["0", "6", "vim", "claud", "yes"]) {
       expect(agentAnswer(answer, options)).toBeUndefined();
     }
   });
@@ -170,5 +185,18 @@ describe("the agent picker", () => {
     const m = machine({ programs: ["codex"], answers: [""] });
     const options = await detectAgents(m.deps, "codex");
     expect(await pickAgent(m.deps, options, "codex")).toBe("codex");
+  });
+
+  test("Antigravity is found by its agy program, listed first, and taken by its name or agy", async () => {
+    const options = await detectAgents(here(["agy"]), "api");
+    expect(options[0]).toMatchObject({
+      agent: "antigravity",
+      label: "Antigravity",
+      detected: true,
+    });
+    expect(defaultAgent(options, "api")).toBe("antigravity");
+    for (const answer of ["antigravity", "Antigravity", "agy", "AGY"]) {
+      expect(agentAnswer(answer, options)).toBe("antigravity");
+    }
   });
 });

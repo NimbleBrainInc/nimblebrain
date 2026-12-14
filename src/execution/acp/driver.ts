@@ -88,6 +88,8 @@ export interface ReportedModelCall {
   /** A loop iteration, or a summary written to fold the turn's history. */
   purpose: "turn" | "summary";
   usage: TokenUsage;
+  /** The call's wall time in milliseconds, when the agent reports it. Absent means untimed. */
+  llmMs?: number;
 }
 
 /**
@@ -129,8 +131,18 @@ export interface AcpDriver {
    * names only the address that did not answer.
    */
   readonly unreachableFix?: string;
-  /** What the agent said about itself at `initialize`, in its own terms (`_meta`). */
-  describe?(init: acp.InitializeResponse): { plan?: string; model?: string };
+  /**
+   * What the agent said about itself at `initialize`, in its own terms
+   * (`_meta`): the plan it bills, the model it runs on, the version of what
+   * this driver takes beyond ACP that it announces.
+   */
+  describe?(init: acp.InitializeResponse): { plan?: string; model?: string; contract?: string };
+  /**
+   * Why the agent that answered `initialize` cannot be driven (it speaks
+   * another version of what this driver takes beyond ACP), or `undefined`
+   * when it can. A refusal ends the run before any session opens.
+   */
+  admit?(init: acp.InitializeResponse): string | undefined;
   /**
    * The failure the agent classified in its `session/prompt` error, in its
    * own terms, or `undefined` when the error carries none.

@@ -6,6 +6,7 @@ import {
   type FocusedAppInfo,
   type Layer3SkillEntry,
   type PromptAppInfo,
+  RUNTIME_CONTEXT_NOTE,
   TASK_IDENTITY,
   type UserPrefs,
   type WorkspaceContext,
@@ -103,7 +104,9 @@ describe("composeSystemSegments", () => {
     expect(stableSystem).not.toContain("## Current App State");
     expect(stableSystem).not.toContain("## Active App");
     expect(stableSystem).not.toContain("<skill-instructions>");
-    expect(stableSystem).not.toContain("<runtime-context>");
+    // The cached block names the tag in one stable line, but holds no head.
+    expect(stableSystem).not.toContain("</runtime-context>");
+    expect(stableSystem).toContain(RUNTIME_CONTEXT_NOTE);
     // Stable-prefix ordering preserved (identity → apps).
     expect(stableSystem.indexOf("I am Nira.")).toBeLessThan(
       stableSystem.indexOf("## Installed Apps"),
@@ -208,15 +211,16 @@ describe("composeSystemSegments — skill catalog layer", () => {
     expect(layer?.id).toBe("nb:skill-catalog");
   });
 
-  it("renders one line per skill, in the given (sorted) order, with the activation move", () => {
+  it("renders one line per skill, in the given (sorted) order, and nothing else", () => {
     const { stableSystem } = withCatalog(skillCatalog);
     expect(stableSystem).toContain("- deep-research — Multi-step research workflow");
     expect(stableSystem).toContain("- invoice-runbook");
     expect(stableSystem.indexOf("- deep-research")).toBeLessThan(
       stableSystem.indexOf("- invoice-runbook"),
     );
-    // The closing paragraph teaches the activation tool by name.
-    expect(stableSystem).toContain("`nb__use_skill`");
+    // How to load one is nb__use_skill's description to say.
+    const layer = withCatalog(skillCatalog).layers.find((l) => l.kind === "skill_catalog");
+    expect(layer?.text).not.toContain("nb__use_skill");
   });
 
   it("sits after the Skills section and before Installed Apps", () => {

@@ -19,7 +19,7 @@ export class RunDeadlineExceededError extends Error {
     public readonly limitMs: number,
   ) {
     super(
-      `The run on agent runtime ${runtime} reached its ${Math.round(limitMs / 1000)}s limit (tasks.maxRunDurationMs) and was stopped`,
+      `The run on agent runtime ${runtime} reached its ${Math.round(limitMs / 1000)}s limit (runs.maxRunDurationMs) and was stopped`,
     );
     this.name = "RunDeadlineExceededError";
   }
@@ -69,6 +69,20 @@ export class ConversationNotFoundError extends Error {
 }
 
 /**
+ * Thrown when a chat is asked of an instance that offers none: no plugin
+ * implements the conversations contract, so there is nowhere to keep a
+ * conversation (ADR-0076, chat is derived from the contract). The HTTP layer
+ * answers it `404 chat_disabled`, and every chat route refuses it up front.
+ */
+export class ChatDisabledError extends Error {
+  readonly code = "chat_disabled";
+  constructor() {
+    super("Chat is turned off on this instance: no plugin implements the conversations contract.");
+    this.name = "ChatDisabledError";
+  }
+}
+
+/**
  * Thrown when the owner of a conversation tries to RESUME it but is no longer a
  * member of the workspace the conversation lives in. A conversation is sealed to
  * its workspace (its tools/skills/apps resolve there), so resuming it as a
@@ -99,10 +113,9 @@ export class ConversationWorkspaceAccessDeniedError extends ConversationAccessDe
  * active member of the task's provenance workspace: removed from it, or
  * deactivated. A task runs *as its owner*, walled to the workspace it was
  * created in — so such an owner must not keep acting in that workspace (the
- * tasks analog of the conversation resume gate). The stable `code` lets the
- * tasks scheduler recognize this outcome and record the run as **skipped** (not
- * a failure — no consecutive-error count, no auto-disable) so the task
- * self-heals if the owner is re-added or restored.
+ * tasks analog of the conversation resume gate). The run worker reports it as
+ * `not_started` with `membership_revoked`, which the tasks contract answers by
+ * disabling the definition until a grant-marked call re-enables it.
  */
 export class WorkspaceMembershipRevokedError extends Error {
   readonly code = "workspace_membership_revoked";
@@ -119,9 +132,9 @@ export class WorkspaceMembershipRevokedError extends Error {
  * Thrown when an unattended run's `allowedTools` names tools that nothing the
  * run can reach matches: their connector is missing, disconnected, or not
  * running. The owner declared those tools as the run's job, so the run cannot
- * do it, and it is refused before its first model call. The stable `code` lets
- * the tasks scheduler record the run as a **failure**, which a run that never
- * attempted the tool would otherwise not be (it ends normally and reads
+ * do it, and it is refused before its first model call. The run worker reports
+ * it as `not_started` with `tools_unavailable`, a failure, which a run that
+ * never attempted the tool would otherwise not be (it ends normally and reads
  * Succeeded).
  */
 export class DeclaredToolsUnavailableError extends Error {
@@ -156,33 +169,18 @@ export class DeclaredSkillsUnavailableError extends Error {
 }
 
 /**
- * Thrown when a conversation file on disk fails the ownership invariant
- * check at load time — a file that lacks `ownerId` (or a model). The store
- * can't synthesize an owner safely and the chat runtime can't authorize access
- * on it.
- *
- * Operator action is manual: an ownerless file has no derivable owner, so
- * nothing can recover it automatically. Recovery is to stamp an `ownerId` on the file's
- * line-1 metadata (when the owner is known) or remove the file. Without this
- * typed error, the unwrapped `Error("missing ownerId in ...")` from
- * `event-sourced-store` bubbles to `handleChatStart` as a 500; with it, the HTTP
- * layer returns a clean `422 conversation_corrupted` that explains the triage.
+ * Thrown when the conversations plugin holds a conversation it cannot read
+ * (the contract's `conversation_corrupted`). The HTTP layer answers it
+ * `422 conversation_corrupted`: the request is well-formed, but the stored
+ * conversation cannot serve it until its storage is repaired or it is deleted.
  */
 export class ConversationCorruptedError extends Error {
   readonly code = "conversation_corrupted";
   constructor(
     public readonly conversationId: string,
-    public readonly reason: "missing_owner" | "missing_model",
+    detail: string,
   ) {
-    super(
-      reason === "missing_owner"
-        ? `Conversation ${conversationId} is corrupted (${reason}): the file predates the ` +
-            `ownership invariant and has no ownerId. No migration stamps these — add an ownerId ` +
-            `to its line-1 metadata or remove the file.`
-        : `Conversation ${conversationId} is corrupted (${reason}): the file predates the ` +
-            `model binding and has no model. Add a provider-qualified model to its line-1 ` +
-            `metadata or remove the file.`,
-    );
+    super(`Conversation ${conversationId} cannot be read: ${detail}`);
     this.name = "ConversationCorruptedError";
   }
 }

@@ -10,7 +10,7 @@
  *
  *   1. Reachability — `HEAD <remotes[0].url>`. Vendors return 200 / 401 /
  *      405 depending on auth state. DNS failure / timeout / 5xx = the URL is
- *      dead, and so is 404 / 410 when a GET confirms it (a retired
+ *      dead, and so is 404 / 410 when a GET and a POST confirm it (a retired
  *      endpoint, such as an SSE URL a vendor moved to /mcp).
  *   2 + 3. OAuth discovery, exactly as sign-in does it — the MCP SDK's
  *      `discoverOAuthServerInfo`, which a connector's `auth()` calls: the
@@ -249,16 +249,37 @@ export function isBotChallenge(res: Response): boolean {
 /**
  * Statuses that say the endpoint no longer exists. A HEAD alone is not trusted for
  * them: a server that routes only the methods MCP uses can answer HEAD with 404 at a
- * live endpoint, so a GET confirms before the entry fails.
+ * live endpoint, so a GET confirms before the entry fails. Neither is a GET: it opens
+ * the optional event stream, and a server without one can answer it 404 while serving
+ * the POST every MCP message uses, so an `initialize` POST has the last word.
  */
 const GONE_STATUSES = new Set([404, 410]);
+
+/** An `initialize` request, what a client's first POST carries. */
+const INITIALIZE_BODY = JSON.stringify({
+  jsonrpc: "2.0",
+  id: 1,
+  method: "initialize",
+  params: {
+    protocolVersion: "2025-06-18",
+    capabilities: {},
+    clientInfo: { name: "nimblebrain-catalog-probe", version: "1.0.0" },
+  },
+});
 
 async function probeReachable(
   url: string,
 ): Promise<{ ok: boolean; status?: number; error?: string }> {
-  const statusOf = async (method: "HEAD" | "GET"): Promise<number> => {
+  const statusOf = async (method: "HEAD" | "GET" | "POST"): Promise<number> => {
     const res = await fetch(url, {
       method,
+      ...(method === "POST" && {
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json, text/event-stream",
+        },
+        body: INITIALIZE_BODY,
+      }),
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
       redirect: "manual",
     });
@@ -275,6 +296,13 @@ async function probeReachable(
   if (status === undefined || GONE_STATUSES.has(status)) {
     try {
       status = await statusOf("GET");
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+  if (GONE_STATUSES.has(status)) {
+    try {
+      status = await statusOf("POST");
     } catch (err) {
       return { ok: false, error: err instanceof Error ? err.message : String(err) };
     }

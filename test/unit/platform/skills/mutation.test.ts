@@ -1509,7 +1509,15 @@ describe("durable status is set_status only", () => {
   // `deactivate` write no file at all (they refuse outside a chat, and their
   // scope is `skill-mute-scope.test.ts`), and `delete` removes the very file
   // the assertion reads.
-  const MODEL_FACING_WRITERS = ["create", "update", "delete", "activate", "deactivate", "restore"];
+  const MODEL_FACING_WRITERS = [
+    "create",
+    "update",
+    "delete",
+    "activate",
+    "deactivate",
+    "restore",
+    "copy",
+  ];
 
   test("no model-facing writer is covered by accident — the set is enumerated", async () => {
     // Through `surfaceTools`, not the wire: the MCP `annotations` schema drops
@@ -1584,6 +1592,17 @@ describe("durable status is set_status only", () => {
         call: { name: "restore", arguments: { id, version } },
         check: () => expect(readManifestField(id, "status")).toBe("active"),
       })),
+      {
+        // A copy is written on, whatever the original's status.
+        call: { name: "copy", arguments: { id, name: "invariant-copy" } },
+        check: () =>
+          expect(
+            readManifestField(
+              join(workDir, "users", DEV_USER.id, "skills", "invariant-copy.md"),
+              "status",
+            ),
+          ).toBe("active"),
+      },
     ];
     for (const attempt of attempts) {
       await client.callTool(attempt.call);
@@ -2121,6 +2140,26 @@ describe("a skill that loads on its own is written only from the web shell", () 
     expect(text).toContain("give the user the trigger or tool-affinity");
     // Never the invitation to self-load another way.
     expect(text).not.toContain("add `tool-affinity` or `triggers`");
+  });
+
+  test("the refusal of an always-on skill says to draft the standing rule for the user", async () => {
+    const client = (await buildSource()).getClient()!;
+    const result = await runWithRequestContext(CHAT, () =>
+      client.callTool({
+        name: "create",
+        arguments: {
+          scope: "org",
+          manifest: { name: "french", description: "Answer in French", loadingStrategy: "always" },
+          body: "Answer in French.",
+        },
+      }),
+    );
+    const text = textOf(result);
+    expect(codeOf(result)).toBe(REFUSED);
+    expect(text).toContain("standing rule");
+    expect(text).toContain("Draft its exact text for the user");
+    expect(text).toContain("Skills settings");
+    expect(text).toContain("memory app");
   });
 
   test("create cannot reach an auto-load signal through pasted frontmatter", async () => {

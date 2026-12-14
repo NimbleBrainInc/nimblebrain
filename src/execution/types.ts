@@ -54,8 +54,9 @@ export interface RuntimeCapabilities {
   /**
    * The runtime starts a run with the door's surfaced tools (`ResolvedRun.tools`)
    * and lets the model add a proxied one with `nb__manage_tools`. Without it,
-   * the run is offered every tool it may call from the start (the tool
-   * projection), so the door composes no guidance about promoting one.
+   * the run gets a fixed list (the kernel tools and `nb__call_tool`) and calls
+   * every other tool it may call through `nb__call_tool`, so its list, and the
+   * agent's cached prompt, never change during a conversation (ADR-0080).
    */
   promotesTools: boolean;
   /**
@@ -87,7 +88,10 @@ export interface ResolvedRun {
    * conversation log, windowed and compacted before any runtime sees it.
    */
   messages: LanguageModelV4Message[];
-  /** The tools surfaced to the model at the start of the run. */
+  /**
+   * The tools the model is sent at the start of the run: the surfaced set when
+   * the runtime promotes, else the fixed list with `nb__call_tool`.
+   */
   tools: ToolSchema[];
   /**
    * The run's model, limits, thinking and cancellation signal, plus the native
@@ -146,6 +150,19 @@ export interface RuntimeDescription {
   plan?: string;
   /** The model its turns run on, as a person names it (`Sonnet`), when it chooses its own. */
   model?: string;
+  /** The agent as it names itself at `initialize` (ACP's `agentInfo`), when it does. */
+  agent?: { name: string; version: string };
+  /**
+   * The version of what its driver takes beyond ACP that the agent announces
+   * (`MAJOR.MINOR`), for a driver whose agent announces one.
+   */
+  contract?: string;
+  /**
+   * Why this runtime will not drive the agent that answered, when it will not:
+   * the driver's `admit` reason, and the message a run refused for it ends
+   * with (`agent_contract_mismatch`).
+   */
+  refusal?: { reason: string; message: string };
 }
 
 export interface AgentRuntime {
@@ -157,7 +174,8 @@ export interface AgentRuntime {
   /**
    * Ask the runtime's agent to describe itself, for a runtime whose agent runs
    * elsewhere. Rejects when the agent does not answer, so the caller can say
-   * so before a run fails on it.
+   * so before a run fails on it. An agent that answers but cannot be driven
+   * resolves, with its `refusal`.
    */
   probe?(): Promise<RuntimeDescription>;
   /**

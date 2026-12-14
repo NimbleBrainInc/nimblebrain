@@ -115,6 +115,12 @@ export interface RequestContext {
   agentRuntime?: string;
   toolPromotion?: ToolPromotionControls;
   /**
+   * The run reaches the tools it was not sent through the call tool
+   * (`src/engine/call-tool.ts`), so `nb__search` says so, and answers an exact
+   * tool name with that tool's instructions. Set by the run door.
+   */
+  callsUnlistedTools?: true;
+  /**
    * Skills this turn's prompt already carries: the run's declared skills and
    * the trigger-matched one. `nb__use_skill` answers "already loaded" for these,
    * since no conversation event records a composed skill.
@@ -185,6 +191,27 @@ export function runWithRequestContext<T>(ctx: RequestContext, fn: () => T): T {
  */
 export function runDetached<T>(fn: () => T): T {
   return storage.exit(() => withRootContext(fn));
+}
+
+const forNoOne = new AsyncLocalStorage<true>();
+
+/**
+ * Run `fn` as host work that acts for no person, inside or outside a request.
+ *
+ * For a read whose answer the host shares or caches across the people of a
+ * workspace: a connection's setup, its listings, skill discovery and skill
+ * bodies, the notification outbox poll. A request such work sends names no
+ * person even when it runs inside one person's request, so what one person's
+ * token would show never lands in what everyone reads. Everything else a
+ * request sends acts for the person in its context ({@link actsForNoOne}).
+ */
+export function runForNoOne<T>(fn: () => T): T {
+  return forNoOne.run(true, fn);
+}
+
+/** Whether the current work runs under {@link runForNoOne}. */
+export function actsForNoOne(): boolean {
+  return forNoOne.getStore() === true;
 }
 
 /**

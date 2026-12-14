@@ -2,27 +2,31 @@ import { copyFileSync, existsSync, mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import type {
-  LanguageModelV4,
-  LanguageModelV4Message,
-  LanguageModelV4TextPart,
-} from "@ai-sdk/provider";
+import type { LanguageModelV4, LanguageModelV4Message } from "@ai-sdk/provider";
 import { MetricsEventSink } from "../adapters/metrics-events.ts";
 import { NoopEventSink } from "../adapters/noop-events.ts";
 import { WorkspaceLogSink } from "../adapters/workspace-log-sink.ts";
+import { registerJobNextRunGauge } from "../api/metrics.ts";
 import type { ConversationStreamEvents, TurnFrame } from "../api/schemas/events.ts";
 import { loadBrand } from "../brand/index.ts";
+import { listedServerRecords } from "../catalogs/listed-records.ts";
+import { plainConnectorRecords } from "../catalogs/plain-records.ts";
+import { publishedServerRecords } from "../catalogs/published-records.ts";
+import {
+  type CatalogListings,
+  createCatalogListings,
+  noCatalogListings,
+} from "../catalogs/reader.ts";
+import { resolveCatalogs } from "../config/catalogs.ts";
 import { isToolVisibleToRole, type ResolvedFeatures, resolveFeatures } from "../config/features.ts";
 import { deriveOverridePath } from "../config/overrides.ts";
 import { createPrivilegeHook, NoopConfirmationGate } from "../config/privilege.ts";
-import { type ResolvedTasksConfig, resolveTasksConfig } from "../config/tasks.ts";
+import { effectiveRunLimits, type ResolvedRunsConfig, resolveRunsConfig } from "../config/runs.ts";
+import { resolveWorkspacesConfig } from "../config/workspaces.ts";
 import { bindCatalogEntry } from "../connectors/catalog/binding.ts";
-import {
-  ConnectorCatalog,
-  catalogPath,
-  warnIfCatalogEmpty,
-} from "../connectors/catalog/catalog.ts";
+import { ConnectorCatalog } from "../connectors/catalog/catalog.ts";
 import { getNimbleBrainHostMeta } from "../connectors/catalog/host-meta.ts";
+import type { ServerDetail } from "../connectors/catalog/server-detail.ts";
 import type { ConnectorCatalogEntry } from "../connectors/catalog/types.ts";
 import { registerGatewayCredentialProviders } from "../connectors/gateways/transport-credential.ts";
 import { bootAuditComposioAuthConfigs } from "../connectors/providers/composio/auth-config-audit.ts";
@@ -38,55 +42,45 @@ import {
   namedUi,
   withCatalogUi,
 } from "../connectors/runtime/catalog-ui.ts";
-import { bootReconcileConnectorSkills } from "../connectors/runtime/connector-skill-reconcile.ts";
 import { sanitizePlacements } from "../connectors/runtime/defaults.ts";
 import { resolveHostLoopback, setHostLoopbackAlias } from "../connectors/runtime/host-loopback.ts";
 import { setInBandAuthErrorsCatalog } from "../connectors/runtime/in-band-auth-errors.ts";
-import { bindInstanceOAuthClients } from "../connectors/runtime/instance-oauth-clients.ts";
+import { declareInstanceOAuthClients } from "../connectors/runtime/instance-oauth-clients.ts";
 import { ConnectorLifecycleManager } from "../connectors/runtime/lifecycle.ts";
 import {
   assertRuntimeSourceNamesReserved,
   serverNameFromRef,
   slugifyServerName,
 } from "../connectors/runtime/paths.ts";
-import { setConnectionRunningHandler } from "../connectors/runtime/pending-auth-buffer.ts";
+import {
+  setConnectionRunningHandler,
+  setSourceRecoveredHandler,
+} from "../connectors/runtime/pending-auth-buffer.ts";
 import type { ConnectorMcpDeps } from "../connectors/runtime/startup.ts";
 import type { ConnectorInstance, PlacementDeclaration } from "../connectors/runtime/types.ts";
 import {
   type ConnectorTeardownOutcome,
   uninstallWorkspaceConnector,
 } from "../connectors/runtime/uninstall.ts";
-import { generateTitleWith } from "../conversation/auto-title.ts";
 import {
-  compactConversationMessages,
-  planCompaction,
-  summarizeMessages,
-} from "../conversation/compaction.ts";
-import { type Complete, completeWithModel } from "../conversation/completion.ts";
-import {
-  collectSuppressedSkillNames,
-  extractOperatorTurns,
-  reconstructMessages,
-} from "../conversation/event-reconstructor.ts";
-import {
-  type ConversationMutation,
-  EventSourcedConversationStore,
-} from "../conversation/event-sourced-store.ts";
-import { workspaceConversationsDir } from "../conversation/paths.ts";
+  CONVERSATIONS_CONTRACT,
+  type ContractConversations,
+  type ContractScope,
+  conversationKey,
+  createContractConversations,
+  withRestHostFacts,
+} from "../conversation/contract-store.ts";
 import {
   CONVERSATION_ID_RE,
   type Conversation,
   type ConversationAccessContext,
+  type ConversationEventStore,
   type ConversationListResult,
   type CreateConversationOptions,
   type ListOptions,
   type StoredMessage,
 } from "../conversation/types.ts";
-import {
-  applyReasoningReplayPolicy,
-  type WindowMessagesResult,
-  windowMessages,
-} from "../conversation/window.ts";
+import { collectSchemaReads } from "../engine/call-tool.ts";
 import { textContent } from "../engine/content-helpers.ts";
 import type { AdminToolCallPayload } from "../engine/schemas/events.ts";
 import { estimateMessageTokens, estimateToolDescriptionTokens } from "../engine/token-estimate.ts";
@@ -110,18 +104,36 @@ import { CONNECTOR_SKILL_SYNTHETIC, SKILL_ACTIVATED_SYNTHETIC } from "../engine/
 import { AgentRuntimeError } from "../execution/agent-runtime-error.ts";
 import { NATIVE_RUNTIME_ID } from "../execution/native-runtime.ts";
 import { type AgentRuntimes, createAgentRuntimes } from "../execution/registry.ts";
-import type { AgentRuntime } from "../execution/types.ts";
-import { FileLocator } from "../files/locator.ts";
-import { workspaceFilesDir } from "../files/paths.ts";
-import { rehydrateUserResources } from "../files/rehydrate.ts";
-import { createFileStore, type FileStore } from "../files/store.ts";
-import { DEFAULT_FILE_CONFIG, type FileConfig } from "../files/types.ts";
+import type { AgentRuntime, RuntimeDescription } from "../execution/types.ts";
+import { FILES_CONTRACT, filesServerEnv } from "../files/contract.ts";
+import { createFilesHost, type FilesHost, type OwnerScope } from "../files/host.ts";
+import { sweepIntakeSpool } from "../files/multipart.ts";
+import { type RehydrateFiles, rehydrateUserResources } from "../files/rehydrate.ts";
+import { DEFAULT_FILE_CONFIG, type FileConfig, READ_TEXT_BOUND } from "../files/types.ts";
+import { fileIdToUri } from "../files/uri.ts";
+import { generateTitleWith } from "../history/auto-title.ts";
+import {
+  compactConversationMessages,
+  planCompaction,
+  summarizeMessages,
+} from "../history/compaction.ts";
+import { type Complete, completeWithModel } from "../history/completion.ts";
+import {
+  collectSuppressedSkillNames,
+  extractOperatorTurns,
+  reconstructMessages,
+} from "../history/event-reconstructor.ts";
+import {
+  applyReasoningReplayPolicy,
+  type WindowMessagesResult,
+  windowMessages,
+} from "../history/window.ts";
 import type { HookReconcileDeps } from "../hooks/reconcile.ts";
 import { ensureHooksOnRunning } from "../hooks/reconcile.ts";
 import { readHookIdentity } from "../hooks/token.ts";
 import {
   createResourceArgumentsResolver,
-  FileBackedHostResourcesResolver,
+  FilesHostResourcesResolver,
   type RecordArgumentsGrant,
   TokenBucketRateLimit,
 } from "../host-resources/index.ts";
@@ -134,6 +146,7 @@ import type { IdentityProvider, UserIdentity } from "../identity/provider.ts";
 import { createIdentityProvider } from "../identity/provider.ts";
 import { DevIdentityProvider } from "../identity/providers/dev.ts";
 import { skillsOffIn } from "../identity/skills-off-store.ts";
+import { effectiveTimezone, resolveOperatorTimezone } from "../identity/timezone.ts";
 import { UserStore } from "../identity/user.ts";
 import {
   forgetLifecycleBinding,
@@ -145,7 +158,11 @@ import {
   type WireLifecycle,
 } from "../lifecycle/bindings.ts";
 import type { LifecycleNotifyDeps } from "../lifecycle/notify.ts";
-import { notifyReadyOnRunning, resetReadyNotifications } from "../lifecycle/notify.ts";
+import {
+  forgetReadyNotification,
+  notifyReadyOnRunning,
+  resetReadyNotifications,
+} from "../lifecycle/notify.ts";
 import type { LifecycleBinding } from "../lifecycle/types.ts";
 import {
   getModelByString,
@@ -169,8 +186,10 @@ import {
 import { type ModelSlot, parseModelSlotRef } from "../model/slots.ts";
 import { type ResolvedPollConfig, resolvePollConfig } from "../notifications/poll-config.ts";
 import { positionOutbox } from "../notifications/position.ts";
+import type { TaskEventAnswer, TaskEventOffer } from "../notifications/routes.ts";
 import { NotificationStore } from "../notifications/store.ts";
 import type { NotificationsDeclaration } from "../notifications/types.ts";
+import { notificationEffectiveLevel, notificationPresentation } from "../notifications/types.ts";
 import { registerBuiltinCredentialProviders } from "../oauth/minted-credential-provider.ts";
 import { publicOrigin } from "../oauth/public-origin.ts";
 import { requestIdentityAttrs, withSpan } from "../observability/index.ts";
@@ -198,20 +217,37 @@ import {
   type PermissionOwner,
   PermissionStore,
 } from "../permissions/permission-store.ts";
-import { isTaskForbiddenSkillTool } from "../platform/skills/source.ts";
-import type { TaskDomainContext } from "../platform/tasks/domain.ts";
 import type {
-  EventWakeAck,
-  EventWakeRequest,
-  TaskEventTrigger,
-} from "../platform/tasks/event-trigger.ts";
+  AboutAgentRuntime,
+  AboutModelGateway,
+  AboutOutput,
+  AboutProbe,
+} from "../platform/schemas/about.ts";
+import { isTaskForbiddenSkillTool } from "../platform/skills/source.ts";
+import { type BoundServer, startBoundServers, stopBoundServers } from "../plugins/bound-servers.ts";
+import { checkConfiguredPlugins, type ResolvedPlugins } from "../plugins/index.ts";
+import {
+  connectionOf,
+  createPluginRecordStore,
+  type InstalledPluginRecord,
+  type PluginOwner,
+  type PluginRecordStore,
+  sameOwner,
+} from "../plugins/installed/record.ts";
 import type {
   AppStateInfo,
+  CallToolInfo,
   FocusedAppInfo,
   Layer3SkillEntry,
   PromptAppInfo,
+  UserPrefs,
 } from "../prompt/compose.ts";
-import { composeSystemSegments } from "../prompt/compose.ts";
+import { appInstructionsBody, composeSystemSegments } from "../prompt/compose.ts";
+import { renderUnattendedPrompt } from "../prompt/unattended-work.ts";
+import type { RunConsents } from "../providers/consent/types.ts";
+import type { WorkQueue } from "../providers/queue/types.ts";
+import { createScheduler } from "../scheduling/scheduler.ts";
+import type { Scheduler } from "../scheduling/types.ts";
 import {
   type ActivatableSkill,
   collectActivatableSkills,
@@ -224,6 +260,8 @@ import {
   readConnectorSkillCandidates,
 } from "../skills/connector-skill-store.ts";
 import {
+  CONNECTOR_INSTRUCTIONS_SKILL,
+  connectorSkillManifestName,
   connectorToolAffinity,
   type DiscoveredSkill,
   disambiguateSkillNames,
@@ -236,16 +274,19 @@ import {
   publishedSkillInfo,
   reportUnmatchedToolAffinity,
   synthesizeConnectorSkill,
+  withoutReservedSkillNames,
 } from "../skills/connector-skills.ts";
 import {
   loadBuiltinSkills,
   loadCoreSkills,
   loadScopedSkills,
   loadSkillDir,
+  loadSystemPluginSkills,
   mergeScopedSkills,
   parseSkillFile,
   partitionSkills,
 } from "../skills/loader.ts";
+import { loadManagedPoolSkills, managedSkillRoots } from "../skills/managed-skills.ts";
 import { type SkillMatch, SkillMatcher } from "../skills/matcher.ts";
 import { partitionSkillsByRole } from "../skills/select.ts";
 import {
@@ -257,6 +298,7 @@ import {
 import { approxTokens } from "../skills/tokens.ts";
 import { MAX_SKILL_BODY_CHARS, truncateMarkdownToBudget } from "../skills/truncate.ts";
 import type { Skill, SkillBodyLoad } from "../skills/types.ts";
+import { captureAutomationCreated } from "../telemetry/automation.ts";
 import { telemetryCatalogId } from "../telemetry/catalog-id.ts";
 import { TelemetryManager } from "../telemetry/manager.ts";
 import { PostHogEventSink } from "../telemetry/posthog-sink.ts";
@@ -264,6 +306,7 @@ import {
   type ConnectorPort,
   connectorPortForSource,
   stopAllToolSurfaceWatches,
+  stopWatchingToolSurface,
   watchToolSurface,
 } from "../tools/connector-surface.ts";
 import {
@@ -277,41 +320,58 @@ import {
 } from "../tools/credential-store-backend.ts";
 import { registerCredentialTransportCredentialProvider } from "../tools/credential-transport-credential.ts";
 import {
+  CONTRACT_SOURCE_NAMES,
   isIdentitySource,
-  isTaskForbiddenIdentityTool,
   personalConnectorWireName,
 } from "../tools/identity-sources.ts";
-import type { IdentityTaskSource } from "../tools/identity-task-source.ts";
 import {
   resolveInstanceCredentialRefs,
   type WithCredentialRefs,
 } from "../tools/instance-credentials.ts";
 import { McpSource } from "../tools/mcp-source.ts";
+import { adoptExistingInstalls } from "../tools/plugin-adopt.ts";
 import { ungrantedPluginGuidance } from "../tools/plugin-request.ts";
+import {
+  type RequiredReconcileResult,
+  reconcileRequiredPlugins,
+  scheduleRequiredReconcile,
+} from "../tools/plugin-required.ts";
 import { SharedSourceRef, type ToolRegistry } from "../tools/registry.ts";
 import { isReservedResourceScheme, readableRecordTemplates } from "../tools/resource-schemes.ts";
 import {
   announceResourceListChangedFor,
   relayIdentitySourceNotifications,
 } from "../tools/server-notifications.ts";
-import { surfaceTools } from "../tools/surfacing.ts";
+import { callToolSurface, FILES_READ, suggestedTools, surfaceTools } from "../tools/surfacing.ts";
 import {
   createSystemTools,
   READ_RESOURCE_TOOL,
   RECORD_READ_MAX_CHARS,
 } from "../tools/system-tools.ts";
-import { isToolAllowedForRun, unmatchedAllowedTools } from "../tools/tool-pattern.ts";
+import {
+  runToolFilter,
+  toolNameMatchesPattern,
+  unmatchedAllowedTools,
+} from "../tools/tool-pattern.ts";
 import type { ResourceData, Tool, ToolSource } from "../tools/types.ts";
 import { toToolSchema } from "../tools/types.ts";
+import { ledgerUsageByRun } from "../usage/aggregate.ts";
 import { callCostUsd, resolveRates } from "../usage/cost.ts";
 import { createProcessLedger, type UsageLedger } from "../usage/ledger.ts";
 import { clearUsageLedger, recordLlmCall, setUsageLedger } from "../usage/record.ts";
 import type { TokenUsage } from "../usage/types.ts";
 import { canWriteWorkspaceScoped } from "../workspace/authz.ts";
-import { WorkspaceContext } from "../workspace/context.ts";
+import { assertWorkspaceRootExists, WorkspaceContext } from "../workspace/context.ts";
+import { schedulePurgeReconcile } from "../workspace/purge-reconcile.ts";
 import type { Workspace } from "../workspace/types.ts";
-import { WorkspaceStore } from "../workspace/workspace-store.ts";
+import {
+  WorkspaceNotFoundError,
+  WorkspaceStore,
+  type WorkspaceTombstone,
+} from "../workspace/workspace-store.ts";
+import { taskRunUrl } from "../workspace/workspace-url.ts";
 import { createRunAdmission, type RunAdmission } from "./admission.ts";
+import { createCallingUserResolver } from "./calling-user.ts";
 import { chatResponseBody } from "./chat-response.ts";
 import {
   type ConversationCarry,
@@ -319,6 +379,7 @@ import {
   matchConversation,
 } from "./conversation-carry.ts";
 import {
+  ChatDisabledError,
   ConversationAccessDeniedError,
   ConversationNotFoundError,
   ConversationWorkspaceAccessDeniedError,
@@ -329,6 +390,7 @@ import {
   WorkspaceMembershipRevokedError,
 } from "./errors.ts";
 import { IdentityToolRouter } from "./identity-tool-router.ts";
+import { warnOfLegacyData } from "./legacy-data.ts";
 import { modelGatewayFetch } from "./model-gateway-fetch.ts";
 import { type GatewayProviders, watchGatewayProviders } from "./model-gateway-providers.ts";
 import { PlacementRegistry } from "./placement-registry.ts";
@@ -336,9 +398,11 @@ import {
   callMayUseTool,
   getRequestContext,
   type RequestContext,
+  runForNoOne,
   runWithRequestContext,
 } from "./request-context.ts";
 import { type BufferedRunEvent, RunBus } from "./run-bus.ts";
+import { createRunConsentLedger, openRunConsents, type RunConsentLedger } from "./run-consent.ts";
 import { type RunDeadline, runDeadline } from "./run-deadline.ts";
 import {
   createRunKey,
@@ -347,6 +411,7 @@ import {
   type RunKey,
   RunKeyError,
 } from "./run-key.ts";
+import { scheduleRunRetention } from "./run-retention.ts";
 import type {
   DeclaredSkill,
   RunComposition,
@@ -357,8 +422,15 @@ import type {
   UserResourceLinkPart,
   UserTextPart,
 } from "./run-spec.ts";
+import {
+  createRunWorker,
+  type RunNotice,
+  type RunOutcome,
+  type RunWorker,
+  TASKS_CONTRACT,
+} from "./run-worker.ts";
 import { buildSkillsLoadedPayload, collectLoadedSkills } from "./skills-loaded-payload.ts";
-import { createSpendBalances, type SpendBalances } from "./spend.ts";
+import { createSpendBalances, type SpendBalances, type SpendHold } from "./spend.ts";
 import { isStreamedRunEvent } from "./turn-stream.ts";
 import type {
   ChatRequest,
@@ -385,6 +457,8 @@ import { resolveMessageBudget } from "./resolve-message-budget.ts";
 import { resolveThinking } from "./resolve-thinking.ts";
 import { tokenEstimateCorrection } from "./token-estimate-correction.ts";
 import { isToolEligibleForPromotion } from "./tool-eligibility.ts";
+import { foldVolatileHead, sendTurnContext } from "./turn-context.ts";
+import { openWorkQueue } from "./work-queue.ts";
 
 /**
  * Apply one clearable config field: `undefined` leaves it alone, `null` clears
@@ -408,6 +482,53 @@ async function calibrationForConversation(
     recordedHistory: reconstructMessages(events),
     estimateCorrection: tokenEstimateCorrection(events, model),
   };
+}
+
+/**
+ * What the conversation carries into this run. A new conversation has no
+ * recorded history yet, so its opening message is all of it.
+ */
+function carryOf(
+  recordedHistory: StoredMessage[] | undefined,
+  opening: StoredMessage,
+): ConversationCarry {
+  return conversationCarry(recordedHistory ?? [opening]);
+}
+
+/**
+ * Append a run's opening message to its conversation. A resumed conversation's
+ * last run may have no end: the process that ran it died mid-turn. This turn
+ * holds the conversation, so that run is not running; it is closed as
+ * interrupted before this turn's message.
+ */
+async function appendOpeningMessage(
+  binding: RunConversationBinding,
+  message: StoredMessage,
+): Promise<void> {
+  if (binding.resumed) await closeInterrupted(binding.store, binding.conversation.id);
+  await binding.store.append(binding.conversation, message);
+}
+
+/**
+ * Close a conversation's interrupted last run. A failure leaves the run open
+ * (it still reads as interrupted to every reader) and is logged, never thrown:
+ * it must not stop the turn or the read that asked.
+ */
+async function closeInterrupted(
+  store: ConversationEventStore,
+  conversationId: string,
+  idle?: () => boolean,
+): Promise<void> {
+  try {
+    if (await store.closeInterruptedRun(conversationId, idle)) {
+      log.info("[conversations] closed an interrupted run", { conversationId });
+    }
+  } catch (err) {
+    log.warn("[conversations] could not close an interrupted run", {
+      conversationId,
+      error: err instanceof Error ? err.message : String(err),
+    });
+  }
 }
 
 /**
@@ -487,7 +608,7 @@ export type DeclaredRuntimeConfig = Pick<RuntimeConfig, PreStoreConfigKey> &
  */
 async function loadRunKey(
   store: CredentialStore,
-  config: Pick<RuntimeConfig, "tasks" | "secrets">,
+  config: Pick<RuntimeConfig, "runs" | "secrets">,
 ): Promise<RunKey | null> {
   const ringJson = await readRunKeyRingJson(store, config.secrets?.runKeyEnv);
   if (ringJson === null) return null;
@@ -496,7 +617,7 @@ async function loadRunKey(
     issuer: publicOrigin(),
     // The operator's wall-clock ceiling on a run is the longest turn this
     // installation allows; a model credential outlives it by the leeway only.
-    maxRunMs: resolveTasksConfig(config.tasks).maxRunDurationMs,
+    maxRunMs: resolveRunsConfig(config.runs).maxRunDurationMs,
   });
 }
 
@@ -522,6 +643,75 @@ async function readRunKeyRingJson(
     purpose: "run key",
   });
   return stored ? stored.reveal() : null;
+}
+
+/** Where each enabled system plugin lives. */
+function systemPluginRoots(resolved: ResolvedPlugins | null): string[] {
+  return (resolved?.plugins ?? []).filter((plugin) => plugin.system).map((plugin) => plugin.root);
+}
+
+/** One row of the tasks contract's `list`, as a route target, or null when it names no task. */
+function ownTaskOf(row: unknown): { id: string; name: string; eventScheduled: boolean } | null {
+  const task = row as { id?: unknown; name?: unknown; scheduleType?: unknown } | null;
+  if (typeof task?.id !== "string") return null;
+  return {
+    id: task.id,
+    name: typeof task.name === "string" ? task.name : task.id,
+    eventScheduled: task.scheduleType === "event",
+  };
+}
+
+/** What a run's outcome reads as on `automation.run_completed`. */
+function runStatusOf(outcome: RunOutcome): string {
+  switch (outcome.stopReason) {
+    case "complete":
+      return "success";
+    case "cancelled":
+      return "cancelled";
+    case "timeout":
+    case "max_iterations":
+      return "timeout";
+    case "not_started":
+      return "skipped";
+    default:
+      return "failure";
+  }
+}
+
+const RUN_TRIGGER_TELEMETRY: Readonly<Record<string, string>> = {
+  scheduled: "schedule",
+  manual: "manual",
+  event: "event",
+};
+
+/**
+ * An unattended run that ended, on an identified deployment: its outcome,
+ * never its output. `run_id` joins it to the run's `agent.chat_*` and
+ * `tool.called`, which carry its steps.
+ */
+function captureUnattendedRunEnded(
+  runtime: Pick<Runtime, "getTelemetryManager">,
+  wsId: string,
+  ownerId: string,
+  run: { runId: string; outcome: RunOutcome; trigger?: string },
+): void {
+  const { outcome } = run;
+  const duration = Date.parse(outcome.endedAt) - Date.parse(outcome.startedAt);
+  runtime.getTelemetryManager().captureAbout(
+    "automation.run_completed",
+    {
+      status: runStatusOf(outcome),
+      trigger: (run.trigger && RUN_TRIGGER_TELEMETRY[run.trigger]) ?? "none",
+      run_id: run.runId,
+      ...(Number.isFinite(duration) ? { duration_ms: duration } : {}),
+      // An incomplete cost (a call no rates were known for) is left out, never
+      // reported as a lower figure.
+      ...(!outcome.unpricedCalls && outcome.stopReason !== "not_started"
+        ? { cost_usd: outcome.costUsd }
+        : {}),
+    },
+    { userId: ownerId, workspaceId: wsId },
+  );
 }
 
 function resolveWorkDir(config: Pick<RuntimeConfig, "workDir">): string {
@@ -555,58 +745,74 @@ class MultiEventSink implements EventSink {
   }
 }
 
-/**
- * A single conversation that changed, as broadcast to conversation-cache
- * subscribers.
- *
- * The store supplies id and path; the runtime adds the workspace, which it
- * holds in the store factory's closure and the store itself never sees. A
- * cache keys its entries on the workspace *directory*, so handing it the
- * binding the store was built from keeps that derivation identical to the one
- * a full directory walk would produce.
- */
-export interface ConversationChange extends ConversationMutation {
-  wsId: string;
-}
-
-/**
- * What a workspace delete needs from the tasks scheduler.
- *
- * A structural interface `Scheduler` already satisfies, so the scheduler is
- * handed over by the tasks source at construction (like the event
- * trigger) rather than imported here — `src/runtime/` may not reach into
- * `src/platform/`, and a runtime without tasks simply has nothing
- * registered.
- */
-export interface TaskQuiescer {
-  /** Forget every task belonging to `wsId`; returns how many. */
-  dropWorkspace(wsId: string): number;
-}
-
-/**
- * What {@link Runtime.deleteWorkspace} did.
- *
- * `deleted` is the store's own idempotent answer — `false` when no such
- * workspace dir existed. `connectors` is one entry per connector the workspace
- * held, in teardown order, so a revoke that failed at a vendor is nameable
- * afterwards rather than lost with the record it belonged to.
- */
+/** What {@link Runtime.deleteWorkspace} did. */
 export interface WorkspaceDeleteResult {
+  /** `false` when no live workspace had the id (unknown, or already deleted). */
   deleted: boolean;
+  /** When the purge is due; restorable until then. Present when `deleted`. */
+  purgeAt?: string;
+  /** The purge, when the retention window is 0 and it ran at once. */
+  purge?: WorkspacePurgeResult;
+}
+
+/** What {@link Runtime.purgeWorkspace} did. */
+export interface WorkspacePurgeResult {
+  /** `true` once nothing of the workspace is left; `false` leaves its tombstone for the next pass. */
+  purged: boolean;
+  /** One entry per connector the workspace held, in teardown order. */
   connectors: ConnectorTeardownOutcome[];
   /**
-   * Why the archive-rename failed, when it did. Present only for a throw —
-   * `deleted: false` with no `deleteError` is the store's idempotent "no such
-   * workspace", which tore nothing down.
-   *
-   * It is reported rather than thrown for the same reason the per-connector
-   * outcomes are, only more urgently: the teardown has already run and is not
-   * reversible, so a caller that sees only the exception would tell an operator
-   * the delete was a no-op while the workspace sits on disk with every
-   * connector uninstalled and every grant revoked.
+   * What each bound contract's `delete_workspace` answered it removed, by contract and kind
+   * (`contracts/host-context/CONTEXT.md` §10). Empty when the purge stopped at a plugin.
    */
-  deleteError?: string;
+  removed: Record<string, Record<string, number>>;
+  /** Why the purge stopped, when it did: a plugin's `delete_workspace` failed, or the kernel's own removal. */
+  error?: string;
 }
+
+/** A deleted workspace as an admin sees it. */
+export interface DeletedWorkspaceRow {
+  workspaceId: string;
+  /** `null` once a purge has removed the record. */
+  workspaceName: string | null;
+  memberCount: number;
+  deletedAt: string;
+  deletedBy: string | null;
+  /** When the purge is (or was) due. */
+  purgeAt: string;
+  /** Whether {@link Runtime.restoreWorkspace} would bring it back now. */
+  restorable: boolean;
+}
+
+/** What {@link Runtime.restoreWorkspace} did. */
+export type WorkspaceRestoreResult =
+  | { restored: true; workspace: Workspace }
+  | { restored: false; reason: "not_found" | "purging" };
+
+/**
+ * How long `shutdown` waits for the scheduler's runs in flight to settle
+ * before it stops the services they use. Inside the server's 10 s shutdown
+ * bound, leaving it room for the rest of the shutdown.
+ */
+const SCHEDULER_STOP_GRACE_MS = 5_000;
+
+/**
+ * The deadline of one binding's `delete_workspace` in a purge: it removes everything a
+ * plugin holds for a workspace, so it is given minutes, inside the purge job's own
+ * deadline. The call is idempotent, so one that passes it is made again next pass.
+ */
+const PURGE_CALL_DEADLINE_MS = 5 * 60_000;
+
+/** The tasks contract's `offer_event` answer (`$defs/offer_event_output`). */
+type OfferEventAnswer =
+  | { accepted: true; notices?: RunNotice[] }
+  | {
+      accepted: false;
+      outcome: "skipped" | "denied";
+      classification: string;
+      reason: string;
+      notices?: RunNotice[];
+    };
 
 /**
  * What narrows who may call a connector's tools: the catalog's `adminTools`,
@@ -635,9 +841,6 @@ export class Runtime {
   private skillMatcher: SkillMatcher;
   private config: RuntimeConfig;
   private contextSkills: Skill[];
-  private _fileLocator?: FileLocator;
-  /** Subscribers (e.g. the conversations-tool index) notified on any conversation change. */
-  private _conversationsChangedListeners = new Set<(change?: ConversationChange) => void>();
   private hooks: EngineHooks;
   private defaultEvents: EventSink;
   private lifecycle: ConnectorLifecycleManager;
@@ -653,6 +856,8 @@ export class Runtime {
    */
   private _hostLoopback: string | null = null;
   private _userStore: UserStore;
+  /** The operator's default timezone for people's profiles (`NB_TIMEZONE`, else UTC), read once. */
+  private readonly _operatorTimezone = resolveOperatorTimezone(process.env.NB_TIMEZONE);
   private _workspaceStore: WorkspaceStore;
   private _permissionStore: PermissionStore | null = null;
   private _credentialStore: CredentialStore | null = null;
@@ -661,6 +866,16 @@ export class Runtime {
   /** Which providers the model gateway serves, when there is one (`watchGatewayProviders`). */
   private _gatewayProviders: GatewayProviders | null = null;
   private _managedConnectorRegistry: ManagedConnectorRegistry | null = null;
+  /** The configured catalogs' listings, which Browse reads; see {@link getCatalogListings}. */
+  _catalogListings: CatalogListings = noCatalogListings();
+  /** Installed-plugin records, per owner; see {@link getPluginRecords}. */
+  private _pluginRecords: PluginRecordStore | null = null;
+  /** Server records an install in progress connects with, before its record is written, by owner. */
+  private _pendingServerRecords: Array<{
+    owner: PluginOwner;
+    address: string;
+    detail: ServerDetail;
+  }> = [];
   private _identityProvider: IdentityProvider;
   /** Getter for the current request identity — reads from AsyncLocalStorage. */
   _getIdentity: () => UserIdentity | null = () => null;
@@ -678,21 +893,31 @@ export class Runtime {
    *
    * The run doors (`startRun`, `dispatchUnattended`) wait on it. Nothing reaches
    * them over HTTP before `start()` returns, but the sources started inside
-   * `start()` (the tasks scheduler, the notifications dispatcher) run
-   * their timers from the moment they are created, and a scheduler that boots
-   * with an overdue task fires it at once.
+   * `start()` (the notifications dispatcher) run their timers from the
+   * moment they are created. The run worker starts last, after this barrier's
+   * dependencies are in place.
    */
   private readonly _bootReady = bootBarrier();
   // Protected sources are captured in start() and passed to startWorkspaceConnectors directly.
   /** The system source ("nb") — shared across workspace registries. */
   _systemSource: ToolSource | null;
   /**
-   * All platform sources (home, conversations, files, etc.). The WHOLE set —
-   * used for placements, identity-source resolution (`getIdentitySource`), and
-   * listing identity tools. NOT what workspace registries get; see
-   * `_workspaceSources`.
+   * All platform sources: the kernel's in-process apps (files, tasks, …) and
+   * every bound plugin server (conversations). The WHOLE set — used for
+   * placements, identity-source resolution (`getIdentitySource`), and listing
+   * identity tools. NOT what workspace registries get; see `_workspaceSources`.
    */
   private _platformSources: ToolSource[] = [];
+  /**
+   * The servers the instance's plugins bind to contracts this kernel consumes,
+   * by contract. Empty when every plugin is turned off.
+   */
+  private _boundServers: ReadonlyMap<string, BoundServer> = new Map();
+  /**
+   * The conversation store over the bound conversations contract, or null when
+   * no plugin binds it. Chat is on exactly when this is set (ADR-0076).
+   */
+  private _conversations: ContractConversations | null = null;
   /**
    * Platform sources MINUS the kernel identity sources (conversations, …).
    * This is what workspace registries are composed from, so an identity source
@@ -701,18 +926,39 @@ export class Runtime {
    * sources reach the user only through the identity door.
    */
   private _workspaceSources: ToolSource[] = [];
+  /** Where the enabled system plugins live: their `skills/` join the core pool. */
+  private _pluginSkillRoots: readonly string[] = [];
+  /** The server bound to the tasks contract, or null when nothing implements it (tasks off). */
+  private _tasks: BoundServer | null = null;
+  /** The kernel's client of the files contract, or null when nothing implements it (files off). */
+  private _files: FilesHost | null = null;
   /**
-   * Domain-context getter for the tasks app. Set by the tasks
-   * source factory; consumed by an internal caller that needs the full
-   * domain shape — including the operator-only `source` field the
-   * LLM-facing tool schema deliberately doesn't expose. See
-   * `src/platform/AGENTS.md` § 1.4.
+   * The files each run in flight wrote, by run id: the host's own record of
+   * the run's successful `files__create` calls (`contracts/files/CONTRACT.md`
+   * §10.5). Taken by the run's result.
    */
-  private _tasksContextGetter: (() => TaskDomainContext) | null = null;
-  private _taskEventTrigger: TaskEventTrigger | null = null;
-  private _taskQuiescer: TaskQuiescer | null = null;
-  /** Identity sources' task surfaces, by source name (see {@link registerIdentityTaskSource}). */
-  private readonly _identityTaskSources = new Map<string, IdentityTaskSource>();
+  private readonly _filesWritten = new Map<string, Array<{ uri: string; name: string }>>();
+  /** The run worker over {@link _tasks}: what turns the tasks contract's due work into runs. */
+  private _runWorker: RunWorker | null = null;
+  /** The run consents (`src/providers/consent/`); see {@link getRunConsents}. */
+  private _runConsents?: RunConsents;
+  /** The kernel's side of run consent over {@link _runConsents}; see {@link getConsentLedger}. */
+  private _consentLedger?: RunConsentLedger;
+  /** The last delete, restore or purge queued for each workspace (`oneAtATime`). */
+  private readonly _tombstoneOps = new Map<string, Promise<void>>();
+  /**
+   * The last required reconcile pass of each workspace, so passes that share a
+   * workspace run one after another (`reconcileRequiredPlugins`).
+   */
+  private readonly _requiredPasses = new Map<string, Promise<unknown>>();
+  /** The process's one scheduler (`src/scheduling/`); see {@link getScheduler}. */
+  private _scheduler: Scheduler | null = null;
+  /**
+   * Every bound contract tool, by wire name (`<source>__<tool>`), that no call
+   * made inside an unattended run reaches: what each contract document marks
+   * `unattended: "refused"`.
+   */
+  private _unattendedRefused: ReadonlySet<string> = new Set();
   /**
    * Per-workspace host-resources deps factory. Set in `Runtime.start()`
    * after the resolver + rate-limit are constructed; consumed by every
@@ -762,8 +1008,9 @@ export class Runtime {
    */
   private skillBodyFailures = new Map<string, number>();
   /**
-   * Conversation IDs with an in-flight chat() call. Prevents concurrent runs on
-   * the same conversation.
+   * Conversations with an in-flight chat() call, by {@link conversationKey}
+   * (scope and id: an id is unique only within its scope). Prevents
+   * concurrent runs on the same conversation.
    *
    * Scope: single-process / single-pod. Correct today because each tenant runs
    * with `platform.replicas: 1` — all chat traffic for a conversation lands on
@@ -788,6 +1035,9 @@ export class Runtime {
 
   /** Live spend-account balances; see {@link getSpendBalances}. */
   private _spendBalances?: SpendBalances;
+
+  /** The work queue triggered runs go through; see {@link getWorkQueue}. */
+  private _workQueue?: WorkQueue;
 
   private constructor(
     resolveModelFn: (modelString: string) => LanguageModelV4,
@@ -823,11 +1073,6 @@ export class Runtime {
     this._instanceConfig = instanceConfig;
     this._userStore = userStore;
     this._workspaceStore = workspaceStore;
-    // A workspace archive-delete moves its `conversations/` subtree away
-    // without going through a workspace store, so the conversations-tool index
-    // would otherwise keep ghosts. Deletion fires `membershipChanged` for each
-    // former member; ride that to invalidate the conversation caches.
-    this._workspaceStore.onMembershipChanged(() => this.notifyConversationsChanged());
     this._identityProvider = identityProvider;
     this._workspaceRegistries = workspaceRegistries;
     this._systemSource = systemSource;
@@ -903,12 +1148,6 @@ export class Runtime {
     // reader below shares, so the composition root installs it too.
     loadBrand(config);
 
-    // Register built-in transport credential providers (e.g. `minted`) at the
-    // ONE composition root every entry point (`serve`, tests, embedders) reaches
-    // before startWorkspaceConnectors. Idempotent (last-writer-wins); doing it
-    // here instead of per-entry-point avoids a provider-auth source failing to boot under any
-    // path that forgot to register.
-    registerBuiltinCredentialProviders();
     // Composio's transport credential, registered here for the same reason: a
     // connected Composio connector starts inside `startWorkspaceConnectors` below,
     // and an unregistered credential name fails its source start.
@@ -928,15 +1167,25 @@ export class Runtime {
     // is the reserved-name list in the gateway module, not this ordering.
     registerGatewayCredentialProviders();
 
-    // Instance OAuth clients, bound to the URL the catalog publishes for each id
-    // before any connector starts: every connect resolves its client through this
-    // bind, and it is what keeps the operator's secret on the catalog's server.
-    // Throws on a declared client with no client id or secret.
-    await bindInstanceOAuthClients(() => new ConnectorCatalog(catalogPath()).catalogByIdMap());
+    // The catalogs Browse lists (ADR-0077). A block that cannot work (a
+    // required catalog without a pin, two catalogs of one name) refuses the boot.
+    const catalogs = resolveCatalogs(config.catalogs, { configPath: config.configPath });
+    const catalogListings = createCatalogListings({
+      catalogs,
+      cacheDir: join(workDir, "cache", "catalogs"),
+    });
+
+    // Instance OAuth clients: each declared client's id and secret, resolved now
+    // (throws on a missing one), and the reader that decides at every connect and
+    // install which URL a client serves: the one every configured catalog
+    // publishes its id at, inline or inside a plugin's verified artifact.
+    declareInstanceOAuthClients(async (catalogId) =>
+      publishedServerRecords(await catalogListings.snapshots(), catalogId, { workDir }),
+    );
     // Each remote connection reads its entry's in-band auth errors from the
     // catalog when its source is built: a fresh read, so an edit reaches the
     // next connection without a copy on the ref going stale.
-    setInBandAuthErrorsCatalog(() => new ConnectorCatalog(catalogPath()).catalogEntries());
+    setInBandAuthErrorsCatalog((owner) => rt.getConnectorCatalog(owner).catalogEntries());
 
     // Derive the override-file path when the caller supplied a configPath
     // but not an explicit override path. The CLI's loadConfig already
@@ -946,9 +1195,23 @@ export class Runtime {
       config = { ...config, configOverridePath: deriveOverridePath(config.configPath) };
     }
 
+    // The instance's plugins (ADR-0076): the defaults with the operator's
+    // block over them, read, validated and held to their contracts, so a setup
+    // that cannot work refuses the boot here. Nothing is started from the
+    // result yet; every plugin turned off reads nothing.
+    const resolvedPlugins = checkConfiguredPlugins(config.plugins, {
+      workDir,
+      ...(config.configPath ? { configPath: config.configPath } : {}),
+    });
+
     const gateway = modelGatewayAccess(config, runKey);
     const resolveModelFn = resolveModel(config, gateway);
-    const gatewayProviders = gateway ? watchGatewayProviders(gateway) : null;
+    // The process's one scheduler, started here so the gateway watch asks at
+    // once; a job registered later in the boot starts from its registration.
+    const scheduler = createScheduler();
+    scheduler.start();
+    registerJobNextRunGauge(() => scheduler.status());
+    const gatewayProviders = gateway ? watchGatewayProviders(gateway, scheduler) : null;
 
     // Install the durable half of the spend chokepoint. Module-level in
     // `usage/record.ts` rather than threaded to each call site, because the four
@@ -980,6 +1243,13 @@ export class Runtime {
     setHostLoopbackAlias(hostLoopback);
     const allowInsecureRemotes = config.allowInsecureRemotes === true || hostLoopback !== null;
     const userStore = new UserStore(workDir);
+    // Register built-in transport credential providers (e.g. `minted`) at the
+    // ONE composition root every entry point (`serve`, tests, embedders) reaches
+    // before startWorkspaceConnectors. Idempotent (last-writer-wins); doing it
+    // here instead of per-entry-point avoids a provider-auth source failing to boot under any
+    // path that forgot to register. Registered once the user store exists: a
+    // minted token names an unattended run's owner by the email stored there.
+    registerBuiltinCredentialProviders({ callingUser: createCallingUserResolver(userStore) });
     const workspaceStore = new WorkspaceStore(workDir);
     telemetryManager.setPersonSource(async (userId) => {
       const user = await userStore.get(userId);
@@ -1031,30 +1301,18 @@ export class Runtime {
     // Host-resources subsystem. One resolver + one rate-limit shared
     // across every connector spawned through this runtime, parameterized
     // per-call by workspace id. Construction lives here (not inside
-    // lifecycle) because the resolver depends on the workspace-scoped
-    // data layout, which is a Runtime concern; lifecycle consumes via
-    // `setConnectorMcpDepsFactory`, other install paths consume via
-    // `Runtime.getConnectorMcpDeps(wsId)`.
-    const hostResourcesWorkDir = resolveWorkDir(config);
-    // Files are workspace-owned: a connector's `files://` read/list resolves in the
-    // workspace the connector runs in (`ctx.workspaceId`) under the partition of
-    // the user its tool call was made for (`ctx.ownerId`). McpSource answers a
-    // host-resources request only inside one of the connector's own inline tool
-    // calls and passes that call's owner id (resolved with the same rule `chat()`
-    // uses, `resolveRequestOwnerId`), so reads see exactly the files the agent
-    // does. Identity is never read from ambient context here: a request from the
-    // connection itself has no user.
-    // Memoize per (workspace, user) — FileStore is cheap closures today, but
-    // per-call construction would leak if it gained state (fd handles, watchers).
-    const hostResourcesFileStoreCache = new Map<string, ReturnType<typeof createFileStore>>();
-    const hostResourcesResolver = new FileBackedHostResourcesResolver((wsId, userId) => {
-      const cacheKey = `${wsId}:${userId}`;
-      const cached = hostResourcesFileStoreCache.get(cacheKey);
-      if (cached) return cached;
-      const store = createFileStore(workspaceFilesDir(hostResourcesWorkDir, wsId, userId));
-      hostResourcesFileStoreCache.set(cacheKey, store);
-      return store;
-    });
+    // lifecycle) because the resolver reads through the runtime's bound files
+    // plugin; lifecycle consumes via `setConnectorMcpDepsFactory`, other
+    // install paths consume via `Runtime.getConnectorMcpDeps(wsId)`.
+    // A connector's `files://` read/list goes through the files contract:
+    // `resolve` and `list` as `host` in the workspace the connector runs in
+    // (`ctx.workspaceId`), walled to the user its tool call was made for
+    // (`ctx.ownerId`). McpSource answers a host-resources request only inside
+    // one of the connector's own inline tool calls and passes that call's owner
+    // id (resolved with the same rule `chat()` uses, `resolveRequestOwnerId`),
+    // so reads see exactly the files the agent does. Late-bound to `rt`: the
+    // files plugin binds below, and a request arrives only on a tool call.
+    const hostResourcesResolver = new FilesHostResourcesResolver(() => rt.getFiles());
     const hostResourcesRateLimit = new TokenBucketRateLimit();
     // `ai.nimblebrain/resource-arguments`: a tool's declared URIs are read,
     // under the calling connector's record-arguments grant, from the
@@ -1088,7 +1346,7 @@ export class Runtime {
     // A minted fleet connector's credential settings come from its catalog entry
     // at every start, never from the copy its install stored. A fresh catalog per
     // read, so an operator's catalog edit reaches the next start.
-    lifecycle.setCatalogReader(() => rt.getConnectorCatalog().catalogEntries());
+    lifecycle.setCatalogReader((owner) => rt.getConnectorCatalog(owner).catalogEntries());
 
     // Wire the connection-running notification path so URL connectors
     // whose interactive OAuth completes (after the user clicks Connect
@@ -1096,6 +1354,9 @@ export class Runtime {
     // emit the `connection.state_changed` SSE event for the UI.
     setConnectionRunningHandler((wsId, serverName) => {
       lifecycle.recordConnectionStateChange(serverName, wsId, "_workspace", "running");
+    });
+    setSourceRecoveredHandler((wsId, serverName) => {
+      lifecycle.recordSourceRecovered(serverName, wsId);
     });
 
     const gate = config.confirmationGate ?? new NoopConfirmationGate();
@@ -1132,7 +1393,9 @@ export class Runtime {
       // resolved `maxOutputTokens`). See `resolveMessageBudget`.
     };
 
-    const { contextSkills, skillMatcher } = buildSkills(config);
+    // The skills each system plugin ships join the core pool while it is enabled.
+    const pluginSkillRoots = systemPluginRoots(resolvedPlugins);
+    const { contextSkills, skillMatcher } = buildSkills(config, pluginSkillRoots);
 
     // Request-scoped context — all identity/workspace reads go through AsyncLocalStorage.
     // Set via runWithRequestContext() in chat(), handleToolCall(), and MCP handler.
@@ -1176,6 +1439,7 @@ export class Runtime {
       dev: identityProvider instanceof DevIdentityProvider,
     });
     warnIfNoModelProvider(config, gateway, agentRuntimes.select(config.execution?.default));
+    warnOfLegacyData(workDir);
     const rt = new Runtime(
       resolveModelFn,
       agentRuntimes,
@@ -1197,6 +1461,8 @@ export class Runtime {
       getWorkspaceId,
     );
     rt._hostLoopback = hostLoopback;
+    rt._catalogListings = catalogListings;
+    rt._pluginSkillRoots = pluginSkillRoots;
     rtHolder.rt = rt;
 
     // Everything from here to `return rt` builds what a run is composed over, so
@@ -1204,8 +1470,8 @@ export class Runtime {
     // the error rather than leaving a scheduled run parked forever.
     try {
       // Declared here rather than beside `manageUsersCtx` above: both carry the
-      // runtime, because `manage_workspaces delete` cascades connector teardown
-      // through `Runtime.deleteWorkspace` rather than calling the store.
+      // runtime, because `manage_workspaces` deletes, restores and purges
+      // through the runtime rather than calling the store.
       const manageWorkspacesCtx = { getIdentity, workspaceStore, userStore, runtime: rt };
 
       // Brokered teardown and boot-state derivation dispatch through the
@@ -1218,10 +1484,11 @@ export class Runtime {
       rt._credentialStore = credentialStore;
       rt._runKey = runKey;
       rt._gatewayProviders = gatewayProviders;
+      rt._scheduler = scheduler;
       // The `credential` transport credential resolves a secret from the
       // connection's workspace, so it can only be registered once the store is
       // installed — which is why it is not in `registerBuiltinCredentialProviders`
-      // with `minted` at the top of `start`. Still ahead of
+      // with `minted` once the user store exists. Still ahead of
       // `startWorkspaceConnectors`, which is the ordering that matters: an
       // unregistered provider name fails a boot-started source outright.
       registerCredentialTransportCredentialProvider();
@@ -1268,8 +1535,19 @@ export class Runtime {
       // Phase 2: Create platform capability sources. Each is an in-process
       // MCP server reachable through `InMemoryTransport` — no subprocess.
       // `createPlatformSources` returns sources already started.
+      // The work queue opens before the sources that enqueue to it. Its lock
+      // makes a second process on this work directory fail here, at boot.
+      rt.getWorkQueue();
+      // With the lock held, no other process is mid-request here: what the
+      // intake's spool holds was left by one that stopped.
+      sweepIntakeSpool(rt.getWorkDir());
+      // Each binding's server starts before anything reads conversations, and a
+      // server that does not start refuses the boot. A bound server is a
+      // platform source like the in-process apps: its tools, resources and
+      // placements reach the shell the same way.
+      const bound = await rt.bindPlugins(resolvedPlugins, events);
       const { createPlatformSources } = await import("../platform/index.ts");
-      const platformSources = await createPlatformSources(rt, events);
+      const platformSources = [...bound, ...(await createPlatformSources(rt, events))];
       // A connector may never take the name of a source the runtime registers
       // itself; install and boot both read that from the reserved set.
       assertRuntimeSourceNamesReserved([systemTools.name, ...platformSources.map((s) => s.name)]);
@@ -1283,7 +1561,11 @@ export class Runtime {
             ? rt.getLifecycle().getInstance(serverName, owner.workspaceId)?.ref
             : await new IdentityConnectorStore({ workDir }).get(owner.userId, serverName);
         if (!ref) return undefined;
-        return telemetryCatalogId(ref, await rt.getConnectorCatalog().catalogEntries());
+        const catalogOwner: PluginOwner =
+          "workspaceId" in owner
+            ? { kind: "workspace", wsId: owner.workspaceId }
+            : { kind: "person", userId: owner.userId };
+        return telemetryCatalogId(ref, await rt.getConnectorCatalog(catalogOwner).catalogEntries());
       });
       // Make the host-resources factory accessible on `rt` so non-lifecycle
       // install paths (connector-tools, boot reload) can pull deps directly.
@@ -1298,38 +1580,23 @@ export class Runtime {
       // the user only through the identity door — never `ws_<id>-conversations`.
       const workspaceSources = platformSources.filter((s) => !isIdentitySource(s.name));
 
+      // Adopt connectors a catalog installed before installed-plugin records
+      // existed (ADR-0077), before any starts, so each starts from its
+      // rewritten ref. A no-op with no candidate: no listing or artifact read.
+      await rt.adoptExistingInstalls();
+
       // Phase 3: Start workspace connectors with per-workspace registries
+      rt._workspaceSources = workspaceSources;
       const { registries: workspaceRegistries, entries: workspaceConnectorEntries } =
-        await startWorkspaceConnectors(workspaceStore, workspaceSources, systemTools, events, {
-          workDir: resolveWorkDir(config),
-          allowInsecureRemotes,
-          // Boot re-spawn picks up host-resources handlers per workspace so
-          // a platform restart doesn't silently drop the capability for
-          // already-installed connectors.
-          getConnectorMcpDeps: connectorMcpDepsFactory,
-          // A minted fleet connector starts with its catalog entry's credential
-          // settings, or not at all. A fresh catalog per read: the source keeps
-          // this reader for its restarts, which must see the operator's edits.
-          readCatalog: () => rt.getConnectorCatalog().catalogEntries(),
-          // A brokered connector's boot readiness is its provider's answer, not a
-          // token file — the same predicate `seedUrlConnectionState` consumes.
-          managedConnectors: rt.getManagedConnectorRegistry(),
-          // Late-bound: a boot-started connection that loses auth mid-session
-          // fires this on a post-boot tool call, by which point `rt.lifecycle`
-          // is constructed. Flip the Connection to reauth_required so the UI
-          // offers "Reconnect" instead of every call failing silently.
-          onAuthLost: (wsId: string, serverName: string) => {
-            rt.lifecycle?.recordConnectionStateChange(
-              serverName,
-              wsId,
-              "_workspace",
-              "reauth_required",
-            );
-          },
-        });
+        await startWorkspaceConnectors(
+          workspaceStore,
+          workspaceSources,
+          systemTools,
+          events,
+          rt.connectorStartOptions(),
+        );
       rt._workspaceRegistries = workspaceRegistries;
       rt._platformSources = platformSources;
-      rt._workspaceSources = workspaceSources;
       // Identity sources are in no workspace registry, so no registry relays
       // their servers' notifications. This does, each to the person it names.
       relayIdentitySourceNotifications(platformSources, events);
@@ -1349,26 +1616,10 @@ export class Runtime {
         placementRegistry,
         withCatalogUi(
           workspaceConnectorEntries,
-          await bootCatalogEntries(rt),
+          await bootCatalogEntries(rt, workspaceConnectorEntries),
           (wsId, serverName, entry) => rt.warnCatalogMismatch(wsId, serverName, entry),
         ),
       );
-
-      // Reconcile connector skills to the pinned plugin catalog. They bind only
-      // at connector install, and the pin is deploy-time config — so boot (a
-      // restart) is exactly when a pin bump must reach connectors that are
-      // already installed. Best-effort + pin-gated: a no-op when nothing is
-      // stale, so steady-state boots pay only a per-connector pin comparison.
-      await bootReconcileConnectorSkills({
-        workDir: rt.getWorkDir(),
-        listWorkspaces: () => workspaceStore.list(),
-        updateWorkspaceConnectors: (wsId, connectors) =>
-          workspaceStore.update(wsId, { connectors }),
-        syncBoundSkills: (server, serverName, wsId, wd) =>
-          lifecycle.syncBoundSkills(server, serverName, wsId, wd),
-        catalogByIdMap: () => rt.getConnectorCatalog().catalogByIdMap(),
-        catalogByUrl: () => rt.getConnectorCatalog().catalogByUrl(),
-      });
 
       // Report Composio auth-config wiring across the whole catalog. Resolution is
       // lazy and per-connector, so it only ever runs for toolkits someone has
@@ -1378,31 +1629,307 @@ export class Runtime {
         catalogEntries: () => rt.getConnectorCatalog().catalogEntries(),
       });
 
-      // Boot-time visibility: the connector catalog is what Browse lists.
-      // Warn loudly if its resolved catalog path yields zero entries (missing/empty mount, mis-set
-      // NB_CURATED_CATALOG_DIR) so an empty Browse is diagnosable rather
-      // than silent.
-      await warnIfCatalogEmpty(rt.getConnectorCatalog());
+      // Read every catalog's listing once in the background, so the first
+      // Browse finds a warm copy and an unreachable catalog is logged at boot.
+      void rt._catalogListings.snapshots();
+
+      // Unattended work starts once everything a run reaches is in place.
+      await rt._runWorker?.start();
+      // Deleted workspaces whose window has passed are purged now and on an
+      // interval: their purge needs the bound plugins and the connector machinery.
+      schedulePurgeReconcile(scheduler, () => rt.purgeDeletedWorkspaces());
+      // Ended runs older than the operator's period are deleted through the bound
+      // tasks contract; with none bound there are no runs and no job.
+      rt.scheduleRunRetention(scheduler);
+      // Every workspace holds every required catalog's items (ADR-0076): now,
+      // for each workspace created later, and on an interval.
+      scheduleRequiredReconcile(scheduler, {
+        anyRequired: rt._catalogListings.catalogs().some((c) => c.policy === "required"),
+        workspaceIds: async () => (await rt._workspaceStore.list()).map((ws) => ws.id),
+        onWorkspaceCreated: (listener) => {
+          rt._workspaceStore.onCreated((ws) => listener(ws.id));
+        },
+        reconcile: (wsIds) => rt.reconcileRequiredPlugins(wsIds ? { wsIds } : {}),
+      });
 
       rt._bootReady.resolve();
       return rt;
     } catch (err) {
       rt._bootReady.reject(err);
+      await scheduler.stop(0);
+      await stopBoundServers(rt._boundServers).catch(() => {});
+      // Release the queue's lock, so a boot retried in this process can take it.
+      await rt._workQueue?.close().catch(() => {});
+      await rt._runConsents?.close().catch(() => {});
       throw err;
     }
+  }
+
+  /**
+   * Start the server of every contract binding the instance's plugins resolved
+   * to, and take each up where the kernel consumes its contract: a bound
+   * conversations server stores every turn (`contract-store.ts`), which turns
+   * chat on. Returns every bound server's tool source, already started.
+   */
+  private async bindPlugins(
+    resolved: ResolvedPlugins | null,
+    events: EventSink,
+  ): Promise<McpSource[]> {
+    if (resolved) {
+      const overlays = new Map([
+        // A person's successful `create` on the tasks contract is an automation
+        // made: `automation.created`, seen here as it passes. Only a person's
+        // call reaches an overlay (the kernel's own calls do not), and a run
+        // is refused `create`.
+        [
+          TASKS_CONTRACT,
+          (tool: string, result: ToolResult) => {
+            if (tool === "create" && !result.isError) this.reportAutomationCreated(result);
+            return result;
+          },
+        ],
+        // The files a run wrote are the host's own record of its successful
+        // `create` calls (CONTRACT.md §10.5): seen here, as they pass.
+        [
+          FILES_CONTRACT,
+          (tool: string, result: ToolResult) => {
+            this.recordFileWritten(tool, result);
+            return result;
+          },
+        ],
+      ]);
+      // Nothing is written to a workspace the kernel is purging, at any door
+      // (CONTRACT.md §10.6); `delete_workspace` is the purge itself.
+      const guards = new Map([
+        [
+          FILES_CONTRACT,
+          (tool: string, workspaceId: string | undefined) =>
+            tool !== "delete_workspace" &&
+            workspaceId !== undefined &&
+            this._workspaceStore.isDeleted(workspaceId)
+              ? `workspace_deleted: ${workspaceId} is deleted; its files take no call`
+              : null,
+        ],
+      ]);
+      this._boundServers = await startBoundServers(
+        resolved,
+        events,
+        overlays,
+        this.getConsentLedger(),
+        guards,
+        // The operator's per-file limit is the files server's too, by the host's launch convention.
+        new Map([[FILES_CONTRACT, filesServerEnv(this.getFilesConfig().maxFileSize)]]),
+      );
+      // What each contract refuses an unattended run, by the name agents call it.
+      this._unattendedRefused = new Set(
+        [...this._boundServers.values()].flatMap((server) => {
+          const name = CONTRACT_SOURCE_NAMES.get(server.contract);
+          return name ? [...server.unattendedRefused].map((tool) => `${name}__${tool}`) : [];
+        }),
+      );
+    }
+    const conversations = this._boundServers.get(CONVERSATIONS_CONTRACT);
+    if (conversations) {
+      const workspacesDir = this._workspaceStore.getWorkspacesDir();
+      this._conversations = createContractConversations(conversations.call, {
+        logLevel: this.config.logging?.level ?? "normal",
+        fallbackModel: () => this.getDefaultModel(),
+        // Identity and scope are the kernel's: the plugin creates storage for any
+        // workspace the kernel stamps, so the kernel stamps only a live one.
+        assertWorkspace: ({ workspaceId }) => {
+          assertWorkspaceRootExists(join(workspacesDir, workspaceId));
+          if (this._workspaceStore.isDeleted(workspaceId)) {
+            throw new WorkspaceNotFoundError(workspaceId);
+          }
+        },
+      });
+    }
+    const files = this._boundServers.get(FILES_CONTRACT);
+    if (files) {
+      this._files = createFilesHost(files);
+    }
+    const tasks = this._boundServers.get(TASKS_CONTRACT);
+    if (tasks) {
+      this._tasks = tasks;
+      this._runWorker = this.createTasksRunWorker(tasks);
+    }
+    return [...this._boundServers.values()].map((server) => server.source);
+  }
+
+  /** Register the job `runs.retention` over the bound tasks server, when there is one. */
+  private scheduleRunRetention(scheduler: Scheduler): void {
+    const tasks = this._boundServers.get(TASKS_CONTRACT);
+    if (!tasks) return;
+    scheduleRunRetention(scheduler, {
+      call: tasks.call,
+      retentionDays: this.getRunsConfig().retentionDays,
+      workspaceIds: async () => (await this._workspaceStore.list()).map((ws) => ws.id),
+      isDeleted: (wsId) => this._workspaceStore.isDeleted(wsId),
+    });
+  }
+
+  /**
+   * `automation.created` for a person's successful tasks `create`, in the
+   * call's request scope. Best-effort: telemetry never fails the call.
+   */
+  private reportAutomationCreated(result: ToolResult): void {
+    const ctx = getRequestContext();
+    const workspaceId = ctx?.workspaceId;
+    const ownerId = ctx?.identity?.id;
+    if (!workspaceId || !ownerId) return;
+    try {
+      captureAutomationCreated(this.getTelemetryManager(), result.structuredContent, {
+        workspaceId,
+        ownerId,
+        shellCall: ctx?.shellCall === true,
+      });
+    } catch (err) {
+      log.warn("[telemetry] automation.created not sent", {
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+
+  /**
+   * The run worker over the bound tasks server (`run-worker.ts`): it asks the
+   * server what is due, runs each occurrence through the door as the owner its
+   * run consent names, reports how it ended, and delivers the notices it is answered.
+   */
+  private createTasksRunWorker(tasks: BoundServer): RunWorker {
+    const ledger = this.getConsentLedger();
+    return createRunWorker({
+      server: {
+        call: (tool, args, scope, opts) => tasks.call(tool, args, scope, opts),
+        watch: (uri, scope) => tasks.watch(uri, scope),
+        connection: () => tasks.connection(),
+        onResourceUpdated: (listener) => tasks.source.subscribeResourceUpdated(listener),
+        onReconnected: (listener) => tasks.onReconnected(listener),
+      },
+      scheduler: this.getScheduler(),
+      queue: this.getWorkQueue(),
+      admission: this.getRunAdmission(),
+      spend: this.getSpendBalances(),
+      consent: (workspaceId, ownerId, subject, signal) =>
+        ledger.lookup({ contract: TASKS_CONTRACT, workspaceId, ownerId, subject }, signal),
+      execute: (request) => this.executeTask(request),
+      limitsOf: (limits) =>
+        effectiveRunLimits(limits ?? {}, this.getRunsConfig(), this.getMaxIterations()),
+      isMember: (wsId, ownerId) => this.isPrincipalWorkspaceMember(wsId, ownerId),
+      workspaceIds: async () => (await this._workspaceStore.list()).map((ws) => ws.id),
+      onWorkspaceCreated: (listener) => this._workspaceStore.onCreated((ws) => listener(ws.id)),
+      deliver: (wsId, notices) => this.deliverContractNotices(TASKS_CONTRACT, wsId, notices),
+      ended: (wsId, ownerId, run) => {
+        const name = CONTRACT_SOURCE_NAMES.get(TASKS_CONTRACT);
+        if (name) this.announceIdentitySourceChange(name, ownerId);
+        captureUnattendedRunEnded(this, wsId, ownerId, run);
+      },
+      deliveryRecorded: (_wsId, ownerId) => {
+        const name = CONTRACT_SOURCE_NAMES.get(TASKS_CONTRACT);
+        if (name) this.announceIdentitySourceChange(name, ownerId);
+      },
+      metered: (wsId, runId, range) =>
+        ledgerUsageByRun(this.getWorkDir(), new Set([runId]), range, wsId).get(runId),
+      dispatch: (opts) => this.dispatchUnattended(opts),
+      matchesTool: (tool, globs) => globs.some((glob) => toolNameMatchesPattern(tool, glob)),
+      runLink: (wsId, runId) => {
+        try {
+          return taskRunUrl(wsId, runId);
+        } catch (err) {
+          // A misconfigured public origin: the rest of the delivery is still worth sending.
+          log.warn("[run-worker] could not build a run link for a delivery", {
+            error: err instanceof Error ? err.message : String(err),
+          });
+          return "";
+        }
+      },
+    });
+  }
+
+  /**
+   * Put a contract implementation's notices in a workspace's inbox, under the
+   * kernel's source name for the contract. The inbox keeps one item per
+   * (source, id), so a notice answered twice is delivered once. Best-effort: a
+   * refused write is logged and changes nothing else.
+   */
+  private deliverContractNotices(
+    contract: string,
+    wsId: string,
+    notices: readonly RunNotice[],
+  ): void {
+    const source = CONTRACT_SOURCE_NAMES.get(contract) ?? contract;
+    for (const notice of notices) {
+      try {
+        this.getNotificationStore(wsId).append(source, {
+          eventId: notice.id,
+          name: "notice",
+          timestamp: new Date().toISOString(),
+          data: {},
+          _meta: {
+            "ai.nimblebrain/notification": {
+              level: notice.level,
+              title: notice.title,
+              body: notice.body,
+            },
+          },
+        });
+      } catch (err) {
+        log.warn("[runtime] could not deliver a notice", {
+          contract,
+          workspaceId: wsId,
+          noticeId: notice.id,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+    }
+  }
+
+  /** Whether this instance runs scheduled and unattended work: a plugin implements the tasks contract. */
+  isTasksEnabled(): boolean {
+    return this._tasks !== null;
+  }
+
+  /**
+   * Whether a bound contract refuses this tool (`<source>__<tool>`) to a call
+   * made inside an unattended run, as its contract document marks it.
+   */
+  isUnattendedRefused(wireName: string): boolean {
+    return this._unattendedRefused.has(wireName);
+  }
+
+  /**
+   * Whether this instance offers chat: a plugin implements the conversations
+   * contract. Chat is derived from the contract (ADR-0076), so with nothing
+   * bound every chat route answers `chat_disabled` and the shell shows no chat.
+   */
+  isChatEnabled(): boolean {
+    return this._conversations !== null;
+  }
+
+  /** The bound conversations store; throws {@link ChatDisabledError} when nothing implements the contract. */
+  private requireConversations(): ContractConversations {
+    if (!this._conversations) throw new ChatDisabledError();
+    return this._conversations;
   }
 
   /** Process a chat message. Optional per-request EventSink for SSE streaming. */
   async chat(request: ChatRequest, requestSink?: EventSink): Promise<ChatResult> {
     const lockedConvId = request.conversationId;
-    if (lockedConvId && this.activeConversations.has(lockedConvId)) {
+    // `_chatInner` refuses a request with no identity or workspace before any
+    // IO, so the empty halves never key a turn that runs.
+    const lockKey = lockedConvId
+      ? conversationKey(
+          { workspaceId: request.workspaceId ?? "", ownerId: request.identity?.id ?? "" },
+          lockedConvId,
+        )
+      : undefined;
+    if (lockedConvId && lockKey && this.activeConversations.has(lockKey)) {
       throw new RunInProgressError(lockedConvId);
     }
-    if (lockedConvId) this.activeConversations.add(lockedConvId);
+    if (lockKey) this.activeConversations.add(lockKey);
     try {
       return await this._chatInner(request, requestSink);
     } finally {
-      if (lockedConvId) this.activeConversations.delete(lockedConvId);
+      if (lockKey) this.activeConversations.delete(lockKey);
     }
   }
 
@@ -1417,26 +1944,77 @@ export class Runtime {
   // Client disconnect does NOT abort; only `cancelTurn` (Stop) does.
   // ===========================================================================
 
-  /** Whether a detached turn is currently generating for this conversation. */
-  isTurnActive(conversationId: string): boolean {
-    return this.runBus.isActive(conversationId);
+  /**
+   * Whether a detached turn is currently generating for this conversation. A
+   * turn is the scope's: the RunBus is keyed by {@link conversationKey}, so the
+   * same id in another workspace or another owner's never shares its state.
+   */
+  isTurnActive(scope: ContractScope, conversationId: string): boolean {
+    return this.runBus.isActive(conversationKey(scope, conversationId));
+  }
+
+  /**
+   * A tool result the REST door relays, with the host's facts added when it is
+   * the conversations contract's `list` or `get` (`withRestHostFacts`): whether
+   * a turn is running, the model a conversation is bound to, and its open run's
+   * state. The contract's outputs carry none of them, and the agent-facing
+   * doors relay them as the server answered. `scope` is the request's.
+   */
+  async withRestHostFacts(
+    source: string,
+    tool: string,
+    result: ToolResult,
+    scope: ContractScope,
+  ): Promise<ToolResult> {
+    const conversations = this._conversations;
+    if (!conversations || source !== CONTRACT_SOURCE_NAMES.get(CONVERSATIONS_CONTRACT)) {
+      return result;
+    }
+    return withRestHostFacts(tool, result, {
+      isActive: (id) => this.isTurnActive(scope, id),
+      of: async (id) => {
+        const known = await conversations.hostFacts(scope, id);
+        return known ? { ...known, active: this.isTurnActive(scope, id) } : null;
+      },
+    });
+  }
+
+  /**
+   * Close the conversation's last run as interrupted when it has a start, no
+   * end, and no turn is running for the conversation here: the process that
+   * ran it stopped mid-turn. A viewer opening the conversation calls it, so
+   * the turn reads as interrupted rather than unanswered.
+   */
+  async closeInterruptedTurn(scope: ContractScope, conversationId: string): Promise<void> {
+    const key = conversationKey(scope, conversationId);
+    const idle = () => !this.runBus.isActive(key) && !this.activeConversations.has(key);
+    if (!idle() || !this.isChatEnabled()) return;
+    const store = this.workspaceConversationStore(scope.workspaceId, scope.ownerId);
+    await closeInterrupted(store, conversationId, idle);
   }
 
   /** Highest event sequence number for a conversation's current/last run. */
-  turnSeq(conversationId: string): number {
-    return this.runBus.currentSeq(conversationId);
+  turnSeq(scope: ContractScope, conversationId: string): number {
+    return this.runBus.currentSeq(conversationKey(scope, conversationId));
   }
 
   /** Explicitly cancel an in-flight turn (the Stop button). */
-  cancelTurn(conversationId: string): boolean {
-    if (!this.runBus.isActive(conversationId)) return false;
+  cancelTurn(scope: ContractScope, conversationId: string): boolean {
+    const key = conversationKey(scope, conversationId);
+    if (!this.runBus.isActive(key)) return false;
     // Publish the terminal `cancelled` frame to live viewers BEFORE ending the
     // run. `RunBus.cancel` flips status to terminal synchronously, after which
     // `publish` is a no-op — so the engine's own post-abort `cancelled` publish
     // (in startTurn's catch) never reaches the SSE. Without this, the Stop
     // button aborts generation but the UI stays stuck streaming until a reload.
-    this.publishTurnEvent(conversationId, "cancelled", {});
-    return this.runBus.cancel(conversationId);
+    this.publishTurnEvent(key, "cancelled", {});
+    return this.runBus.cancel(key);
+  }
+
+  /** Reserve a turn on the RunBus; throws {@link RunInProgressError} naming the conversation. */
+  private beginTurn(key: string, conversationId: string): AbortSignal {
+    if (this.runBus.isActive(key)) throw new RunInProgressError(conversationId);
+    return this.runBus.begin(key);
   }
 
   /**
@@ -1504,13 +2082,14 @@ export class Runtime {
       // delegating to `chat()`, so without this a detached conversation would
       // reach `_chatInner` already existing and unpinned.
       model: this.resolveRequestModelString(request.model),
-      ...(request.metadata ? { metadata: request.metadata } : {}),
+      ...(request.newConversationId ? { id: request.newConversationId } : {}),
     });
 
     // The conversation's store: the caller's partition of the workspace this
     // turn acts in. A named conversation must already be there, or this throws
     // before anything shared moves.
-    const store = this.resolveChatStore(request.conversationId, wsId, ownerId);
+    const store = await this.resolveChatStore(request.conversationId, wsId, ownerId);
+    const scope: ContractScope = { workspaceId: wsId, ownerId };
 
     // This door creates conversations too, so its binding resolves under the
     // same context as the chat door's — see `buildTurnContext`.
@@ -1545,46 +2124,47 @@ export class Runtime {
       // state. Reads stay owner-gated.
       await this.assertOwnerIsWorkspaceMember(request.conversationId, wsId, ownerId);
       conversationId = existing.id;
-      signal = this.runBus.begin(conversationId);
+      signal = this.beginTurn(conversationKey(scope, conversationId), conversationId);
     } else {
       conversationId = (await runWithRequestContext(turnCtx, () => store.create(makeCreateOpts())))
         .id;
-      signal = this.runBus.begin(conversationId);
+      signal = this.beginTurn(conversationKey(scope, conversationId), conversationId);
     }
+    const turnKey = conversationKey(scope, conversationId);
 
     // Seed the run stream with the user's message so the turn is
     // self-contained: any viewer (sender, other tab, post-refresh) can
     // reconstruct user + assistant from replay alone, no optimistic client
     // state required.
-    this.publishTurnEvent(conversationId, "user.message", {
+    this.publishTurnEvent(turnKey, "user.message", {
       content: request.message,
       ...(ownerId ? { userId: ownerId } : {}),
       ...(request.pluginRequestAnswer ? { pluginRequestAnswer: request.pluginRequestAnswer } : {}),
       timestamp: new Date().toISOString(),
     });
 
-    const busSink = this.createRunBusSink(conversationId);
+    const busSink = this.createRunBusSink(turnKey);
     // Detached: run to completion regardless of the caller's connection.
     void this.chat({ ...request, workspaceId: wsId, conversationId, signal }, busSink)
       .then((result) => {
         // Publish a terminal `done` carrying the final result so viewers
         // finalize the assistant message, then close the run.
-        this.publishTurnEvent(conversationId, "done", chatResponseBody(result));
-        this.runBus.end(conversationId, "done");
+        this.publishTurnEvent(turnKey, "done", chatResponseBody(result));
+        this.runBus.end(turnKey, "done");
       })
       .catch((err) => {
         if (signal.aborted) {
-          this.publishTurnEvent(conversationId, "cancelled", {});
-          this.runBus.end(conversationId, "cancelled");
+          this.publishTurnEvent(turnKey, "cancelled", {});
+          this.runBus.end(turnKey, "cancelled");
         } else {
-          this.publishTurnEvent(conversationId, "error", {
+          this.publishTurnEvent(turnKey, "error", {
             error:
               err instanceof ModelAuthError || err instanceof AgentRuntimeError
                 ? err.code
                 : "engine_error",
             message: err instanceof Error ? err.message : String(err),
           });
-          this.runBus.end(conversationId, "error");
+          this.runBus.end(turnKey, "error");
         }
       })
       // The owner's conversation views read `active` from the RunBus on each
@@ -1600,28 +2180,33 @@ export class Runtime {
    * Live fan-out hook for detached-turn events. The API layer sets this to
    * forward each published event to the per-conversation SSE manager so
    * connected viewers tail in real time. Buffering/replay stays in the RunBus;
-   * this is purely the live edge.
+   * this is purely the live edge. `key` is the conversation's
+   * {@link conversationKey}, the key its viewers subscribe under.
    */
-  onTurnEvent?: (conversationId: string, event: BufferedRunEvent) => void;
+  onTurnEvent?: (key: string, event: BufferedRunEvent) => void;
 
   /** Replay snapshot of an in-flight turn for a newly connecting viewer. */
-  getTurnReplay(conversationId: string, afterSeq: number): BufferedRunEvent[] {
-    return this.runBus.bufferedSince(conversationId, afterSeq);
+  getTurnReplay(
+    scope: ContractScope,
+    conversationId: string,
+    afterSeq: number,
+  ): BufferedRunEvent[] {
+    return this.runBus.bufferedSince(conversationKey(scope, conversationId), afterSeq);
   }
 
   /** Publish a frame the runtime builds itself: typed by the conversation stream's catalog. */
   private publishTurnEvent<K extends TurnFrame>(
-    conversationId: string,
+    key: string,
     type: K,
     data: ConversationStreamEvents[K],
   ): void {
-    this.publishToRunBus(conversationId, type, data);
+    this.publishToRunBus(key, type, data);
   }
 
   /** Publish to the RunBus (buffer/replay) and fan out live (SSE viewers). */
-  private publishToRunBus(conversationId: string, type: string, data: unknown): void {
-    const buffered = this.runBus.publish(conversationId, type, data);
-    if (buffered) this.onTurnEvent?.(conversationId, buffered);
+  private publishToRunBus(key: string, type: string, data: unknown): void {
+    const buffered = this.runBus.publish(key, type, data);
+    if (buffered) this.onTurnEvent?.(key, buffered);
   }
 
   /**
@@ -1630,11 +2215,11 @@ export class Runtime {
    * `src/api/schemas/events-drift-guard.ts` holds each forwarded payload to its
    * `ConversationStreamEvents` entry.
    */
-  private createRunBusSink(conversationId: string): EventSink {
+  private createRunBusSink(key: string): EventSink {
     return {
       emit: (event: EngineEvent) => {
         if (!isStreamedRunEvent(event)) return;
-        this.publishToRunBus(conversationId, event.type, event.data);
+        this.publishToRunBus(key, event.type, event.data);
       },
     };
   }
@@ -1665,7 +2250,13 @@ export class Runtime {
     // stored there, so the workspace a request names is the one the turn runs
     // in. It is what the run is walled to AND what its prompt narrates.
     const convWsId = requireRequestWorkspace(request.workspaceId);
-    const store = this.resolveChatStore(request.conversationId, convWsId, ownerId);
+    // The turn's reads of its conversation end with the turn (its writes do not).
+    const store = await this.resolveChatStore(
+      request.conversationId,
+      convWsId,
+      ownerId,
+      request.signal,
+    );
 
     const turnCtx = await this.buildTurnContext(requestIdentity, convWsId);
 
@@ -1682,7 +2273,7 @@ export class Runtime {
       workspaceId: convWsId,
       // The conversation's model binding, fixed for its whole life.
       model: this.resolveRequestModelString(request.model),
-      ...(request.metadata ? { metadata: request.metadata } : {}),
+      ...(request.newConversationId ? { id: request.newConversationId } : {}),
     });
 
     // Resume an existing conversation only if the caller owns it (the ownerId
@@ -1740,6 +2331,11 @@ export class Runtime {
       // the workspace's `models.fast` override, which decides the model.
       onEstablished: () => this.maybeGenerateTitle(conversation, request, store),
     });
+
+    // The store records the turn's events as the engine emits them, without
+    // waiting. Settle them before answering, so a reload after the reply (or
+    // after a detached turn's `done`) reads the reply.
+    await store.flush();
 
     return {
       response: handle.output,
@@ -1832,9 +2428,10 @@ export class Runtime {
       workspaceId: runWsId,
       briefingWorkspaceId: runWsId,
       input: {
-        content: [{ type: "text", text: request.prompt }],
+        content: [{ type: "text", text: renderUnattendedPrompt(request) }],
         userId: requestIdentity.id,
         ...(request.allowedTools ? { allowedTools: request.allowedTools } : {}),
+        ...(request.consentedTools ? { consentedTools: request.consentedTools } : {}),
         ...(request.skills?.length ? { skills: request.skills } : {}),
       },
       budget: {
@@ -1855,8 +2452,8 @@ export class Runtime {
       onAbort: "partial",
     });
 
-    // The deliverable (output), the activity log (toolCalls), and the usage go
-    // back to the caller, which persists the run result under `runId`.
+    // The deliverable (output), the activity log (toolCalls), the usage and
+    // the files it wrote go back to the caller, which reports the run.
     return {
       output: handle.output,
       runId: handle.runId,
@@ -1867,7 +2464,46 @@ export class Runtime {
       costUsd: handle.costUsd,
       ...(handle.unpricedCalls ? { unpricedCalls: handle.unpricedCalls } : {}),
       skillsDelivered: handle.skillsDelivered,
+      filesWritten: this.takeFilesWritten(handle.runId),
     };
+  }
+
+  /**
+   * The files a run reads its attachments' bodies from: the bound plugin, as
+   * `host` walled to the run's workspace and owner, with the turn's
+   * conversation or the run's id in the context. Null when files are off.
+   */
+  private runFiles(workspaceId: string, ownerId: string, ctx: RequestContext): RehydrateFiles {
+    const host = this.getFiles();
+    if (!host) return null;
+    const scope: OwnerScope = { workspaceId, ownerId };
+    if (ctx.conversationId) scope.conversationId = ctx.conversationId;
+    if (ctx.runId) scope.runId = ctx.runId;
+    return { host, scope };
+  }
+
+  /**
+   * Record a successful `create` on the files contract made inside a run: its
+   * `files://<file.id>` and the `file.filename` from the call's own output
+   * (`{ file }`). No other tool's output is read for files.
+   */
+  private recordFileWritten(tool: string, result: ToolResult): void {
+    const runId = getRequestContext()?.runId;
+    if (tool !== "create" || result.isError || !runId) return;
+    const out = (result.structuredContent ?? {}) as { file?: { id?: unknown; filename?: unknown } };
+    const file = out.file;
+    if (typeof file?.id !== "string" || typeof file.filename !== "string") return;
+    const written = this._filesWritten.get(runId) ?? [];
+    written.push({ uri: fileIdToUri(file.id), name: file.filename });
+    this._filesWritten.set(runId, written);
+  }
+
+  /** The files a run wrote (see {@link recordFileWritten}), taken: the record is the run's alone. */
+  private takeFilesWritten(runId: string): TaskResult["filesWritten"] {
+    // Optional because a prototype-built test double has no fields.
+    const written = this._filesWritten?.get(runId) ?? [];
+    this._filesWritten?.delete(runId);
+    return written;
   }
 
   /**
@@ -1954,7 +2590,7 @@ export class Runtime {
     // after the gate, is what keeps a refused resume from writing to a log it
     // may no longer act in.
     const userMessage = buildOpeningMessage(spec.input);
-    if (binding) await binding.store.append(binding.conversation, userMessage);
+    if (binding) await appendOpeningMessage(binding, userMessage);
     callEstablished(spec, reqCtx, runId);
 
     // Read the resumed conversation once, before composition: calibration, the
@@ -1970,7 +2606,7 @@ export class Runtime {
       attended,
       briefingWsId,
       activeWorkspace,
-      carry: conversationCarry(recordedHistory),
+      carry: carryOf(recordedHistory, userMessage),
       promotesTools: agentRuntime.capabilities.promotesTools,
     });
     const { tools, skill, systemPrompt, stableSystem, volatileHead } = composed;
@@ -2012,17 +2648,17 @@ export class Runtime {
       recordedHistory,
     );
 
-    // Files are workspace-owned: rehydrate a `files://` URI from the workspace
-    // the run acts in, under the owner's partition — never another workspace's
-    // store. For a chat that is the workspace its request addresses, where a
-    // resumed conversation and its attachments are stored. For a one-shot run this is a pass-through
-    // unless the prompt carries file refs, run for shape consistency with the
-    // engine's message contract.
-    const fileStore = this.getWorkspaceFileStore(spec.workspaceId, ownerId);
-    const messages = await rehydrateUserResources(effectiveHistory, fileStore, {
-      model: spec.model,
-      maxExtractedTextSize: this.getFilesConfig().maxExtractedTextSize,
-    });
+    // An attachment's `files://` URI is resolved in the workspace the run acts
+    // in, walled to its owner, never another workspace's. For a chat that is
+    // the workspace its request addresses, where a resumed conversation and its
+    // attachments live. For a one-shot run this is a pass-through unless the
+    // prompt carries file refs, run for shape consistency with the engine's
+    // message contract.
+    const messages = await rehydrateUserResources(
+      effectiveHistory,
+      this.runFiles(spec.workspaceId, ownerId, reqCtx),
+      { model: spec.model, maxExtractedTextSize: this.getFileReadMaxBytes() },
+    );
 
     const perRequestHooks = this.buildRunHooks(spec, binding, messageBudget.budget);
 
@@ -2034,7 +2670,7 @@ export class Runtime {
     // org/workspace/user + connector always-on; vendored core excluded).
     const composedSkills = composedSkillNames(composed);
     // The tools a run calls read the composed skills from its request context.
-    const runCtx: RequestContext = { ...reqCtx, composedSkills };
+    const runCtx = runRequestContext(reqCtx, composedSkills, agentRuntime);
     const skillsLoaded = buildSkillsLoadedPayload(
       collectLoadedSkills({
         trigger: composed.skillMatch,
@@ -2046,7 +2682,14 @@ export class Runtime {
     // the volatile head moves to the latest user message for caching, but its
     // tokens still belong to the `system_prompt` source in this digest.
     const latestUser = messages.findLast((message) => message.role === "user");
-    const engineSystem = resolveEngineSystem(messages, stableSystem, volatileHead);
+    const engineSystem = sendTurnContext({
+      stored: effectiveHistory,
+      messages,
+      stableSystem,
+      volatileHead,
+      runId,
+      binding,
+    });
     const injectedUser = messages.findLast((message) => message.role === "user");
     const firstWindow = buildTransformContext(
       messageBudget.budget,
@@ -2066,7 +2709,7 @@ export class Runtime {
       signal: spec.signal,
       ownLimitMs: spec.budget.maxRunDurationMs,
       credentialed: this.mintsModelCredential(agentRuntime),
-      ceilingMs: this.getTasksConfig().maxRunDurationMs,
+      ceilingMs: this.getRunsConfig().maxRunDurationMs,
       runtimeId: agentRuntime.id,
     });
     const engineConfig = this.buildTurnEngineConfig({
@@ -2089,6 +2732,8 @@ export class Runtime {
         ...this.collectInjectedConnectorSkills(effectiveHistory),
         ...composedSkills,
       ],
+      // Also from the un-rehydrated history, for the same reason.
+      schemaReads: collectSchemaReads(effectiveHistory),
       signal: deadline.signal,
     });
 
@@ -2128,7 +2773,7 @@ export class Runtime {
       identityId: ownerId,
       workspaceId: spec.workspaceId,
       perCallWorkspaceMap,
-      allowedTools: spec.input.allowedTools,
+      runTools: spec.input,
       attended,
     });
 
@@ -2321,6 +2966,14 @@ export class Runtime {
     return completeWithModel(this.resolveModelFn(slot));
   }
 
+  /**
+   * Whether a chat's runtime promotes tools (`RuntimeCapabilities.promotesTools`):
+   * what a chat's prompt says about reaching an unlisted tool follows it.
+   */
+  chatPromotesTools(): boolean {
+    return this.agentRuntimes.select(this.config.execution?.default).capabilities.promotesTools;
+  }
+
   private agentRuntimeFor(spec: RunSpec, runId: string): AgentRuntime {
     const preferred = this.agentRuntimes.select(this.config.execution?.default);
     const unheld = termTheRuntimeCannotHold(preferred, spec, this.holdsByGrant(preferred));
@@ -2353,7 +3006,13 @@ export class Runtime {
     spec: RunSpec,
     engineConfig: EngineConfig,
     agentRuntime: AgentRuntime,
-  ): { release: () => void; grant?: number; boundBy?: string; settle?: EventSink } {
+  ): {
+    release: () => void;
+    grant?: number;
+    boundBy?: string;
+    settle?: EventSink;
+    stopOf?: SpendHold["stopOf"];
+  } {
     const accounts = spec.budget.spendAccounts ?? [];
     const cap = spec.budget.maxRunInputTokens;
     if (!this.holdsByGrant(agentRuntime)) {
@@ -2363,7 +3022,7 @@ export class Runtime {
         rates: resolveRates(spec.model),
       });
       engineConfig.spend = hold;
-      return { release: () => hold.release() };
+      return { release: () => hold.release(), stopOf: hold.stopOf };
     }
     if (!accounts.length) {
       return cap === undefined ? { release: () => {} } : { release: () => {}, grant: cap };
@@ -2376,6 +3035,7 @@ export class Runtime {
     const cappedBelow = cap !== undefined && cap <= share.tokens;
     return {
       release: () => hold.release(),
+      stopOf: hold.stopOf,
       grant: cappedBelow ? cap : share.tokens,
       ...(!cappedBelow && share.accountId !== undefined ? { boundBy: share.accountId } : {}),
       settle: {
@@ -2453,14 +3113,14 @@ export class Runtime {
     }
 
     // ── The tool set ────────────────────────────────────────────────────────
-    // An unattended run's `allowedTools` bounds what its router reaches (see
-    // `_buildIdentityToolRouter`), so the same predicate bounds what it is
-    // shown; otherwise the model is offered tools every call to which is refused.
+    // An unattended run's `allowedTools`, within its owner's consent, bounds what
+    // its router reaches (see `_buildIdentityToolRouter`), so the same predicate
+    // bounds what it is shown; otherwise the model is offered tools every call to
+    // which is refused.
+    const runToolAllowed = attended ? undefined : runToolFilter(spec.input);
     const runAllowedTools = attended ? undefined : spec.input.allowedTools;
     const listedTools = await this.listRunTools(spec.workspaceId, identity, attended);
-    const allTools = runAllowedTools
-      ? listedTools.filter((t) => isToolAllowedForRun(t.name, runAllowedTools))
-      : listedTools;
+    const allTools = listedTools.filter((t) => runToolAllowed?.(t.name) ?? true);
     if (runAllowedTools?.length) {
       await this.assertDeclaredToolsReachable(spec.workspaceId, identity.id, runAllowedTools);
     }
@@ -2491,20 +3151,28 @@ export class Runtime {
     // before the matcher, which takes its `capability` skills as candidates.
     // The partition is threaded into the catalog and candidates below, so
     // discovery happens once per run.
-    const connectorPoolRaw = await this.discoverConnectorSkillsByRole(spec.workspaceId, {
-      // Exclude only the ONE skill `<app-guide>` carries, resolved above — not
-      // the entered server (its other skills must still route by strategy), and
-      // not a same-pathed skill published by any other server.
-      ...(focusedServerName && focusedSkillUri
-        ? { excludeSkill: { serverName: focusedServerName, uri: focusedSkillUri } }
-        : {}),
-    });
+    //
+    // A run that uses the call tool excludes none: its system prompt is the same
+    // with and without an app in focus, so the skill stays in the catalog or the
+    // always-on text, and `focusedGuide` keeps it from being sent twice.
+    // Otherwise exclude only the ONE skill `<app-guide>` carries, resolved above
+    // — not the entered server (its other skills must still route by strategy),
+    // and not a same-pathed skill published by any other server.
+    const excludeSkill = guideSkillRef(focusedServerName, focusedSkillUri);
+    const connectorPoolRaw = await this.discoverConnectorSkillsByRole(
+      spec.workspaceId,
+      ctx.promotesTools && excludeSkill ? { excludeSkill } : {},
+    );
     // Connector guidance is mutable by name too — `listActivatableSkills` puts it
     // in the catalog the model reads, so it is a name the model will pass.
     const connectorPool = {
       context: withoutSuppressed(connectorPoolRaw.context, suppressed),
       capability: withoutSuppressed(connectorPoolRaw.capability, suppressed),
     };
+
+    const guide = focusedGuide(connectorPool, focusedApp, excludeSkill);
+    focusedApp = guide.focusedApp;
+    const { guideSkill } = guide;
 
     // Per-run trigger match, over the run's pool AND the workspace's
     // server-published skills. A connector's skill declares `triggers` in the
@@ -2523,7 +3191,10 @@ export class Runtime {
     let skillMatch: SkillMatch | null = null;
     if (spec.input.matchOn !== undefined) {
       const requestMatcher = new SkillMatcher();
-      requestMatcher.load([...poolCapability, ...connectorPool.capability]);
+      requestMatcher.load([
+        ...poolCapability,
+        ...connectorPool.capability.filter((s) => s !== guideSkill),
+      ]);
       skillMatch = matchConversation(
         (text) => requestMatcher.match(text),
         spec.input.matchOn,
@@ -2542,17 +3213,20 @@ export class Runtime {
     // expensive cache bust. `synthesizeConnectorSkill` stamps no `allowedTools`, so a
     // server-published skill firing does not move the block; a workspace-authored
     // one that declares the field always could, before and after this.
-    const { direct: tools, proxied } = surfaceTools(allTools, skill, {
-      ...buildSurfaceOptions(focusedServerName, spec.input.allowedTools),
+    //
+    // A runtime that does not promote gets the call tool's list instead, which
+    // neither the match nor the focus nor the conversation changes; the tools
+    // they point to are named in the per-turn head.
+    const { tools, hasProxiedTools, callTool } = runToolSurface(allTools, skill, {
+      focusedServerName,
+      requestAllowedTools: spec.input.allowedTools,
       carriedTools: carry.calledTools,
+      hasFiles: carry.hasFiles,
+      promotesTools: ctx.promotesTools,
     });
-    // Promotion guidance describes the native loop. A runtime served by the
-    // tool projection gets every tool from the start, so for it nothing is
-    // proxied, whatever the surfacing held back for a native run.
-    const hasProxiedTools = ctx.promotesTools && proxied.length > 0;
 
-    // Per-user preferences from the authenticated identity.
-    const prefs = buildPromptPrefs(identity);
+    // Per-user preferences, with the person's effective timezone.
+    const prefs = await this.promptPrefsFor(identity);
     const workspaceContext = buildWorkspaceContext(briefingWsId, activeWorkspace);
 
     // Server-published skills route by the strategy they DECLARE: `dynamic`
@@ -2585,7 +3259,7 @@ export class Runtime {
     const requestContextSkills = [...poolContext, ...connectorContext];
     // The trigger-matched skill is already in the prompt this turn, so no
     // other channel delivers it again.
-    const composedNames = skill ? [skill.manifest.name] : [];
+    const composedNames = [skill, guideSkill].flatMap((s) => (s ? [s.manifest.name] : []));
 
     // Skill catalog + surface-once candidates share one read of the workspace's
     // connector-overlay store — the pools are all computed above on this path
@@ -2638,6 +3312,7 @@ export class Runtime {
       layer3Entries,
       attended ? "chat" : "task",
       skillCatalog,
+      callTool,
     );
     // Budget + telemetry size counts every segment: the volatile head still
     // consumes context even though it now rides the latest user message instead
@@ -2651,12 +3326,14 @@ export class Runtime {
       skillMatch: composedMatch,
       alwaysOnSkills: requestContextSkills,
       connectorSkillCandidates: boundSkillCandidates({
+        appInstructions: appInstructionsCandidates(apps),
         fsCapability: poolCapability,
         connectorCapability,
         overlays: connectorOverlayCandidates,
         alreadyComposed: composedNames,
       }),
       declaredSkills,
+      guideSkill: guideSkill?.manifest.name ?? null,
       stableSystem,
       volatileHead,
       systemPrompt,
@@ -2740,12 +3417,13 @@ export class Runtime {
    * operates WITHIN it.
    *
    * An unattended run can ingest untrusted content with nobody watching, so
-   * both durable-authoring surfaces are subtracted: it must not rewrite, spawn,
-   * or fire tasks (`isTaskForbiddenIdentityTool`), nor author a skill
-   * (`isTaskForbiddenSkillTool` — durable guidance that would load itself into
-   * later conversations). An attended run keeps both; there is a human in the
-   * loop. Neither filter needs its own `unattended` check — `attended` is the
-   * one axis the run's trigger decides.
+   * both durable-authoring surfaces are subtracted: every contract tool its
+   * document marks `unattended: "refused"` (`isUnattendedRefused`: authoring,
+   * starting or stopping tasks), and skill authoring (`isTaskForbiddenSkillTool`
+   * — durable guidance that would load itself into later conversations). An
+   * attended run keeps both; there is a human in the loop. Neither filter needs
+   * its own `unattended` check — `attended` is the one axis the run's trigger
+   * decides.
    */
   private async listRunTools(
     wsId: string,
@@ -2765,7 +3443,7 @@ export class Runtime {
         .filter((t) => visible(t.name) && (attended || !isTaskForbiddenSkillTool(t.name)))
         .map(toToolSchema),
       ...identityTools
-        .filter((t) => visible(t.name) && (attended || !isTaskForbiddenIdentityTool(t.name)))
+        .filter((t) => visible(t.name) && (attended || !this.isUnattendedRefused(t.name)))
         .map(toToolSchema),
     ];
   }
@@ -2898,8 +3576,7 @@ export class Runtime {
   /**
    * Resolve (owning) or create the conversation for a chat turn.
    *
-   * Enforces the ownerId privacy gate and preserves request metadata onto a
-   * resumed conversation. The disambiguation between "doesn't exist" (→ create)
+   * Enforces the ownerId privacy gate. The disambiguation between "doesn't exist" (→ create)
    * and "exists but isn't yours" (→ throw) matters: silently creating a new
    * conversation for a foreign id would mask a takeover attempt as a normal flow.
    *
@@ -2909,7 +3586,7 @@ export class Runtime {
    */
   private async loadOrCreateConversation(
     request: ChatRequest,
-    store: EventSourcedConversationStore,
+    store: ConversationEventStore,
     makeCreateOpts: () => CreateConversationOptions,
     ownerId: string,
     convWsId: string,
@@ -2930,11 +3607,6 @@ export class Runtime {
       conversation = existing;
     } else {
       conversation = await store.create(makeCreateOpts());
-    }
-
-    // Preserve metadata on resumed conversations (don't overwrite).
-    if (request.metadata && !conversation.metadata) {
-      conversation.metadata = request.metadata;
     }
     return { conversation, resumed };
   }
@@ -3074,7 +3746,7 @@ export class Runtime {
   private maybeGenerateTitle(
     conversation: Conversation,
     request: ChatRequest,
-    store: EventSourcedConversationStore,
+    store: ConversationEventStore,
   ): void {
     if (conversation.title !== null) return;
     const titleSlot = this.getModelSlot("fast");
@@ -3140,6 +3812,7 @@ export class Runtime {
     contextAssembled: ContextAssembledPayload;
     connectorSkillCandidates: EngineConfig["connectorSkillCandidates"];
     alreadyInjectedConnectorSkills: EngineConfig["alreadyInjectedConnectorSkills"];
+    schemaReads: EngineConfig["schemaReads"];
     signal: AbortSignal | undefined;
   }): EngineConfig {
     return {
@@ -3161,6 +3834,7 @@ export class Runtime {
       },
       connectorSkillCandidates: opts.connectorSkillCandidates,
       alreadyInjectedConnectorSkills: opts.alreadyInjectedConnectorSkills,
+      ...(opts.schemaReads?.length ? { schemaReads: opts.schemaReads } : {}),
       // Cancellation: thread the caller's signal into the engine, which checks it
       // between iterations and forwards it down to every tool call.
       ...(opts.signal ? { signal: opts.signal } : {}),
@@ -3183,22 +3857,22 @@ export class Runtime {
     identityId: string;
     workspaceId: string;
     perCallWorkspaceMap: Map<string, string>;
-    allowedTools: string[] | undefined;
+    /** The run's tool lists (`allowedTools`, `consentedTools`). */
+    runTools: { allowedTools?: string[]; consentedTools?: string[] };
     attended: boolean;
   }): ToolRouter {
     const { identityId, workspaceId, perCallWorkspaceMap, attended } = opts;
-    // An unattended run's `allowedTools` is its owner's limit, so it bounds what
-    // the run can reach. A chat's only sets the turn-start tools: the person is
-    // present, and a hidden tool stays promotable through `nb__manage_tools`.
-    const allowedTools = attended ? undefined : opts.allowedTools;
+    // An unattended run's tools are its owner's limit, so they bound what the run
+    // can reach (`runToolFilter`). A chat's `allowedTools` only sets the turn-start
+    // tools: the person is present, and a hidden tool stays promotable through
+    // `nb__manage_tools`.
+    const isToolAllowed = attended ? undefined : runToolFilter(opts.runTools);
     return new IdentityToolRouter({
       identityId,
       workspaceId,
       runtime: this,
       caller: attended ? "chat" : "task",
-      ...(allowedTools
-        ? { isToolAllowed: (name: string) => isToolAllowedForRun(name, allowedTools) }
-        : {}),
+      ...(isToolAllowed ? { isToolAllowed } : {}),
       onWorkspaceDispatch: (callId, wsId) => {
         perCallWorkspaceMap.set(callId, wsId);
       },
@@ -3245,7 +3919,7 @@ export class Runtime {
 
   async reloadSkills(): Promise<void> {
     const all = loadAllSkills(this.config.skillDirs, globalSkillDir(this.config));
-    const core = loadCoreSkills();
+    const core = [...loadCoreSkills(), ...loadSystemPluginSkills(this._pluginSkillRoots)];
     const combined = [...core, ...all];
     const { context, skills } = partitionSkills(combined);
     this.contextSkills = context;
@@ -3577,7 +4251,7 @@ export class Runtime {
       if (entry) skills.push(discoveredSkillFromEntry(entry));
       else log.warn("[skill] invalid skills/list entry dropped", { source: source.name });
     }
-    const named = disambiguateSkillNames(skills);
+    const named = withoutReservedSkillNames(disambiguateSkillNames(skills), source.name);
     if (!ok) return { skills: named, shortfall: "enumeration_failed" };
     if (truncated) return { skills: named, shortfall: "enumeration_truncated" };
     return { skills: named };
@@ -3599,8 +4273,8 @@ export class Runtime {
       .find((s) => s.name === serverName);
     const unwrapped = source instanceof SharedSourceRef ? source.unwrap() : source;
     if (!(unwrapped instanceof McpSource)) return { ok: false, reason: "unreachable" };
-    const text = await unwrapped
-      .readResource(entry.uri)
+    // A skill body is cached for the whole workspace, so its read names no person.
+    const text = await runForNoOne(() => unwrapped.readResource(entry.uri))
       .then((data) => data?.text)
       .catch(() => undefined);
     if (!text) {
@@ -3697,7 +4371,8 @@ export class Runtime {
   /** Check if an MCP source exposes a specific resource URI. */
   private async hasResource(source: McpSource, uri: string): Promise<boolean> {
     try {
-      const data = await source.readResource(uri);
+      // Part of skill discovery, which is shared by the workspace: names no person.
+      const data = await runForNoOne(() => source.readResource(uri));
       return data !== null;
     } catch {
       return false;
@@ -3793,13 +4468,9 @@ export class Runtime {
     // Servers with a materialized connector overlay: skip synthesizing their
     // `skill://…/SKILL.md` guidance — the curated overlay supersedes it (and
     // would otherwise double the guidance under two framings). A server "has an
-    // overlay" iff its persisted ref carries a non-empty `skillsLock`.
-    // The lock's shas key the overlay affinity check to the overlay version.
-    const overlayLocks = new Map<string, string>();
-    for (const i of this.getConnectorInstancesForWorkspace(wsId)) {
-      const lock = i.ref && "skillsLock" in i.ref ? i.ref.skillsLock : undefined;
-      if (lock?.length) overlayLocks.set(i.serverName, lock.map((e) => e.sha).join(","));
-    }
+    // overlay" iff an installed plugin's record lists a skill bound to it. The
+    // shas key the overlay affinity check to the overlay version.
+    const overlayLocks = await this.managedOverlayShas({ kind: "workspace", wsId });
 
     const candidates: string[] = [];
     const overlaidSources: ToolSource[] = [];
@@ -3865,6 +4536,32 @@ export class Runtime {
   }
 
   /**
+   * The connections `owner`'s installed plugins bind a managed skill to, each
+   * with the shas of those skills: the record's own account of the overlay a
+   * connection has. Unreadable records read as none.
+   */
+  private async managedOverlayShas(owner: PluginOwner): Promise<Map<string, string>> {
+    const out = new Map<string, string[]>();
+    let records: InstalledPluginRecord[] = [];
+    try {
+      records = await this.getPluginRecords().list(owner);
+    } catch {
+      return new Map();
+    }
+    for (const record of records) {
+      for (const skill of record.skills) {
+        const connector = skill.server
+          ? record.connectors.find((c) => c.key === skill.server)
+          : undefined;
+        if (!connector) continue;
+        const serverName = connectionOf(connector);
+        out.set(serverName, [...(out.get(serverName) ?? []), skill.sha]);
+      }
+    }
+    return new Map([...out].map(([k, v]) => [k, v.join(",")]));
+  }
+
+  /**
    * Build apps list from in-memory lifecycle instances for system-prompt
    * injection (§7.3).
    */
@@ -3874,7 +4571,7 @@ export class Runtime {
   async buildAppsList(workspaceId: string): Promise<PromptAppInfo[]> {
     const instances = this.getConnectorInstancesForWorkspace(workspaceId);
     const registry = this._workspaceRegistries.get(workspaceId);
-    const titles = await this.connectorTitles();
+    const titles = await this.connectorTitles({ kind: "workspace", wsId: workspaceId });
 
     const apps: PromptAppInfo[] = [];
     for (const instance of instances) {
@@ -3891,9 +4588,9 @@ export class Runtime {
    * is absent, and callers show its server name. A catalog read that fails
    * yields no titles rather than failing the caller, which only displays them.
    */
-  async connectorTitles(): Promise<ReadonlyMap<string, string>> {
+  async connectorTitles(owner?: PluginOwner): Promise<ReadonlyMap<string, string>> {
     try {
-      return catalogTitleByServerName(await this.getConnectorCatalog().catalogEntries());
+      return catalogTitleByServerName(await this.getConnectorCatalog(owner).catalogEntries());
     } catch (err) {
       log.warn("[runtime] connector titles unavailable; showing server names", {
         error: err instanceof Error ? err.message : String(err),
@@ -4111,43 +4808,32 @@ export class Runtime {
   }
 
   /**
-   * The workspace-owned file store for one owner in one workspace
-   * (`workspaces/<wsId>/files/<ownerId>/`). Files are workspace-owned, so the
-   * workspace is the boundary: this is the single sanctioned `FileStore`
-   * constructor outside the store module itself — `check:file-paths` rejects the
-   * identity-scoped files dir. Cheap (closures over a path); not memoized here
-   * because callers are per-request.
+   * The kernel's client of the files contract: the calls it makes as `host`
+   * on the bound files plugin and its transfer client. Null when no plugin
+   * implements the contract (files off), so no door takes or serves a file.
    */
-  getWorkspaceFileStore(wsId: string, ownerId: string): FileStore {
-    const store = createFileStore(workspaceFilesDir(resolveWorkDir(this.config), wsId, ownerId));
-    // Keep the file locator's `fileId → wsId` memo current at the write sites,
-    // where the workspace is known — so a freshly uploaded file serves O(1) and
-    // a deleted one is forgotten. The locator stays correct without these (a
-    // cold miss walks disk); they just keep the hot path hot.
-    //
-    // The same sites announce the write to the owner's file views. Every file
-    // write passes through here — the `files__*` tools, REST uploads, chat
-    // attachments — so no door can write without announcing.
-    const locator = this.getFileLocator();
-    const announce = () => this.announceIdentitySourceChange("files", ownerId);
-    return {
-      ...store,
-      saveFile: async (data, filename, mimeType) => {
-        const result = await store.saveFile(data, filename, mimeType);
-        locator.remember(ownerId, result.id, wsId);
-        announce();
-        return result;
-      },
-      appendRegistry: async (entry) => {
-        await store.appendRegistry(entry);
-        announce();
-      },
-      deleteFile: async (id) => {
-        await store.deleteFile(id);
-        locator.forget(ownerId, id);
-        announce();
-      },
-    };
+  getFiles(): FilesHost | null {
+    return this._files;
+  }
+
+  /** Whether files are on: a plugin implements the files contract. */
+  isFilesEnabled(): boolean {
+    return this._files !== null;
+  }
+
+  /**
+   * Announce a write the kernel made to an owner's files (an intake) to that
+   * owner's file views, as the plugin's own tools are announced.
+   */
+  announceFilesChange(ownerId: string): void {
+    const name = CONTRACT_SOURCE_NAMES.get(FILES_CONTRACT);
+    if (name) this.announceIdentitySourceChange(name, ownerId);
+  }
+
+  /** The `maxBytes` the kernel passes to the files plugin's `read`: the text budget, within the contract's bound. */
+  getFileReadMaxBytes(): number {
+    const budget = Math.floor(this.getFilesConfig().maxExtractedTextSize);
+    return Math.min(READ_TEXT_BOUND, Math.max(1, Number.isFinite(budget) ? budget : 1));
   }
 
   /** Get the ToolRegistry for the current request's workspace (from AsyncLocalStorage context). */
@@ -4334,6 +5020,10 @@ export class Runtime {
       this._systemSource,
       this.defaultEvents,
     );
+    // The run worker serves every workspace from boot and from its creation; a
+    // record that appeared without the store's create (written to the volume
+    // directly) is served from its first reach rather than at the next interval.
+    this._runWorker?.serve(wsId);
     // Wire permission context so the registry can gate disallowed tools
     // before they reach the source.execute() path.
     wsRegistry.setPermissionContext(
@@ -4350,74 +5040,25 @@ export class Runtime {
   }
 
   /**
-   * Process-wide file locator: resolves a globally-unique `fileId` to the
-   * workspace it lives under, within the caller's own owner partitions. Backs
-   * the bare `GET /v1/files/:fileId` serve path (no workspace in the URL, so a
-   * browser `<img src>` can load it — the id alone resolves it). Lazily built; its memo is kept current by `getWorkspaceFileStore`.
+   * Conversation store for a user's private chats in ONE workspace, over the
+   * bound conversations contract. Per-call instances share the contract
+   * store's write queues; the `onMutate` hook announces each write to the
+   * owner's conversation views. An append counts: it changes the
+   * conversation's summary, and the relay's coalescing bounds how often a
+   * streaming turn reaches those views. Throws {@link ChatDisabledError} when
+   * nothing implements the contract. `signal`, a chat turn's, cancels the
+   * store's reads (`ContractConversations.forScope`).
    */
-  getFileLocator(): FileLocator {
-    if (!this._fileLocator) {
-      this._fileLocator = new FileLocator(resolveWorkDir(this.config));
-    }
-    return this._fileLocator;
-  }
-
-  /**
-   * Subscribe to conversation changes (create / delete / append, and workspace
-   * archive-delete). The conversations-tool index registers here so it refreshes
-   * off the one invalidation signal every conversation write raises. Returns an
-   * unsubscribe function.
-   *
-   * The listener receives the conversation that moved, or `undefined` when the
-   * change is not attributable to one — see `notifyConversationsChanged`.
-   */
-  onConversationsChanged(listener: (change?: ConversationChange) => void): () => void {
-    this._conversationsChangedListeners.add(listener);
-    return () => this._conversationsChangedListeners.delete(listener);
-  }
-
-  /**
-   * Invalidate conversation caches. The single freshness chokepoint: workspace
-   * stores call this on create/delete/append (via `onMutate`), and a workspace
-   * archive-delete calls it (via the membership-change hook), so the
-   * conversations-tool index never serves a frozen summary or a ghost of a
-   * deleted workspace.
-   *
-   * `change` names the one conversation that moved, letting a listening cache
-   * re-read that entry instead of its whole corpus. **Omitting it means "assume
-   * anything may have changed"** and costs a full rebuild — correct for a
-   * workspace archive-delete, which retires an unbounded set of conversations
-   * at once and so cannot name one.
-   */
-  notifyConversationsChanged(change?: ConversationChange): void {
-    for (const listener of this._conversationsChangedListeners) {
-      try {
-        listener(change);
-      } catch (err) {
-        log.warn(`[runtime] conversations-changed listener threw: ${(err as Error).message}`);
-      }
-    }
-  }
-
-  /**
-   * Conversation store for a user's private chats in ONE workspace
-   * (`workspaces/<wsId>/conversations/<ownerId>/`). The workspace owns the
-   * directory — the path is the boundary. Per-call instances are intentional
-   * (the store is stateless w.r.t. its dir); the `onMutate` hook keeps the
-   * conversation caches fresh on every write, and announces the write to the
-   * owner's conversation views. An append counts: it changes the conversation's
-   * summary, and the relay's coalescing bounds how often a streaming turn
-   * reaches those views.
-   */
-  workspaceConversationStore(wsId: string, ownerId: string): EventSourcedConversationStore {
-    return new EventSourcedConversationStore({
-      dir: workspaceConversationsDir(resolveWorkDir(this.config), wsId, ownerId),
-      logLevel: this.config.logging?.level ?? "normal",
-      onMutate: (change) => {
-        this.notifyConversationsChanged({ ...change, wsId });
-        this.announceIdentitySourceChange("conversations", ownerId);
-      },
-    });
+  workspaceConversationStore(
+    wsId: string,
+    ownerId: string,
+    signal?: AbortSignal,
+  ): ConversationEventStore {
+    return this.requireConversations().forScope(
+      { workspaceId: wsId, ownerId },
+      () => this.announceIdentitySourceChange("conversations", ownerId),
+      signal,
+    );
   }
 
   /**
@@ -4425,33 +5066,42 @@ export class Runtime {
    * `null` when that partition does not hold it. The workspace is always named
    * by the caller (the route or the request context), never discovered: no
    * conversation read crosses a workspace, so a conversation stored in another
-   * workspace answers exactly like one that does not exist. One `existsSync`
-   * on one partition: no scan.
+   * workspace answers exactly like one that does not exist.
    */
   async resolveConversationStore(
     workspaceId: string,
     convId: string,
     ownerId: string,
-  ): Promise<EventSourcedConversationStore | null> {
-    const dir = workspaceConversationsDir(resolveWorkDir(this.config), workspaceId, ownerId);
-    if (!CONVERSATION_ID_RE.test(convId) || !existsSync(join(dir, `${convId}.jsonl`))) {
-      return null;
-    }
+  ): Promise<ConversationEventStore | null> {
+    if (!(await this.holdsConversation(workspaceId, convId, ownerId))) return null;
     return this.workspaceConversationStore(workspaceId, ownerId);
+  }
+
+  /** Whether `ownerId`'s partition of `workspaceId` holds `convId`. Looks nowhere else. */
+  private async holdsConversation(
+    workspaceId: string,
+    convId: string,
+    ownerId: string,
+  ): Promise<boolean> {
+    if (!CONVERSATION_ID_RE.test(convId) || !this._conversations) return false;
+    return this._conversations.has({ workspaceId, ownerId }, convId);
   }
 
   /**
    * The store a chat turn reads and writes: the caller's partition of the
    * workspace the request addresses. A named conversation must already be there
-   * (see `assertConversationInWorkspace`); a new one is born there.
+   * (see `assertConversationInWorkspace`); a new one is born there. Throws
+   * {@link ChatDisabledError} first when nothing implements the contract.
    */
-  private resolveChatStore(
+  private async resolveChatStore(
     conversationId: string | undefined,
     wsId: string,
     ownerId: string,
-  ): EventSourcedConversationStore {
-    if (conversationId) this.assertConversationInWorkspace(conversationId, wsId, ownerId);
-    return this.workspaceConversationStore(wsId, ownerId);
+    signal?: AbortSignal,
+  ): Promise<ConversationEventStore> {
+    this.requireConversations();
+    if (conversationId) await this.assertConversationInWorkspace(conversationId, wsId, ownerId);
+    return this.workspaceConversationStore(wsId, ownerId, signal);
   }
 
   /**
@@ -4507,17 +5157,16 @@ export class Runtime {
    * addresses (ADR-0037), never one read off the conversation, so a
    * conversation stored in another workspace, one owned by someone else, and
    * one that does not exist all throw the same `ConversationNotFoundError`.
-   * One `existsSync` on the caller's own partition: no tenant scan.
    *
    * Public for the upload handlers, which attach files to a conversation and
    * must refuse the same ids the chat door refuses.
    */
-  assertConversationInWorkspace(conversationId: string, wsId: string, ownerId: string): void {
-    const dir = workspaceConversationsDir(resolveWorkDir(this.config), wsId, ownerId);
-    if (
-      !CONVERSATION_ID_RE.test(conversationId) ||
-      !existsSync(join(dir, `${conversationId}.jsonl`))
-    ) {
+  async assertConversationInWorkspace(
+    conversationId: string,
+    wsId: string,
+    ownerId: string,
+  ): Promise<void> {
+    if (!(await this.holdsConversation(wsId, conversationId, ownerId))) {
       throw new ConversationNotFoundError(conversationId, wsId);
     }
   }
@@ -4527,7 +5176,7 @@ export class Runtime {
    * `null` when the caller's partition of that workspace does not hold it, so
    * an unknown id, another owner's conversation, and one stored in another
    * workspace are the same answer. Throws `ConversationCorruptedError` for a
-   * stored file the store cannot read.
+   * conversation the conversations plugin cannot read.
    */
   async findConversation(
     workspaceId: string,
@@ -4550,88 +5199,333 @@ export class Runtime {
   }
 
   /**
-   * Delete a workspace, tearing down every connector it holds first.
+   * Delete a workspace: it becomes a tombstone (`WorkspaceStore.delete`), and
+   * from that moment every door answers it as not found. Nothing it holds is
+   * removed and no plugin is called: the run worker stops serving it and stops
+   * its runs, and its connectors are stopped and dropped from this process as a
+   * boot that skips it would leave them, so a restore within the retention
+   * window brings everything back. The purge comes after the window
+   * ({@link purgeDeletedWorkspaces}); with a window of 0 it runs now and its
+   * result is returned.
    *
-   * **The cascade goes here, not in the store.** A workspace owns its
-   * connectors, so deleting the container has to run the same teardown as
-   * removing each thing it holds — otherwise the grants stay live at the
-   * vendor, the subprocesses keep running, and the hooks keep their key ids.
-   * `WorkspaceStore.delete` knows nothing about connectors and must not: it
-   * does the rename, and a store reaching for a lifecycle handle is the cycle
-   * this seam exists to avoid.
-   *
-   * **Order is not a preference.** Teardown runs BEFORE the rename.
-   * `on_removing` needs the connector still reachable, and the credential cleanup
-   * inside `lifecycle.uninstall` needs the credential directory at its live
-   * path; after the rename both address a tree that has moved.
-   *
-   * **Best-effort per connector**, like `notifyRemoving` already is. One
-   * connector that cannot be reached must not strand the workspace
-   * half-deleted, so outcomes are collected and returned rather than thrown —
-   * a failed revoke is visible instead of silent.
-   *
-   * No secret keys are passed to the teardown: every connector is going, so
-   * "does a sibling still name this key" has no answer worth acting on, and the
-   * keys in question are operator-set workspace secrets, which survive the
-   * rename into the archive. The connector's OWN credentials do not — the
-   * teardown clears its OAuth records and brokered credential dir a step
-   * earlier, deliberately, since revoking upstream is the point.
+   * The deleting identity is recorded on the tombstone, for an admin's view.
+   * Queued with the workspace's restores and purges, so a restore never lands
+   * while the delete is still stopping what the restore starts.
    */
-  async deleteWorkspace(wsId: string): Promise<WorkspaceDeleteResult> {
-    // First, before the teardown and long before the rename: disarm this
-    // workspace's tasks. The scheduler holds them in memory and nothing
-    // else drops them, so one firing mid-teardown would run against
-    // half-removed connectors, and one firing after the rename would have its
-    // store re-create the archived directory. Dropping them is what makes the
-    // correct behaviour independent of a write failing — the guard in
-    // `ensureWorkspaceDir` is the floor under it, not the mechanism.
-    const disarmed = this._taskQuiescer?.dropWorkspace(wsId) ?? 0;
-    if (disarmed > 0)
-      log.info("[runtime] disarmed tasks for deleted workspace", { wsId, disarmed });
-
-    const ws = await this.getWorkspaceStore().get(wsId);
-    const connectors: ConnectorTeardownOutcome[] = [];
-    // The rows are read once, ahead of the loop, and that matters: each
-    // teardown rewrites `workspace.json#connectors[]`, so re-reading per
-    // iteration would walk a shrinking list and skip entries. Deduplicated
-    // because two rows can name one server, and the second pass would
-    // tear down nothing and report a failure that never happened.
-    const seen = new Set<string>();
-    for (const ref of ws?.connectors ?? []) {
-      // The same predicate boot skips on (`buildWorkspaceProcessInventory` in
-      // `workspace-runtime.ts`): "does this row name a server at all".
-      const serverName = serverNameFromRef(ref);
-      if (!serverName) {
-        // A row with no serverName addresses no live connection — every
-        // teardown step keys on a server name, and `matchesServerName` reads
-        // such a row as matching nothing. Reported rather than skipped: a
-        // delete is the last moment anyone looks.
-        connectors.push({
-          serverName: "",
-          ok: false,
-          error: "Connector row names no serverName.",
-          secrets: { deleted: [], failed: [] },
-        });
-        continue;
+  deleteWorkspace(wsId: string): Promise<WorkspaceDeleteResult> {
+    const deletedBy = getRequestContext()?.identity?.id ?? null;
+    return this.oneAtATime(wsId, async () => {
+      if (!(await this._workspaceStore.delete(wsId, { deletedBy }))) return { deleted: false };
+      await this._runWorker?.drop(wsId);
+      await this.unloadWorkspaceConnectors(wsId);
+      const deleted = await this._workspaceStore.getDeleted(wsId);
+      const purgeAt = deleted ? this.purgeTimeOf(deleted.tombstone) : new Date();
+      if (purgeAt.getTime() > Date.now()) {
+        return { deleted: true, purgeAt: purgeAt.toISOString() };
       }
-      if (seen.has(serverName)) continue;
-      seen.add(serverName);
-      connectors.push(await uninstallWorkspaceConnector(this, wsId, serverName));
+      // Already this workspace's turn in the queue, so the purge runs here.
+      return {
+        deleted: true,
+        purgeAt: purgeAt.toISOString(),
+        purge: await this.purgeOnce(wsId, {}),
+      };
+    });
+  }
+
+  /** The retention window for a deleted workspace, in ms (`workspaces.deletedRetentionDays`). */
+  private deletedRetentionMs(): number {
+    return resolveWorkspacesConfig(this.config.workspaces).deletedRetentionDays * 86_400_000;
+  }
+
+  /** When a tombstone's purge is due: when it began or was asked for, else the end of its window. */
+  private purgeTimeOf(tombstone: WorkspaceTombstone): Date {
+    if (tombstone.purgeAt) return new Date(tombstone.purgeAt);
+    return new Date(new Date(tombstone.deletedAt).getTime() + this.deletedRetentionMs());
+  }
+
+  /** Every deleted workspace, with when its purge is due and whether it can still be restored. */
+  async listDeletedWorkspaces(now: Date = new Date()): Promise<DeletedWorkspaceRow[]> {
+    return (await this._workspaceStore.listDeleted()).map(({ id, workspace, tombstone }) => {
+      const purgeAt = this.purgeTimeOf(tombstone);
+      return {
+        workspaceId: id,
+        workspaceName: workspace?.name ?? null,
+        memberCount: workspace?.members.length ?? 0,
+        deletedAt: tombstone.deletedAt,
+        deletedBy: tombstone.deletedBy,
+        purgeAt: purgeAt.toISOString(),
+        restorable: workspace !== null && !tombstone.purgeAt && purgeAt > now,
+      };
+    });
+  }
+
+  /**
+   * Bring a deleted workspace back as it was, within its retention window. No
+   * plugin was told it was deleted, so its records there are intact; its
+   * connectors start again as at boot and the run worker serves it again. Once
+   * its purge is due or has begun it cannot come back (`purging`).
+   */
+  async restoreWorkspace(wsId: string, now: Date = new Date()): Promise<WorkspaceRestoreResult> {
+    return this.oneAtATime(wsId, async () => {
+      const deleted = await this._workspaceStore.getDeleted(wsId);
+      if (!deleted?.workspace) return { restored: false, reason: "not_found" } as const;
+      if (deleted.tombstone.purgeAt || this.purgeTimeOf(deleted.tombstone) <= now) {
+        return { restored: false, reason: "purging" } as const;
+      }
+      const workspace = await this._workspaceStore.restore(wsId);
+      if (!workspace) return { restored: false, reason: "not_found" } as const;
+      await this.loadWorkspaceConnectors(workspace);
+      this._runWorker?.serve(wsId);
+      return { restored: true, workspace } as const;
+    });
+  }
+
+  /**
+   * Run `fn` after every delete, restore and purge of `wsId` already queued,
+   * so none of them lands in the middle of another. `fn` never queues on the
+   * same workspace: it would wait on itself.
+   */
+  private oneAtATime<T>(wsId: string, fn: () => Promise<T>): Promise<T> {
+    const result = (this._tombstoneOps.get(wsId) ?? Promise.resolve()).then(fn);
+    const tail = result.then(
+      () => {},
+      () => {},
+    );
+    this._tombstoneOps.set(wsId, tail);
+    void tail.then(() => {
+      if (this._tombstoneOps.get(wsId) === tail) this._tombstoneOps.delete(wsId);
+    });
+    return result;
+  }
+
+  /**
+   * The purge reconcile: purge every deleted workspace whose window has passed.
+   * A directory an earlier release left under `archived/` is not this runtime's
+   * to remove: that release promised to keep it until an operator does. Runs at boot
+   * as the job `workspace.purge` (`src/workspace/purge-reconcile.ts`). Idempotent, and a purge that
+   * stopped halfway (a crash, a plugin's error) is finished by a later pass.
+   */
+  async purgeDeletedWorkspaces(now: Date = new Date()): Promise<Map<string, WorkspacePurgeResult>> {
+    const results = new Map<string, WorkspacePurgeResult>();
+    for (const { id, tombstone } of await this._workspaceStore.listDeleted()) {
+      if (this.purgeTimeOf(tombstone) > now) continue;
+      results.set(id, await this.purgeWorkspace(id, { at: now }));
     }
-    // The rename is guarded because the teardown above it is not reversible.
-    // `WorkspaceStore.delete` throws on a filesystem it cannot rename into
-    // (ENOSPC, EROFS, a collided archive destination), and letting that escape
-    // would hand the caller an exception carrying none of what was just torn
-    // down — reported as a failed delete, which before this cascade existed was
-    // a true no-op and now is not.
-    let deleted = false;
-    let deleteError: string | undefined;
+    return results;
+  }
+
+  /**
+   * Purge one deleted workspace now, whether or not its window has passed: the
+   * reconcile's step for one workspace, and an admin's "purge now".
+   *
+   * The tombstone first records that the purge began, so it can no longer be
+   * restored. Then each bound plugin whose contract has a private
+   * `delete_workspace` is called for it as `host`, walled to the workspace with
+   * no owner: it removes every owner's records; an error stops the purge here
+   * and leaves the tombstone for the next pass. Then the kernel's own data: the connectors are torn down
+   * (each told `on_removing`, its grants revoked, as an uninstall does), the
+   * workspace's secrets deleted from the credential store, and the directory
+   * removed, record last. Every step is idempotent, so a pass that stopped
+   * anywhere is finished by running it again.
+   */
+  purgeWorkspace(wsId: string, opts: { at?: Date } = {}): Promise<WorkspacePurgeResult> {
+    return this.oneAtATime(wsId, () => this.purgeOnce(wsId, opts));
+  }
+
+  private async purgeOnce(wsId: string, opts: { at?: Date }): Promise<WorkspacePurgeResult> {
+    const tombstone = await this._workspaceStore.markPurging(wsId, opts.at ?? new Date());
+    if (!tombstone) {
+      // Nothing deleted to purge: done already, or never deleted.
+      return (await this._workspaceStore.get(wsId))
+        ? { purged: false, connectors: [], removed: {}, error: "the workspace is not deleted" }
+        : { purged: true, connectors: [], removed: {} };
+    }
+    let removed: Record<string, Record<string, number>>;
     try {
-      deleted = await this.getWorkspaceStore().delete(wsId);
+      removed = await this.purgeWorkspacePlugins(wsId);
     } catch (err) {
-      deleteError = err instanceof Error ? err.message : String(err);
+      const error = err instanceof Error ? err.message : String(err);
+      log.warn("[workspace] purge stopped at a plugin; the next pass retries it", {
+        workspaceId: wsId,
+        error,
+      });
+      return { purged: false, connectors: [], removed: {}, error };
     }
-    return { deleted, connectors, ...(deleteError ? { deleteError } : {}) };
+    const connectors = await this.purgeWorkspaceConnectors(wsId);
+    try {
+      const scope = { kind: "workspace", wsId } as const;
+      const credentials = this.getCredentialStore();
+      for (const { key } of await credentials.list(scope)) await credentials.delete(scope, key);
+      await this.getRunConsents().deleteWorkspace(wsId);
+      await this._workspaceStore.remove(wsId);
+    } catch (err) {
+      const error = err instanceof Error ? err.message : String(err);
+      log.warn("[workspace] purge could not remove the workspace's data; the next pass retries", {
+        workspaceId: wsId,
+        error,
+      });
+      return { purged: false, connectors, removed, error };
+    }
+    log.info("[workspace] purged a deleted workspace", { workspaceId: wsId, removed });
+    return { purged: true, connectors, removed };
+  }
+
+  /**
+   * Call `delete_workspace({})` on every bound plugin whose contract makes it a
+   * private tool, as `host` walled to the workspace alone (no owner: the call
+   * is the host's and crosses every owner; `contracts/host-context/CONTEXT.md`
+   * §10). The conversation writes this process still holds for the workspace
+   * settle first. Answers each contract's removed counts. Throws on the first
+   * error; an answer outside `delete_workspace`'s output schema (`{ removed: {
+   * <kind>: integer ≥ 0 } }`) is one (`BoundServer.call`). Each call is
+   * idempotent, so the next pass repeats them all.
+   */
+  private async purgeWorkspacePlugins(
+    wsId: string,
+  ): Promise<Record<string, Record<string, number>>> {
+    await this._conversations?.settle(wsId);
+    const removed: Record<string, Record<string, number>> = {};
+    for (const server of this._boundServers.values()) {
+      if (!server.privateTools.has("delete_workspace")) continue;
+      try {
+        const answer = await server.call(
+          "delete_workspace",
+          {},
+          { workspaceId: wsId },
+          { deadlineMs: PURGE_CALL_DEADLINE_MS },
+        );
+        removed[server.contract] = answer.removed as Record<string, number>;
+      } catch (err) {
+        throw new Error(
+          `${server.contract} delete_workspace: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    }
+    return removed;
+  }
+
+  /**
+   * Tear down every connector a deleted workspace's record still names, through
+   * the one teardown an uninstall uses. Its connectors are started first, as a
+   * restore would, so each is reachable for `on_removing` and holds the ref its
+   * revoke needs; whatever is left in this process afterwards is dropped.
+   * Best-effort per connector: outcomes are collected, never thrown.
+   */
+  private async purgeWorkspaceConnectors(wsId: string): Promise<ConnectorTeardownOutcome[]> {
+    const workspace = (await this._workspaceStore.getDeleted(wsId))?.workspace;
+    const outcomes: ConnectorTeardownOutcome[] = [];
+    if (!workspace || workspace.connectors.length === 0) return outcomes;
+    await this.loadWorkspaceConnectors(workspace);
+    try {
+      // Deduplicated: two rows can name one server, and a second teardown would
+      // report a failure that never happened.
+      const seen = new Set<string>();
+      for (const ref of workspace.connectors) {
+        const serverName = serverNameFromRef(ref);
+        if (!serverName) {
+          outcomes.push({
+            serverName: "",
+            ok: false,
+            error: "Connector row names no serverName.",
+            secrets: { deleted: [], failed: [] },
+          });
+          continue;
+        }
+        if (seen.has(serverName)) continue;
+        seen.add(serverName);
+        outcomes.push(await uninstallWorkspaceConnector(this, wsId, serverName));
+      }
+    } finally {
+      await this.unloadWorkspaceConnectors(wsId);
+    }
+    for (const outcome of outcomes.filter((o) => !o.ok || o.revokeError)) {
+      log.warn("[workspace] a connector did not tear down cleanly in a purge", {
+        workspaceId: wsId,
+        serverName: outcome.serverName,
+        error: outcome.error ?? outcome.revokeError,
+      });
+    }
+    return outcomes;
+  }
+
+  /**
+   * Start a workspace's connectors and seed their lifecycle instances, exactly
+   * as boot does for every live workspace. A restore and a purge's teardown
+   * use it.
+   */
+  private async loadWorkspaceConnectors(workspace: Workspace): Promise<void> {
+    await this.unloadWorkspaceConnectors(workspace.id);
+    const { registries, entries } = await startWorkspaceConnectors(
+      { list: async () => [workspace] },
+      this._workspaceSources,
+      this._systemSource,
+      this.defaultEvents,
+      this.connectorStartOptions(),
+    );
+    for (const [wsId, registry] of registries) this._workspaceRegistries.set(wsId, registry);
+    await seedWorkspaceConnectorInstances(
+      this.lifecycle,
+      this.placementRegistry,
+      withCatalogUi(entries, await bootCatalogEntries(this, entries), (wsId, serverName, entry) =>
+        this.warnCatalogMismatch(wsId, serverName, entry),
+      ),
+    );
+  }
+
+  /**
+   * Stop a workspace's connectors and forget them in this process: its registry,
+   * their lifecycle instances, placements and per-process records. Nothing
+   * stored changes, so this is the state a boot that skips the workspace
+   * leaves.
+   */
+  private async unloadWorkspaceConnectors(wsId: string): Promise<void> {
+    for (const instance of this.lifecycle.getInstances()) {
+      if (instance.wsId !== wsId) continue;
+      this.placementRegistry.unregister(instance.serverName, wsId);
+      this.lifecycle.removeInstance(instance.serverName, wsId);
+      stopWatchingToolSurface(wsId, instance.serverName);
+      forgetReadyNotification(wsId, instance.serverName);
+      forgetLifecycleBinding(wsId, instance.serverName);
+    }
+    const registry = this._workspaceRegistries.get(wsId);
+    this._workspaceRegistries.delete(wsId);
+    for (const name of registry?.sourceNames() ?? []) {
+      await registry?.removeSource(name).catch((err: unknown) => {
+        log.warn("[workspace] a connector did not stop", {
+          workspaceId: wsId,
+          serverName: name,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      });
+    }
+  }
+
+  /** The options every start of installed workspace connectors uses, at boot and after. */
+  private connectorStartOptions(): Parameters<typeof startWorkspaceConnectors>[4] {
+    return {
+      workDir: this.getWorkDir(),
+      allowInsecureRemotes: this.getAllowInsecureRemotes(),
+      // A respawned connector keeps its host-resources handlers.
+      getConnectorMcpDeps: (wsId) => this.getConnectorMcpDeps(wsId),
+      // A minted fleet connector starts with its catalog entry's credential
+      // settings, or not at all. A fresh catalog per read: the source keeps
+      // this reader for its restarts, which must see the operator's edits.
+      readCatalog: (owner) => this.getConnectorCatalog(owner).catalogEntries(),
+      // A brokered connector's boot readiness is its provider's answer, not a
+      // token file — the same predicate `seedUrlConnectionState` consumes.
+      managedConnectors: this.getManagedConnectorRegistry(),
+      // Late-bound: a started connection that loses auth mid-session fires this
+      // on a later tool call, by which point the lifecycle is constructed. Flip
+      // the Connection to reauth_required so the UI offers "Reconnect".
+      onAuthLost: (wsId: string, serverName: string) => {
+        this.lifecycle?.recordConnectionStateChange(
+          serverName,
+          wsId,
+          "_workspace",
+          "reauth_required",
+        );
+      },
+    };
   }
 
   /**
@@ -4695,7 +5589,7 @@ export class Runtime {
   async getNotificationsDeclaration(
     wsId: string,
     serverName: string,
-    catalog: ConnectorCatalog = this.getConnectorCatalog(),
+    catalog: ConnectorCatalog = this.getConnectorCatalog({ kind: "workspace", wsId }),
   ): Promise<NotificationsDeclaration | undefined> {
     return (await this.trustedCatalogEntryFor(wsId, serverName, catalog))?.notifications;
   }
@@ -5045,7 +5939,7 @@ export class Runtime {
    * has no tools to list or call, so its binding is read when it does.
    */
   private async connectorGatesFor(wsId: string): Promise<Map<string, ConnectorGates>> {
-    const out = new Map<string, ConnectorGates>(await this.catalogAdminToolsByServer());
+    const out = new Map<string, ConnectorGates>(await this.catalogAdminToolsByServer(wsId));
     const sources = this._workspaceRegistries.get(wsId)?.getSources() ?? [];
     const wires = await Promise.all(
       sources.map(
@@ -5080,9 +5974,12 @@ export class Runtime {
    * ref stopped binding, for example after the entry's URL changed. The catalog
    * read refuses colliding names, so a name is one entry.
    */
-  private async catalogAdminToolsByServer(): Promise<Map<string, ConnectorGates>> {
+  private async catalogAdminToolsByServer(wsId: string): Promise<Map<string, ConnectorGates>> {
     const out = new Map<string, ConnectorGates>();
-    const { servers, refused } = await this.getConnectorCatalog().servers();
+    const { servers, refused } = await this.getConnectorCatalog({
+      kind: "workspace",
+      wsId,
+    }).servers();
     for (const { detail } of [...servers, ...refused]) {
       const adminTools = parseAdminToolsDeclaration(getNimbleBrainHostMeta(detail), detail.name);
       if (adminTools) out.set(slugifyServerName(detail.name), { adminTools });
@@ -5122,7 +6019,7 @@ export class Runtime {
   private async trustedCatalogEntryFor(
     wsId: string,
     serverName: string,
-    catalog: ConnectorCatalog = this.getConnectorCatalog(),
+    catalog: ConnectorCatalog = this.getConnectorCatalog({ kind: "workspace", wsId }),
   ): Promise<ConnectorCatalogEntry | undefined> {
     return (await this.boundCatalogEntries(wsId, catalog)).get(serverName);
   }
@@ -5142,7 +6039,7 @@ export class Runtime {
    */
   private async boundCatalogEntries(
     wsId: string,
-    catalog: ConnectorCatalog = this.getConnectorCatalog(),
+    catalog: ConnectorCatalog = this.getConnectorCatalog({ kind: "workspace", wsId }),
   ): Promise<Map<string, ConnectorCatalogEntry>> {
     const [ws, entries] = await Promise.all([
       this._workspaceStore.get(wsId),
@@ -5211,12 +6108,169 @@ export class Runtime {
   }
 
   /**
-   * Build a fresh `ConnectorCatalog` — the one seam for where connectors
-   * come from. Per-request instance so its read cache lives exactly as
-   * long as the request that opened it.
+   * The connector list, as `owner` sees it: the server records the plugins
+   * that owner installed supplied, first per name in its install order, ahead
+   * of the listings' bare connectors, and then the read-only view of that
+   * owner's plain connections (`plainConnectorRecords`). One owner's plugins
+   * never shape another owner's connection, so a read about an installed
+   * connection names its owner; with none, the read is the listings' alone. A fresh instance per
+   * request, so its read cache lives exactly as long as the request that
+   * opened it. `sharing` reuses another catalog's read of the listings, for a
+   * sweep over many owners.
    */
-  getConnectorCatalog(): ConnectorCatalog {
-    return new ConnectorCatalog(catalogPath());
+  getConnectorCatalog(
+    owner?: PluginOwner,
+    opts: { sharing?: ConnectorCatalog } = {},
+  ): ConnectorCatalog {
+    const base =
+      opts.sharing ??
+      new ConnectorCatalog(async () =>
+        listedServerRecords(await this._catalogListings.snapshots()),
+      );
+    if (!owner) return base;
+    return base.forOwner(
+      () => this.installedServerRecords(owner),
+      () =>
+        plainConnectorRecords({
+          workDir: this.getWorkDir(),
+          refs: async () =>
+            owner.kind === "workspace"
+              ? ((await this.getWorkspaceStore().get(owner.wsId))?.connectors ?? [])
+              : new IdentityConnectorStore({ workDir: this.getWorkDir() }).list(owner.userId),
+          snapshots: () => this._catalogListings.snapshots(),
+        }),
+    );
+  }
+
+  /**
+   * The boot reconcile for existing installs (ADR-0077): write a record for
+   * each connector a catalog install made before records existed, where
+   * exactly one listing entry claims it and its verified artifact contains it
+   * (`src/tools/plugin-adopt.ts`). Never throws.
+   */
+  async adoptExistingInstalls(opts: { fetchImpl?: typeof fetch } = {}): Promise<void> {
+    try {
+      const { adopted } = await adoptExistingInstalls({
+        workDir: this.getWorkDir(),
+        workspaces: this.getWorkspaceStore(),
+        records: this.getPluginRecords(),
+        snapshots: () => this._catalogListings.snapshots(),
+        ...(opts.fetchImpl ? { fetchImpl: opts.fetchImpl } : {}),
+      });
+      if (adopted.length > 0) {
+        log.info(`[plugins] adopted ${adopted.length} existing connector(s) into plugins`);
+      }
+    } catch (err) {
+      log.warn(`[plugins] adopting existing installs failed (non-fatal): ${String(err)}`);
+    }
+  }
+
+  /**
+   * One pass of the required reconcile (`src/tools/plugin-required.ts`): every
+   * item of every `required` catalog installed in each workspace (or the ones
+   * named), and every required item no catalog requires any more removed.
+   * Passes that share a workspace run one after another, never two at once;
+   * passes over different workspaces may overlap. Never throws.
+   */
+  async reconcileRequiredPlugins(
+    opts: { wsIds?: readonly string[]; fetchImpl?: typeof fetch } = {},
+  ): Promise<RequiredReconcileResult> {
+    const wsIds = opts.wsIds ?? (await this._workspaceStore.list()).map((ws) => ws.id);
+    // Read and replace each workspace's last pass in one synchronous step, so
+    // a pass that starts meanwhile queues behind this one.
+    const before = wsIds.map((id) => this._requiredPasses.get(id));
+    const pass = Promise.all(before).then(async () => {
+      // Loaded on use: the connector tools import the runtime.
+      const { kernelConnectorOps } = await import("../tools/connector-tools.ts");
+      return reconcileRequiredPlugins(
+        {
+          runtime: this,
+          ops: kernelConnectorOps(this),
+          ...(opts.fetchImpl ? { fetchImpl: opts.fetchImpl } : {}),
+        },
+        { wsIds },
+      );
+    });
+    const settled = pass.catch((err: unknown) => {
+      log.warn(`[plugins] required reconcile failed; the next pass retries: ${String(err)}`);
+    });
+    for (const id of wsIds) this._requiredPasses.set(id, settled);
+    void settled.then(() => {
+      for (const id of wsIds) {
+        if (this._requiredPasses.get(id) === settled) this._requiredPasses.delete(id);
+      }
+    });
+    return pass;
+  }
+
+  /** The process's one scheduler (`src/scheduling/`). Every periodic job registers here. */
+  getScheduler(): Scheduler {
+    if (!this._scheduler) throw new Error("[runtime] the scheduler exists once the runtime starts");
+    return this._scheduler;
+  }
+
+  /** The installed-plugin records of every owner (ADR-0077), stored beside each owner's connectors. */
+  getPluginRecords(): PluginRecordStore {
+    if (!this._pluginRecords) {
+      this._pluginRecords = createPluginRecordStore({
+        workspaces: this.getWorkspaceStore(),
+        workDir: this.getWorkDir(),
+      });
+    }
+    return this._pluginRecords;
+  }
+
+  /**
+   * The server records `owner`'s installed plugins supplied, in its install
+   * order, then those an install for it is connecting with: what the
+   * connector list reads ahead of its own for that owner.
+   */
+  async installedServerRecords(
+    owner: PluginOwner,
+  ): Promise<Array<{ address: string; detail: ServerDetail }>> {
+    let records: InstalledPluginRecord[] = [];
+    try {
+      records = await this.getPluginRecords().list(owner);
+    } catch (err) {
+      log.warn(`[plugins] installed-plugin records cannot be read: ${String(err)}`);
+    }
+    return [
+      ...records.flatMap((r) =>
+        r.connectors.map((c) => ({ address: r.address, detail: c.server })),
+      ),
+      ...this._pendingServerRecords
+        .filter((p) => sameOwner(p.owner, owner))
+        .map(({ address, detail }) => ({ address, detail })),
+    ];
+  }
+
+  /**
+   * Run `fn` with `records` visible to `owner`'s connector list, behind its
+   * installed plugins': an install connects its servers before it writes its
+   * record (the record comes last), and the connect path reads each server's
+   * placements and declarations from the connector list.
+   */
+  async withPendingServerRecords<T>(
+    owner: PluginOwner,
+    records: Array<{ address: string; detail: ServerDetail }>,
+    fn: () => Promise<T>,
+  ): Promise<T> {
+    const pending = records.map((r) => ({ owner, ...r }));
+    this._pendingServerRecords.push(...pending);
+    try {
+      return await fn();
+    } finally {
+      this._pendingServerRecords = this._pendingServerRecords.filter((r) => !pending.includes(r));
+    }
+  }
+
+  /**
+   * The configured catalogs' listings (ADR-0077): read, cached and refreshed
+   * for the life of the runtime. Browse is built from these
+   * (`src/catalogs/browse.ts`).
+   */
+  getCatalogListings(): CatalogListings {
+    return this._catalogListings;
   }
 
   /**
@@ -5239,6 +6293,30 @@ export class Runtime {
   /** The identity provider: the one passed in, or the one `instance.json` names. */
   getIdentityProvider(): IdentityProvider {
     return this._identityProvider;
+  }
+
+  /**
+   * The person's prompt preferences: their name and locale, and their
+   * effective timezone (`effectiveTimezone`: the profile's, else the
+   * operator's `NB_TIMEZONE`, else UTC), so every prompt states one. A run
+   * acts as `{ id: owner }` with no preferences, so its owner's stored profile
+   * supplies them; only preferences are read from it, never a role.
+   */
+  async promptPrefsFor(identity: UserIdentity | null | undefined): Promise<UserPrefs> {
+    let preferences = identity?.preferences;
+    if (identity && preferences === undefined) {
+      preferences = (await this._userStore.get(identity.id))?.preferences;
+    }
+    return {
+      displayName: identity?.displayName ?? "",
+      timezone: effectiveTimezone(preferences, this._operatorTimezone),
+      locale: preferences?.locale ?? "en-US",
+    };
+  }
+
+  /** The operator's default timezone for people's profiles: `NB_TIMEZONE`, else UTC. */
+  getOperatorTimezone(): string {
+    return this._operatorTimezone;
   }
 
   /** Invalidate cached identity for a user. Call after modifying user data (preferences, role). */
@@ -5301,85 +6379,75 @@ export class Runtime {
   }
 
   /**
-   * Register the tasks domain context getter. Called by the
-   * tasks platform source during construction. Internal callers
-   * (CLI, lifecycle) read it back via `getTasksContext()` to bypass
-   * the LLM-facing tool surface and call the domain API directly.
+   * Offer one routed notification to the task a route names: the tasks
+   * contract's private `offer_event`, as `host`, walled to the workspace and the
+   * route's author (the task's owner). The event carries its presentation only,
+   * never the connector's data. Any notices the answer carries are delivered;
+   * the answer holds to `offer_event`'s output schema (`BoundServer.call`), so
+   * they keep the contract's bounds. One outside it throws `answer_invalid`.
+   * With no tasks plugin bound the route is answered `tasks_unavailable`.
    */
-  registerTasksContext(getter: () => TaskDomainContext): void {
-    this._tasksContextGetter = getter;
-  }
-
-  /**
-   * Get a workspace-scoped tasks domain context. Throws if the
-   * tasks source isn't registered (e.g. minimal test runtimes).
-   * Each call returns a fresh context bound to the current request's
-   * workspace — workspace switching between calls is safe.
-   */
-  getTasksContext(): TaskDomainContext {
-    if (!this._tasksContextGetter) {
-      throw new Error("Tasks source not registered — runtime started without platform sources?");
-    }
-    return this._tasksContextGetter();
-  }
-
-  /**
-   * Register the tasks event trigger. Called by the tasks platform
-   * source during construction; the notifications source reads it back through
-   * {@link wakeTaskOnNotification}.
-   *
-   * A registration rather than a direct import for the reason
-   * {@link registerTasksContext} is one: the two sources are built
-   * independently and neither may depend on the other's construction order. A
-   * runtime without tasks simply has no trigger, and a route naming one
-   * gets a ledger row saying so.
-   */
-  registerTaskEventTrigger(trigger: TaskEventTrigger): void {
-    this._taskEventTrigger = trigger;
-  }
-
-  /**
-   * Register the tasks scheduler as the thing {@link deleteWorkspace}
-   * quiesces. Called by the tasks platform source during construction,
-   * for the same reason the two registrations above are: the runtime may not
-   * import the app that owns the scheduler.
-   */
-  registerTaskQuiescer(quiescer: TaskQuiescer): void {
-    this._taskQuiescer = quiescer;
-  }
-
-  /**
-   * Register a kernel identity source's task surface, so the `/mcp` identity
-   * door can run its tools as tasks and answer lookups for them. Called by the
-   * source during construction, like the registrations above.
-   */
-  registerIdentityTaskSource(source: IdentityTaskSource): void {
-    this._identityTaskSources.set(source.name, source);
-  }
-
-  /** The task surface of the identity source by that name, or null when it has none. */
-  getIdentityTaskSource(name: string): IdentityTaskSource | null {
-    if (!isIdentitySource(name)) return null;
-    return this._identityTaskSources.get(name) ?? null;
-  }
-
-  /**
-   * Hand one routed notification to a task.
-   *
-   * The only path from a delivery to an agent run, and it starts at a route a
-   * workspace admin wrote — this function does not decide that a path exists,
-   * it carries an item down one that already does.
-   */
-  wakeTaskOnNotification(req: EventWakeRequest): EventWakeAck {
-    if (!this._taskEventTrigger) {
+  async offerTaskEvent(req: TaskEventOffer): Promise<TaskEventAnswer> {
+    if (!this._tasks) {
       return {
         accepted: false,
         outcome: "denied",
         classification: "tasks_unavailable",
-        reason: "this runtime has no tasks source, so nothing can be woken",
+        reason: "this runtime runs no tasks plugin, so no task can take the notification",
       };
     }
-    return this._taskEventTrigger.offer(req);
+    const { item } = req;
+    const presentation = notificationPresentation(item.envelope);
+    const structured = await this._tasks.call(
+      "offer_event",
+      {
+        taskId: req.taskId,
+        event: {
+          id: item.envelope.eventId,
+          source: item.source,
+          name: item.envelope.name,
+          level: notificationEffectiveLevel(item),
+          title: presentation.title,
+          ...(presentation.subject ? { subject: presentation.subject } : {}),
+          ...(presentation.body ? { body: presentation.body } : {}),
+          receivedAt: item.receivedAt,
+        },
+      },
+      { workspaceId: req.wsId, ownerId: req.ownerId },
+    );
+    // biome-ignore lint/plugin/double-cast: `BoundServer.call` checked the answer against `offer_event`'s output schema, which this type states
+    const answer = structured as unknown as OfferEventAnswer;
+    const notices = answer.notices ?? [];
+    if (notices.length > 0) this.deliverContractNotices(TASKS_CONTRACT, req.wsId, notices);
+    if (answer.accepted) return { accepted: true };
+    const { outcome, classification, reason } = answer;
+    return { accepted: false, outcome, classification, reason };
+  }
+
+  /**
+   * An owner's saved tasks in a workspace, from the bound tasks server's public
+   * `list` (as `host`, walled to the workspace and the owner), every page. Empty
+   * with no tasks plugin bound. `eventScheduled` reads the list's optional
+   * `scheduleType`, which an implementation may leave out.
+   */
+  async listOwnTasks(
+    wsId: string,
+    ownerId: string,
+  ): Promise<Array<{ id: string; name: string; eventScheduled: boolean }>> {
+    if (!this._tasks) return [];
+    const out: Array<{ id: string; name: string; eventScheduled: boolean }> = [];
+    let cursor: string | null = null;
+    do {
+      const page = await this._tasks.call(
+        "list",
+        { limit: 100, ...(cursor ? { cursor } : {}) },
+        { workspaceId: wsId, ownerId },
+      );
+      const rows: unknown[] = Array.isArray(page.tasks) ? page.tasks : [];
+      for (const task of rows.map(ownTaskOf)) if (task) out.push(task);
+      cursor = typeof page.nextCursor === "string" ? page.nextCursor : null;
+    } while (cursor);
+    return out;
   }
 
   /** Get the loaded InstanceConfig (null when no instance.json exists). */
@@ -5410,12 +6478,16 @@ export class Runtime {
       if (value === null) delete models[slot];
       else if (value !== undefined) models[slot] = value;
     }
-    // A slot left unset gets the configured providers' default model, so an
+    // A slot left unset gets the reachable providers' default model, so an
     // install keyed for any one provider works without naming a model. Behind a
-    // model gateway, which reaches every provider, it stays the fallback.
+    // model gateway those are the providers it says it serves; until it has
+    // answered, every provider counts as served and the slot is the fallback.
+    const policy = this.config.modelPolicy?.allowed;
     const fallback = this.config.execution?.modelGateway
-      ? FALLBACK_DEFAULT_MODEL
-      : defaultModelFor(this.config.providers ?? {}, this.config.modelPolicy?.allowed);
+      ? this._gatewayProviders?.served()
+        ? defaultModelFor(this.getProviderConfigs(), policy)
+        : FALLBACK_DEFAULT_MODEL
+      : defaultModelFor(this.config.providers ?? {}, policy);
     return {
       default: models.default ?? fallback,
       fast: models.fast ?? fallback,
@@ -5514,41 +6586,57 @@ export class Runtime {
     if (!runtime.capabilities.ownModel) return undefined;
     const base = { id: runtime.id, title: runtime.title ?? runtime.id };
     if (!runtime.probe) return { ...base, reachable: true };
-    try {
-      const described = await Promise.race([
-        runtime.probe(),
-        new Promise<never>((_, reject) =>
-          setTimeout(() => reject(new Error("probe timed out")), PROBE_TIMEOUT_MS),
-        ),
-      ]);
-      return {
-        ...base,
-        reachable: true,
-        ...(described.plan ? { plan: described.plan } : {}),
-        ...(described.model ? { model: described.model } : {}),
-      };
-    } catch (err) {
+    const probed = await probeWithin(runtime);
+    if (!probed.answered) {
       return {
         ...base,
         reachable: false,
-        ...(err instanceof AgentRuntimeError ? { problem: err.message } : {}),
+        ...(probed.error instanceof AgentRuntimeError ? { problem: probed.error.message } : {}),
       };
     }
+    const described = probed.described;
+    if (described.refusal) {
+      return { ...base, reachable: false, problem: described.refusal.message };
+    }
+    return {
+      ...base,
+      reachable: true,
+      ...(described.plan ? { plan: described.plan } : {}),
+      ...(described.model ? { model: described.model } : {}),
+    };
+  }
+
+  /**
+   * What runs this installation's turns, each asked of its owner now: the
+   * default runtime's agent over its probe, within `PROBE_TIMEOUT_MS`, and
+   * whether the model gateway enforces a run's grant, from its latest answer
+   * to `GET /providers`. A probe that fails or times out reads as not
+   * answering; it never fails the call. Nothing here names a URL or a host.
+   */
+  async describeExecution(): Promise<AboutOutput> {
+    const runtime = this.agentRuntimes.select(this.config.execution?.default);
+    const agentRuntime: AboutAgentRuntime = { title: runtime.title ?? runtime.id };
+    if (runtime.probe) agentRuntime.probe = aboutProbe(await probeWithin(runtime));
+    const gateway = this._gatewayProviders;
+    const modelGateway: AboutModelGateway = gateway
+      ? { configured: true, enforcesGrants: gateway.enforcesGrants() }
+      : { configured: false };
+    return { agentRuntime, modelGateway };
   }
 
   /**
    * Compact a conversation's history at run start when it has outgrown its
    * budget — fold the oldest turns into a summary so the prefix re-anchors once
    * instead of windowing (and busting the cache) every turn. Gated by
-   * `features.compaction` (on by default); event-sourced stores only (it
-   * persists a `history.compacted` event). Returns the compacted
+   * `features.compaction` (on by default); it persists a `history.compacted`
+   * event. Returns the compacted
    * `StoredMessage[]`, or `null` when nothing changed (compaction disabled or
    * below threshold) so the caller can skip re-rehydrating. Best-effort: the
    * helper swallows
    * failures and returns the full history, never throwing into the chat path.
    */
   private async maybeCompactHistory(
-    store: EventSourcedConversationStore,
+    store: ConversationEventStore,
     conversationId: string,
     history: StoredMessage[],
     budget: number,
@@ -5615,7 +6703,7 @@ export class Runtime {
    * turns and the one inside a turn, hence one home for it.
    */
   private billCompactionUsage(
-    store: EventSourcedConversationStore,
+    store: ConversationEventStore,
     conversationId: string,
     model: string,
     usage: TokenUsage,
@@ -5639,7 +6727,7 @@ export class Runtime {
    * turn nothing but the full history it already had.
    */
   private async summarizeForMidTurnFold(
-    store: EventSourcedConversationStore,
+    store: ConversationEventStore,
     conversationId: string,
     messages: LanguageModelV4Message[],
     signal?: AbortSignal,
@@ -5873,15 +6961,35 @@ export class Runtime {
 
     // No workspace in the request (the org and profile settings pages): there
     // is no workspace tier to merge, so org and user skills list as themselves.
+    // A plugin's unbound managed skills join their owner's pool ahead of the
+    // owner's authored skills, read-only and named `plugin:<address>:<skill>`.
     const workspacePool = wsId
-      ? loadScopedSkills(this.getWorkspaceContext(wsId).getDataPath("skills"), "workspace")
+      ? [
+          ...loadManagedPoolSkills(
+            managedSkillRoots(workDir, { kind: "workspace", wsId }).pluginSkills,
+          ),
+          ...loadScopedSkills(this.getWorkspaceContext(wsId).getDataPath("skills"), "workspace"),
+        ]
       : [];
 
     const userPool = userId
-      ? loadUserTierSkills(workDir, userId, options.keepOffHere ? null : wsId)
+      ? [
+          ...this.userManagedSkills(workDir, userId, options.keepOffHere ? null : wsId),
+          ...loadUserTierSkills(workDir, userId, options.keepOffHere ? null : wsId),
+        ]
       : [];
 
     return mergeScopedSkills(orgPool, workspacePool, userPool);
+  }
+
+  /** A person's plugins' unbound managed skills, less the ones they turned off in `wsId`. */
+  private userManagedSkills(workDir: string, userId: string, wsId: string | null): Skill[] {
+    const skills = loadManagedPoolSkills(
+      managedSkillRoots(workDir, { kind: "person", userId }).pluginSkills,
+    );
+    if (!wsId || skills.length === 0) return skills;
+    const off = skillsOffIn(workDir, userId, wsId);
+    return off.size === 0 ? skills : skills.filter((s) => !off.has(s.manifest.name));
   }
 
   /**
@@ -6207,24 +7315,21 @@ export class Runtime {
     return resolvePollConfig(this.config.notifications?.poll);
   }
 
-  /**
-   * The tasks block, resolved with its defaults and clamps. Read once,
-   * when the tasks source builds its scheduler and executor.
-   */
-  getTasksConfig(): ResolvedTasksConfig {
-    return resolveTasksConfig(this.config.tasks);
+  /** The `runs` block, resolved with its defaults and clamps. */
+  getRunsConfig(): ResolvedRunsConfig {
+    return resolveRunsConfig(this.config.runs);
   }
 
   /**
    * The pool every unattended run is admitted through (`executeTask`). Sized by
-   * `tasks.maxConcurrentRuns` / `maxQueuedRuns`. Exposed so a source that
-   * must answer at request time whether its run started or queued can hold a
-   * slot itself and hand it to `executeTask` (`TaskRequest.admission`).
-   * Created on first use, so a prototype-built test double gets one too.
+   * `runs.maxConcurrentRuns` / `maxQueuedRuns`. Exposed so a caller that takes
+   * a slot before the run starts (the run worker, with each claim) can hold it
+   * and hand it to `executeTask` (`TaskRequest.admission`). Created on first
+   * use, so a prototype-built test double gets one too.
    */
   getRunAdmission(): RunAdmission {
     if (!this._runAdmission) {
-      const { maxConcurrentRuns, maxQueuedRuns } = resolveTasksConfig(this.config?.tasks);
+      const { maxConcurrentRuns, maxQueuedRuns } = resolveRunsConfig(this.config?.runs);
       this._runAdmission = createRunAdmission({ maxConcurrentRuns, maxQueuedRuns });
     }
     return this._runAdmission;
@@ -6238,6 +7343,34 @@ export class Runtime {
   getSpendBalances(): SpendBalances {
     this._spendBalances ??= createSpendBalances();
     return this._spendBalances;
+  }
+
+  /**
+   * The work queue (ADR-0076): the run worker enqueues the tasks contract's
+   * due occurrences here, claims them, and executes them through the door. Opened at
+   * boot (`openWorkQueue`) and closed at shutdown, after the sources that use
+   * it have stopped. Created on first use, so a prototype-built test double
+   * gets one too.
+   */
+  getWorkQueue(): WorkQueue {
+    this._workQueue ??= openWorkQueue(this.getWorkDir());
+    return this._workQueue;
+  }
+
+  /**
+   * The run consents (`src/providers/consent/`, `<workDir>/consent`): the kernel's own record
+   * of who set up each piece of unattended work and the tools its runs may call. Closed at
+   * shutdown with the work queue. Created on first use.
+   */
+  getRunConsents(): RunConsents {
+    this._runConsents ??= openRunConsents(this.getWorkDir());
+    return this._runConsents;
+  }
+
+  /** The ledger over {@link getRunConsents}: the bound servers write through it, the run worker reads. */
+  getConsentLedger(): RunConsentLedger {
+    this._consentLedger ??= createRunConsentLedger(this.getRunConsents());
+    return this._consentLedger;
   }
 
   /** Get the resolved work directory path. */
@@ -6274,17 +7407,16 @@ export class Runtime {
   /**
    * List `access.userId`'s conversations in one workspace. Reads only that
    * owner's partition of `workspaceId`: conversations are workspace-owned, so
-   * there is no cross-workspace listing to fall back to.
+   * there is no cross-workspace listing to fall back to. With chat off there
+   * are none.
    */
   async listConversations(
     workspaceId: string,
     options: ListOptions | undefined,
     access: ConversationAccessContext,
   ): Promise<ConversationListResult> {
-    const dir = workspaceConversationsDir(resolveWorkDir(this.config), workspaceId, access.userId);
-    // A read creates nothing: a partition that was never written lists empty.
-    if (!existsSync(dir)) return { conversations: [], nextCursor: null, totalCount: 0 };
-    return this.workspaceConversationStore(workspaceId, access.userId).list(options, access);
+    if (!this._conversations) return { conversations: [], nextCursor: null, totalCount: 0 };
+    return this.workspaceConversationStore(workspaceId, access.userId).list(options);
   }
 
   /**
@@ -6370,6 +7502,10 @@ export class Runtime {
   }
 
   async shutdown(): Promise<void> {
+    // First: no job starts a run from here on, and a run in flight (a purge, a
+    // reconcile) finishes while the sources and plugins it uses still run.
+    await this._scheduler?.stop(SCHEDULER_STOP_GRACE_MS);
+    await Promise.all(this._requiredPasses.values());
     await this.telemetryManager.shutdown();
     // Detach the tool-set watches first: each holds a source, and through its
     // listener the reconcile deps that close over this runtime. The lifecycle
@@ -6387,6 +7523,12 @@ export class Runtime {
     // cooperatively) and clears the run map. Order matters: stop the
     // producers first, then dismantle their dependencies.
     this.runBus.reset();
+    // The conversations plugin receives a turn's writes after the engine emits
+    // them; settle them before its server stops.
+    await this._conversations?.flush();
+    // Stop unattended runs and let them report their end (error `internal`,
+    // transient: a shutdown is not a cancel) while the tasks server still runs.
+    await this._runWorker?.stop();
     // Stop all sources across all workspace registries. A shared source (the
     // system source, the platform apps) is not stopped by a registry; the
     // runtime created them, so it stops them here, each once.
@@ -6395,18 +7537,21 @@ export class Runtime {
         await reg.removeSource(name);
       }
     }
-    // Every platform source and the system source, workspace-scoped and identity
-    // alike, stopped once each. Identity sources (tasks, files, conversations) sit
-    // in no workspace registry at all, and the tasks source's stop is what ends its
-    // scheduler, whose timer otherwise outlives the runtime and keeps the process
-    // alive.
+    // Every platform source (each bound plugin server among them) and the system
+    // source, workspace-scoped and identity alike, stopped once each. Identity
+    // sources (tasks, files, conversations) sit in no workspace registry at all.
     for (const source of [...this._platformSources, this._systemSource]) {
       await source?.stop();
     }
     // Nothing drains the run queue once the sources are gone, so a run still
     // waiting for a slot is refused rather than left waiting forever.
     this._runAdmission?.stop();
-    this._gatewayProviders?.stop();
+    // Every item still in the queue stays on disk for the next process.
+    await this._workQueue?.close();
+    this._workQueue = undefined;
+    await this._runConsents?.close();
+    this._runConsents = undefined;
+    this._consentLedger = undefined;
     // Release the ledger last: a turn aborted just above can still be inside a
     // `doStream()` that has already spent, and that call is recordable until it
     // returns. Ownership-checked, so a sibling runtime that installed its own
@@ -6473,22 +7618,32 @@ function registerPlatformPlacements(
 }
 
 /**
- * The catalog, for the boot seed's host UI. A catalog that cannot be read yields
- * `null`, which leaves every connector with its stored `ui`: a bad catalog file
- * must not take every app out of the shell.
+ * The catalog each workspace's connectors read for the boot seed's host UI: the
+ * operator's list, with that workspace's installed plugins' records ahead of it.
+ * A catalog that cannot be read yields `null` for its workspaces, which leaves
+ * each of their connectors with its stored `ui`: a bad catalog file must not
+ * take every app out of the shell.
  */
-async function bootCatalogEntries(rt: Runtime): Promise<ConnectorCatalogEntry[] | null> {
-  try {
-    return await rt.getConnectorCatalog().catalogEntries();
-  } catch (err) {
-    log.warn(
-      "[connectors] catalog unreadable at boot; installed connectors keep their stored host UI",
-      {
-        error: err instanceof Error ? err.message : String(err),
-      },
-    );
-    return null;
+async function bootCatalogEntries(
+  rt: Runtime,
+  entries: readonly { wsId: string }[],
+): Promise<(wsId: string) => ConnectorCatalogEntry[] | null> {
+  const read = async (owner?: PluginOwner): Promise<ConnectorCatalogEntry[] | null> => {
+    try {
+      return await rt.getConnectorCatalog(owner).catalogEntries();
+    } catch (err) {
+      log.warn(
+        "[connectors] catalog unreadable at boot; installed connectors keep their stored host UI",
+        { error: err instanceof Error ? err.message : String(err) },
+      );
+      return null;
+    }
+  };
+  const byWorkspace = new Map<string, ConnectorCatalogEntry[] | null>();
+  for (const wsId of new Set(entries.map((e) => e.wsId))) {
+    byWorkspace.set(wsId, await read({ kind: "workspace", wsId }));
   }
+  return (wsId) => byWorkspace.get(wsId) ?? null;
 }
 
 /**
@@ -6592,8 +7747,48 @@ function callEstablished(spec: RunSpec, ctx: RequestContext, runId: string): voi
   });
 }
 
-/** How long bootstrap waits for a runtime's agent to describe itself. */
+/** How long bootstrap and the About tab wait for a runtime's agent to describe itself. */
 const PROBE_TIMEOUT_MS = 1500;
+
+/** A runtime's probe, asked within `PROBE_TIMEOUT_MS`: what its agent said, or why it said nothing. */
+type Probed =
+  | { answered: true; described: RuntimeDescription }
+  | { answered: false; error: unknown };
+
+async function probeWithin(runtime: AgentRuntime): Promise<Probed> {
+  if (!runtime.probe) return { answered: false, error: new Error("the runtime has no probe") };
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const described = await Promise.race([
+      runtime.probe(),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error("probe timed out")), PROBE_TIMEOUT_MS);
+      }),
+    ]);
+    return { answered: true, described };
+  } catch (error) {
+    return { answered: false, error };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** A probe's answer, as the About tab shows it. */
+function aboutProbe(probed: Probed): AboutProbe {
+  if (!probed.answered) {
+    // Only the runtime's own wording names a fix; another error's text could name a host.
+    const message =
+      probed.error instanceof AgentRuntimeError && probed.error.code === "agent_unreachable"
+        ? probed.error.message
+        : undefined;
+    return { status: "not_answering", code: "agent_unreachable", ...(message ? { message } : {}) };
+  }
+  const { agent, contract, refusal } = probed.described;
+  const about = { ...(agent ? { agent } : {}), ...(contract ? { contract } : {}) };
+  return refusal
+    ? { status: "refused", code: "agent_contract_mismatch", reason: refusal.reason, ...about }
+    : { status: "admitted", ...about };
+}
 
 /** The runtime every turn runs on, as the composer names it (`BootstrapResponse.config.runsOn`). */
 export interface RunsOn {
@@ -6658,12 +7853,15 @@ function buildRuntimeEventSink(
   return new MultiEventSink([buildEventSink(config), new MetricsEventSink(), telemetry]);
 }
 
-function buildSkills(config: RuntimeConfig): {
+function buildSkills(
+  config: RuntimeConfig,
+  pluginSkillRoots: readonly string[],
+): {
   contextSkills: Skill[];
   skillMatcher: SkillMatcher;
 } {
   const all = loadAllSkills(config.skillDirs, globalSkillDir(config));
-  const core = loadCoreSkills();
+  const core = [...loadCoreSkills(), ...loadSystemPluginSkills(pluginSkillRoots)];
   const combined = [...core, ...all];
   const { context, skills } = partitionSkills(combined);
   const matcher = new SkillMatcher();
@@ -6719,56 +7917,6 @@ function stampDerivedScope(workDir: string, skill: Skill): Skill {
  * verifiable without spinning a full Runtime.
  */
 /**
- * Prepend the volatile "runtime context" head (task identity, current date,
- * app/focused-app state, matched skill) to the latest user message as a leading text part. This
- * keeps per-turn-volatile content OUT of the 1h-cached system block (where any
- * change rewrites the whole prefix at the premium write rate) and on the message
- * stream, which rides the rolling cache instead. Mutates `messages` in place.
- * Returns false when there's no user message to carry it (the caller then folds
- * the head back into the system string so nothing is dropped).
- */
-function prependRuntimeContextToLastUserMessage(
-  messages: LanguageModelV4Message[],
-  volatileHead: string,
-): boolean {
-  for (let i = messages.length - 1; i >= 0; i--) {
-    const m = messages[i];
-    if (m?.role !== "user") continue;
-    const headPart: LanguageModelV4TextPart = { type: "text", text: volatileHead };
-    messages[i] = { ...m, content: [headPart, ...m.content] };
-    return true;
-  }
-  return false;
-}
-
-/**
- * Fold the volatile head back into the system string with the canonical
- * separator. The single source of truth for that separator: the budget/telemetry
- * sizing and the engine-side fallback both go through here, so the two can never
- * drift (a mismatch would desync the token estimate from the prompt sent).
- */
-function foldVolatileHead(stableSystem: string, volatileHead: string): string {
-  return volatileHead ? `${stableSystem}\n\n${volatileHead}` : stableSystem;
-}
-
-/**
- * Resolve the system string handed to the engine: prepend the volatile head to
- * the latest user message (keeping it out of the 1h-cached prefix) and return
- * the stable system unchanged; if there's no user message to carry it, fold the
- * head back into the system string so nothing is dropped. Mutates `messages`.
- */
-function resolveEngineSystem(
-  messages: LanguageModelV4Message[],
-  stableSystem: string,
-  volatileHead: string,
-): string {
-  if (volatileHead && !prependRuntimeContextToLastUserMessage(messages, volatileHead)) {
-    return foldVolatileHead(stableSystem, volatileHead);
-  }
-  return stableSystem;
-}
-
-/**
  * The request context a run executes under.
  *
  * Three sites run inside it — the history fold, `engine.run`, and (via
@@ -6790,9 +7938,11 @@ function resolveEngineSystem(
 function composedSkillNames(composed: {
   declaredSkills: readonly { name: string }[];
   skillMatch: { skill: { manifest: { name: string } } } | null;
+  guideSkill: string | null;
 }): string[] {
   const names = composed.declaredSkills.map((s) => s.name);
   if (composed.skillMatch) names.push(composed.skillMatch.skill.manifest.name);
+  if (composed.guideSkill) names.push(composed.guideSkill);
   return names;
 }
 
@@ -6812,12 +7962,29 @@ function buildRunContext(
     // conversation of a one-shot run correctly gets nothing.
     ...(spec.conversation ? { conversationId: spec.conversation.conversation.id } : { runId }),
     credentialSubject: runId,
-    // Unattended runs bar the task-authoring surface at tool-dispatch
-    // depth. Rides the ALS context and is preserved across the per-call
-    // restamp, so the wall is enforced at the tasks source rather than
-    // per-router-construction. See `createTasksSource`.
+    // Unattended runs bar every tool a contract marks `unattended: "refused"`
+    // at tool-dispatch depth. Rides the ALS context and is preserved across
+    // the per-call restamp, so the bound source refuses them (and stamps
+    // `unattended: true` on each call it sends) whatever router dispatched it.
     ...(attended ? {} : { unattended: true }),
     runTrigger: spec.trigger,
+  };
+}
+
+/**
+ * The context a run's tools are called in: the run's, the skills its prompt
+ * carries, and, on a runtime that does not promote, that it reaches unlisted
+ * tools through the call tool.
+ */
+function runRequestContext(
+  reqCtx: RequestContext,
+  composedSkills: string[],
+  agentRuntime: AgentRuntime,
+): RequestContext {
+  return {
+    ...reqCtx,
+    composedSkills,
+    ...(agentRuntime.capabilities.promotesTools ? {} : { callsUnlistedTools: true as const }),
   };
 }
 
@@ -6851,34 +8018,53 @@ function attributeGrantStop(
     RunHandle,
     "stopReason" | "finishReason" | "finishReasonRaw" | "spendAccountId" | "wrapUpLimit"
   >,
-  spend: { grant?: number; boundBy?: string },
-): Pick<
-  RunHandle,
-  "stopReason" | "finishReason" | "finishReasonRaw" | "spendAccountId" | "wrapUpLimit"
-> {
+  spend: { grant?: number; boundBy?: string; stopOf?: SpendHold["stopOf"] },
+): Pick<RunHandle, "stopReason" | StopDetailField> {
   const detail = stopDetail(result);
   const byGrant =
     spend.grant !== undefined &&
     result.stopReason === "spend_limit" &&
     result.spendAccountId === MODEL_GATEWAY_BUDGET_ACCOUNT;
-  if (!byGrant) return { stopReason: result.stopReason, ...detail };
+  if (!byGrant) return { stopReason: result.stopReason, ...withSpendStop(detail, spend) };
   const { spendAccountId: _gateway, ...rest } = detail;
   return spend.boundBy !== undefined
-    ? { stopReason: "spend_limit", ...rest, spendAccountId: spend.boundBy }
+    ? {
+        stopReason: "spend_limit",
+        ...withSpendStop({ ...rest, spendAccountId: spend.boundBy }, spend),
+      }
     : { stopReason: "max_input_tokens", ...detail };
 }
+
+/** A spend stop by one of the run's own accounts, told as its hold decided it. */
+function withSpendStop(
+  detail: Pick<RunHandle, StopDetailField>,
+  spend: { stopOf?: SpendHold["stopOf"] },
+): Pick<RunHandle, StopDetailField> {
+  const id = detail.spendAccountId;
+  if (id === undefined || id === MODEL_GATEWAY_BUDGET_ACCOUNT || !spend.stopOf) return detail;
+  return { ...detail, spendStop: spend.stopOf(id) };
+}
+
+/** The fields that say why a run stopped, beyond its stop reason. */
+type StopDetailField =
+  | "finishReason"
+  | "finishReasonRaw"
+  | "spendAccountId"
+  | "spendStop"
+  | "wrapUpLimit";
 
 /**
  * Why a run stopped, beyond its stop reason: the fields an engine result, a run
  * handle, and a task result share, copied only when set.
  */
 function stopDetail(
-  r: Pick<RunHandle, "finishReason" | "finishReasonRaw" | "spendAccountId" | "wrapUpLimit">,
-): Pick<RunHandle, "finishReason" | "finishReasonRaw" | "spendAccountId" | "wrapUpLimit"> {
+  r: Partial<Pick<RunHandle, StopDetailField>>,
+): Pick<RunHandle, StopDetailField> {
   return {
     ...(r.finishReason !== undefined ? { finishReason: r.finishReason } : {}),
     ...(r.finishReasonRaw !== undefined ? { finishReasonRaw: r.finishReasonRaw } : {}),
     ...(r.spendAccountId !== undefined ? { spendAccountId: r.spendAccountId } : {}),
+    ...(r.spendStop !== undefined ? { spendStop: r.spendStop } : {}),
     ...(r.wrapUpLimit !== undefined ? { wrapUpLimit: r.wrapUpLimit } : {}),
   };
 }
@@ -7038,8 +8224,8 @@ function unpricedOf(partial: { unpricedCalls: () => number }): { unpricedCalls?:
 }
 
 /**
- * Build a user message's content blocks: the text message plus any
- * `resource_link` attachment parts. Falls back to a synthetic `[Uploaded: …]`
+ * Build a user message's content blocks: the text message, then each
+ * attachment's part (a `resource_link`, or its text marked `attached`). Falls back to a synthetic `[Uploaded: …]`
  * text part when there's no text and no text content parts (a file-only upload)
  * so the content is never empty.
  */
@@ -7055,7 +8241,7 @@ function buildUserMessageContent(request: ChatRequest): Array<UserTextPart | Use
   if (request.contentParts?.length) {
     for (const part of request.contentParts) {
       if (part.type === "text") {
-        userContent.push({ type: "text", text: part.text });
+        userContent.push({ type: "text", text: part.text, attached: true });
       } else if (part.type === "resource_link") {
         userContent.push({
           type: "resource_link",
@@ -7084,19 +8270,6 @@ function buildUserMessageContent(request: ChatRequest): Array<UserTextPart | Use
  */
 function skillCacheKey(wsId: string, serverName: string): string {
   return `${wsId}:${serverName}`;
-}
-
-/** Per-user prompt preferences resolved from the authenticated identity. */
-function buildPromptPrefs(identity: UserIdentity): {
-  displayName: string;
-  timezone: string;
-  locale: string;
-} {
-  return {
-    displayName: identity.displayName ?? "",
-    timezone: identity.preferences?.timezone ?? "",
-    locale: identity.preferences?.locale ?? "en-US",
-  };
 }
 
 /**
@@ -7160,10 +8333,13 @@ async function resolveDeclaredSkills(
  * its body is in context and delivering it again would put it there twice. The `<app-guide>` skill never
  * reaches the connector pool, so it needs no exclusion here.
  *
- * Names are unique, the first pool winning in catalog order (filesystem, then
- * server-published, then overlay), so one name is one skill and one delivery.
+ * Names are unique, the first pool winning: each app's instructions entry, then
+ * catalog order (filesystem, then server-published, then overlay), so one name
+ * is one skill and one delivery. The instructions entries go first because
+ * their names are the runtime's own.
  */
 function boundSkillCandidates(pools: {
+  appInstructions: ConnectorSkillCandidate[];
   fsCapability: Skill[];
   connectorCapability: Skill[];
   overlays: ConnectorSkillCandidate[];
@@ -7176,6 +8352,7 @@ function boundSkillCandidates(pools: {
     seen.add(c.name);
     out.push(c);
   };
+  for (const c of pools.appInstructions) add(c);
   for (const s of [...pools.fsCapability, ...pools.connectorCapability]) {
     if (s.manifest.status !== "active") continue;
     add(boundSkillCandidate(s));
@@ -7183,6 +8360,37 @@ function boundSkillCandidates(pools: {
   for (const c of pools.overlays) add(c);
   return out;
 }
+
+/**
+ * Each installed app's MCP `instructions` and record shapes as a bound-skill
+ * entry, so they reach the model once per conversation, the first time it uses
+ * one of the app's tools, instead of in the system text on every call. The
+ * entry is bound to the app's whole namespace like a server's own skill, so a
+ * read-only call runs and the instructions follow it, and a write is held until
+ * they are read. It is not in the skill catalog. Exported for tests.
+ */
+export function appInstructionsCandidates(apps: PromptAppInfo[]): ConnectorSkillCandidate[] {
+  return apps.flatMap((app) => {
+    const body = appInstructionsBody(app);
+    if (!body) return [];
+    return [
+      {
+        name: connectorSkillManifestName(app.name, CONNECTOR_INSTRUCTIONS_SKILL),
+        body,
+        scope: PUBLISHED_SKILL_SCOPE,
+        toolAffinity: [`${app.name}__*`],
+        priority: APP_INSTRUCTIONS_PRIORITY,
+        implicitBinding: true,
+      },
+    ];
+  });
+}
+
+/**
+ * An app's instructions deliver ahead of its other bound skills (lower first),
+ * so they are the first body kept when one delivery's size limit leaves some out.
+ */
+const APP_INSTRUCTIONS_PRIORITY = 5;
 
 /**
  * One skill as a delivery candidate. A server's own skill bound to its whole
@@ -7314,6 +8522,70 @@ function candidatesWithoutSuppressed<T extends { name: string }>(
 }
 
 /** Compose the present-only `surfaceTools` options (focused server + request-allowed tools). */
+/**
+ * A run's tool list and what its prompt says about the rest. A runtime that
+ * promotes gets the surfaced set, with the conversation's carried tools. One
+ * that does not gets the call tool's list, which neither the match, the focus
+ * nor the conversation changes; the tools they point to are named in the
+ * per-turn head instead. Exported for tests.
+ */
+export function runToolSurface(
+  allTools: ToolSchema[],
+  skill: Skill | null,
+  opts: {
+    focusedServerName: string | undefined;
+    requestAllowedTools: string[] | undefined;
+    carriedTools: readonly string[];
+    /** The conversation holds an attachment: `files__read` stays within reach. */
+    hasFiles: boolean;
+    promotesTools: boolean;
+  },
+): { tools: ToolSchema[]; hasProxiedTools: boolean; callTool?: CallToolInfo } {
+  const surfaceOptions = buildSurfaceOptions(opts.focusedServerName, opts.requestAllowedTools);
+  const fileReads = opts.hasFiles ? [FILES_READ] : [];
+  if (!opts.promotesTools) {
+    const tools = callToolSurface(allTools, surfaceOptions);
+    const suggested = suggestedTools(allTools, skill, opts.focusedServerName, tools, fileReads);
+    return { tools, hasProxiedTools: false, callTool: { suggested } };
+  }
+  const { direct, proxied } = surfaceTools(allTools, skill, {
+    ...surfaceOptions,
+    carriedTools: [...opts.carriedTools, ...fileReads],
+  });
+  return { tools: direct, hasProxiedTools: proxied.length > 0 };
+}
+
+/** Which skill `<app-guide>` carries: its server and its URI. */
+function guideSkillRef(
+  serverName: string | undefined,
+  uri: string | undefined,
+): { serverName: string; uri: string } | undefined {
+  return serverName && uri ? { serverName, uri } : undefined;
+}
+
+/**
+ * The open app's guide skill, when the connector pool still holds it (a run
+ * that uses the call tool excludes nothing from the pool). An always-on guide is
+ * in the system prompt already, so the app's section points there. A guide
+ * loaded on demand rides `<app-guide>` this turn, so it is returned to be kept
+ * from every other channel.
+ */
+function focusedGuide(
+  pool: { context: Skill[]; capability: Skill[] },
+  focusedApp: FocusedAppInfo | undefined,
+  guide: { serverName: string; uri: string } | undefined,
+): { focusedApp: FocusedAppInfo | undefined; guideSkill: Skill | undefined } {
+  if (!guide || !focusedApp) return { focusedApp, guideSkill: undefined };
+  const isGuide = (s: Skill) =>
+    s.sourcePath === guide.uri &&
+    parseConnectorSkillName(s.manifest.name)?.connector === guide.serverName;
+  if (pool.context.some(isGuide)) {
+    const { skillResource: _inSystemPrompt, ...rest } = focusedApp;
+    return { focusedApp: { ...rest, guideInSystemPrompt: true }, guideSkill: undefined };
+  }
+  return { focusedApp, guideSkill: pool.capability.find(isGuide) };
+}
+
 function buildSurfaceOptions(
   focusedServerName: string | undefined,
   requestAllowedTools: string[] | undefined,

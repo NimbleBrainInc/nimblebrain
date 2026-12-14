@@ -30,9 +30,14 @@ CONSUMED = {
     "SecuredDatabase",
     "SecurityContext",
     "TENANT_HEADER",
+    "USER_EMAIL_HEADER",
+    "USER_ID_HEADER",
+    "UserRequiredError",
+    "VerifiedUser",
     "WORKSPACE_HEADER",
     "WorkspaceLimiter",
     "org_session",
+    "require_verified_user",
     "rls_policy_sql",
     "rls_policy_sql_org_scoped",
     "rls_policy_sql_tenant_scoped",
@@ -71,6 +76,8 @@ def test_all_is_unchanged() -> None:
 def test_constants() -> None:
     assert db.TENANT_HEADER == "x-tenant-id"
     assert db.WORKSPACE_HEADER == "x-workspace-id"
+    assert db.USER_ID_HEADER == "x-user-id"
+    assert db.USER_EMAIL_HEADER == "x-user-email"
     assert db.CLEANUP_TIMEOUT_SECONDS == 10.0
     assert db.CONNECTIONS_PER_CALL == 2
 
@@ -85,6 +92,7 @@ def test_constants() -> None:
         (db.system_session, [("engine", POS, E)]),
         (db.org_session, [("engine", POS, E), ("org_id", POS, E)]),
         (db.security_context_from_edge_headers, [("headers", POS, E), ("user_header", KW, None)]),
+        (db.require_verified_user, [("ctx", POS, E)]),
         (
             db.create_pooled_engine,
             [
@@ -145,8 +153,11 @@ def test_dataclass_fields() -> None:
         ("scopes", frozenset()),
         ("user_id", None),
         ("correlation_id", None),
+        ("user", None),
     ]
     assert db.SecurityContext.__dataclass_params__.frozen
+    assert fields(db.VerifiedUser) == [("id", dataclasses.MISSING), ("email", dataclasses.MISSING)]
+    assert db.VerifiedUser.__dataclass_params__.frozen
     assert fields(db.PoolSettings) == [
         ("pool_size", 5),
         ("max_overflow", 5),
@@ -168,6 +179,7 @@ def test_error_hierarchy() -> None:
     assert issubclass(db.Overloaded, Exception)
     assert issubclass(db.PoolConfigError, ValueError)
     assert issubclass(db.AuthError, Exception)
+    assert issubclass(db.UserRequiredError, db.AuthError)
     assert issubclass(db.UnsafeRoleError, RuntimeError)
 
 

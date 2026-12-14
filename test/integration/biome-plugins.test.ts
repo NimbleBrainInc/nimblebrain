@@ -25,6 +25,15 @@ const BIOME = join(ROOT, "node_modules", ".bin", "biome");
 const SPAWN_TIMEOUT_MS = 30_000;
 
 const CASES: Record<string, string> = {
+  "acp-test-nested-wait.grit": `
+declare const expect: (v: unknown) => any;
+declare const p: Promise<unknown>;
+await expect(p).rejects.toThrow(); // flagged
+await expect(p).resolves.toBe(1); // flagged
+expect(await p.catch((e) => e)).toBeDefined();
+expect({ rejects: 1 }).toBeDefined();
+export {};
+`,
   "containment-tag.grit": `
 const a = "<app-state>"; // flagged
 const b = \`</skill-instructions>\`; // flagged

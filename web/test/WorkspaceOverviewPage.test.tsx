@@ -21,13 +21,13 @@ globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 // snapshot (see web/test/setup.ts) so every other export stays intact: a bare
 // mock leaks across files in the same process and strips functions other
 // suites depend on.
-type CallTool = (server: string, tool: string) => Promise<unknown>;
+type CallTool = (server: string, tool: string, args?: unknown) => Promise<unknown>;
 let callToolImpl: CallTool = () => new Promise(() => {});
 type StartChatTurn = (req: ChatRequest) => Promise<unknown>;
 let startChatTurnImpl: StartChatTurn | null = null;
 mock.module("../src/api/client", () => ({
   ...realClient,
-  callTool: (server: string, tool: string) => callToolImpl(server, tool),
+  callTool: (server: string, tool: string, args?: unknown) => callToolImpl(server, tool, args),
   startChatTurn: (req: ChatRequest) =>
     startChatTurnImpl ? startChatTurnImpl(req) : realClient.startChatTurn(req),
 }));
@@ -141,7 +141,7 @@ interface Sources {
 
 /** Answer each read the page makes. */
 function answer({ items = [], conversations = [], reviewRuns = 0, starters = [] }: Sources = {}) {
-  callToolImpl = (server, tool) => {
+  callToolImpl = (server, tool, args) => {
     if (server === "nb" && tool === "conversation_starters") {
       return Promise.resolve({
         isError: false,
@@ -158,10 +158,17 @@ function answer({ items = [], conversations = [], reviewRuns = 0, starters = [] 
       return Promise.resolve({ isError: false, structuredContent: { conversations } });
     }
     if (server === "tasks" && tool === "runs") {
+      // The runs waiting for review are those that stopped with a partial result.
+      const partial = (args as { execution?: string } | undefined)?.execution === "incomplete";
       return Promise.resolve({
         isError: false,
         structuredContent: {
-          runs: Array.from({ length: reviewRuns }, (_, i) => ({ id: `r${i}` })),
+          runs: partial
+            ? Array.from({ length: reviewRuns }, (_, i) => ({
+                id: `r${i}`,
+                execution: "incomplete",
+              }))
+            : [],
         },
       });
     }

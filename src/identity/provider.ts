@@ -273,3 +273,21 @@ export function createIdentityProvider(
       throw new Error(`Unknown identity provider: "${adapter as string}"`);
   }
 }
+
+/**
+ * Edit a user and drop their cached identity. A provider with its own
+ * directory writes it as well as the local profile, or its next sync would put
+ * the old value back. Every edit of a `UserEditField` goes through here.
+ */
+export async function updateUserRecord(
+  provider: IdentityProvider,
+  userStore: UserStore,
+  userId: string,
+  patch: UpdateUserInput,
+): Promise<User | null> {
+  const updated = provider.updateUser
+    ? await provider.updateUser(userId, patch)
+    : await userStore.update(userId, patch);
+  provider.invalidateUser?.(userId);
+  return updated;
+}

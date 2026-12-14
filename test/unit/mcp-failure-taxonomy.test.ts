@@ -1,5 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import { ProtocolError, UnauthorizedError } from "@modelcontextprotocol/client";
+import { MintError } from "../../src/oauth/tenant-key-mint.ts";
+import { RefusedBeforeSendError } from "../../src/tools/credential-provider.ts";
 import { type ConnectionFailure, classifyConnectionFailure } from "../../src/tools/mcp-source.ts";
 import { RemoteResponseTooLargeError } from "../../src/tools/response-budget.ts";
 
@@ -16,6 +18,16 @@ describe("classifyConnectionFailure — op-independent connection classes", () =
     code: 404,
     message: 'Error POSTing to endpoint: {"code":-32001,"message":"Session not found"}',
   };
+
+  it("classifies a request the credential refused before sending as 'none': nothing reached the server", () => {
+    expect(classifyConnectionFailure(new RefusedBeforeSendError("no valid credential"))).toBe(
+      "none",
+    );
+    // The minting credential's refusals are that error, whatever their code.
+    expect(classifyConnectionFailure(new MintError("invalid_user", "mint user email …"))).toBe(
+      "none",
+    );
+  });
 
   it("classifies session loss by message (status/code-independent)", () => {
     expect(classifyConnectionFailure(sessionLost404)).toBe("session-lost");
@@ -127,8 +139,8 @@ describe("classifyConnectionFailure — op-independent connection classes", () =
     ).toBe("rate-limited");
     // Message-only, no numeric code — what a caller sees once the code has been
     // dropped en route. `startToolAsTask` re-throws a task-creation failure as
-    // a bare `new Error(firstMsg.error?.message)`, keeping the server's text and
-    // nothing else; a heterogeneous remote can present the same way. A code-only
+    // a `TaskCreationRejectedError` carrying only the reported text; a
+    // heterogeneous remote can present the same way. A code-only
     // check would send these to `unknown` → `transport-dead` and restart a healthy
     // source.
     expect(

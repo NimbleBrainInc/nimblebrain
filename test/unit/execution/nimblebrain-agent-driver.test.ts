@@ -102,7 +102,7 @@ describe("nimblebrain-agent driver", () => {
     expect(meta).toMatchObject({ compaction: { model: "anthropic:claude-haiku-4-5" } });
   });
 
-  test("reads the agent's stop reason and model calls, dropping what it does not recognize", () => {
+  test("reads the agent's stop reason and model calls, dropping what its contract does not allow", () => {
     const usage = { inputTokens: 10, outputTokens: 2, cacheWrite1hTokens: 4 };
     expect(
       agentOutcome({
@@ -110,9 +110,16 @@ describe("nimblebrain-agent driver", () => {
           [AGENT_STOP_REASON_META_KEY]: "max_input_tokens",
           [AGENT_USAGE_META_KEY]: {
             calls: [
+              { model: "m", purpose: "turn", usage, llmMs: 900 },
+              { model: "f", purpose: "summary", usage, llmMs: 300 },
+              { model: "m", purpose: "other", usage, llmMs: 1 },
               { model: "m", purpose: "turn", usage },
-              { model: "f", purpose: "summary", usage },
-              { model: "m", purpose: "other", usage },
+              {
+                model: "m",
+                purpose: "turn",
+                usage: { inputTokens: -1, outputTokens: 2 },
+                llmMs: 1,
+              },
             ],
             total: usage,
           },
@@ -121,8 +128,8 @@ describe("nimblebrain-agent driver", () => {
     ).toEqual({
       stopReason: "max_input_tokens",
       calls: [
-        { model: "m", purpose: "turn", usage },
-        { model: "f", purpose: "summary", usage },
+        { model: "m", purpose: "turn", usage, llmMs: 900 },
+        { model: "f", purpose: "summary", usage, llmMs: 300 },
       ],
     });
     expect(agentOutcome({ _meta: { [AGENT_STOP_REASON_META_KEY]: "nope" } })).toEqual({});

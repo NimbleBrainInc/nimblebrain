@@ -85,7 +85,7 @@ import { NewSkillPage, SkillPage } from "./pages/SkillPage";
 import { SkillsPage } from "./pages/SkillsPage";
 import { ModelTab } from "./pages/settings/ModelTab";
 import { OrgAboutTab } from "./pages/settings/OrgAboutTab";
-import { OrgArchivesTab } from "./pages/settings/OrgArchivesTab";
+import { OrgDeletedWorkspacesTab } from "./pages/settings/OrgDeletedWorkspacesTab";
 import { OrgSettingsPage } from "./pages/settings/OrgSettingsPage";
 import { OrgSkillsTab } from "./pages/settings/OrgSkillsTab";
 import { OrgUsageTab } from "./pages/settings/OrgUsageTab";
@@ -192,6 +192,7 @@ function AuthenticatedApp({
   const initialWorkspaces: WorkspaceInfo[] = bootstrapWorkspacesToInfo(bootstrap.workspaces);
 
   const initialConfig = {
+    chat: bootstrap.config.chat,
     configuredProviders: bootstrap.config.configuredProviders,
     newConversationModel: bootstrap.config.newConversationModel,
     availableModels: bootstrap.config.availableModels,
@@ -238,6 +239,7 @@ function BootstrappedShell({
 }: {
   token: string;
   initialConfig: {
+    chat: boolean;
     configuredProviders: string[];
     newConversationModel?: string;
     availableModels?: ConfigInfo["availableModels"];
@@ -326,7 +328,7 @@ function AuthenticatedAppContent({
   onLogout: () => void;
 }) {
   const config = useChatConfigContext();
-  const { applyPreference } = useTheme();
+  const { applyPreference, clearPreference } = useTheme();
   const wsCtx = useWorkspaceContext();
   const onServerNotification = useServerNotificationRelay();
   useEvents({
@@ -354,13 +356,20 @@ function AuthenticatedAppContent({
     },
   });
 
-  // Sync server-side theme preference to the client theme context
+  // The person's server-side theme is the one in force: applied when they have
+  // one, and when a completed read shows none (cleared from chat, another tab,
+  // or before this load), this browser's copy is dropped so the default
+  // applies. Nothing is decided before the preferences have been read.
+  const preferencesRead = config.preferences !== undefined;
   const serverTheme = config.preferences?.theme;
   useEffect(() => {
+    if (!preferencesRead) return;
     if (serverTheme === "light" || serverTheme === "dark" || serverTheme === "system") {
       applyPreference(serverTheme);
+    } else {
+      clearPreference();
     }
-  }, [serverTheme, applyPreference]);
+  }, [preferencesRead, serverTheme, applyPreference, clearPreference]);
 
   const navigate = useNavigate();
   const location = useLocation();
@@ -593,10 +602,10 @@ function AuthenticatedAppContent({
                 }
               />
               <Route
-                path="archives"
+                path="deleted"
                 element={
                   <RouteGuard requireRole="org_admin">
-                    <OrgArchivesTab />
+                    <OrgDeletedWorkspacesTab />
                   </RouteGuard>
                 }
               />
@@ -658,6 +667,9 @@ function OpenBridge({
   activeSlug: string | null;
 }) {
   const chatPanel = useChatPanelContext();
+  const { chat: chatEnabled } = useChatConfigContext();
+  const chatEnabledRef = useRef(chatEnabled);
+  chatEnabledRef.current = chatEnabled;
 
   // Use refs so the event handler doesn't need to re-register on every
   // render — only the ref contents update.
@@ -676,6 +688,7 @@ function OpenBridge({
     // when the app it names has no route here.
     const show = (dest: OpenDestination): void => {
       if ("conversationId" in dest) {
+        if (!chatEnabledRef.current) throw new Error("Chat is turned off on this instance");
         chatPanelRef.current.openPanel(dest.conversationId);
         return;
       }

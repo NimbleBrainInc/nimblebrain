@@ -1,0 +1,478 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:nimblebrain-agent:contract:v1",
+  "title": "nimblebrain-agent contract",
+  "description": "What nimblebrain-agent takes and reports beyond ACP. Announced on `initialize` under `_meta[\"nimblebrain-agent/contract\"]`.",
+  "version": "1.0",
+  "locations": [
+    {
+      "schema": "SessionOptions",
+      "from": "host",
+      "on": "session/new",
+      "at": "_meta[\"nimblebrain-agent/session\"]"
+    },
+    {
+      "schema": "PromptResponseMeta",
+      "from": "agent",
+      "on": "session/prompt response",
+      "at": "_meta"
+    },
+    {
+      "schema": "PromptErrorData",
+      "from": "agent",
+      "on": "session/prompt error",
+      "at": "data"
+    },
+    {
+      "schema": "ToolCallMeta",
+      "from": "agent",
+      "on": "tools/call (MCP)",
+      "at": "params._meta"
+    },
+    {
+      "schema": "ThoughtCloseMeta",
+      "from": "agent",
+      "on": "session/update agent_thought_chunk",
+      "at": "_meta"
+    },
+    {
+      "schema": "ToolResultMeta",
+      "from": "host",
+      "on": "tools/call result (MCP)",
+      "at": "_meta"
+    }
+  ],
+  "$defs": {
+    "TokenUsage": {
+      "description": "A model call's tokens, by kind.",
+      "type": "object",
+      "required": ["inputTokens", "outputTokens"],
+      "properties": {
+        "inputTokens": {
+          "minimum": 0,
+          "description": "Every input token of the call, cache reads and writes included.",
+          "type": "integer"
+        },
+        "outputTokens": {
+          "minimum": 0,
+          "description": "Every output token of the call, reasoning included.",
+          "type": "integer"
+        },
+        "cacheReadTokens": {
+          "minimum": 0,
+          "description": "Input tokens the provider served from its cache.",
+          "type": "integer"
+        },
+        "cacheWriteTokens": {
+          "minimum": 0,
+          "description": "Input tokens written to the provider's cache.",
+          "type": "integer"
+        },
+        "reasoningTokens": {
+          "minimum": 0,
+          "description": "Output tokens spent on reasoning.",
+          "type": "integer"
+        },
+        "cacheWrite1hTokens": {
+          "minimum": 0,
+          "description": "The share of cacheWriteTokens written with a 1-hour lifetime.",
+          "type": "integer"
+        }
+      }
+    },
+    "Thinking": {
+      "description": "How the session's model reasons.",
+      "anyOf": [
+        {
+          "type": "object",
+          "required": ["mode"],
+          "properties": {
+            "mode": {
+              "const": "off",
+              "type": "string"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["mode"],
+          "properties": {
+            "mode": {
+              "const": "adaptive",
+              "type": "string"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["mode", "effort", "source"],
+          "properties": {
+            "mode": {
+              "const": "effort",
+              "type": "string"
+            },
+            "effort": {
+              "anyOf": [
+                {
+                  "const": "low",
+                  "type": "string"
+                },
+                {
+                  "const": "medium",
+                  "type": "string"
+                },
+                {
+                  "const": "high",
+                  "type": "string"
+                },
+                {
+                  "const": "xhigh",
+                  "type": "string"
+                },
+                {
+                  "const": "max",
+                  "type": "string"
+                }
+              ]
+            },
+            "source": {
+              "description": "Where the depth came from.",
+              "anyOf": [
+                {
+                  "const": "operator",
+                  "type": "string"
+                },
+                {
+                  "const": "mode",
+                  "type": "string"
+                },
+                {
+                  "const": "platform",
+                  "type": "string"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["mode", "budgetTokens", "effort", "source"],
+          "properties": {
+            "mode": {
+              "const": "enabled",
+              "type": "string"
+            },
+            "budgetTokens": {
+              "minimum": 0,
+              "description": "The reasoning budget, for providers that meter thinking in tokens.",
+              "type": "integer"
+            },
+            "effort": {
+              "anyOf": [
+                {
+                  "const": "low",
+                  "type": "string"
+                },
+                {
+                  "const": "medium",
+                  "type": "string"
+                },
+                {
+                  "const": "high",
+                  "type": "string"
+                },
+                {
+                  "const": "xhigh",
+                  "type": "string"
+                },
+                {
+                  "const": "max",
+                  "type": "string"
+                }
+              ]
+            },
+            "source": {
+              "description": "Where the depth came from.",
+              "anyOf": [
+                {
+                  "const": "operator",
+                  "type": "string"
+                },
+                {
+                  "const": "mode",
+                  "type": "string"
+                },
+                {
+                  "const": "platform",
+                  "type": "string"
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "SessionOptions": {
+      "description": "On `session/new`, every field optional: what a client leaves out comes from the agent's defaults. A field this version does not name is ignored, so a newer host can send one.",
+      "type": "object",
+      "properties": {
+        "history": {
+          "description": "Prior messages, oldest first: JSON of AI SDK messages, with a file part's bytes as `{ \"__nb_agent_bytes\": <base64> }`.",
+          "type": "string"
+        },
+        "model": {
+          "minLength": 1,
+          "description": "\"provider:model\".",
+          "type": "string"
+        },
+        "maxIterations": {
+          "minimum": 1,
+          "type": "integer"
+        },
+        "maxInputTokens": {
+          "minimum": 1,
+          "type": "integer"
+        },
+        "maxOutputTokens": {
+          "minimum": 1,
+          "type": "integer"
+        },
+        "thinking": {
+          "$ref": "#/$defs/Thinking"
+        },
+        "compaction": {
+          "description": "The mid-turn fold: false turns it off; an object turns it on, written by `model` (the session's model when absent).",
+          "anyOf": [
+            {
+              "const": false,
+              "type": "boolean"
+            },
+            {
+              "type": "object",
+              "properties": {
+                "model": {
+                  "minLength": 1,
+                  "type": "string"
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
+    "StopReason": {
+      "description": "nimblebrain-agent's own stop reason, finer than ACP's.",
+      "anyOf": [
+        {
+          "const": "complete",
+          "type": "string"
+        },
+        {
+          "const": "max_iterations",
+          "type": "string"
+        },
+        {
+          "const": "max_input_tokens",
+          "type": "string"
+        },
+        {
+          "const": "spend_limit",
+          "type": "string"
+        },
+        {
+          "const": "length",
+          "type": "string"
+        },
+        {
+          "const": "content_filter",
+          "type": "string"
+        },
+        {
+          "const": "error",
+          "type": "string"
+        },
+        {
+          "const": "other",
+          "type": "string"
+        },
+        {
+          "const": "cancelled",
+          "type": "string"
+        }
+      ]
+    },
+    "ModelCallUsage": {
+      "description": "One model call of a turn.",
+      "type": "object",
+      "required": ["model", "purpose", "usage", "llmMs"],
+      "properties": {
+        "model": {
+          "minLength": 1,
+          "description": "\"provider:model\".",
+          "type": "string"
+        },
+        "purpose": {
+          "description": "A loop iteration, or a summary written by a mid-turn fold.",
+          "anyOf": [
+            {
+              "const": "turn",
+              "type": "string"
+            },
+            {
+              "const": "summary",
+              "type": "string"
+            }
+          ]
+        },
+        "usage": {
+          "$ref": "#/$defs/TokenUsage"
+        },
+        "llmMs": {
+          "minimum": 0,
+          "description": "The call's wall time in milliseconds, its retries included.",
+          "type": "number"
+        }
+      }
+    },
+    "TurnUsage": {
+      "description": "Under USAGE_META_KEY.",
+      "type": "object",
+      "required": ["calls", "total"],
+      "properties": {
+        "calls": {
+          "description": "Every model call of the turn, in the order they finished. A cancelled turn lists the calls that finished before the cancel.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ModelCallUsage"
+          }
+        },
+        "total": {
+          "$ref": "#/$defs/TokenUsage"
+        }
+      }
+    },
+    "ModelCallFailure": {
+      "description": "Under MODEL_ERROR_KEY.",
+      "type": "object",
+      "required": ["status"],
+      "properties": {
+        "status": {
+          "description": "The model call's HTTP status.",
+          "type": "integer"
+        },
+        "reason": {
+          "description": "The provider's reason, credentials cut.",
+          "type": "string"
+        }
+      }
+    },
+    "PromptResponseMeta": {
+      "description": "`_meta` on a `session/prompt` response.",
+      "type": "object",
+      "required": ["nimblebrain-agent/stopReason", "nimblebrain-agent/usage"],
+      "properties": {
+        "nimblebrain-agent/stopReason": {
+          "$ref": "#/$defs/StopReason"
+        },
+        "nimblebrain-agent/usage": {
+          "$ref": "#/$defs/TurnUsage"
+        }
+      }
+    },
+    "PromptErrorData": {
+      "description": "`data` of a failed `session/prompt`: the failing model call when a model call failed the turn, and the usage of the calls before it.",
+      "type": "object",
+      "properties": {
+        "nimblebrain-agent/modelError": {
+          "$ref": "#/$defs/ModelCallFailure"
+        },
+        "nimblebrain-agent/usage": {
+          "$ref": "#/$defs/TurnUsage"
+        }
+      }
+    },
+    "ToolCallMeta": {
+      "description": "`_meta` on every `tools/call` the agent sends.",
+      "type": "object",
+      "required": ["ai.nimblebrain/tool-call-id", "ai.nimblebrain/model-message-id"],
+      "properties": {
+        "ai.nimblebrain/tool-call-id": {
+          "minLength": 1,
+          "description": "The tool-use id the model gave the call. A label: a host may record the call under it, and it grants nothing.",
+          "type": "string"
+        },
+        "ai.nimblebrain/model-message-id": {
+          "minLength": 1,
+          "description": "An opaque id shared by every call one model message made, and different for every other message.",
+          "type": "string"
+        }
+      }
+    },
+    "ThoughtCloseMeta": {
+      "description": "`_meta` on the empty `agent_thought_chunk` that closes a reasoning block with provider metadata. Sent after the block's last delta, only for a block that has metadata.",
+      "type": "object",
+      "required": ["ai.nimblebrain/provider-metadata"],
+      "properties": {
+        "ai.nimblebrain/provider-metadata": {
+          "description": "The reasoning block's metadata keyed by provider, as the provider sent it.",
+          "type": "object",
+          "patternProperties": {
+            "^(.*)$": {
+              "type": "object",
+              "patternProperties": {
+                "^(.*)$": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "ToolResultMeta": {
+      "description": "`_meta` a host may set on a tool result it answers. The agent reads each key it knows and ignores the rest; a host strips them from anything a connector returns, because only the host may set them.",
+      "type": "object",
+      "properties": {
+        "ai.nimblebrain/skill-activated": {
+          "description": "The result delivered a skill's body: the loop does not deliver it again.",
+          "type": "object",
+          "required": ["skillName"],
+          "properties": {
+            "skillName": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "scope": {
+              "type": "string"
+            },
+            "tokens": {
+              "minimum": 0,
+              "description": "The skill body's size in tokens.",
+              "type": "integer"
+            }
+          }
+        },
+        "ai.nimblebrain/skill-suppression": {
+          "description": "The result turned a skill's always-on guidance off or on.",
+          "type": "object",
+          "required": ["skillName"],
+          "properties": {
+            "skillName": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "suppressed": {
+              "type": "boolean"
+            }
+          }
+        },
+        "ai.nimblebrain/non-advancing": {
+          "description": "true: the call made no progress, so its repeat is not a loop.",
+          "type": "boolean"
+        },
+        "ai.nimblebrain/infra-error": {
+          "description": "true: the call failed in transport, not in the tool.",
+          "type": "boolean"
+        }
+      }
+    }
+  }
+}

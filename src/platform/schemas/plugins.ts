@@ -86,6 +86,31 @@ export const Plugin = Type.Object({
   servers: Type.Array(PluginServer),
   skills: Type.Array(PluginSkill),
   apps: Type.Array(PluginApp),
+  /**
+   * True when a `required` catalog puts it in every workspace (ADR-0076): no
+   * person can uninstall it, and it goes only when its catalog drops it.
+   */
+  required: Type.Optional(Type.Boolean()),
+  /**
+   * True when the catalog it was installed from no longer lists it, or is no
+   * longer configured. It stays installed until someone removes it; it cannot
+   * be updated. Absent while its catalog cannot be read.
+   */
+  noLongerOffered: Type.Optional(Type.Boolean()),
+  /**
+   * True when its catalog lists it at a digest other than the installed one
+   * (ADR-0077, "Updates"). What it runs, its placements, delivery offers and
+   * every other field of its servers' records stay as installed until
+   * `manage_connectors` `update_plugin` applies it. Absent while its catalog
+   * cannot be read.
+   */
+  updateAvailable: Type.Optional(Type.Boolean()),
+  /**
+   * The catalog item it was installed from, `name@catalog`: what
+   * `update_plugin` and `uninstall` take. Absent for a connector no catalog
+   * install recorded.
+   */
+  address: Type.Optional(Type.String()),
 });
 export type Plugin = Static<typeof Plugin>;
 

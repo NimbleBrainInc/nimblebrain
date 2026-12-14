@@ -2,6 +2,214 @@
 
 ## [Unreleased]
 
+## [0.96.0] - 2026-12-14
+
+### Breaking
+
+- An agent worker driven by the `nimblebrain-agent` driver must announce a contract version this runtime speaks, or every turn sent to it is refused with `agent_contract_mismatch` before a session opens. **Read [Upgrading from v0.95.x](#upgrading-from-v095x) if you run one.**
+
+### Added
+
+- The **About** page in organization settings says what runs turns: the built-in engine, or a worker with its agent's name, version and contract, and whether this runtime admits it; and the model gateway's providers and whether it enforces run limits ([docs](https://docs.nimblebrain.ai/deploy/observability/#health-and-readiness-probes)).
+- A worker's model calls carry the wall time the agent reports for each, so their latency appears where a native call's does ([#2448](https://github.com/NimbleBrainInc/nimblebrain/pull/2448)).
+
+### Changed
+
+- The runtime reads `nimblebrain-agent` through the contract the agent publishes (`contract/v1/contract.json`): a report outside it is logged and left out rather than trusted ([docs](https://docs.nimblebrain.ai/config/nimblebrain-json/#execution)).
+- A connector that stays connected while every call fails in transport counts toward the loop guard after 60 seconds, so such a turn ends sooner ([#2018](https://github.com/NimbleBrainInc/nimblebrain/pull/2018)).
+
+### Removed
+
+- Nemotron 3 Ultra from the Nebius catalog: Nebius is retiring it ([docs](https://docs.nimblebrain.ai/config/nimblebrain-json/#nebius-token-factory)).
+
+### Upgrading from v0.95.x
+
+Only an installation that runs a `nimblebrain-agent` worker (`execution.runtimes` with `driver: nimblebrain-agent`) needs to act. Upgrade the worker to `nimblebrain-agent` v0.6.1 or later **before** this runtime: v0.6.1 announces contract 1.0, and it runs unchanged on v0.95.x, so upgrading it first is safe. A worker on v0.6.0 or earlier announces none and is refused, and the **About** page names the refusal. To go back, return the runtime to v0.95.x; the worker can stay on v0.6.1.
+
+## [0.95.0] - 2026-12-12
+
+### Added
+
+- Cloudflare Workers AI is a model provider: `cloudflare:<model-id>` (e.g. `cloudflare:@cf/openai/gpt-oss-120b`) with an API token and account id, directly or through a model gateway ([docs](https://docs.nimblebrain.ai/config/nimblebrain-json/#cloudflare-workers-ai)).
+
+## [0.94.1] - 2026-12-10
+
+### Added
+
+- A catalog plugin whose catalog lists a newer version shows that an update is available, and an **Update** button applies it ([docs](https://docs.nimblebrain.ai/config/connectors-catalog/)). An installed plugin keeps what it was installed with until someone updates it.
+
+## [0.94.0] - 2026-12-09
+
+### Added
+
+- A scheduled task can deliver its result after each completed run: `deliver` names tool calls (an email to yourself, a chat post) made as the task's owner, with `{{task}}`, `{{headline}}`, `{{output}}` and `{{link}}` placeholders, retried on failure, each outcome on the run's result ([docs](https://docs.nimblebrain.ai/using/tasks/#delivering-the-result)).
+- A task's page on the Scheduled page shows where its result goes and how each run's deliveries ended, with a switch for each delivery an installed connector offers and **Remove** for the rest ([docs](https://docs.nimblebrain.ai/using/tasks/#on-the-tasks-page)).
+- A connector can offer deliveries in its host metadata (`ai.nimblebrain/host` `deliveries`), additive in `host/v1` ([docs](https://docs.nimblebrain.ai/host/deliveries/)).
+
+### Changed
+
+- Behind a model gateway, an unset model slot takes the default model of a provider the gateway serves, within `modelPolicy.allowed`, rather than a Claude model the gateway may not serve ([docs](https://docs.nimblebrain.ai/config/nimblebrain-json/#models)).
+
+### Fixed
+
+- A connector whose start fails at install shows **Failed** with the reason and a **Reconnect** action, not **Connected** ([#2428](https://github.com/NimbleBrainInc/nimblebrain/pull/2428)).
+- A remote connector whose first start fails is retried with backoff and shows as connected once it heals, instead of waiting for a manual reconnect ([docs](https://docs.nimblebrain.ai/gateways/composio/#troubleshooting)).
+- An instance OAuth client (`connectors.oauthClients`) now applies to a server a catalog publishes only inside a plugin, so it installs without **Set up**. The client serves only the one URL every configured catalog publishes for its id, and serves nothing when catalogs disagree or one cannot be read ([docs](https://docs.nimblebrain.ai/config/connectors-catalog/#an-oauth-client-for-the-whole-instance)).
+- A notification route's tool target no longer retries a tool error the tool marks `retryable: false`; it is recorded failed at once ([docs](https://docs.nimblebrain.ai/using/notification-reference/)).
+
+## [0.93.0] - 2026-12-08
+
+### Added
+
+- A `minted` connector's token names the person a call acts for (the chat user, or a run's owner) beside the workspace; the authorizer decides which audiences receive the person, and shared work such as listings names no one ([docs](https://docs.nimblebrain.ai/config/connectors-catalog/#the-person-a-minted-token-names)).
+- Gemini 4 Carbon, Neon and Hydrogen in the model catalog, with their rates and thinking levels ([docs](https://docs.nimblebrain.ai/config/nimblebrain-json/#models)).
+
+### Changed
+
+- Google's default model changes from Gemini 4 Argon to `google:gemini-4-neon` ([model selection](https://docs.nimblebrain.ai/config/nimblebrain-json/#models)). Google is retiring Argon on 2026-12-15, and keys in newly created Google projects already cannot call it.
+
+## [0.92.0] - 2026-12-05
+
+### Breaking
+
+- The always-on core skill that sets how the assistant talks to the user is named `plain-replies`, and its text is shorter. An override or `status: disabled` file named `customer-communication` no longer shadows it: rename it to `plain-replies` ([docs](https://docs.nimblebrain.ai/using/skills/#platform-defaults-and-overriding-one)).
+
+### Changed
+
+- `plain-replies` adds two rules: do the work when there is enough to act on, and keep replies short.
+
+## [0.91.0] - 2026-12-05
+
+### Changed
+
+- An agent worker's later turns reuse the prompt cache after a model call that thought or made parallel tool calls. The run recorder stores reasoning the agent signs (`ai.nimblebrain/provider-metadata` on a closing thought chunk) and replays it as the native engine does, and it records one model message's parallel calls as one assistant message, grouped by `ai.nimblebrain/model-message-id`. [Reserved keys](https://docs.nimblebrain.ai/extensions/reserved-keys/).
+
+## [0.90.0] - 2026-12-04
+
+### Changed
+
+- The starting text and the fixed tools say each procedure once, where it is used: calling an unlisted tool in `nb__call_tool` (agent workers) or `nb__manage_tools` (native), loading a skill in `nb__use_skill`, and file walling in the `files__*` tools. A first turn sends about 1,300 fewer tokens on an agent worker and about 1,500 fewer on the native engine.
+
+## [0.89.0] - 2026-12-04
+
+### Highlights
+
+- **Agent workers see a short, fixed tool list** and reach every other tool through `nb__call_tool`, so a run's tools stay the same from first call to last ([ADR-0080](https://github.com/NimbleBrainInc/nimblebrain/blob/main/adr/0080-an-agent-that-does-not-promote-tools-gets-a-fixed-list-and-calls-the-rest-through-the-call-tool.md)).
+- **Later turns reuse the prompt cache.** A turn replays earlier ones exactly as the model saw them: each turn's runtime context, refused calls, error results and a worker's tool-call ids.
+- **A smaller starting text.** File tools load when a chat needs them, standing-rule guidance loads on "from now on" and "remember this", and each app gets one line, with its full instructions delivered on first use.
+
+### Added
+
+- `ai.nimblebrain/tool-call-id` in `tools/call` `_meta`: a worker that sends the model's tool-use id has its calls recorded under it. [Reserved keys](https://docs.nimblebrain.ai/extensions/reserved-keys/).
+- A built-in `standing-rules` skill, loaded by "from now on", "remember this", "remember that" and "going forward".
+
+### Changed
+
+- `files__create`, `files__list` and `files__read` are found through `nb__search`; a chat with an attachment keeps `files__read` from then on.
+- An app's MCP `instructions` show on its line only as their opening sentences (up to 500 characters); the full text arrives the first time the model uses one of its tools.
+- A server skill whose name starts with `_` is ignored: that prefix is reserved for the host.
+- Each job's outcome counters are exported at 0 from registration.
+
+## [0.88.0] - 2026-12-04
+
+### Highlights
+
+- **Conversations, scheduled tasks and files are kept by built-in plugins**, each implementing a published contract (`ai.nimblebrain.conversations`, `ai.nimblebrain.tasks`, `ai.nimblebrain.files`, all 1.0) and storing under `<workDir>/plugin-data/`. **This release does not read the conversations, files and tasks v0.87.x wrote: read [Upgrading from v0.87.x](#upgrading-from-v087x) before you move.**
+- **Browse is built from AI Catalog listings** named in `catalogs`, and every catalog install is a plugin install. [Docs](https://docs.nimblebrain.ai/config/connectors-catalog/#catalogs-what-browse-lists).
+- **A deleted workspace can be restored for 30 days.** Delete makes it a tombstone every door answers as not found; an org admin restores it as it was from Organization → Deleted workspaces, and after `workspaces.deletedRetentionDays` the runtime purges each plugin's records, its connectors' grants, its secrets and its files. [Docs](https://docs.nimblebrain.ai/using/workspaces/#deleting-a-workspace).
+
+### Upgrading from v0.87.x
+
+For an install you run yourself, with `npx nimblebrain` or Docker Compose.
+
+**Before you move**
+
+- **Back up the work directory.** It is the `workspace` Docker volume (`/data` in the container); an `npx nimblebrain` install's is `<COMPOSE_PROJECT_NAME>_workspace`, the project named in the `.env` of its folder (`~/.nimblebrain-local` by default). [Backup and restore](https://docs.nimblebrain.ai/deploy/docker/#backup-and-restore).
+- **To stay on v0.87.x, pin it.** `:latest` moves to this release: set `NIMBLEBRAIN_TAG=v0.87.2` in the Compose `.env`, and do not run `npx nimblebrain update`, which moves to the newest release.
+
+**What this release does not read.** It never reads or moves these; they stay on disk as v0.87.x left them:
+
+- `workspaces/<ws>/conversations/`: every conversation before the upgrade. Chat starts empty.
+- `workspaces/<ws>/files/`: uploaded files and attachments. A link to one shows as unavailable.
+- `workspaces/<ws>/tasks/`: scheduled tasks and their runs. None of them runs.
+- `archived/`: the workspaces v0.87.x deleted. Deleted workspaces does not list them, and they cannot be restored.
+
+**What it does at boot.** One warning in the runtime log (`npx nimblebrain logs`, or `docker compose logs platform`) names each of those it finds, with how many workspaces hold it, and a set `NB_CURATED_CATALOG_DIR`, and links here. It deletes none of the directories above: one under `workspaces/<ws>/` goes only when its workspace is deleted and purged, and nothing removes `archived/`, so remove them yourself once you are sure you will not go back. Connectors installed from a catalog keep their connections and credentials. One that a configured catalog still offers becomes a plugin, its catalog skills rewritten from it. One that no catalog offers, that more than one offers, or whose catalog plugin does not serve it, loses the catalog skills v0.87.x copied into `connector-skills/<server>/` for it; a boot that cannot read a catalog or its plugin removes nothing.
+
+**Config changes**
+
+- **`tasks` is `runs`**, and `tasks.runRetentionDays` is `runs.retentionDays`. A config that still has `tasks` refuses to boot and names the rename.
+- **The published config schema is this release's.** Once it is published at the GA, an editor checking a config whose `$schema` names `config/v1` flags a v0.87.x config's `tasks` and `features.fileContext`; the runtime refuses `tasks` and ignores `fileContext`.
+- **`features.fileContext` is `plugins.files`.** `"fileContext": false` is now ignored with an `Unknown key` warning, so files are on; write `"plugins": { "files": false }` to keep them off.
+- **`NB_CURATED_CATALOG_DIR` is a path catalog.** From a checkout of this repository, run `bun run catalog:convert <your-catalog-dir> <out-dir>`, mount `<out-dir>`, add `{ "source": "<mount>", "policy": "available" }` to `catalogs`, and unset the variable. [Docs](https://docs.nimblebrain.ai/config/connectors-catalog/#converting-a-connector-list).
+- **`connectors.yaml` is gone from the image.** With no `catalogs`, Browse reads NimbleBrain's catalog live from `https://catalog.nimblebrain.ai`; an instance that cannot reach it needs a path catalog.
+- **`NB_TIMEZONE` no longer sets a task's timezone** (v0.87.x fell back to `Pacific/Honolulu`): every cron names its own `timezone`. It is now the default timezone of people's profiles, UTC when unset.
+- **A file's URL is `/v1/workspaces/<wsId>/files/<id>`.** `/v1/files/<id>` is gone; change any link or script that used it.
+
+**Keeping your data.** There is no supported importer for a local or self-hosted install: nothing moves v0.87.x conversations, files or tasks into this release.
+
+- **Tasks:** create each one again with `tasks__create` (ask the agent, or use the Scheduled page). The old one is `workspaces/<ws>/tasks/<owner>/<task>.json`: its `prompt` is the new `body`, and its `name` goes in `manifest` with `allowedTools` (`["*"]` for every tool) and the schedule. A `schedule` of `{"type": "cron", "expression": "0 8 * * 1-5"}` becomes `"schedule": {"cron": "0 8 * * 1-5", "timezone": "<zone>"}`, where `<zone>` is the file's `timezone`, else the `NB_TIMEZONE` the install ran with, else `Pacific/Honolulu`, so it fires at the same hour. For any other schedule, drop `type`, and its `at`, `intervalMs`, or `match` (with `debounceMs` and `maxFiresPerHour`) carries over. Run history is not carried.
+- **Files:** upload each one again.
+- **Conversations:** cannot be carried. To keep using them, stay on v0.87.x or go back to it.
+
+**Going back to v0.87.2.** v0.87.2 reads its conversations, files, tasks and archives again, since this release moved and deleted none of them. The exception is the catalog skills removed at boot (above): v0.87.2 does not write them again, so a connector that lost them runs without that guidance. Restore `workspaces/<ws>/connector-skills/` and `users/<id>/connector-skills/` from the backup, or uninstall and reinstall the connector.
+
+- **Docker Compose:** set `NIMBLEBRAIN_TAG=v0.87.2` in `.env`, then `docker compose pull && docker compose up -d`.
+- **`npx nimblebrain`:** `update` refuses an older release. Set `NIMBLEBRAIN_TAG=v0.87.2` in the install folder's `.env` and run `npx nimblebrain up`. `status` still reports the newer version, since it reads the install's record, which `up` does not change. To return, set the tag back and run `up` again, since `update` counts the install as current.
+- **Config:** v0.87.2 ignores `runs`, `plugins`, `catalogs` and `workspaces` with an `Unknown key` warning. If you used them, rename `runs` back to `tasks` and set `NB_CURATED_CATALOG_DIR` again; if you turned files off with `plugins.files`, set `"features": {"fileContext": false}` again.
+- **What v0.87.2 does not see:** conversations, files, tasks and runs made on this release (`plugin-data/`). A workspace deleted on this release shows again there, since v0.87.2 does not read its tombstone. It is deleted again when you return, and purged on its original schedule with whatever was written to it meanwhile.
+- **Or restore the backup**, which drops everything since the upgrade.
+
+**Run retention.** An ended run is kept 180 days (`runs.retentionDays`, up to `36500`). A daily pass, first 10 to 20 minutes after boot, deletes each run that ended longer ago, with its result, and a one-off task with its last run; unlike v0.87.x it keeps no floor of a task's newest runs, so set `runs.retentionDays` before you upgrade to keep more. It reads only this release's runs, never `workspaces/<ws>/tasks/`. If you go back, v0.87.2's own sweep (`tasks.runRetentionDays`, default 180) resumes on the old runs, which kept aging while you were away.
+
+### Breaking
+
+- **A scheduled task names its tools and gets a minted id.** `tasks__create` and an inline `definition` require `allowedTools` (`["*"]` for every tool), and the save records its owner's run consent for those tools in `<workDir>/consent`: a run acts as the person who saved the task and reaches only tools in both that record and the task. A task's id no longer comes from its name (a name stays unique per person, and `update` may rename), and run outputs carry `execution`, `verdict` and `degraded` instead of an English `label`. [Docs](https://docs.nimblebrain.ai/using/tasks/#who-a-task-runs-as).
+- **`connectors.yaml` is not read.** The connector list is the owner's installed plugins' records, then the listings' bare connectors; list your own connectors in a catalog ([docs](https://docs.nimblebrain.ai/config/connectors-catalog/#where-the-connector-list-lives)).
+- **`NB_CURATED_CATALOG_DIR` is removed; a mounted catalog is a path catalog.** The runtime reads only AI Catalog listings: convert the directory with `bun run catalog:convert`, mount the listing it writes, and name it in `catalogs` (`{ "source": "<mount>", "policy": "available" }`). There is no `curated` catalog. A plugin row's setup (an OAuth app portal, a broker's fields) is read from its artifact when an admin sets it up or installs it. Installed connectors are unchanged and read their records from the listing. [Docs](https://docs.nimblebrain.ai/config/connectors-catalog/#path-catalogs).
+- **Deleting a workspace no longer archives it under `archived/`.** It stays in place, unusable, until its purge, and Organization → Archives, `list_archives` and `purge_archive` are replaced by Deleted workspaces and `manage_workspaces` `list_deleted` / `restore` / `purge`. A directory already under `archived/` is left in place, unread, until you remove it; a warning at boot names it. [Docs](https://docs.nimblebrain.ai/config/nimblebrain-json/#workspaces).
+- **Files are kept by the files plugin, which every instance runs by default.** Files live under `<workDir>/plugin-data/files/`; files under `workspaces/<wsId>/files/` are not read, and an attachment link to one shows as unavailable. No upgrade floor: upload a file again to keep it. `plugins: { files: false }` turns files off, replacing `features.fileContext`, which is ignored with an `Unknown key` warning. A file is served at `GET /v1/workspaces/<wsId>/files/<id>`; `GET /v1/files/<id>` is gone. [Docs](https://docs.nimblebrain.ai/config/nimblebrain-json/#files-and-attachments).
+- **Scheduled tasks are kept by the tasks plugin, which every instance runs by default.** Tasks, runs and batches live under `<workDir>/plugin-data/tasks/`; task data under `workspaces/<wsId>/tasks/` is not read, and queue items from the kernel's tasks app are not claimed. No upgrade floor: recreate a task from its definition file with `tasks__create`. `plugins: { tasks: false }` turns scheduled work off. [Docs](https://docs.nimblebrain.ai/config/nimblebrain-json/#tasks-and-scheduled-work).
+- **Rolling a work directory back to `v0.88.0-beta.1` deletes run history** of workspaces whose run log has been split into several files.
+- **The `tasks` config block is `runs`** (`maxConcurrentRuns`, `maxQueuedRuns`, `maxRunIterations`, `maxRunInputTokens`, `maxRunDurationMs`, `retentionDays`); a config with `tasks` fails validation at boot. `tasks.runRetentionDays` is `runs.retentionDays` (default 180, up to `36500`): a daily pass deletes each ended run, its result and its idempotency key, and a one-off task with its last run, once it ended longer ago, and no longer keeps a task's newest runs past it. [Docs](https://docs.nimblebrain.ai/config/nimblebrain-json/#runs).
+- **Judging is gone from tasks:** `criteria`, `judge`, `onPoorResult`, `tasks__assess` and `tasks__judges`. An `outputSchema` alone assesses a run; one that does not match reads Poor result and raises an inbox notice. **Breaking for `/mcp` clients** that call those tools.
+- **`tasks__run` answers `{ runId, taskId }` at once and is not an MCP task**; follow the run with `tasks__run_result`. `tasks__runs` pages by `cursor`.
+- **Usage-ledger lines carry no `taskRunId`:** an unattended run's lines are those with a `runId` and no `conversationId`. Upgrade floor: v0.56.0, whose lines carry `runId`; older task lines are not counted as runs.
+- **`NB_TIMEZONE` no longer sets a task's timezone:** a task's cron names its own, and `NB_TIMEZONE` is the default timezone of people's profiles (UTC when unset). [Docs](https://docs.nimblebrain.ai/config/environment/).
+- **Delivery-ledger rows for a route to a task carry no `runId`**, and read `delivered` once the task takes the notification.
+- **Conversations are kept by the conversations plugin, which every instance runs by default.** New turns are stored under `<workDir>/plugin-data/conversations/`; conversations under `workspaces/<wsId>/conversations/` are not read. `plugins: { conversations: false }` turns chat off: chat routes answer `404 chat_disabled` and the web app shows no chat. [Docs](https://docs.nimblebrain.ai/config/nimblebrain-json/#plugins).
+- **Connector skills come only from installed plugins.** `NB_PLUGIN_CATALOG_SHA256`, `NB_PLUGIN_CATALOG_CONNECTORS_SHA256`, `CONNECTOR_SKILLS_REPO` and `CONNECTOR_SKILLS_VERSION` are not read, no pin is compiled into the image, and nothing re-binds skills at startup; a connector whose old binding no catalog adopts keeps working with no catalog skill. `NB_PLUGIN_CATALOG_URL` names only the default catalog's base URL ([docs](https://docs.nimblebrain.ai/using/skills/#connector-skill-overlays)).
+
+### Added
+
+- **Boot names an earlier release's data that is not read.** One warning lists `archived/`, `workspaces/<ws>/{conversations,files,tasks}/` and a set `NB_CURATED_CATALOG_DIR`, with counts, and links the upgrade notes. It is left in place: only deleting and purging its workspace removes it, and nothing removes `archived/`.
+- **Every runtime call to a contract plugin has a deadline and a trace.** A call past its deadline is cancelled and fails, a plugin that misses three in a row is restarted, each call is a `contract.call` span counted in `nb_contract_calls_total` and `nb_contract_call_duration_seconds`, requests carry `_meta.traceparent`, and plugin stderr goes through the structured logger. [Docs](https://docs.nimblebrain.ai/deploy/observability/#contract-call-metrics).
+- **A preference returns to the deployment's default.** Each one set on the profile (timezone, model, theme) shows a **Use default** clear, and `nb__set_preferences` takes `null` on `timezone`, `locale`, `theme` and `model` to clear it; `""` is refused. Bootstrap and `get_config` report `preferenceDefaults` beside the person's own values. [Docs](https://docs.nimblebrain.ai/guide/settings/).
+- **Browse is built from AI Catalog listings.** `catalogs` in `nimblebrain.json` names each listing (`{source, policy, sha256?}`, a URL or a mounted path), read live, cached, refreshed every 15 minutes, and shown side by side, each item addressed `name@catalog` with a status from its server's auth; a `required` catalog must be pinned. Default: NimbleBrain's catalog. [Docs](https://docs.nimblebrain.ai/config/connectors-catalog/#catalogs-what-browse-lists).
+- **Required catalogs are kept in every workspace.** Each item of a `required` catalog is installed into every workspace, a new one included, at startup, on workspace creation and every five minutes; nobody can uninstall one, and one its catalog drops (or the catalog itself) is uninstalled everywhere. [Docs](https://docs.nimblebrain.ai/config/connectors-catalog/#required-catalogs).
+- **The plugin list shows an item its catalog no longer offers.** It stays installed until someone removes it.
+- **`bun run catalog:convert`** turns a directory of `{servers: [...]}` connector files into an AI Catalog of bare connectors to mount as a path catalog. [Docs](https://docs.nimblebrain.ai/config/connectors-catalog/#converting-a-connector-list).
+- **`schemas.nimblebrain.ai/catalog-entry-extension/v1/`** publishes the schema of an AI Catalog entry's `extensions["ai.nimblebrain"]` (`iconUrl`, `category`, `servers` with each server's auth, `nimblebrainOnly`).
+- **The built-in files plugin, bound by default.** `packages/files` implements the files contract (`ai.nimblebrain.files` 1.0): the file tools, records, text extraction, its screen and skill. The runtime takes every upload in through one intake and serves every body through the plugin's `resolve`, moving bytes by short-lived URLs only to destinations the binding authorises. The contract's conformance runner (`contracts/files/runner/conformance.ts`) checks any implementation. [Docs](https://docs.nimblebrain.ai/config/nimblebrain-json/#files-and-attachments).
+- **`plugins.<name>.transferOrigins`** lists the origins (an object store's) a plugin's transfer URLs may point at, beside its own server's.
+
+### Changed
+
+- **The contracts' private tools share one set of conventions** (`contracts/host-context/CONTEXT.md` §7–§10): the contract version travels in the host context as `contractVersion`, never in an input; every private input is closed; `delete_workspace({})` answers removed counts; a private tool carries no `unattended` marking. Conversations `create` takes the first events, and `append_events` an `expectedSeq` (`seq_conflict` otherwise), so a batch lands once.
+- **Connectors installed from a catalog before plugins were recorded become plugins at startup** when they carry a field only a catalog install wrote, exactly one catalog lists their server, and its verified archive contains it at the connector's URL (or, brokered, under the name its broker stamped), keeping their connection and credentials; conversation starters and the plugin list read installed plugins' records instead of opening catalog archives. [Docs](https://docs.nimblebrain.ai/using/skills/#connector-skill-overlays).
+- **Replacing a workspace's OAuth client signs its connections out before it is saved**, so a failure leaves the old client stored.
+- **Browse hides a brokered connector whose broker this instance does not configure**, since it could never install; it used to show and refuse at install.
+- **Task telemetry:** `automation.run_completed` carries no `automation_id` or batch flag, `automation.created` is not sent, and `task.created` reports on every deployment. [Docs](https://docs.nimblebrain.ai/using/telemetry/).
+- **Every catalog install is a plugin install.** `manage_connectors install` takes an item's `address`, or an id that exactly one listing entry names (two is `AMBIGUOUS`); the caller's URL, auth, transport, scopes and authorization parameters are discarded, and an id no listing names is refused with `NOT_IN_CATALOG` ([docs](https://docs.nimblebrain.ai/config/connectors-catalog/)).
+
+### Removed
+
+- **The in-image connector catalog and the source checkout's example catalog** (`src/connectors/catalog/curated/`). The image no longer takes the catalog at build.
+
+## [0.5.0 – 0.87.2]
+
+Released one tag at a time from v0.5.0 to v0.87.2; each tag's GitHub release lists its pull requests.
+
 ### Highlights
 
 - **Every secret goes through one door.** `CredentialStore` now takes a scope — `instance`, `workspace`, or `user` — and config carries a `{ ref: "credential", key }` reference instead of a value. A connector's `transport.auth` token, its arbitrary headers, and the instance-level provider / broker / gateway / IdP keys all accept a reference; the built-in `credential` credential provider lets one catalog entry install into two workspaces and have each present its own customer-owned secret. Rotation is a `put` on the same key — no config edit, no restart. Every secret the platform presents emits `audit.credential_read` (scope, key, caller, purpose — never the value). Workspace admins manage keys with `manage_connectors set_secret` / `delete_secret` / `list_secret_keys`. **Breaking:** `${VAR}` expansion in a connector's transport headers is gone — see Breaking. [Docs](https://docs.nimblebrain.ai/config/secrets/).

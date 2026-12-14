@@ -15,6 +15,7 @@ export const AGENT_LABELS: Record<Agent, string> = {
   "claude-code": "Claude Code",
   cursor: "Cursor",
   codex: "Codex",
+  antigravity: "Antigravity",
   none: "None",
 };
 
@@ -36,13 +37,14 @@ const RUNS_SOURCE: Partial<Record<Agent, Source>> = { "claude-code": "claude", c
 
 /**
  * Whether each agent is on this machine, by what `connectAgent` relies on:
- * the `claude` and `codex` programs it runs, and the `~/.cursor` folder whose
+ * the `claude`, `codex` and `agy` programs it runs, and the `~/.cursor` folder whose
  * `mcp.json` it writes (Cursor makes the folder when it first runs). Local and
  * fast: nothing is run, nothing leaves the machine.
  */
 async function detected(deps: Deps, agent: Agent): Promise<boolean> {
   if (agent === "claude-code") return (await deps.which("claude")) !== undefined;
   if (agent === "codex") return (await deps.which("codex")) !== undefined;
+  if (agent === "antigravity") return (await deps.which("agy")) !== undefined;
   if (agent === "cursor") return deps.exists(join(deps.home, ".cursor"));
   return false;
 }
@@ -86,6 +88,7 @@ export function defaultAgent(options: AgentOption[], source: Source | null): Age
 const ALIASES: Record<string, Agent> = {
   claude: "claude-code",
   claudecode: "claude-code",
+  agy: "antigravity",
   no: "none",
   n: "none",
 };

@@ -9,12 +9,11 @@
 .nimblebrain
 .DS_Store
 **/node_modules
-# Each platform app UI's dist/ is built inside the image, before src/ is copied
-# over it; a local build's dist/ would otherwise replace the fresh one.
+# Each app UI's dist/ (the platform apps' and the default plugins' screens)
+# is built inside the image, before its source tree is copied over it; a local
+# build's dist/ would otherwise replace the fresh one.
 src/platform/*/ui/dist
-# The example connector catalog is for dev and tests; the image takes NimbleBrain's
-# catalog at build instead (see the Dockerfile's ADD).
-src/connectors/catalog/curated/example.yaml
+packages/*/ui/dist
 web/
 # The theme modules are the exception: leaf TypeScript the runtime imports to
 # validate and serve a tenant brand (`src/brand/`). Nothing else under web/ ships.

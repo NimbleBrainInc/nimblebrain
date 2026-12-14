@@ -1,16 +1,10 @@
 import { afterAll, describe, expect, it } from "bun:test";
-import { existsSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { workspaceConversationsDir } from "../../src/conversation/paths.ts";
 import type { ToolSchema } from "../../src/engine/types.ts";
-import { DEV_IDENTITY } from "../../src/identity/providers/dev.ts";
-import { Runtime } from "../../src/runtime/runtime.ts";
 import type { Skill } from "../../src/skills/types.ts";
 import { surfaceTools } from "../../src/tools/surfacing.ts";
-import { devProvider } from "../helpers/dev-provider.ts";
-import { createEchoModel } from "../helpers/echo-model.ts";
-import { provisionTestWorkspace, TEST_WORKSPACE_ID } from "../helpers/test-workspace.ts";
 
 const testDir = join(tmpdir(), `nimblebrain-chat-ext-${Date.now()}`);
 
@@ -150,112 +144,5 @@ describe("surfaceTools — requestAllowedTools", () => {
     expect(result.direct).toHaveLength(14);
     // reports(10) are proxied (visible after request filter but not in skill globs)
     expect(result.proxied).toHaveLength(10);
-  });
-});
-
-// --- Integration: metadata persisted in conversation ---
-
-describe("ChatRequest.metadata — conversation persistence", () => {
-  it("metadata is persisted in conversation object", async () => {
-    const workDir = join(testDir, `meta-${Date.now()}`);
-    const runtime = await Runtime.start({
-      identityProvider: devProvider,
-      languageModel: createEchoModel(),
-      workDir,
-    });
-
-    try {
-      await provisionTestWorkspace(runtime);
-
-      const result = await runtime.chat({
-        identity: DEV_IDENTITY,
-        message: "hello",
-        workspaceId: TEST_WORKSPACE_ID,
-        metadata: { source: "task", id: "test-123" },
-      });
-
-      // Load the conversation and verify metadata is present
-      const conv = await runtime.findConversation(TEST_WORKSPACE_ID, result.conversationId, {
-        userId: DEV_IDENTITY.id,
-      });
-      expect(conv).not.toBeNull();
-      expect(conv!.metadata).toEqual({ source: "task", id: "test-123" });
-
-      // Verify it's actually in the JSONL file's first line under the workspace's
-      // owner partition (dev owner `usr_default`, focused on TEST_WORKSPACE_ID).
-      const convDir = workspaceConversationsDir(workDir, TEST_WORKSPACE_ID, "usr_default");
-      const files = require("node:fs")
-        .readdirSync(convDir)
-        .filter((f: string) => f.endsWith(".jsonl"));
-      expect(files.length).toBeGreaterThan(0);
-      const content = readFileSync(join(convDir, files[0]!), "utf-8");
-      const firstLine = JSON.parse(content.split("\n")[0]!);
-      expect(firstLine.metadata).toEqual({ source: "task", id: "test-123" });
-    } finally {
-      await runtime.shutdown();
-    }
-  });
-
-  it("chat without metadata — no metadata field in conversation", async () => {
-    const workDir = join(testDir, `nometa-${Date.now()}`);
-    const runtime = await Runtime.start({
-      identityProvider: devProvider,
-      languageModel: createEchoModel(),
-      workDir,
-    });
-
-    try {
-      await provisionTestWorkspace(runtime);
-
-      const result = await runtime.chat({
-        identity: DEV_IDENTITY,
-        message: "hello",
-        workspaceId: TEST_WORKSPACE_ID,
-      });
-      const conv = await runtime.findConversation(TEST_WORKSPACE_ID, result.conversationId, {
-        userId: DEV_IDENTITY.id,
-      });
-      expect(conv).not.toBeNull();
-      expect(conv!.metadata).toBeUndefined();
-    } finally {
-      await runtime.shutdown();
-    }
-  });
-
-  it("metadata is only set on new conversations, not overwritten on existing", async () => {
-    const workDir = join(testDir, `metakeep-${Date.now()}`);
-    const runtime = await Runtime.start({
-      identityProvider: devProvider,
-      languageModel: createEchoModel(),
-      workDir,
-    });
-
-    try {
-      await provisionTestWorkspace(runtime);
-
-      // First message sets metadata
-      const result1 = await runtime.chat({
-        identity: DEV_IDENTITY,
-        message: "hello",
-        workspaceId: TEST_WORKSPACE_ID,
-        metadata: { source: "first" },
-      });
-
-      // Second message with different metadata on same conversation — original metadata kept
-      await runtime.chat({
-        identity: DEV_IDENTITY,
-        message: "world",
-        conversationId: result1.conversationId,
-        workspaceId: TEST_WORKSPACE_ID,
-        metadata: { source: "second" },
-      });
-
-      const conv = await runtime.findConversation(TEST_WORKSPACE_ID, result1.conversationId, {
-        userId: DEV_IDENTITY.id,
-      });
-      expect(conv!.metadata).toEqual({ source: "first" });
-    } finally {
-      await runtime.shutdown();
-    }
   });
 });

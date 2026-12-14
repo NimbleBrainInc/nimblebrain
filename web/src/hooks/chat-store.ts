@@ -152,9 +152,9 @@ export interface ChatMessage {
 
 /** Conversation-level metadata (conversations are single-owner). */
 export interface LoadedConversationMeta {
-  ownerId?: string;
   /**
-   * The model this conversation is bound to, from `conversations__get`. Fixed
+   * The model this conversation is bound to, which the runtime's REST door adds to
+   * `conversations__get`. Fixed
    * at create and never changes, so the composer states it rather than
    * offering it. Absent until the conversation's metadata has arrived.
    */
@@ -453,16 +453,49 @@ async function startInActiveWorkspace(
   return { workspaceId, conversationId };
 }
 
-/** A loaded conversation: server metadata plus its reconstructed messages. */
+/**
+ * A loaded conversation: its metadata plus its messages. `model` (the conversation's
+ * binding) is the runtime's own fact, which its REST door adds to the contract's `get`.
+ */
 interface LoadedConversation {
   metadata: {
     id: string;
-    ownerId?: string;
-    workspaceId?: string;
     title?: string | null;
     model?: string;
   };
   messages: ChatMessage[];
+}
+
+/**
+ * A stored message's tool calls with their app named, from each call's wire name: the
+ * conversations contract carries the name only, and the timeline needs the app that owns
+ * a call's resources.
+ */
+function withAppNames(message: ChatMessage): ChatMessage {
+  const named = (calls: ToolCallDisplay[] | undefined) =>
+    calls?.map((tc) => (tc.appName ? tc : { ...tc, appName: appNameFromToolName(tc.name) }));
+  return {
+    ...message,
+    ...(message.toolCalls ? { toolCalls: named(message.toolCalls) } : {}),
+    ...(message.blocks
+      ? {
+          blocks: message.blocks.map((b) =>
+            b.type === "tool" ? { ...b, toolCalls: named(b.toolCalls) ?? [] } : b,
+          ),
+        }
+      : {}),
+  };
+}
+
+/**
+ * A stored message as the timeline shows it. The conversations contract states every ended
+ * run's `stopReason`, `"complete"` included; the timeline notes only a run that did not
+ * complete, as a streamed turn does.
+ */
+function fromStored(message: ChatMessage): ChatMessage {
+  if (message.stopReason !== "complete") return withAppNames(message);
+  const { stopReason: _complete, ...rest } = message;
+  return withAppNames(rest);
 }
 
 /**
@@ -1394,16 +1427,17 @@ export function createChatStore(): ChatStore {
       const current = byKey.get(id);
       if (!current) return;
       const parsed = parseConversationResult(res);
-      const readIn = parsed.metadata.workspaceId ?? workspaceId;
+      // The server finds a conversation only in the workspace a request names, so the
+      // one it was read in is the one it lives in.
+      const readIn = workspaceId;
       current.conversationId = parsed.metadata.id;
       aliasSlice(current, parsed.metadata.id);
       current.meta = {
-        ownerId: parsed.metadata.ownerId,
         workspaceId: readIn,
-        model: parsed.metadata.model,
+        ...(parsed.metadata.model ? { model: parsed.metadata.model } : {}),
       };
       current.title = parsed.metadata.title ?? null;
-      current.messages = parsed.messages ?? [];
+      current.messages = (parsed.messages ?? []).map(fromStored);
       current.hydrated = true;
       commit(current);
       // Attach to any in-flight turn (resume — trims a stale in-flight turn

@@ -1,6 +1,6 @@
 {
   "name": "nimblebrain",
-  "version": "0.9.0",
+  "version": "0.9.1",
   "description": "Install, run and connect NimbleBrain, the open-source runtime for agents and MCP apps, on this machine.",
   "license": "Apache-2.0",
   "type": "module",
@@ -23,7 +23,7 @@
     "test": "bun test --no-env-file test/"
   },
   "devDependencies": {
-    "@agentclientprotocol/sdk": "2.4.0",
+    "@agentclientprotocol/sdk": "2.13.0",
     "zod": "^4.6.6"
   }
 }

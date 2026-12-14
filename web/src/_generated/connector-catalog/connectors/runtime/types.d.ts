@@ -33,6 +33,32 @@ export interface PlacementDeclaration {
     /** Route path. Registers as /app/<path> (or "/" for Home). Works in sidebar and main slots. */
     route?: string;
 }
+/**
+ * A delivery a server offers: one call of one of its own tools that a scheduled
+ * task can make after each completed run to send its result somewhere (CONTRACT.md
+ * §5.9 of the tasks contract). It grants nothing: the host shows it to a person as
+ * a switch on a task's page, and only their switch writes it into the task's
+ * `deliver` and `allowedTools`.
+ *
+ * `tool` is a bare name on THIS server. The host qualifies it with the server's
+ * own name, so an offer can never name another server's tool.
+ */
+export interface DeliveryOfferDeclaration {
+    /** Unique among this server's offers; lowercase letters, digits, `-` and `_`. */
+    id: string;
+    /** What it does, in a person's words: "Email me the result". */
+    label: string;
+    /** The bare name of the tool on this server that delivers. */
+    tool: string;
+    /**
+     * The tool's arguments. Its strings may use `{{task}}`, `{{headline}}`,
+     * `{{output}}` and `{{link}}`, which are filled in per run, and no other
+     * `{{name}}`.
+     */
+    input?: Record<string, unknown>;
+    /** A sentence more, when the label needs one. */
+    description?: string;
+}
 /** Resolved placement entry — PlacementDeclaration + the server it belongs to. */
 export interface PlacementEntry extends PlacementDeclaration {
     serverName: string;
@@ -93,17 +119,16 @@ export interface RemoteTransportConfig {
     sessionId?: string;
 }
 /**
- * One curated skill bound to a connector, from the connector's plugin in the
- * pinned catalog (ADR-0068). Recorded on the connector's `ConnectorRef.skillsLock`
- * at install so the dedupe path can tell a connector HAS a curated overlay (skip
- * its `skill://<name>/SKILL.md`), so the boot reconcile knows which pin it was
- * bound at, and so the binding is auditable down to the bytes. Cleanup on
- * uninstall is keyed on `serverName` (it removes the whole
- * `connector-skills/<server>/` dir), not on these entries.
+ * One skill a catalog install bound to a connector before installed-plugin
+ * records existed (ADR-0068), as that install recorded it on
+ * `ConnectorRef.skillsLock`. Nothing writes one now. Boot adoption
+ * (`src/tools/plugin-adopt.ts`) reads `plugin` and `server` as the
+ * connector's catalog provenance and drops the lock when it adopts the
+ * connector into a plugin; nothing else reads it.
  *
- * A lock written by a runtime that read the connector-skills repo carries
- * `identity` instead of `plugin`/`server`/`skill`/`digest`, and a `version` that
- * is a git tag; its version never equals a catalog pin, so boot re-binds it.
+ * A lock written while skills came from the connector-skills repo carries
+ * `identity` instead of `plugin`/`server`/`skill`/`digest`, so it is no
+ * provenance and its connector is never adopted.
  */
 export interface ConnectorSkillLockEntry {
     /** The plugin carrying the skill, as `name@catalog` (`gmail@nimblebrain`). */
@@ -112,7 +137,7 @@ export interface ConnectorSkillLockEntry {
     server?: string;
     /** The skill's name in its plugin. */
     skill?: string;
-    /** The catalog pin the skill was resolved at: sha256 of the catalog's NimbleBrain index. */
+    /** The catalog pin the skill was resolved at. */
     version: string;
     /** sha256 (hex) of the plugin archive the skill was read from. */
     digest?: string;
@@ -134,7 +159,7 @@ export type ConnectorRef = {
     serverName: string;
     transport?: RemoteTransportConfig;
     ui?: ConnectorUiMeta | null;
-    /** Materialized connector-skill overlays bound to this connector. */
+    /** A pre-record catalog install's binding, read only as provenance by boot adoption. */
     skillsLock?: ConnectorSkillLockEntry[];
     /**
      * OAuth identity scope for this URL connector. `"workspace"` is the
@@ -227,6 +252,21 @@ export type ConnectorRef = {
      * live connection reports wins over this one.
      */
     display?: ConnectorDisplay;
+    /**
+     * The plugin (`name@catalog`) whose install created this connection
+     * (ADR-0077). Absent on a connection its owner added. A plugin install
+     * resumes a connection only when a plugin created it, and never takes over
+     * one without this mark, whatever its URL; a plugin uninstall never removes
+     * one without it.
+     */
+    installedBy?: string;
+    /**
+     * `"owner"` on a connection its owner added (by URL, or as a workspace's
+     * connector row), stamped by every path that does. A plugin never adopts,
+     * takes over or removes a connection with this mark. A connection with
+     * neither this nor `installedBy` was made before either was recorded.
+     */
+    addedBy?: "owner";
 };
 /** A connector's self-description, stored for display. See `ConnectorRef.display`. */
 export interface ConnectorDisplay {
@@ -363,6 +403,14 @@ export interface HostManifestMeta {
      * catalog only, like {@link adminTools}: the grant is the operator's.
      */
     recordArguments?: boolean;
+    /**
+     * The deliveries this server offers a scheduled task's results
+     * ({@link DeliveryOfferDeclaration}). Grants nothing, like
+     * {@link notifications}: a person turns one on for a task, and that write
+     * records their run consent for the tool. Read from the catalog entry today;
+     * a malformed offer is dropped, the rest kept.
+     */
+    deliveries?: DeliveryOfferDeclaration[];
 }
 /** Runtime tracking for an installed connector. One per source. */
 export interface ConnectorInstance {

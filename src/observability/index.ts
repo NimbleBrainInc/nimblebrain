@@ -10,6 +10,7 @@ export { requestIdentityAttrs } from "./identity.ts";
 export {
   addSpanEvent,
   currentTraceId,
+  currentTraceparent,
   initTracing,
   injectTraceparent,
   type SpanAttrs,

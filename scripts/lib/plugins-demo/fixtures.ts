@@ -2,7 +2,9 @@
  * What the Plugins page demo (`bun run dev:plugins-demo`) holds: two
  * workspaces, the plugins installed in each and the state each is in, the dev
  * user's personal plugins and where they are granted, the skills at every
- * scope, and one conversation whose tool calls carry plugin labels.
+ * scope, one conversation whose tool calls carry plugin labels, and scheduled
+ * tasks whose runs delivered, failed to deliver, and were refused, beside a
+ * connector that offers a delivery.
  *
  * Pure data. `mock-servers.ts` serves the plugins that connect, and `seed.ts`
  * writes the rest through the runtime's stores. Every name here is fictional.
@@ -39,6 +41,18 @@ export interface MockSkill {
   body: string;
 }
 
+/**
+ * A delivery the server offers a scheduled task's results, declared in its
+ * host block (`ai.nimblebrain/host` `deliveries`). `tool` is a bare name on
+ * this server.
+ */
+export interface MockDelivery {
+  id: string;
+  label: string;
+  tool: string;
+  input: Record<string, string>;
+}
+
 export interface MockServer {
   /** The connector's server name: its tool namespace. */
   serverName: string;
@@ -47,6 +61,14 @@ export interface MockServer {
   tools: MockTool[];
   app?: MockApp;
   skills?: MockSkill[];
+  /**
+   * Deliveries it offers. A server that offers any is also listed in the
+   * demo's catalog at its mock URL (`demoCatalogServers`), since the runtime
+   * reads a host block from the catalog entry a connection's URL matches.
+   */
+  deliveries?: MockDelivery[];
+  /** Log each tool call's arguments, so a delivery the demo makes can be seen. */
+  logsCalls?: boolean;
 }
 
 const t = (name: string, description: string): MockTool => ({ name, description });
@@ -216,6 +238,25 @@ export const MOCK_SERVERS: readonly MockServer[] = [
         body: "# QA rubric\n\nAccuracy, tone, and resolution, each out of five.",
       },
     ],
+  },
+  {
+    serverName: "mailbox",
+    title: "Mailbox",
+    description: "Emails you your own results",
+    tools: [t("send_to_me", "Email yourself a result: a subject, a markdown body, and a link")],
+    deliveries: [
+      {
+        id: "email-me",
+        label: "Email me the result",
+        tool: "send_to_me",
+        input: {
+          subject: "{{task}}: {{headline}}",
+          markdown_body: "{{output}}",
+          link: "{{link}}",
+        },
+      },
+    ],
+    logsCalls: true,
   },
   {
     serverName: "macros",
@@ -413,6 +454,7 @@ export const DEMO_WORKSPACES: readonly DemoWorkspace[] = [
       ready("order-lookup", asWorkspace),
       ready("qa-scorecards", asWorkspace),
       ready("macros", asWorkspace),
+      ready("mailbox", asWorkspace),
       { state: "failed", serverName: "legacy-sync", title: "Legacy Sync", failure: "closed" },
       { state: "failed", serverName: "sla-monitor", title: "SLA Monitor", failure: "error" },
       {
@@ -508,3 +550,84 @@ export const PERSONAL_PLUGINS: readonly PersonalPlugin[] = [
 
 /** The id of the seeded conversation whose tool calls carry plugin labels. */
 export const DEMO_CONVERSATION_ID = "conv_d3e0000000000001";
+
+// ── Scheduled tasks ────────────────────────────────────────────────────
+
+/** How one delivery target of a seeded run ended, as the host records it. */
+export interface DemoDelivery {
+  status: "delivered" | "failed" | "denied" | "skipped";
+  attempts: number;
+  error?: string;
+}
+
+/** A seeded run: it completed with `output`, and each `deliver` target ended as `deliveries` says. */
+export interface DemoRun {
+  startedAt: string;
+  output: string;
+  deliveries: DemoDelivery[];
+}
+
+/**
+ * A scheduled task the dev user owns in the first workspace, with its run
+ * consent recorded as a save of `allowedTools` would record it, and runs that
+ * ended as the fixture names, so the task page shows its Delivery section and
+ * each run's delivery outcomes with no run started.
+ */
+export interface DemoTask {
+  name: string;
+  body: string;
+  allowedTools: string[];
+  deliver?: { tool: string; input: Record<string, string> }[];
+  runs: DemoRun[];
+}
+
+const EMAIL_ME = MOCK_SERVERS.find((m) => m.serverName === "mailbox")?.deliveries?.[0];
+if (!EMAIL_ME) throw new Error("[plugins-demo] the mailbox mock offers no delivery");
+
+export const DEMO_TASKS: readonly DemoTask[] = [
+  {
+    name: "Overnight queue brief",
+    body: "Summarize the tickets that came in overnight: how many, which are urgent, and who should take them.",
+    allowedTools: ["helpdesk__*", "mailbox__send_to_me"],
+    deliver: [
+      // The offer's own call, so its switch reads on.
+      { tool: `mailbox__${EMAIL_ME.tool}`, input: EMAIL_ME.input },
+      // One the agent wrote in chat: shown as the call it makes, with Remove.
+      {
+        tool: "helpdesk__add_internal_note",
+        input: { ticket: "4100", note: "{{headline}} ({{link}})" },
+      },
+    ],
+    runs: [
+      {
+        startedAt: "2026-11-03T07:00:00.000Z",
+        output:
+          "# 3 urgent tickets overnight\n\n- #4182 billing, Globex: take first\n- #4179 shipping\n- #4175 login",
+        deliveries: [
+          { status: "delivered", attempts: 1 },
+          { status: "delivered", attempts: 1 },
+        ],
+      },
+      {
+        startedAt: "2026-11-04T07:00:00.000Z",
+        output: "# A quiet night\n\nTwo new tickets, neither urgent.",
+        deliveries: [
+          { status: "failed", attempts: 3, error: "timeout" },
+          { status: "denied", attempts: 1, error: "tool_not_consented" },
+        ],
+      },
+    ],
+  },
+  {
+    name: "Weekly CSAT digest",
+    body: "Write the weekly CSAT digest: the score, the response count, and three verbatim comments.",
+    allowedTools: ["survey-hub__*"],
+    runs: [
+      {
+        startedAt: "2026-11-02T16:00:00.000Z",
+        output: "# CSAT 4.6 this week\n\n212 responses.",
+        deliveries: [],
+      },
+    ],
+  },
+];

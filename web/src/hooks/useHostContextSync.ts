@@ -7,11 +7,13 @@ import {
   type WorkspaceForHostContext,
 } from "../bridge/host-extensions";
 import type { ThemeMode } from "../bridge/theme";
+import type { DeliveryOffer } from "../lib/delivery-offers";
 
 /**
  * Send `ui/notifications/host-context-changed` to an app view's mounted
  * iframes whenever what the host context carries changes: the theme, the
- * workspace, the connector's manage flag and allowed tools, the upload limits.
+ * workspace, the connector's manage flag and allowed tools, the upload limits,
+ * the deliveries offered (only to a mount that passes them).
  *
  * An app iframe stays mounted across all of these, and the `ui/initialize`
  * handshake is read once, so this notification is the only way a change
@@ -29,6 +31,7 @@ export function useHostContextSync(
   workspace: WorkspaceForHostContext,
   connector: ConnectorForHostContext,
   uploads: UploadLimits | undefined,
+  deliveries?: readonly DeliveryOffer[],
 ): void {
   const getBridgesRef = useRef(getBridges);
   getBridgesRef.current = getBridges;
@@ -36,11 +39,14 @@ export function useHostContextSync(
   // `allowedTools` array) on every render, so identity would push on each one.
   const canManage = connector?.canManage;
   const allowedKey = connector?.allowedTools ? JSON.stringify(connector.allowedTools) : undefined;
+  const deliveriesKey = deliveries ? JSON.stringify(deliveries) : undefined;
 
   useEffect(() => {
     const allowedTools =
       allowedKey === undefined ? undefined : (JSON.parse(allowedKey) as string[]);
-    const ctx = buildHostContext(mode, workspace, { canManage, allowedTools }, uploads);
+    const offers =
+      deliveriesKey === undefined ? undefined : (JSON.parse(deliveriesKey) as DeliveryOffer[]);
+    const ctx = buildHostContext(mode, workspace, { canManage, allowedTools }, uploads, offers);
     for (const bridge of getBridgesRef.current()) bridge.setHostContext(ctx);
-  }, [mode, workspace, canManage, allowedKey, uploads]);
+  }, [mode, workspace, canManage, allowedKey, uploads, deliveriesKey]);
 }

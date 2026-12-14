@@ -222,3 +222,14 @@ export function injectTraceparent<T extends Headers | Record<string, string>>(he
   }
   return headers;
 }
+
+/**
+ * The active span's W3C `traceparent`, or undefined outside any span: for a carrier
+ * that is not headers, such as an MCP request's `_meta.traceparent`. Correlation,
+ * never authority.
+ */
+export function currentTraceparent(): string | undefined {
+  const carrier: Record<string, string> = {};
+  propagation.inject(context.active(), carrier);
+  return carrier.traceparent;
+}

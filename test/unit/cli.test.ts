@@ -52,13 +52,13 @@ describe("loadConfig", () => {
     expect(config.maxIterations).toBe(15);
   });
 
-  it("carries the tasks block through to the runtime config", () => {
-    const configPath = writeTestConfig("tasks.json", {
-      tasks: { maxConcurrentRuns: 4, maxQueuedRuns: 10, maxRunIterations: 12 },
+  it("carries the runs block through to the runtime config", () => {
+    const configPath = writeTestConfig("runs.json", {
+      runs: { maxConcurrentRuns: 4, maxQueuedRuns: 10, maxRunIterations: 12 },
     });
 
     const config = loadConfig({ config: configPath });
-    expect(config.tasks).toEqual({
+    expect(config.runs).toEqual({
       maxConcurrentRuns: 4,
       maxQueuedRuns: 10,
       maxRunIterations: 12,
@@ -97,7 +97,10 @@ describe("loadConfig", () => {
       connectors: {},
       notifications: { poll: { intervalMs: 30000 } },
       execution: { default: "native" },
-      tasks: {},
+      plugins: { tasks: false },
+      catalogs: [],
+      runs: {},
+      workspaces: { deletedRetentionDays: 7 },
       files: {},
       brand: { name: "ACME" },
     };
@@ -109,6 +112,7 @@ describe("loadConfig", () => {
     const config: Record<string, unknown> = { ...loadConfig({ config: configPath }) };
     loadBrand({});
     expect(configurable.filter((k) => config[k] === undefined)).toEqual([]);
+    expect(config.catalogs).toEqual([]);
     expect(config.usage).toEqual({ ledger: { retentionMonths: 6 } });
     expect(config.notifications).toEqual({ poll: { intervalMs: 30000 } });
   });
@@ -388,6 +392,53 @@ describe("config validation", () => {
       const warnings = spy.mock.calls.map((c) => c[0] as string);
       expect(warnings.some((w) => w.includes("unknownField"))).toBe(true);
       expect(warnings.some((w) => w.includes("anotherBadKey"))).toBe(true);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("refuses a config that still names the retired tasks block, naming runs", () => {
+    const configPath = writeTestConfig("retired-tasks.json", {
+      tasks: { maxConcurrentRuns: 8, runRetentionDays: 365 },
+    });
+
+    expect(() => loadConfig({ config: configPath })).toThrow(
+      "tasks: `tasks` is now `runs` (maxConcurrentRuns, maxQueuedRuns, maxRunIterations, maxRunInputTokens, maxRunDurationMs, retentionDays); `tasks.runRetentionDays` is now `runs.retentionDays`",
+    );
+  });
+
+  it("refuses a runs.retentionDays out of range at load", () => {
+    for (const retentionDays of [0, -1, 1.5, 36_501, "90"]) {
+      const configPath = writeTestConfig("retention-out-of-range.json", {
+        runs: { retentionDays },
+      });
+      expect(() => loadConfig({ config: configPath })).toThrow("/runs/retentionDays");
+    }
+    const configPath = writeTestConfig("retention.json", { runs: { retentionDays: 1 } });
+    expect(loadConfig({ config: configPath }).runs?.retentionDays).toBe(1);
+  });
+
+  it("refuses the retired tasks block alongside an unknown key, which still only warns", () => {
+    const configPath = writeTestConfig("retired-tasks-and-unknown.json", {
+      tasks: {},
+      unknownField: true,
+    });
+
+    expect(() => loadConfig({ config: configPath })).toThrow(`Invalid config in ${configPath}`);
+  });
+
+  it("boots on an unrelated unknown key beside runs", () => {
+    const configPath = writeTestConfig("runs-and-unknown.json", {
+      runs: { maxConcurrentRuns: 3 },
+      someFutureKey: { enabled: true },
+    });
+
+    const spy = spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const config = loadConfig({ config: configPath });
+      expect(config.runs).toEqual({ maxConcurrentRuns: 3 });
+      const warnings = spy.mock.calls.map((c) => c[0] as string);
+      expect(warnings.some((w) => w.includes("someFutureKey"))).toBe(true);
     } finally {
       spy.mockRestore();
     }

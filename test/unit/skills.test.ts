@@ -6,6 +6,7 @@ import {
   loadBuiltinSkills,
   loadCoreSkills,
   loadSkillDir,
+  loadSystemPluginSkills,
   parseSkillContent,
   partitionSkills,
 } from "../../src/skills/loader.ts";
@@ -341,6 +342,19 @@ describe("loadBuiltinSkills", () => {
   });
 });
 
+describe("loadSystemPluginSkills", () => {
+  it("loads a system plugin's skills/<name>/SKILL.md, vendored", () => {
+    const skills = loadSystemPluginSkills([join(import.meta.dir, "../../packages/tasks")]);
+    const authoring = skills.find((s) => s.manifest.name === "task-authoring");
+    expect(authoring?.manifest.provenance?.origin).toBe("vendored");
+    expect(authoring?.manifest.toolAffinity).toContain("tasks__*");
+  });
+
+  it("reads nothing from a root with no skills directory", () => {
+    expect(loadSystemPluginSkills([join(tmpdir(), "no-such-plugin")])).toEqual([]);
+  });
+});
+
 describe("loadCoreSkills", () => {
   it("loads core skills including soul", () => {
     const spy = spyOn(console, "error").mockImplementation(() => {});
@@ -348,30 +362,30 @@ describe("loadCoreSkills", () => {
       const skills = loadCoreSkills();
       const names = skills.map((s) => s.manifest.name).sort();
 
-      expect(names).toEqual(["capabilities", "customer-communication", "soul", "task-authoring"]);
+      expect(names).toEqual(["capabilities", "plain-replies", "soul"]);
     } finally {
       spy.mockRestore();
     }
   });
 
-  it("customer-communication is always-on inside the core priority band", () => {
+  it("plain-replies is always-on inside the core priority band", () => {
     const skills = loadCoreSkills();
-    const cc = skills.find((s) => s.manifest.name === "customer-communication")!;
-    expect(cc.manifest.loadingStrategy).toBe("always");
+    const plain = skills.find((s) => s.manifest.name === "plain-replies")!;
+    expect(plain.manifest.loadingStrategy).toBe("always");
     // Core band (<= CORE_PRIORITY_THRESHOLD) renders raw in Layer 0 as first-party
     // identity, and sits after `soul` (0) but ahead of `capabilities` (10).
-    expect(cc.manifest.priority).toBe(1);
-    expect(cc.manifest.provenance?.origin).toBe("vendored");
+    expect(plain.manifest.priority).toBe(1);
+    expect(plain.manifest.provenance?.origin).toBe("vendored");
   });
 
-  it("customer-communication is overridable — the name is not reserved", () => {
+  it("plain-replies is overridable — the name is not reserved", () => {
     // The skill ships always-on because hiding the machinery is right for a
     // business operator and wrong for a developer building on the platform.
     // That only holds while a tenant can shadow it, so the name must stay off
     // `RESERVED_NAMES` — which `soul` and `capabilities` are on, and which
     // nothing else here would catch.
     const override = validateSkill(
-      "customer-communication",
+      "plain-replies",
       { priority: 50 },
       "Speak however this deployment prefers.",
     );
@@ -388,23 +402,37 @@ describe("loadCoreSkills", () => {
     expect(bs.manifest.loadingStrategy).toBe("always");
     expect(bs.manifest.priority).toBe(10);
     expect(bs.body).toContain("nb__search");
-    expect(bs.body).toContain("nb__manage_tools");
+    expect(bs.body).toContain("nb__call_tool");
   });
 
   it("capabilities names both persistence surfaces, and neither as an agent write", () => {
     // Nothing else in the always-on prompt says the runtime can persist
     // anything, so a workspace with no connectors installed reads as having no
-    // memory at all unless the briefing names these surfaces. A standing rule
-    // is human-authored: the briefing teaches draft-and-point to the Skills
-    // settings.
+    // memory at all unless the briefing names these surfaces. A request to
+    // remember is never only acknowledged, whatever its wording: the one rule
+    // here applies when no trigger loads the standing-rules skill.
     const skills = loadCoreSkills();
     const bs = skills.find((s) => s.manifest.name === "capabilities")!;
-    expect(bs.body).toContain("Standing rules");
+    expect(bs.body).toContain("standing rules");
+    expect(bs.body).toContain("Never just acknowledge a request to remember something");
+    expect(bs.body).toContain("memory app");
     expect(bs.body).toContain("Skills settings");
-    expect(bs.body).toContain("Skills");
-    // Org-wide guidance is an org-tier skill, and the briefing has to say so
-    // or the agent reaches for a scope that does not exist.
-    expect(bs.body).toContain("org-tier skill");
+  });
+
+  it("the standing-rules skill carries the procedure, and loads on a phrase", () => {
+    // Org-wide guidance is an org-tier skill, and the skill has to say so or
+    // the agent reaches for a scope that does not exist.
+    const rules = loadBuiltinSkills().find((s) => s.manifest.name === "standing-rules")!;
+    expect(rules.manifest.loadingStrategy).toBe("dynamic");
+    expect(rules.manifest.triggers).toEqual([
+      "from now on",
+      "remember this",
+      "remember that",
+      "going forward",
+    ]);
+    expect(rules.body).toContain("Skills");
+    expect(rules.body).toContain("org-tier skill");
+    expect(rules.body).toContain("memory");
   });
 
   it("soul is always-on with priority 0", () => {

@@ -33,8 +33,6 @@ mock.module("../api/client", () => ({
         structuredContent: {
           metadata: {
             id: args?.id ?? "conv_existing",
-            ownerId: "u1",
-            workspaceId: "ws_00079598e311c160",
             title: null,
             ...(mockConversationModel ? { model: mockConversationModel } : {}),
           },

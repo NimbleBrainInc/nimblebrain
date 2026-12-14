@@ -32,9 +32,18 @@ promote it, and call it in a later message.
 
 **A kernel tool is direct because turns call it often.** The direct kernel set
 is named (`DIRECT_KERNEL_TOOLS` in `src/tools/surfacing.ts`), chosen from
-measured use: the discovery and skill tools and the basic file reads and
-writes. Ownership no longer makes a tool direct. A new kernel tool starts
-proxied and joins the set only when turns call it often.
+measured use: the discovery and skill tools, and `nb__open_app`. Ownership no
+longer makes a tool direct. A new kernel tool starts proxied and joins the set
+only when turns call it often.
+
+The files tools are not in the set, because measured use is low. Over 30 days
+of production use there were 64,560 runs and 133,658 tool calls. The files
+tools made up about 1.3% of those calls: `files__read` 1,103, `files__create`
+507, `files__list` 135, `files__search` 37, `files__delete` 3, `files__tag` 1.
+They ran in at most about 2.8% of runs. A file job still reaches them two ways:
+the files skill's triggers ("file", "attachment", "upload", …) bring its
+`allowed-tools`, and a conversation that holds an attachment keeps
+`files__read` within reach from then on (see below).
 
 **A job's tools arrive with its skill, not on every turn.** A skill whose
 `triggers` match a message brings its `allowed-tools` into the direct set
@@ -49,6 +58,10 @@ history once, before composition, and derives two things from it:
   different one.
 - Every tool the conversation has called stays direct for the rest of it,
   appended after the turn's own set.
+- Once a user message holds an attachment, `files__read` stays direct for the
+  rest of the conversation, because the attachment's text points to it on any
+  later turn. A runtime that does not promote names it in the per-turn head
+  instead (ADR-0080).
 
 Both come from the recorded history, which only grows, so the tools block and
 the composed skill change only when something is added: one cache miss per

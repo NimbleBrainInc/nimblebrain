@@ -89,8 +89,8 @@ async function eventsOf(conversationId: string): Promise<ConversationEvent[]> {
 function bindings(events: ConversationEvent[]) {
   return events
     .filter(
-      (e): e is Extract<ConversationEvent, { type: "execution.bound" }> =>
-        e.type === "execution.bound",
+      (e): e is Extract<ConversationEvent, { type: "ai.nimblebrain.execution.bound" }> =>
+        e.type === "ai.nimblebrain.execution.bound",
     )
     .map((e) => ({ runtime: e.runtime, hasSession: e.runtimeSessionId !== undefined }));
 }
