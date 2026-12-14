@@ -42,6 +42,11 @@ export interface GatewayProviders {
   served(): readonly string[] | undefined;
   /** Whether the gateway said it enforces a credential's grant; false until it answers. */
   enforcesGrants(): boolean;
+  /**
+   * Whether the latest ask was answered. False until the first answer and
+   * after a failed ask, while `served` keeps the last answer given.
+   */
+  answering(): boolean;
   /** Stop asking: cancel the job. */
   stop(): Promise<void>;
 }
@@ -62,6 +67,7 @@ export function watchGatewayProviders(
   let served: readonly string[] | undefined;
   let grants = false;
   let lastReason: string | undefined;
+  let answering = false;
   const initialWait = opts.retryInitialMs ?? RETRY_INITIAL_MS;
   let wait = initialWait;
   const maxWait = opts.retryMaxMs ?? RETRY_MAX_MS;
@@ -82,6 +88,7 @@ export function watchGatewayProviders(
       served = nextServed;
       grants = nextGrants;
       lastReason = undefined;
+      answering = true;
       wait = initialWait;
       return { nextAt: clock.now() + refresh };
     } catch (err) {
@@ -96,6 +103,7 @@ export function watchGatewayProviders(
         );
       }
       lastReason = reason;
+      answering = false;
       const nextAt = clock.now() + wait;
       wait = Math.min(wait * 2, maxWait);
       return { nextAt };
@@ -116,6 +124,7 @@ export function watchGatewayProviders(
   return {
     served: () => served,
     enforcesGrants: () => grants,
+    answering: () => answering,
     stop: () => handle.cancel(),
   };
 }
