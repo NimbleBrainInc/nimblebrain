@@ -13,9 +13,8 @@
  * bullet names its tool in bold and its arguments in backticks — so both are
  * checked. Tool contracts come from TypeScript files under
  * `src/tools/` (`nb__*`) and each platform app's `source.ts` / `schemas.ts`
- * declarations (`<source>__*`). Platform app ids (`nb__<source>`) name a
- * source, not a tool. Explicit examples for dynamically installed connectors
- * are syntax examples, so only their namespace shape is static.
+ * declarations (`<source>__*`). Explicit examples for dynamically installed
+ * connectors are syntax examples, so only their namespace shape is static.
  */
 
 import { readFileSync } from "node:fs";
@@ -263,7 +262,6 @@ interface ValidationContext {
   contracts: ToolContract[];
   index: Map<string, ToolContract>;
   sources: Set<string>;
-  appIds: Set<string>;
   acceptedBySource: Map<string, string[]>;
 }
 
@@ -332,12 +330,7 @@ function validateMarkdownLine(
   context: ValidationContext,
   blockOwner: ToolContract | null,
 ): LineValidation {
-  const refs = markdownReferences(line);
-  const isAppId = (ref: LocatedReference) =>
-    context.appIds.has(ref.token) && !context.index.has(ref.token);
-  const tools = refs.tools.filter((ref) => !isAppId(ref));
-  const ownerTools = refs.ownerTools.filter((ref) => !isAppId(ref));
-  const { scopes } = refs;
+  const { tools, ownerTools, scopes } = markdownReferences(line);
   const references: string[] = [];
   const violations: ReferenceViolation[] = [];
 
@@ -380,11 +373,6 @@ export function validateCoreSkill(
     contracts,
     index: contractIndex(contracts),
     sources: new Set(contracts.map((contract) => contract.source)),
-    appIds: new Set(
-      contracts
-        .filter((contract) => contract.source !== "nb")
-        .map((contract) => `nb__${contract.source}`),
-    ),
     acceptedBySource: acceptedToolsBySource(contracts),
   };
   const references = new Set<string>();
