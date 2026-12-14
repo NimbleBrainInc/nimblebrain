@@ -355,7 +355,10 @@ describe("a subscription runtime's agent, described and failing", () => {
       }),
     );
     expect(described.title).toBe("Claude Code");
-    expect(await described.probe?.()).toEqual({ plan: "Claude Max" });
+    expect(await described.probe?.()).toEqual({
+      agent: { name: "scripted", version: "1" },
+      plan: "Claude Max",
+    });
   });
 
   test("the probe reads the catalog models the agent offers, dropping any it cannot name", async () => {

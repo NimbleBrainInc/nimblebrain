@@ -1,4 +1,5 @@
 import type { Static, TSchema } from "@sinclair/typebox";
+import * as About from "./about.ts";
 import * as Compose from "./compose.ts";
 import * as ManageTools from "./manage-tools.ts";
 import * as Notifications from "./notifications.ts";
@@ -11,6 +12,7 @@ import * as Usage from "./usage.ts";
 // compile-time enforcement at every call site.
 export const PlatformToolCatalog = {
   nb: {
+    about: { input: About.AboutInput },
     manage_tools: { input: ManageTools.ManageToolsInput },
     use_skill: { input: Skills.UseSkillInput },
   },

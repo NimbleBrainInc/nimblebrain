@@ -92,6 +92,7 @@ describe("Core Source", () => {
       }
       const names = tools.map((t) => t.name).sort();
       expect(names).toEqual([
+        "nb__about",
         "nb__briefing",
         "nb__conversation_starters",
         "nb__get_config",

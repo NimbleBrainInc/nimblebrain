@@ -47,11 +47,22 @@ export function createNimbleBrainAgentDriver(): AcpDriver {
     capabilities: { spendGate: false, modelCredential: "session" },
     toolSurface: "projection",
     admit: (init) => contractRefusal(init._meta?.[AGENT_CONTRACT_META_KEY]),
+    describe: (init) => announcedContract(init._meta?.[AGENT_CONTRACT_META_KEY]),
     sessionMeta: (run) => agentSessionMeta(run),
     prompt: agentPrompt,
     outcome: agentOutcome,
     modelFailure: agentModelFailure,
   };
+}
+
+/**
+ * The contract version the agent announces, for a person to read beside
+ * whether it is admitted. Kept short: it is the agent's own text.
+ */
+export function announcedContract(announced: unknown): { contract?: string } {
+  return typeof announced === "string" && announced.trim()
+    ? { contract: announced.trim().slice(0, 32) }
+    : {};
 }
 
 /** The session options for one run, in nimblebrain-agent's documented shape. */

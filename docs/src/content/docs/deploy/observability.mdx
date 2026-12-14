@@ -238,5 +238,6 @@ To see more than liveness:
 
 | To confirm | Read |
 |---|---|
-| Which build is live | `version` and `buildSha` on the authenticated `GET /v1/bootstrap`, also shown on the **About** page in organization settings |
+| Which build is live | `version` and `buildSha` on the authenticated `GET /v1/bootstrap`, also shown on the **About** page in organization settings (the build beside the version only when it differs) |
+| What runs turns | The **About** page in organization settings: the agent (a worker's name, version and contract, and whether it is admitted or answering) and the gateway's providers and whether it enforces run limits ([execution](/config/nimblebrain-json/#execution)) |
 | Whether connectors are up | The [connector gauges](#connector-metrics) on `/metrics`: `nb_connector_unhealthy` for a connector whose transport is down, `nb_connector_reauth_required` for one that needs Reconnect |

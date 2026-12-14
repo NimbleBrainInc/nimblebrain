@@ -11,6 +11,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { AGENTS } from "../src/args.ts";
 import { type Deps, type ExecResult, realDeps } from "../src/deps.ts";
 import { interrupted, run, VERSION } from "../src/main.ts";
 import { fail, GB, machine, missing, ok, record } from "./fake.ts";
@@ -38,6 +39,7 @@ describe("arguments", () => {
     const { body, code } = await json(["--agent", "vim"]);
     expect(code).toBe(1);
     expect(body.error).toBe("AGENT_UNSUPPORTED");
+    expect(body.fix).toBe(`Pass --agent ${AGENTS.slice(0, -1).join(", ")} or ${AGENTS.at(-1)}.`);
   });
 
   test("a port that is not a number is a usage error", async () => {

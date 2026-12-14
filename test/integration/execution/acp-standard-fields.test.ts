@@ -310,7 +310,7 @@ describe("an agent that speaks another major of nimblebrain-agent's contract", (
     expect(events.some((e) => e.type === "execution.bound")).toBe(false);
   });
 
-  test("is refused by the probe as agent_contract_mismatch, and the probe's connection closes", async () => {
+  test("is reported refused by the probe, with its announced contract, and the probe's connection closes", async () => {
     const inner = scriptedConnection({
       script: () => [],
       providers: [provider("anthropic", ["anthropic"])],
@@ -334,9 +334,16 @@ describe("an agent that speaks another major of nimblebrain-agent's contract", (
       },
       {},
     );
-    const err = await rejectionOf(runtime.probe?.() ?? Promise.resolve());
-    expect(err).toBeInstanceOf(AgentRuntimeError);
-    expect((err as AgentRuntimeError).code).toBe("agent_contract_mismatch");
+    const described = await runtime.probe?.();
+    expect(described).toEqual({
+      agent: { name: "scripted", version: "1" },
+      contract: "2.0",
+      refusal: {
+        reason: "it speaks contract 2.0 and this runtime speaks 1.x",
+        message:
+          "std can't run this turn: it speaks contract 2.0 and this runtime speaks 1.x. Deploy the agent release this runtime was tested with.",
+      },
+    });
     expect(closed).toBe(true);
   });
 });

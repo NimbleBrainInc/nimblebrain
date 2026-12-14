@@ -138,8 +138,15 @@ export interface AcpDriver {
    * run's model.` when no command can put that model in the worker's list).
    */
   readonly modelUnavailableFix?: (model: string, isConversation: boolean) => string;
-  /** What the agent said about itself at `initialize`, in its own terms (`_meta`). */
-  describe?(init: acp.InitializeResponse): RuntimeDescription;
+  /**
+   * What the agent said about itself at `initialize`, in its own terms
+   * (`_meta`): the plan it bills, the model it runs on, the version of what
+   * this driver takes beyond ACP that it announces, and the models a session
+   * may choose.
+   */
+  describe?(
+    init: acp.InitializeResponse,
+  ): Pick<RuntimeDescription, "plan" | "model" | "contract" | "models">;
   /**
    * Why the agent that answered `initialize` cannot be driven (it speaks
    * another version of what this driver takes beyond ACP), or `undefined`
