@@ -6,12 +6,19 @@ import {
   FALLBACK_DEFAULT_MODEL,
   PROVIDER_DEFAULT_MODEL,
 } from "../../src/model/default-model.ts";
-import { MODEL_PROVIDER_KEY_ENV, MODEL_PROVIDERS } from "../../src/model/registry.ts";
+import {
+  MODEL_PROVIDER_ENV_ALSO,
+  MODEL_PROVIDER_KEY_ENV,
+  MODEL_PROVIDERS,
+} from "../../src/model/registry.ts";
 
 describe("defaultModelFor", () => {
   it("names each hosted provider's default for an install keyed for that provider alone", () => {
     for (const id of MODEL_PROVIDERS) {
-      const providers = providersFromEnv({}, { [MODEL_PROVIDER_KEY_ENV[id]]: "key" }) ?? {};
+      const env = Object.fromEntries(
+        [MODEL_PROVIDER_KEY_ENV[id], ...(MODEL_PROVIDER_ENV_ALSO[id] ?? [])].map((v) => [v, "x"]),
+      );
+      const providers = providersFromEnv({}, env) ?? {};
       expect(defaultModelFor(providers)).toBe(`${id}:${PROVIDER_DEFAULT_MODEL[id]}`);
     }
   });

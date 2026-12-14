@@ -295,6 +295,7 @@ The working directory is set via `NB_WORK_DIR` (see Environment Variables).
 | `OPENAI_API_KEY` | OpenAI API key (when using `openai:*` model slots) |
 | `GOOGLE_GENERATIVE_AI_API_KEY` | Google Gemini API key (when using `google:*` model slots) |
 | `GREENPT_API_KEY` | GreenPT API key (when using `greenpt:*` model slots) |
+| `CLOUDFLARE_API_KEY`, `CLOUDFLARE_ACCOUNT_ID` | Cloudflare API token and account id (when using `cloudflare:*` model slots) |
 | `NEBIUS_API_KEY` | Nebius Token Factory API key (when using `nebius:*` model slots) |
 | `XAI_API_KEY` | xAI API key (when using `xai:*` model slots) |
 

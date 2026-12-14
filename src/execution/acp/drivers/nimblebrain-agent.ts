@@ -15,6 +15,7 @@
  */
 
 import type { LanguageModelV4Message } from "@ai-sdk/provider";
+import { log } from "../../../observability/log.ts";
 import type { ResolvedRun } from "../../types.ts";
 import {
   type AcpDriver,
@@ -24,6 +25,12 @@ import {
   type ReportedModelCall,
 } from "../driver.ts";
 import { userMessageToPrompt } from "../transcript.ts";
+import {
+  AGENT_CONTRACT_META_KEY,
+  contractError,
+  contractRefusal,
+  contractValidator,
+} from "./nimblebrain-agent-contract.ts";
 
 /** nimblebrain-agent's session options key (its README, "Session options"). */
 export const AGENT_SESSION_META_KEY = "nimblebrain-agent/session";
@@ -39,6 +46,7 @@ export function createNimbleBrainAgentDriver(): AcpDriver {
   return {
     capabilities: { spendGate: false, modelCredential: "session" },
     toolSurface: "projection",
+    admit: (init) => contractRefusal(init._meta?.[AGENT_CONTRACT_META_KEY]),
     sessionMeta: (run) => agentSessionMeta(run),
     prompt: agentPrompt,
     outcome: agentOutcome,
@@ -67,12 +75,22 @@ export function agentPrompt(run: ResolvedRun) {
   return latest?.role === "user" ? userMessageToPrompt(latest) : [];
 }
 
-/** What nimblebrain-agent reports beyond ACP: its stop reason, and every model call of the turn. */
+/**
+ * What nimblebrain-agent reports beyond ACP: its stop reason, and every model
+ * call of the turn. The report is the agent's, so it is read through its
+ * contract: what does not match is logged and left out, never trusted, and
+ * never fails the turn.
+ */
 export function agentOutcome(response: { _meta?: Record<string, unknown> | null }): AcpOutcome {
   const meta = response._meta ?? {};
+  const report = contractValidator("PromptResponseMeta");
+  if (!report(meta)) {
+    log.warn("[execution] nimblebrain-agent's turn report does not match its contract", {
+      error: contractError(report),
+    });
+  }
   const stopReason = knownStopReason(meta[AGENT_STOP_REASON_META_KEY]);
-  const usage = meta[AGENT_USAGE_META_KEY] as { calls?: unknown } | undefined;
-  const calls = Array.isArray(usage?.calls) ? usage.calls.filter(isReportedCall) : undefined;
+  const calls = reportedCalls(meta);
   return { ...(stopReason ? { stopReason } : {}), ...(calls ? { calls } : {}) };
 }
 
@@ -85,23 +103,38 @@ export function agentModelFailure(err: unknown): AcpModelFailure | undefined {
   const data = (err as { data?: unknown } | null)?.data;
   if (!data || typeof data !== "object") return undefined;
   const meta = data as Record<string, unknown>;
-  const failure = meta[AGENT_MODEL_ERROR_KEY] as { status?: unknown; reason?: unknown } | undefined;
-  if (typeof failure?.status !== "number") return undefined;
+  const failure = meta[AGENT_MODEL_ERROR_KEY];
+  const validFailure = contractValidator("ModelCallFailure");
+  if (failure === undefined) return undefined;
+  if (!validFailure(failure)) {
+    log.warn("[execution] nimblebrain-agent's model error does not match its contract", {
+      error: contractError(validFailure),
+    });
+    return undefined;
+  }
+  const { status, reason } = failure as { status: number; reason?: string };
+  const calls = reportedCalls(meta);
   return {
-    status: failure.status,
-    ...(typeof failure.reason === "string" ? { reason: failure.reason } : {}),
-    outcome: agentOutcome({ _meta: meta }),
+    status,
+    ...(reason !== undefined ? { reason } : {}),
+    outcome: calls ? { calls } : {},
   };
 }
 
-function isReportedCall(value: unknown): value is ReportedModelCall {
-  const c = value as Partial<ReportedModelCall> | null;
-  return (
-    typeof c?.model === "string" &&
-    (c.purpose === "turn" || c.purpose === "summary") &&
-    typeof c.usage?.inputTokens === "number" &&
-    typeof c.usage.outputTokens === "number"
-  );
+/** The model calls a report lists that match the contract; one that does not is logged and left out. */
+function reportedCalls(meta: Record<string, unknown>): ReportedModelCall[] | undefined {
+  const usage = meta[AGENT_USAGE_META_KEY] as { calls?: unknown } | undefined;
+  if (!Array.isArray(usage?.calls)) return undefined;
+  const call = contractValidator("ModelCallUsage");
+  const valid: ReportedModelCall[] = [];
+  for (const value of usage.calls) {
+    if (call(value)) valid.push(value as ReportedModelCall);
+    else
+      log.warn("[execution] nimblebrain-agent reported a model call outside its contract", {
+        error: contractError(call),
+      });
+  }
+  return valid;
 }
 
 /**

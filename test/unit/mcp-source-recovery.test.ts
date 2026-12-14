@@ -320,6 +320,80 @@ describe("execute (tools/call) — unified recovery", () => {
     });
   }
 
+  // The exemption lasts for a blip, measured in time per source, not in calls:
+  // a source that stays connected while every call fails in transport (a
+  // throttle that never clears, a gateway refusing tools/call) must still meet
+  // the loop guard, and a wide parallel batch refused once must not.
+  describe("the infrastructure marker lapses past the horizon", () => {
+    const throttle = () =>
+      Object.assign(new Error('Streamable HTTP error: {"error":"rate_limited"}'), { code: 429 });
+    const gateway = () => Object.assign(new Error("Bad Gateway"), { code: 502 });
+
+    it("marks every call of a parallel batch refused at once", async () => {
+      const source = remoteSource({ callTool: () => Promise.reject(throttle()) });
+      const results = await Promise.all(
+        Array.from({ length: 12 }, (_, i) => source.execute("fetch", { i })),
+      );
+      for (const r of results) expect(r._meta?.[INFRA_ERROR_META_KEY]).toBe(true);
+    });
+
+    for (const [label, make] of [
+      ["throttle", throttle],
+      ["gateway error", gateway],
+    ] as const) {
+      it(`stops marking a ${label} that has lasted past the horizon`, async () => {
+        const source = remoteSource({ callTool: () => Promise.reject(make()) });
+        const restart = spyRestart(source, false);
+        const internal = mcpSourceInternals(source);
+        internal.restartingSourceWait = { waitMs: 0, horizonMs: 60_000, retryMs: 0 };
+        const since = Date.now() - 61_000;
+        internal.transportFailingSince = since;
+        try {
+          // Every retry after the horizon stays unmarked: an unmarked failure is
+          // not an answer, so it must not restart the clock.
+          for (let i = 0; i < 4; i++) {
+            const result = await source.execute("fetch", {});
+            expect(result.isError).toBe(true);
+            expect(result._meta?.[INFRA_ERROR_META_KEY]).toBeUndefined();
+          }
+          expect(internal.transportFailingSince).toBe(since);
+        } finally {
+          restart.mockRestore();
+        }
+      });
+    }
+
+    it("restarts the clock once the server answers a call", async () => {
+      let fail = true;
+      const source = remoteSource({
+        callTool: () =>
+          fail
+            ? Promise.reject(throttle())
+            : Promise.resolve({ content: [{ type: "text", text: "ok" }] }),
+      });
+      const internal = mcpSourceInternals(source);
+      internal.transportFailingSince = Date.now() - 61_000;
+
+      fail = false;
+      await source.execute("fetch", {});
+      expect(internal.transportFailingSince).toBeNull();
+
+      fail = true;
+      const result = await source.execute("fetch", {});
+      expect(result._meta?.[INFRA_ERROR_META_KEY]).toBe(true);
+    });
+
+    it("an answered error restarts the clock too", async () => {
+      const source = remoteSource({
+        callTool: () => Promise.reject(new ProtocolError(-32602, "missing 'id'")),
+      });
+      const internal = mcpSourceInternals(source);
+      internal.transportFailingSince = Date.now() - 61_000;
+      await source.execute("fetch", {});
+      expect(internal.transportFailingSince).toBeNull();
+    });
+  });
+
   // The other half of the trust boundary. `_meta` is stripped at the wire, but
   // the marker DECISION reads the classifier, and three of its classes match on
   // the server's own error text. An `McpError` is the server answering, so it can

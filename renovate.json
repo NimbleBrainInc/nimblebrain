@@ -98,12 +98,9 @@
       "groupName": "acp sdk"
     },
     {
-      "description": "nimblebrain-agent is pinned to a commit of its main branch (a test-only dev dependency the hosted parity test runs), so its updates are digest bumps. No cooldown: it is our own repo, and a commit has no publish to wait out.",
+      "description": "nimblebrain-agent is pinned to a release tag (a test-only dev dependency the hosted parity test runs), the release a deployment runs beside this runtime (ADR-0082), so its updates are new releases. No cooldown: it is our own repo.",
       "matchPackageNames": [
         "nimblebrain-agent"
-      ],
-      "matchUpdateTypes": [
-        "digest"
       ],
       "minimumReleaseAge": null,
       "groupName": "nimblebrain-agent"

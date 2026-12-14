@@ -41,9 +41,10 @@
  *    is priced the same way from what the agent reported of the calls that
  *    finished before the cancel; an agent that never answers the cancel
  *    reports nothing, so nothing is priced.
- *  - Every `llm.done` carries `llmMs` 0, which means untimed: ACP reports no
- *    per-call timing, and the agent's calls run outside the runtime, so it has
- *    no latency to record. Latency consumers skip a call with 0.
+ *  - A model call carries the `llmMs` its agent reported for it. ACP reports
+ *    no per-call timing, and the agent's calls run outside the runtime, so a
+ *    call the agent did not time, and a segment that is not a call, carry 0,
+ *    which means untimed. Latency consumers skip a call with 0.
  */
 
 import type * as acp from "@agentclientprotocol/sdk/unstable";
@@ -60,7 +61,7 @@ import {
 import { log } from "../../observability/log.ts";
 import { addUsage, emptyUsage, type TokenUsage } from "../../usage/types.ts";
 import type { ResolvedRun, RunIO } from "../types.ts";
-import type { AcpOutcome } from "./driver.ts";
+import type { AcpOutcome, ReportedModelCall } from "./driver.ts";
 
 /**
  * The most a reasoning block's provider metadata may hold, serialized. It fits
@@ -143,6 +144,7 @@ export function createAcpRunRecorder(
     usage: TokenUsage,
     finish: FinishReason,
     callModel: string = model,
+    llmMs = 0,
   ) => {
     segments++;
     events.emit({
@@ -152,7 +154,7 @@ export function createAcpRunRecorder(
         model: callModel,
         content,
         usage,
-        llmMs: 0,
+        llmMs,
         estimatedInputTokens: 0,
         finishReason: finish,
       },
@@ -182,7 +184,7 @@ export function createAcpRunRecorder(
   // segment already recorded: priced, but no segment of its own. Empty content
   // with finish `stop` replays as nothing (`reconstructMessages`); any other
   // finish would replay as a truncation marker.
-  const emitUsage = (callModel: string, usage: TokenUsage) => {
+  const emitUsage = (callModel: string, usage: TokenUsage, llmMs = 0) => {
     events.emit({
       type: "llm.done",
       data: {
@@ -190,7 +192,7 @@ export function createAcpRunRecorder(
         model: callModel,
         content: [],
         usage,
-        llmMs: 0,
+        llmMs,
         estimatedInputTokens: 0,
         finishReason: "stop",
       },
@@ -262,13 +264,13 @@ export function createAcpRunRecorder(
   ): { usage: TokenUsage; iterations: number } => {
     const reported = outcome.calls ?? [];
     for (const call of reported) {
-      if (call.purpose === "summary") io.billSummary(call.model, call.usage, 0);
+      if (call.purpose === "summary") io.billSummary(call.model, call.usage, callMs(call));
     }
     const loopCalls = reported.filter((c) => c.purpose === "turn");
     const last = loopCalls.at(-1);
     if (last) {
-      for (const call of loopCalls.slice(0, -1)) emitUsage(call.model, call.usage);
-      emitSegment(content, last.usage, finishReason, last.model);
+      for (const call of loopCalls.slice(0, -1)) emitUsage(call.model, call.usage, callMs(call));
+      emitSegment(content, last.usage, finishReason, last.model, callMs(last));
       return { usage: sumUsage(loopCalls), iterations: loopCalls.length };
     }
     const usage = turnTotal;
@@ -285,10 +287,10 @@ export function createAcpRunRecorder(
   const recordCancelledUsage = (turnTotal: TokenUsage, outcome: AcpOutcome): number => {
     const reported = outcome.calls ?? [];
     for (const call of reported) {
-      if (call.purpose === "summary") io.billSummary(call.model, call.usage, 0);
+      if (call.purpose === "summary") io.billSummary(call.model, call.usage, callMs(call));
     }
     const loopCalls = reported.filter((c) => c.purpose === "turn");
-    for (const call of loopCalls) emitUsage(call.model, call.usage);
+    for (const call of loopCalls) emitUsage(call.model, call.usage, callMs(call));
     if (loopCalls.length === 0 && turnTotal.inputTokens + turnTotal.outputTokens > 0) {
       emitUsage(model, turnTotal);
     }
@@ -480,6 +482,16 @@ function finishReasonOf(stop: acp.StopReason): FinishReason {
     default:
       return "other";
   }
+}
+
+/**
+ * The wall time an agent reported for a call, whole milliseconds. A value that
+ * is not a positive finite number is untimed (0): the agent's report is input,
+ * and a latency consumer reads 0 as unknown.
+ */
+function callMs(call: ReportedModelCall): number {
+  const ms = call.llmMs;
+  return typeof ms === "number" && Number.isFinite(ms) && ms > 0 ? Math.round(ms) : 0;
 }
 
 function sumUsage(calls: { usage: TokenUsage }[]): TokenUsage {
