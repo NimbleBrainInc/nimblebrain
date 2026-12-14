@@ -346,11 +346,17 @@ describe("execute (tools/call) — unified recovery", () => {
         const restart = spyRestart(source, false);
         const internal = mcpSourceInternals(source);
         internal.restartingSourceWait = { waitMs: 0, horizonMs: 60_000, retryMs: 0 };
-        internal.transportFailingSince = Date.now() - 61_000;
+        const since = Date.now() - 61_000;
+        internal.transportFailingSince = since;
         try {
-          const result = await source.execute("fetch", {});
-          expect(result.isError).toBe(true);
-          expect(result._meta?.[INFRA_ERROR_META_KEY]).toBeUndefined();
+          // Every retry after the horizon stays unmarked: an unmarked failure is
+          // not an answer, so it must not restart the clock.
+          for (let i = 0; i < 4; i++) {
+            const result = await source.execute("fetch", {});
+            expect(result.isError).toBe(true);
+            expect(result._meta?.[INFRA_ERROR_META_KEY]).toBeUndefined();
+          }
+          expect(internal.transportFailingSince).toBe(since);
         } finally {
           restart.mockRestore();
         }

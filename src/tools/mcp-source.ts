@@ -2583,6 +2583,8 @@ export class McpSource implements ToolSource {
         // A client cancellation isn't a crash — don't mark the span failed.
         { isExpectedError: () => signal?.aborted === true },
       );
+      // The server answered, so this source's transport works.
+      this.transportFailingSince = null;
     } catch (err) {
       // An error that asks the client to change its request is the outside
       // client's to act on, so it goes back to the door as it is.
@@ -2597,15 +2599,14 @@ export class McpSource implements ToolSource {
         meta,
       );
     }
-    // Any answer from the server, error or not, ends a run of transport failures.
-    if (result._meta?.[INFRA_ERROR_META_KEY] !== true) this.transportFailingSince = null;
     return result;
   }
 
   /**
    * Whether a transport failure of this source's calls is still a blip, and so
    * earns the infrastructure marker. Starts the clock on the first failure of a
-   * run; `execute` stops it on the next call the server answers.
+   * run; any call the server answers stops it, a returned result or a thrown
+   * server error alike. A failure past the horizon leaves it running.
    *
    * A failure past the horizon has no in-run remedy, the same rule that leaves
    * `not started` and `auth-lost` unmarked: a throttle or a gateway that has
@@ -2745,7 +2746,11 @@ export class McpSource implements ToolSource {
 
     return this.recover<ToolResult>(
       err,
-      () => this.callToolInline(toolName, dispatchArgs, signal, caller, meta),
+      async () => {
+        const result = await this.callToolInline(toolName, dispatchArgs, signal, caller, meta);
+        this.transportFailingSince = null;
+        return result;
+      },
       {
         idempotent: !isTaskAugmented,
         // A throw on a tools/call is almost always the transport; recover even
@@ -2793,12 +2798,13 @@ export class McpSource implements ToolSource {
           // over throw types would drop transport errors that arrive as a plain
           // TypeError or generic Error.
           const kind = classifyConnectionFailure(e);
+          const answered =
+            e instanceof ProtocolError ||
+            e instanceof TaskWireError ||
+            e instanceof TaskCreationRejectedError;
+          if (answered) this.transportFailingSince = null;
           const infra =
-            INFRA_FAILURE_CLASSES.has(kind) &&
-            !(e instanceof ProtocolError) &&
-            !(e instanceof TaskWireError) &&
-            !(e instanceof TaskCreationRejectedError) &&
-            this.transportFailureIsBlip()
+            INFRA_FAILURE_CLASSES.has(kind) && !answered && this.transportFailureIsBlip()
               ? infraErrorMeta()
               : {};
           if (kind === "rate-limited") {
