@@ -6602,28 +6602,19 @@ export class Runtime {
   }
 
   /**
-   * What runs this installation's turns and where their model calls go, each
-   * asked of its owner now: the default runtime's agent over its probe, within
-   * `PROBE_TIMEOUT_MS`, and the model gateway's latest answer to `GET
-   * /providers`. A probe that fails or times out reads as not answering; it
-   * never fails the call. Nothing here names a URL or a host.
+   * What runs this installation's turns, each asked of its owner now: the
+   * default runtime's agent over its probe, within `PROBE_TIMEOUT_MS`, and
+   * whether the model gateway enforces a run's grant, from its latest answer
+   * to `GET /providers`. A probe that fails or times out reads as not
+   * answering; it never fails the call. Nothing here names a URL or a host.
    */
   async describeExecution(): Promise<AboutOutput> {
     const runtime = this.agentRuntimes.select(this.config.execution?.default);
-    const agentRuntime: AboutAgentRuntime = {
-      id: runtime.id,
-      title: runtime.title ?? runtime.id,
-      kind: runtime.probe ? "worker" : "in_process",
-    };
+    const agentRuntime: AboutAgentRuntime = { title: runtime.title ?? runtime.id };
     if (runtime.probe) agentRuntime.probe = aboutProbe(await probeWithin(runtime));
     const gateway = this._gatewayProviders;
-    const served = gateway?.served();
     const modelGateway: AboutModelGateway = gateway
-      ? {
-          configured: true,
-          answering: gateway.answering(),
-          ...(served ? { providers: [...served], enforcesGrants: gateway.enforcesGrants() } : {}),
-        }
+      ? { configured: true, enforcesGrants: gateway.enforcesGrants() }
       : { configured: false };
     return { agentRuntime, modelGateway };
   }

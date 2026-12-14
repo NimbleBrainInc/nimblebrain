@@ -73,12 +73,9 @@ export declare const AboutProbe: import("@sinclair/typebox").TUnion<[import("@si
 export type AboutProbe = Static<typeof AboutProbe>;
 /** The runtime every run executes on unless the door routes it elsewhere (`execution.default`). */
 export declare const AboutAgentRuntime: import("@sinclair/typebox").TObject<{
-    id: import("@sinclair/typebox").TString;
     /** The name a person knows it by (`Native engine`, `Claude Code`); its id when it has none. */
     title: import("@sinclair/typebox").TString;
-    /** `in_process`: the runtime's own loop, nothing to ask. `worker`: an agent it dials. */
-    kind: import("@sinclair/typebox").TUnsafe<"in_process" | "worker">;
-    /** For a worker, what its agent answered just now. */
+    /** For a runtime whose agent runs on a worker, what that agent answered just now. */
     probe: import("@sinclair/typebox").TOptional<import("@sinclair/typebox").TUnion<[import("@sinclair/typebox").TObject<{
         status: import("@sinclair/typebox").TLiteral<"admitted">;
         agent: import("@sinclair/typebox").TOptional<import("@sinclair/typebox").TObject<{
@@ -108,25 +105,25 @@ export declare const AboutAgentRuntime: import("@sinclair/typebox").TObject<{
     }>]>>;
 }>;
 export type AboutAgentRuntime = Static<typeof AboutAgentRuntime>;
-/** The installation's model gateway, as it last answered `GET /providers`. */
+/**
+ * The installation's model gateway. The providers it serves are the
+ * bootstrap's `configuredProviders`, so they are not repeated here.
+ */
 export declare const AboutModelGateway: import("@sinclair/typebox").TObject<{
     configured: import("@sinclair/typebox").TBoolean;
-    /** Whether its latest answer came back. Absent when none is configured. */
-    answering: import("@sinclair/typebox").TOptional<import("@sinclair/typebox").TBoolean>;
-    /** The providers it serves, once it has answered. */
-    providers: import("@sinclair/typebox").TOptional<import("@sinclair/typebox").TArray<import("@sinclair/typebox").TString>>;
-    /** Whether it holds a run to the grant its credential carries, once it has answered. */
+    /**
+     * Whether it holds a run to the grant its credential carries, as its latest
+     * answer to `GET /providers` says; false until it answers. Absent when none
+     * is configured.
+     */
     enforcesGrants: import("@sinclair/typebox").TOptional<import("@sinclair/typebox").TBoolean>;
 }>;
 export type AboutModelGateway = Static<typeof AboutModelGateway>;
 export declare const AboutOutput: import("@sinclair/typebox").TObject<{
     agentRuntime: import("@sinclair/typebox").TObject<{
-        id: import("@sinclair/typebox").TString;
         /** The name a person knows it by (`Native engine`, `Claude Code`); its id when it has none. */
         title: import("@sinclair/typebox").TString;
-        /** `in_process`: the runtime's own loop, nothing to ask. `worker`: an agent it dials. */
-        kind: import("@sinclair/typebox").TUnsafe<"in_process" | "worker">;
-        /** For a worker, what its agent answered just now. */
+        /** For a runtime whose agent runs on a worker, what that agent answered just now. */
         probe: import("@sinclair/typebox").TOptional<import("@sinclair/typebox").TUnion<[import("@sinclair/typebox").TObject<{
             status: import("@sinclair/typebox").TLiteral<"admitted">;
             agent: import("@sinclair/typebox").TOptional<import("@sinclair/typebox").TObject<{
@@ -157,11 +154,11 @@ export declare const AboutOutput: import("@sinclair/typebox").TObject<{
     }>;
     modelGateway: import("@sinclair/typebox").TObject<{
         configured: import("@sinclair/typebox").TBoolean;
-        /** Whether its latest answer came back. Absent when none is configured. */
-        answering: import("@sinclair/typebox").TOptional<import("@sinclair/typebox").TBoolean>;
-        /** The providers it serves, once it has answered. */
-        providers: import("@sinclair/typebox").TOptional<import("@sinclair/typebox").TArray<import("@sinclair/typebox").TString>>;
-        /** Whether it holds a run to the grant its credential carries, once it has answered. */
+        /**
+         * Whether it holds a run to the grant its credential carries, as its latest
+         * answer to `GET /providers` says; false until it answers. Absent when none
+         * is configured.
+         */
         enforcesGrants: import("@sinclair/typebox").TOptional<import("@sinclair/typebox").TBoolean>;
     }>;
 }>;

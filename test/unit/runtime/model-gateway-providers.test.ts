@@ -55,11 +55,9 @@ describe("watchGatewayProviders", () => {
     ]);
     await clock.flush();
     expect(watch.served()).toBeUndefined();
-    expect(watch.answering()).toBe(false);
     await clock.advance(14 * SECOND);
     expect(asked).toEqual([0, 2 * SECOND, 6 * SECOND, 14 * SECOND]);
     expect(watch.served()).toEqual(["openai"]);
-    expect(watch.answering()).toBe(true);
     await scheduler.stop(0);
   });
 
@@ -109,7 +107,7 @@ describe("watchGatewayProviders", () => {
     await scheduler.stop(0);
   });
 
-  it("keeps the last answer while the gateway cannot be reached, and says it is not answering", async () => {
+  it("keeps the last answer while the gateway cannot be reached", async () => {
     const { clock, watch, asked, scheduler } = watching([
       () => Response.json({ providers: ["anthropic"], grants: true }),
       () => new Response(null, { status: 503 }),
@@ -118,7 +116,6 @@ describe("watchGatewayProviders", () => {
     expect(asked).toEqual([0, MINUTE, MINUTE + 2 * SECOND, MINUTE + 6 * SECOND]);
     expect(watch.served()).toEqual(["anthropic"]);
     expect(watch.enforcesGrants()).toBe(true);
-    expect(watch.answering()).toBe(false);
     await scheduler.stop(0);
   });
 });

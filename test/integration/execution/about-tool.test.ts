@@ -3,7 +3,9 @@
  * owner when the tool is called. The default runtime's agent is probed (the
  * native engine has nothing to probe), and a probe that fails or times out
  * reads as not answering without failing the call. The model gateway reports
- * its own answer to `GET /providers`. Nothing in the result names a host.
+ * whether it enforces a run's grant, from its own answer to `GET /providers`;
+ * the providers it serves are the bootstrap's. Nothing in the result names a
+ * host.
  */
 
 import { afterEach, describe, expect, test } from "bun:test";
@@ -99,15 +101,13 @@ function agentAnnouncing(contract: string): AgentRuntime {
 describe("nb__about's agent runtime", () => {
   test("the native engine runs in process and is not probed", async () => {
     const out = await about(await start({ languageModel: createEchoModel() }));
-    expect(out.agentRuntime).toEqual({ id: "native", title: "Native engine", kind: "in_process" });
+    expect(out.agentRuntime).toEqual({ title: "Native engine" });
   });
 
   test("a worker whose contract this runtime speaks is admitted, with the agent's name and contract", async () => {
     const out = await about(await startOn(agentAnnouncing("1.4")));
     expect(out.agentRuntime).toEqual({
-      id: "worker",
       title: "worker",
-      kind: "worker",
       probe: {
         status: "admitted",
         agent: { name: "scripted", version: "1" },
@@ -176,7 +176,7 @@ describe("nb__about's model gateway", () => {
     expect(out.modelGateway).toEqual({ configured: false });
   });
 
-  test("reports the providers it serves and that it enforces a run's grant", async () => {
+  test("enforces a run's grant when the gateway says it does", async () => {
     gateway = startFakeAnthropic({
       toolInput: "{}",
       providers: ["anthropic", "google"],
@@ -192,21 +192,16 @@ describe("nb__about's model gateway", () => {
       await Bun.sleep(10);
     }
     const out = await about(rt);
-    expect(out.modelGateway).toEqual({
-      configured: true,
-      answering: true,
-      providers: ["anthropic", "google"],
-      enforcesGrants: true,
-    });
+    expect(out.modelGateway).toEqual({ configured: true, enforcesGrants: true });
   });
 
-  test("is not answering, with no providers, when it has never answered", async () => {
+  test("does not enforce a grant while the gateway has never answered", async () => {
     process.env[RUN_KEY_ENV] = runKeyRingValue(runKeyJwk("run-1"));
     const rt = await start({
       secrets: { runKeyEnv: RUN_KEY_ENV },
       execution: { modelGateway: "http://127.0.0.1:1" },
     });
     const out = await about(rt);
-    expect(out.modelGateway).toEqual({ configured: true, answering: false });
+    expect(out.modelGateway).toEqual({ configured: true, enforcesGrants: false });
   });
 });

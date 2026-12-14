@@ -31,12 +31,7 @@ const pkg = JSON.parse(readFileSync(pkgPath, "utf-8")) as { version: string };
 // Prefer the build-time-injected git tag; fall back to package.json for local dev.
 const VERSION = process.env.NB_VERSION || pkg.version;
 
-import {
-  AboutInput,
-  type AboutModelGateway,
-  AboutOutput,
-  type AboutProbe,
-} from "../platform/schemas/about.ts";
+import { AboutInput, AboutOutput, type AboutProbe } from "../platform/schemas/about.ts";
 import type {
   BriefingItem,
   BriefingOutput,
@@ -455,28 +450,21 @@ function artifactReadErrorResult(err: unknown, uri: string): ToolResult {
 
 /** What `nb__about` found, as a few lines for the tool result's `content`. */
 function renderAboutText(about: AboutOutput): string {
-  const { agentRuntime: rt } = about;
-  const lines = [`Agent runtime: ${rt.title} (${rt.kind === "worker" ? "worker" : "in process"})`];
-  if (rt.probe) lines.push(`Agent: ${renderAboutProbe(rt.probe)}`);
-  lines.push(`Model gateway: ${renderAboutGateway(about.modelGateway)}`);
-  return lines.join("\n");
+  const { agentRuntime: rt, modelGateway: gw } = about;
+  const agent = rt.probe ? renderAboutProbe(rt.title, rt.probe) : rt.title;
+  const gateway = !gw.configured
+    ? "none"
+    : `configured; ${gw.enforcesGrants ? "enforces" : "does not enforce"} run grants`;
+  return `Agent: ${agent}\nModel gateway: ${gateway}`;
 }
 
-function renderAboutProbe(probe: AboutProbe): string {
-  if (probe.status === "not_answering") return "not answering";
-  const name = probe.agent ? `${probe.agent.name} ${probe.agent.version}` : "unnamed";
+function renderAboutProbe(title: string, probe: AboutProbe): string {
+  if (probe.status === "not_answering") return `${title}, not answering`;
+  const name = probe.agent ? `${probe.agent.name} ${probe.agent.version}` : title;
   const contract = probe.contract ? `, contract ${probe.contract}` : "";
   return probe.status === "admitted"
     ? `${name}${contract}, admitted`
     : `${name}${contract}, refused: ${probe.reason}`;
-}
-
-function renderAboutGateway(gw: AboutModelGateway): string {
-  if (!gw.configured) return "none";
-  const state = gw.answering ? "answering" : "not answering";
-  if (!gw.providers) return `${state}; providers not yet known`;
-  const grants = gw.enforcesGrants ? "enforces" : "does not enforce";
-  return `${state}; providers ${gw.providers.join(", ") || "none"}; ${grants} run grants`;
 }
 
 // --- briefing helpers ---------------------------------------------------------
@@ -826,7 +814,7 @@ export function createCoreToolDefs(runtime: Runtime): InProcessTool[] {
       name: "about",
       annotations: READ_ONLY,
       description:
-        "Describe what runs this installation's turns, asked live: the default agent runtime (the native engine, or a worker it dials, with the worker agent's name and version, the contract version it announces, and whether this runtime admits it or it is not answering), and the model gateway (whether one is configured, the providers it serves, and whether it enforces a run's grant). Names no URL or host. Read by the org settings About tab.",
+        "Describe what runs this installation's turns, asked live: the default agent runtime (the native engine, or a worker's agent with its name and version, the contract version it announces, and whether this runtime admits it or it is not answering), and whether a model gateway is configured and enforces a run's grant. Names no URL or host. Read by the org settings About tab.",
       meta: { ui: { visibility: ["app"] }, ...WORKSPACE_OPTIONAL_META },
       inputSchema: AboutInput,
       outputSchema: AboutOutput,

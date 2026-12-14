@@ -1,12 +1,13 @@
 /**
- * Org → About shows what is running here: the runtime's version (its build
- * only when that differs), and what `nb__about` answers when the tab opens
- * about the agent runtime and the model gateway, in each state it reports.
+ * Org → About is three facts: the runtime's version (its build beside it only
+ * when that differs), the agent `nb__about` reports when the tab opens, and
+ * the gateway: the bootstrap's providers, and whether it enforces run limits.
  */
 
 import { afterEach, describe, expect, mock, test } from "bun:test";
 import type { AboutOutput } from "../src/_generated/platform-schemas/about";
 import type * as ApiClient from "../src/api/client";
+import type * as Chat from "../src/context/ChatContext";
 import type { ToolCallResponse } from "../src/types";
 import { defineHappyDomErrorClasses } from "./happy-dom";
 import { realClient } from "./setup";
@@ -19,6 +20,7 @@ let version: ReturnType<typeof ApiClient.getPlatformVersion> = {
   version: "1.2.0",
   buildSha: null,
 };
+let providers: string[] = ["anthropic"];
 let answer: () => Promise<ToolCallResponse>;
 const calls: string[] = [];
 
@@ -30,11 +32,7 @@ const answering = (about: AboutOutput) => () =>
   });
 
 const NO_GATEWAY: AboutOutput["modelGateway"] = { configured: false };
-const NATIVE: AboutOutput["agentRuntime"] = {
-  id: "native",
-  title: "Native engine",
-  kind: "in_process",
-};
+const NATIVE: AboutOutput["agentRuntime"] = { title: "Native engine" };
 
 mock.module("../src/api/client", () => ({
   ...realClient,
@@ -45,6 +43,14 @@ mock.module("../src/api/client", () => ({
       return answer();
     },
   ),
+}));
+
+const realChat = { ...(await import("../src/context/ChatContext")) };
+mock.module("../src/context/ChatContext", () => ({
+  ...realChat,
+  useChatConfigContext: (): Pick<Chat.ChatConfigContextValue, "configuredProviders"> => ({
+    configuredProviders: providers,
+  }),
 }));
 
 const React = await import("react");
@@ -59,6 +65,7 @@ afterEach(async () => {
   unmount = null;
   calls.length = 0;
   version = { version: "1.2.0", buildSha: null };
+  providers = ["anthropic"];
 });
 
 async function render(): Promise<HTMLElement> {
@@ -85,105 +92,80 @@ function facts(container: HTMLElement): Record<string, string> {
   return out;
 }
 
+const worker = (probe: NonNullable<AboutOutput["agentRuntime"]["probe"]>, title = "worker") => ({
+  title,
+  probe,
+});
+
 describe("Org → About", () => {
-  test("asks nb__about when it opens, and shows the native engine and no gateway", async () => {
+  test("asks nb__about when it opens, and shows three facts for the native engine", async () => {
     answer = answering({ agentRuntime: NATIVE, modelGateway: NO_GATEWAY });
     const page = await render();
     expect(calls).toEqual(["nb__about"]);
-    expect(facts(page)).toEqual({
-      Version: "1.2.0",
-      Runtime: "Native engine",
-      Runs: "In this process",
-    });
-    expect(page.textContent).toContain("None configured");
+    expect(facts(page)).toEqual({ Version: "1.2.0", Agent: "Native engine", Gateway: "None" });
+    expect(page.textContent).not.toContain("What is running here");
+    expect(page.querySelector("h3")).toBeNull();
   });
 
-  test("shows the build only when it differs from the version", async () => {
+  test("shows the build beside the version only when it differs", async () => {
     answer = answering({ agentRuntime: NATIVE, modelGateway: NO_GATEWAY });
     version = { version: "abc1234", buildSha: "abc1234" };
-    expect(facts(await render()).Build).toBeUndefined();
+    expect(facts(await render()).Version).toBe("abc1234");
     await act(async () => unmount?.());
     version = { version: "1.2.0", buildSha: "abc1234" };
-    expect(facts(await render()).Build).toBe("abc1234");
+    expect(facts(await render()).Version).toBe("1.2.0abc1234");
   });
 
-  test("shows an admitted worker's agent and contract", async () => {
+  test("an admitted worker, behind a gateway that enforces run limits", async () => {
+    providers = ["anthropic", "google"];
     answer = answering({
-      agentRuntime: {
-        id: "worker",
-        title: "worker",
-        kind: "worker",
-        probe: {
-          status: "admitted",
-          agent: { name: "nimblebrain-agent", version: "0.9.0" },
-          contract: "1.4",
-        },
-      },
-      modelGateway: {
-        configured: true,
-        answering: true,
-        providers: ["anthropic", "google"],
-        enforcesGrants: true,
-      },
+      agentRuntime: worker({
+        status: "admitted",
+        agent: { name: "nimblebrain-agent", version: "0.9.0" },
+        contract: "1.4",
+      }),
+      modelGateway: { configured: true, enforcesGrants: true },
     });
     expect(facts(await render())).toMatchObject({
-      Runs: "On a worker this runtime dials",
-      Agent: "nimblebrain-agent 0.9.0",
-      Contract: "1.4",
-      Status: "Admitted",
-      Gateway: "Answering",
-      Providers: "anthropic, google",
-      "Run grants": "Enforced",
+      Agent: "nimblebrain-agent 0.9.0 · contract 1.4 · admitted",
+      Gateway: "anthropic, google · enforces run limits",
     });
   });
 
-  test("shows a refused worker with the driver's reason", async () => {
+  test("a refused worker shows the driver's reason, and a gateway that enforces nothing its providers alone", async () => {
     answer = answering({
-      agentRuntime: {
-        id: "worker",
-        title: "worker",
-        kind: "worker",
-        probe: {
-          status: "refused",
-          code: "agent_contract_mismatch",
-          reason: "it speaks contract 2.0 and this runtime speaks 1.x",
-          agent: { name: "nimblebrain-agent", version: "2.0.0" },
-          contract: "2.0",
-        },
-      },
-      modelGateway: NO_GATEWAY,
+      agentRuntime: worker({
+        status: "refused",
+        code: "agent_contract_mismatch",
+        reason: "it speaks contract 2.0 and this runtime speaks 1.x",
+        agent: { name: "nimblebrain-agent", version: "2.0.0" },
+        contract: "2.0",
+      }),
+      modelGateway: { configured: true, enforcesGrants: false },
     });
-    const f = facts(await render());
-    expect(f.Status).toContain("Refused");
-    expect(f.Status).toContain("it speaks contract 2.0 and this runtime speaks 1.x");
-    expect(f.Contract).toBe("2.0");
+    expect(facts(await render())).toMatchObject({
+      Agent:
+        "nimblebrain-agent 2.0.0 · contract 2.0 · refused: it speaks contract 2.0 and this runtime speaks 1.x",
+      Gateway: "anthropic",
+    });
   });
 
-  test("shows a worker that is not answering, and a gateway that has not answered", async () => {
+  test("a worker that is not answering is named by its runtime", async () => {
     answer = answering({
-      agentRuntime: {
-        id: "cli",
-        title: "Claude Code",
-        kind: "worker",
-        probe: {
+      agentRuntime: worker(
+        {
           status: "not_answering",
           code: "agent_unreachable",
           message: "Claude Code isn't answering. Start it with `npx nimblebrain up`.",
         },
-      },
-      modelGateway: { configured: true, answering: false },
+        "Claude Code",
+      ),
+      modelGateway: NO_GATEWAY,
     });
-    const f = facts(await render());
-    expect(f.Runtime).toBe("Claude Code");
-    expect(f.Agent).toBeUndefined();
-    expect(f.Status).toContain("Not answering");
-    expect(f.Status).toContain("npx nimblebrain up");
-    expect(f.Gateway).toBe("Not answering");
-    expect(f.Providers).toBe("Not yet known");
-    expect(f["Run grants"]).toBeUndefined();
+    expect(facts(await render()).Agent).toBe("Claude Code · not answering");
   });
 
-  test("keeps the version and says so when the call fails", async () => {
+  test("keeps the version and shows the error when the call fails", async () => {
     answer = () => Promise.reject(new Error("network down"));
     const page = await render();
     expect(facts(page).Version).toBe("1.2.0");
