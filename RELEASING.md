@@ -32,6 +32,7 @@ Before cutting a release, verify:
 - The test jobs of the CI workflow's push run on the commit you're about to tag have passed (`gh run list --workflow=ci.yml --branch=main --commit=<sha>`). `release.yml` refuses the tag otherwise (§7), so tagging early only buys a red release run
 - `gh auth status` reports authenticated
 - No tag with your target version already exists
+- **For a GA tag, its CHANGELOG section is on `main`.** A PR before the tag moves everything under `## [Unreleased]` into `## [X.Y.Z] - YYYY-MM-DD` (or into the release's section, dated then, when it landed early) and leaves `[Unreleased]` empty above it ([Keep a Changelog](https://keepachangelog.com/en/1.1.0/)). When the release changes stored data, config, or a URL an operator or client uses, that section also has an `### Upgrading from vX.(Y-1).x` part that a person running it locally or self-hosted can follow: what is not read, what boot does, the config changes, how to keep data, and how to go back. GitHub's generated release notes (§7, job 3) list only merged PR titles and carry none of this, so §4a links the section from the release
 
 Do not cut a release if any of these fail. Fix the underlying issue first.
 
@@ -81,6 +82,14 @@ gh release view "$TAG" --json tagName,isPrerelease,url
 - `isPrerelease` is `true` for hyphenated tags, `false` for GA
 - `url` is the release page
 
+For a GA with upgrade notes (§2), link them at the top of the release, at the tag so the link never moves. `ANCHOR` is the GitHub slug of the section's `Upgrading from` heading (`upgrading-from-v087x` for v0.88.0):
+
+```bash
+ANCHOR=upgrading-from-v087x
+{ printf '**Upgrading:** read the [upgrade notes](https://github.com/NimbleBrainInc/nimblebrain/blob/%s/CHANGELOG.md#%s) first.\n\n' "$TAG" "$ANCHOR"
+  gh release view "$TAG" --json body --jq .body; } | gh release edit "$TAG" --notes-file -
+```
+
 ### 4b. GHCR platform image
 
 The canonical runtime image is `nimblebrain-runtime`; `nimblebrain` is a
@@ -97,6 +106,17 @@ gh api "/orgs/NimbleBrainInc/packages/container/nimblebrain-runtime/versions" \
 - `tags` includes `$TAG` and a 7-char git SHA
 - For **stable** releases: `tags` also includes `"latest"`
 - For **pre-release** tags: `tags` does NOT include `"latest"`
+
+Each tag is one multi-platform index. Both platforms must be in it:
+
+```bash
+for img in nimblebrain-runtime nimblebrain-web; do
+  docker buildx imagetools inspect "ghcr.io/nimblebraininc/$img:$TAG" --raw \
+    | jq -r '[.manifests[].platform | select(.os != "unknown") | "\(.os)/\(.architecture)"] | sort | join(",")'
+done
+```
+
+**Expected:** `linux/amd64,linux/arm64` for each. A release made with `rebuild=true` shows `linux/amd64` alone (§7).
 
 ### 4c. GHCR web image
 
@@ -176,8 +196,8 @@ Then fix the underlying issue on `main` and cut the **next** pre-release number 
 
 `.github/workflows/release.yml` fires on any `v*` tag push (and `workflow_dispatch` with a `tag` input + an EMERGENCY `rebuild` toggle) and runs four jobs:
 
-1. **CI passed on the tagged commit** — the gate; every other job waits on it. It resolves the tag to its commit and reads that commit's `ci.yml` `push` runs, on `main` or on a `hotfix/**` branch (§8), and their jobs from the Actions API (no tests re-run). It passes when one run's four test jobs (`Lint & Typecheck`, `Unit Tests`, `Unit Tests (root deps only)`, `Integration Tests`) all concluded `success`. A failure in the run's other jobs (image build, change detection, edge roll) does not refuse the release on its own. No run, or a test job that failed, was skipped, is missing, or is still running: the release stops before anything is retagged, rebuilt, or published, and the error names the commit and each such job with its run. A pull-request run does not count, since it tested the PR head rather than the commit that landed. The gate applies to pre-release tags and to `rebuild=true` alike, and its job-name list must change with any rename in `ci.yml`. If CI was still running, re-run the release once it passes (`gh run rerun <id> --failed`).
-2. **Promote release images** — **promote-by-retag, not rebuild.** `ci.yml` already built and pushed the staging-verified runtime + web `:<sha>` images to ECR on merge; this re-tags those exact manifests to `:vX.Y.Z` via `aws ecr put-image` (guarded: target repo must be IMMUTABLE, the `:<sha>` source must exist, and a re-run is idempotent — same digest skips, a different digest fails). It then copies the same `:<sha>` manifests to the GHCR tags with `docker buildx imagetools create` (edge never pushes GHCR), and for stable releases moves `:latest`. There is no Verify or rebuild step — job 1 has already confirmed `ci.yml` passed on the commit. The `workflow_dispatch` `rebuild=true` escape hatch rebuilds from source instead (loud warning: prod won't be byte-for-byte) — only for a tag off a commit that never rode staging.
+1. **CI passed on the tagged commit** — the gate; every other job waits on it. It resolves the tag to its commit and reads that commit's `ci.yml` `push` runs, on `main`, on a `hotfix/**` branch (§8), or on a `next/**` branch (§9), and their jobs from the Actions API (no tests re-run). It passes when one run's four test jobs (`Lint & Typecheck`, `Unit Tests`, `Unit Tests (root deps only)`, `Integration Tests`) all concluded `success`. A failure in the run's other jobs (image build, change detection, edge roll) does not refuse the release on its own. No run, or a test job that failed, was skipped, is missing, or is still running: the release stops before anything is retagged, rebuilt, or published, and the error names the commit and each such job with its run. A pull-request run does not count, since it tested the PR head rather than the commit that landed. A `next/**` run counts only for a pre-release tag: a GA tag whose commit CI checked only on a `next/**` branch is refused, because GA moves `:latest` and the stable channel, which only a commit on `main` may reach. The gate applies to pre-release tags and to `rebuild=true` alike, and its job-name list must change with any rename in `ci.yml`. If CI was still running, re-run the release once it passes (`gh run rerun <id> --failed`).
+2. **Promote release images** — **promote-by-retag, not rebuild.** `ci.yml` already built and pushed the staging-verified runtime + web `:<sha>` images to ECR on merge, each a multi-platform index (`linux/amd64` + `linux/arm64`, each platform built natively on its own runner); this re-tags those exact indexes to `:vX.Y.Z` via `aws ecr put-image` (guarded: target repo must be IMMUTABLE, the `:<sha>` source must exist, and a re-run is idempotent — same digest skips, a different digest fails). It then copies the same `:<sha>` manifests to the GHCR tags with `docker buildx imagetools create` (edge never pushes GHCR), and for stable releases moves `:latest`. There is no Verify or rebuild step — job 1 has already confirmed `ci.yml` passed on the commit. The `workflow_dispatch` `rebuild=true` escape hatch rebuilds from source instead (loud warning: prod won't be byte-for-byte), for `linux/amd64` only — only for a tag off a commit that never rode staging.
 3. **GitHub Release** — creates a release with auto-generated notes; `prerelease` flag mirrors the hyphen rule
 4. **Promote to prod (stable channel)** — GA only; dispatches the deploy-config receiver to record the new prod stable image tag, which the auto-sync per-tenant ApplicationSet then rolls. No-ops when the prod-promote App isn't configured (forks/pre-setup CI).
 
@@ -241,13 +261,59 @@ for repo in nimblebrain-runtime nimblebrain-web; do
 done
 ```
 
-Releasing still deploys nothing (§9). The deployment that needs the fix is pinned to `$TAG` in its deploy configuration, and the pin comes out once a GA release containing the fix reaches that deployment's channel. A pinned deployment does not move when stable does, so an unremoved pin silently holds it back.
+Releasing still deploys nothing (§10). The deployment that needs the fix is pinned to `$TAG` in its deploy configuration, and the pin comes out once a GA release containing the fix reaches that deployment's channel. A pinned deployment does not move when stable does, so an unremoved pin silently holds it back.
 
-## 9. Out of scope for this runbook
+## 9. Pre-release from a `next/**` branch
+
+Use this to validate a long-lived `next/**` branch (such as `next/engine`) on staging before it merges to `main`. The branch's commits are not on `main`, so `ci.yml` never builds their images and the staging edge channel never runs them; a pre-release tag is how one reaches a staging deployment.
+
+**The tag is a pre-release: `vX.Y.0-beta.N`, with `X.Y` above the current stable.** It sorts below the `vX.Y.0` that `main` cuts once the branch merges. If `main` releases `vX.Y.0` first, move the branch's betas to the next minor. The gate refuses a GA tag from `next/**` (§7), and the hyphen keeps the release off `:latest` and the stable channel (§1). Nothing here moves the staging edge channel either: only `ci.yml`'s build on `main` does.
+
+Changes reach the branch by PR, like any change. Then:
+
+```bash
+TAG=v0.88.0-beta.1          # bump N for each further beta on the line
+BRANCH=next/engine
+
+# 1. Pick the commit and check the tag is free
+git fetch origin --tags
+SHA="$(git rev-parse "origin/$BRANCH")"
+git tag -l "$TAG"           # EXPECTED: empty output
+
+# 2. ci.yml runs every check on a push to next/** (no image build); release.yml
+#    refuses the tag until that run passes.
+gh run list --workflow=ci.yml --branch="$BRANCH" --commit="$SHA" --event=push   # then: gh run watch <id> --exit-status
+
+# 3. Once CI is green, push an annotated tag on that commit
+git tag -a "$TAG" -m "$TAG: $BRANCH at <what this beta validates>" "$SHA"
+git push origin "$TAG"
+```
+
+As with a hotfix (§8), the tag push starts `release.yml` and that run **fails by design** at `No staging-built image … it never rode staging-edge`, before any image is written. Then build from source:
+
+```bash
+# 4. Release with the rebuild
+gh workflow run release.yml --ref "$TAG" -f tag="$TAG" -f rebuild=true
+gh run list --workflow=release.yml --limit 1        # then: gh run watch <id> --exit-status
+```
+
+Verify with §4 (`isPrerelease` is `true`, no `latest` tag, `linux/amd64` only). Releasing deploys nothing (§10): pin a staging deployment to `$TAG` in its deploy configuration, and remove the pin once the branch merges and a release from `main` reaches that deployment's channel.
+
+## Releasing the CLI
+
+The `nimblebrain` CLI (`packages/cli`, npm `nimblebrain`) is released on its own, by a `cli/v*` tag, never by a runtime `v*` tag (ADR-0064). It does not carry a runtime: it installs the newest runtime release, or the one `--runtime` names, down to `MIN_RUNTIME` in `packages/cli/src/release.ts`.
+
+1. In a PR, set `packages/cli/package.json` `version` to the new version (semver; a hyphen is a pre-release) and merge it.
+2. Tag the merged commit on `main` and push the tag: `git tag -a cli/v0.2.0 -m "cli/v0.2.0" <sha> && git push origin cli/v0.2.0`. `.github/workflows/release-cli.yml` refuses a tag that is not on `main` or does not match `package.json`, tests, packs the tarball once, checks it runs under Node 20, **stages** it on npm (`latest` for a release, `next` for a pre-release), and creates a GitHub Release that is never marked the repository's latest.
+3. **Approve it on npm.** Nothing is public until a maintainer approves the staged version with 2FA: on npmjs.com (the package's staged versions), or `npm stage list nimblebrain`, then `npm stage approve <stage-id>`. Then check `npm view nimblebrain dist-tags`.
+
+npm's trusted publisher for `nimblebrain` names `release-cli.yml` and the `npm` environment, which admits only `cli/v*` tags; it allows staging only. A re-run skips a version already published and stops, pointing at `npm stage list`, on one that is staged but not yet approved. When a runtime release changes something the CLI depends on (its Compose file's variables, the API `status` reads), release a CLI that handles it, and raise `MIN_RUNTIME` if older runtimes stop working with it.
+
+## 10. Out of scope for this runbook
 
 These are things you might be tempted to do during a release but should NOT unless explicitly requested:
 
 - **Do not** bump `package.json` version per release. The git tag is the authoritative version; bumping `package.json` adds PR churn without value.
-- **Do not** edit CHANGELOG during a release — GitHub auto-generates release notes from merged PR titles.
+- **Do not** edit CHANGELOG during a release. Its versioned section, and any upgrade notes, land on `main` by PR before the tag (§2); GitHub generates the release's notes from merged PR titles, and §4a links the section from it.
 - **Do not** deploy to production as part of cutting a release. Releasing publishes artifacts; deploying consumes them. Separate concerns, separate runbooks.
 - **Do not** push `:latest` manually. The workflow gates this on stable releases; bypassing it defeats the gate.

@@ -10,6 +10,7 @@
  * literally. It is the only thing separating the caller's own account from a
  * same-named workspace source, so `gmail__*` does not reach `my_gmail__send`.
  */
+import { CALL_TOOL_NAME } from "../engine/call-tool.ts";
 
 /**
  * Whether `toolName` matches `pattern`.
@@ -28,15 +29,15 @@ export function toolNameMatchesPattern(toolName: string, pattern: string): boole
   // Glob → anchored regex. Escape everything with meaning in a regex except the
   // `*` we are implementing, so a pattern containing e.g. `.` matches literally.
   const regex = new RegExp(
-    `^${pattern.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*")}$`,
+    `^${pattern.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*")}$`,
   );
   return regex.test(toolName);
 }
 
 /**
  * The tools a run limited to `allowedTools` reaches whatever its list says:
- * search and activation, which are how it finds and promotes the tools it is
- * allowed, and the skill catalog's loader, which only reads guidance the
+ * search, activation and the call tool, which are how it finds and reaches the
+ * tools it is allowed (the tool named inside a call is still held to the list), and the skill catalog's loader, which only reads guidance the
  * workspace already offers every run. Every other `nb__` tool reads or changes
  * something beyond those (a connector's resources, the owner's preferences), so
  * it passes only when the list names it.
@@ -44,6 +45,7 @@ export function toolNameMatchesPattern(toolName: string, pattern: string): boole
 const RUN_DISCOVERY_TOOLS: ReadonlySet<string> = new Set([
   "nb__search",
   "nb__manage_tools",
+  CALL_TOOL_NAME,
   "nb__use_skill",
 ]);
 
@@ -51,6 +53,23 @@ const RUN_DISCOVERY_TOOLS: ReadonlySet<string> = new Set([
 export function isToolAllowedForRun(toolName: string, allowedTools: string[]): boolean {
   if (RUN_DISCOVERY_TOOLS.has(toolName)) return true;
   return allowedTools.some((pattern) => toolNameMatchesPattern(toolName, pattern));
+}
+
+/**
+ * What an unattended run may reach by its lists: a tool matching a glob in `allowedTools` (the
+ * work's) and one in `consentedTools` (its owner's run consent), of each list that is present;
+ * undefined when neither is, which narrows nothing. So the work narrows what its owner
+ * consented to and never widens it, whatever either list's globs look like.
+ */
+export function runToolFilter(input: {
+  allowedTools?: string[];
+  consentedTools?: string[];
+}): ((toolName: string) => boolean) | undefined {
+  const lists = [input.allowedTools, input.consentedTools].filter(
+    (list): list is string[] => list !== undefined,
+  );
+  if (lists.length === 0) return undefined;
+  return (toolName) => lists.every((list) => isToolAllowedForRun(toolName, list));
 }
 
 /**

@@ -8,14 +8,14 @@ import type {
   ChatStartResponse,
 } from "../../src/api/schemas/responses.ts";
 import { type ServerHandle, startServer } from "../../src/api/server.ts";
-import { workspaceConversationsDir } from "../../src/conversation/paths.ts";
 import { Runtime } from "../../src/runtime/runtime.ts";
+import { ownerConversationsDir } from "../helpers/conversation-store.ts";
 import { devProvider } from "../helpers/dev-provider.ts";
 import { createEchoModel } from "../helpers/echo-model.ts";
 import { readJson } from "../helpers/http.ts";
 import { provisionTestWorkspace, TEST_WORKSPACE_ID } from "../helpers/test-workspace.ts";
 
-/** What `POST /v1/conversations/:id/cancel` answers. */
+/** What `POST /v1/workspaces/:wsId/conversations/:id/cancel` answers. */
 
 /** What `POST …/chat/start` answers: the turn runs on, the id comes back now. */
 
@@ -88,7 +88,7 @@ describe("detached turn HTTP surface", () => {
     expect(body.conversationId).toMatch(/^conv_/);
   });
 
-  it("GET /v1/conversations/:id/events replays the turn (incl. the user message)", async () => {
+  it("GET …/conversations/:id/events replays the turn (incl. the user message)", async () => {
     const startRes = await fetch(`${baseUrl}/v1/workspaces/${TEST_WORKSPACE_ID}/chat/start`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -100,7 +100,9 @@ describe("detached turn HTTP surface", () => {
     // replay the whole turn from the RunBus (within the grace window).
     await new Promise((r) => setTimeout(r, 100));
 
-    const evRes = await fetch(`${baseUrl}/v1/conversations/${conversationId}/events`);
+    const evRes = await fetch(
+      `${baseUrl}/v1/workspaces/${TEST_WORKSPACE_ID}/conversations/${conversationId}/events`,
+    );
     expect(evRes.status).toBe(200);
     const types = await readSse(evRes, 400);
     expect(types).toContain("subscribed");
@@ -108,35 +110,41 @@ describe("detached turn HTTP surface", () => {
     expect(types).toContain("chat.start");
   });
 
-  it("POST /v1/conversations/:id/cancel returns ok for the owner", async () => {
+  it("POST …/conversations/:id/cancel returns ok for the owner", async () => {
     const startRes = await fetch(`${baseUrl}/v1/workspaces/${TEST_WORKSPACE_ID}/chat/start`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ message: "cancel target", workspaceId: TEST_WORKSPACE_ID }),
     });
     const { conversationId } = await readJson<ChatStartResponse>(startRes);
-    const res = await fetch(`${baseUrl}/v1/conversations/${conversationId}/cancel`, {
-      method: "POST",
-    });
+    const res = await fetch(
+      `${baseUrl}/v1/workspaces/${TEST_WORKSPACE_ID}/conversations/${conversationId}/cancel`,
+      {
+        method: "POST",
+      },
+    );
     expect(res.status).toBe(200);
     const body = await readJson<ChatCancelResponse>(res);
     expect(typeof body.cancelled).toBe("boolean");
   });
 
   it("cancel of a non-existent conversation is 404", async () => {
-    const res = await fetch(`${baseUrl}/v1/conversations/conv_0000000000000000/cancel`, {
-      method: "POST",
-    });
+    const res = await fetch(
+      `${baseUrl}/v1/workspaces/${TEST_WORKSPACE_ID}/conversations/conv_0000000000000000/cancel`,
+      {
+        method: "POST",
+      },
+    );
     expect(res.status).toBe(404);
+    expect((await readJson<ApiErrorBody>(res)).error).toBe("conversation_not_found");
   });
 
   it("start on a pre-migration (ownerless) conversation is 422, not 500", async () => {
-    // Seed a corrupted conversation: line-1 metadata without ownerId makes the
-    // store throw ConversationCorruptedError on load (the resume path). It must
-    // live at the exact path the resume reads: the workspace in the URL
-    // (TEST_WORKSPACE_ID) and the dev caller's owner partition.
+    // Seed a corrupted conversation: a header without ownerId, which the
+    // conversations plugin answers `conversation_corrupted`. It lives where the
+    // plugin keeps the dev caller's conversations in the URL's workspace.
     const convId = "conv_dead00000000beef"; // conv_ + 16 hex
-    const convDir = workspaceConversationsDir(testDir, TEST_WORKSPACE_ID, DEV_OWNER);
+    const convDir = ownerConversationsDir(testDir, TEST_WORKSPACE_ID, DEV_OWNER);
     mkdirSync(convDir, { recursive: true });
     const meta = JSON.stringify({
       id: convId,
@@ -191,11 +199,10 @@ describe("detached turn HTTP surface", () => {
 
   /**
    * Seed a well-formed conversation owned by a *different* user. The HTTP
-   * suite runs in dev mode (caller is always `usr_default`), so a mismatched
-   * `ownerId` is the way to drive the ownership 403 branch without an identity
-   * provider. Seed through the workspace store so the locator (which the
-   * read/cancel/start routes resolve through) sees it; the route's own
-   * ownership check is what must 403.
+   * suite runs in dev mode (caller is always `usr_default`), so another
+   * owner's partition is the way to reach the other-owner branch without an
+   * identity provider. The routes look only in the caller's own partition, so
+   * they must answer it as they answer an unknown id.
    */
   async function seedOtherUserConversation(convId: string): Promise<void> {
     await runtime
@@ -203,32 +210,42 @@ describe("detached turn HTTP surface", () => {
       .create({ model: "anthropic:claude-sonnet-4-6", ownerId: "usr_someone_else", id: convId });
   }
 
-  it("GET /v1/conversations/:id/events on another user's conversation is 403", async () => {
+  it("GET …/conversations/:id/events on another user's conversation is 404, as for an unknown one", async () => {
     const convId = "conv_0a0a0a0a0a0a0a0a";
     await seedOtherUserConversation(convId);
-    const res = await fetch(`${baseUrl}/v1/conversations/${convId}/events`);
-    expect(res.status).toBe(403);
-    expect((await readJson<ApiErrorBody>(res)).error).toBe("conversation_access_denied");
+    const res = await fetch(
+      `${baseUrl}/v1/workspaces/${TEST_WORKSPACE_ID}/conversations/${convId}/events`,
+    );
+    expect(res.status).toBe(404);
+    expect((await readJson<ApiErrorBody>(res)).error).toBe("conversation_not_found");
   });
 
-  it("POST /v1/conversations/:id/cancel on another user's conversation is 403", async () => {
+  it("POST …/conversations/:id/cancel on another user's conversation is 404, as for an unknown one", async () => {
     const convId = "conv_0b0b0b0b0b0b0b0b";
     await seedOtherUserConversation(convId);
-    const res = await fetch(`${baseUrl}/v1/conversations/${convId}/cancel`, {
-      method: "POST",
-    });
-    expect(res.status).toBe(403);
-    expect((await readJson<ApiErrorBody>(res)).error).toBe("conversation_access_denied");
+    const res = await fetch(
+      `${baseUrl}/v1/workspaces/${TEST_WORKSPACE_ID}/conversations/${convId}/cancel`,
+      {
+        method: "POST",
+      },
+    );
+    expect(res.status).toBe(404);
+    expect((await readJson<ApiErrorBody>(res)).error).toBe("conversation_not_found");
   });
 
   it("malformed conversationId on the events + cancel routes is 400, not 500", async () => {
-    const evRes = await fetch(`${baseUrl}/v1/conversations/bogus/events`);
+    const evRes = await fetch(
+      `${baseUrl}/v1/workspaces/${TEST_WORKSPACE_ID}/conversations/bogus/events`,
+    );
     expect(evRes.status).toBe(400);
     expect((await readJson<ApiErrorBody>(evRes)).error).toBe("bad_request");
 
-    const cancelRes = await fetch(`${baseUrl}/v1/conversations/not-a-conv-id/cancel`, {
-      method: "POST",
-    });
+    const cancelRes = await fetch(
+      `${baseUrl}/v1/workspaces/${TEST_WORKSPACE_ID}/conversations/not-a-conv-id/cancel`,
+      {
+        method: "POST",
+      },
+    );
     expect(cancelRes.status).toBe(400);
     expect((await readJson<ApiErrorBody>(cancelRes)).error).toBe("bad_request");
   });
@@ -247,6 +264,8 @@ describe("detached turn HTTP surface", () => {
     });
     expect(res.status).toBe(404);
     expect((await readJson<ApiErrorBody>(res)).error).toBe("conversation_not_found");
-    expect(runtime.isTurnActive(convId)).toBe(false);
+    expect(
+      runtime.isTurnActive({ workspaceId: TEST_WORKSPACE_ID, ownerId: DEV_OWNER }, convId),
+    ).toBe(false);
   });
 });

@@ -1,8 +1,8 @@
 import { type Dirent, existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import matter from "gray-matter";
 import { log } from "../observability/log.ts";
+import { parseFrontmatter } from "./frontmatter.ts";
 import { mapFrontmatterToManifest, validateFrontmatter } from "./schemas/skill-manifest.ts";
 import { MAX_SKILL_BODY_CHARS, truncateMarkdownToBudget } from "./truncate.ts";
 import type { Skill, SkillScope } from "./types.ts";
@@ -21,10 +21,26 @@ export function loadCoreSkills(): Skill[] {
   return loadSkillDir(CORE_DIR, "core").map(markVendored);
 }
 
-/** One core skill's body by its file name (`task-authoring`), or `""` when it is absent. */
-export function coreSkillBody(name: string): string {
-  const path = join(CORE_DIR, `${name}.md`);
-  return existsSync(path) ? (parseSkillFile(path)?.body.trim() ?? "") : "";
+/**
+ * The skills system plugins ship, in the Agent Plugins layout:
+ * `<root>/skills/<name>/SKILL.md` for each plugin root. They are part of the
+ * platform the operator chose, so they join the core pool, marked vendored, and
+ * are present exactly while their plugin is enabled.
+ */
+export function loadSystemPluginSkills(roots: readonly string[]): Skill[] {
+  const skills: Skill[] = [];
+  for (const root of roots) {
+    const dir = join(root, "skills");
+    if (!existsSync(dir)) continue;
+    for (const entry of readSkillDirEntries(dir, "plugin")) {
+      if (!entry.isDirectory()) continue;
+      const path = join(dir, entry.name, "SKILL.md");
+      if (!existsSync(path)) continue;
+      const skill = parseSkillFileGuarded(path);
+      if (skill) skills.push(markVendored(skill));
+    }
+  }
+  return skills;
 }
 
 /**
@@ -216,7 +232,7 @@ export function parseSkillContent(
   sourcePath: string,
   opts?: { cap?: boolean },
 ): Skill | null {
-  const { data, content } = matter(raw);
+  const { data, content } = parseFrontmatter(raw);
   return parseSkillParts(data, content, sourcePath, opts);
 }
 

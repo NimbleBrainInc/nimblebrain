@@ -1,3 +1,5 @@
+import type { PluginRequestAnswer } from "./_generated/platform-schemas/plugins";
+
 // REST response bodies are the server's own types, generated from
 // `src/api/schemas/responses.ts`. Import them from here or from the generated
 // module; never restate one.
@@ -6,6 +8,7 @@
 export type {
   ConfigChangedEvent,
   ConnectionStateChangedEvent,
+  ConnectorGrantChangedEvent,
   ConversationStreamEvents,
   ConversationTitleEvent,
   LlmDoneEvent,
@@ -28,12 +31,13 @@ export type {
   ChatResponse,
   ChatStartResponse,
   ComposioInitiateResponse,
-  FileEntry,
   FileLimits,
+  FileRecord,
   OAuthInitiateResponse,
   PlacementEntry,
   ReadResourceResponse,
   ResourceContents,
+  RunsOnInfo,
   ShellResponse,
   ToolCallResponse,
   UploadResourceResponse,
@@ -58,6 +62,8 @@ export interface ChatRequest {
   model?: string;
   maxIterations?: number;
   appContext?: AppContext;
+  /** Set when the message answers a plugin request card. */
+  pluginRequestAnswer?: PluginRequestAnswer;
 }
 
 // --- Chat stream projections ---

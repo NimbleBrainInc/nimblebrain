@@ -18,16 +18,26 @@ Docker Compose runs the platform and web UI as two containers. This is the recom
    mkdir nimblebrain && cd nimblebrain
    ```
 
-2. **Create `nimblebrain.json`**
+2. **Create `nimblebrain.json` and `instance.json`**
 
    ```json title="nimblebrain.json"
    {
-     "$schema": "https://schemas.nimblebrain.ai/v1/nimblebrain-config.schema.json",
+     "$schema": "https://schemas.nimblebrain.ai/config/v1/config.schema.json",
      "version": "1"
    }
    ```
 
    This is runtime config only (model, limits, features). Installed apps are not listed here — per-workspace app installs live in `workspace.json`, which the runtime manages. See the [configuration reference](/config/nimblebrain-json) for all options.
+
+   Create `instance.json` beside it. It names the identity provider, and the platform does not start without it (see [Authentication](#authentication) below). The `dev` adapter signs every request in as one local developer, with no login:
+
+   ```json title="instance.json"
+   {
+     "auth": {
+       "adapter": "dev"
+     }
+   }
+   ```
 
 3. **Create `docker-compose.yml`**
 
@@ -45,8 +55,12 @@ Docker Compose runs the platform and web UI as two containers. This is the recom
          - OPENAI_API_KEY=${OPENAI_API_KEY:-}
          - GOOGLE_GENERATIVE_AI_API_KEY=${GOOGLE_GENERATIVE_AI_API_KEY:-}
          - GREENPT_API_KEY=${GREENPT_API_KEY:-}
+         - CLOUDFLARE_API_KEY=${CLOUDFLARE_API_KEY:-}
+         - CLOUDFLARE_ACCOUNT_ID=${CLOUDFLARE_ACCOUNT_ID:-}
          - NEBIUS_API_KEY=${NEBIUS_API_KEY:-}
          - XAI_API_KEY=${XAI_API_KEY:-}
+         # Where the browser reaches this install. OAuth callbacks are built on it.
+         - NB_PUBLIC_ORIGIN=${NB_PUBLIC_ORIGIN:-http://127.0.0.1:27246}
        networks:
          - internal
 
@@ -72,8 +86,8 @@ Docker Compose runs the platform and web UI as two containers. This is the recom
 
    The platform image runs on Bun. Connectors are remote MCP servers, so nothing you install runs inside this container. The runtime working directory inside the container is `/data` (set via `NB_WORK_DIR`), so the config mount lands at `/data/nimblebrain.json`.
 
-   <Aside type="caution">
-   The published images are `linux/amd64` only. On Apple Silicon or another arm64 host this file fails at the pull with `no matching manifest for linux/arm64/v8`. Clone the [repository](https://github.com/NimbleBrainInc/nimblebrain) and either follow the Docker quick start in its README or add the `build:` keys from [Build from local source](#build-from-local-source) below. The repository's `docker-compose.yml` already has them, so it builds both images from source when the pull finds no arm64 image. The first build takes about six minutes and needs the Docker buildx plugin, which Docker Desktop and OrbStack include. Without buildx the build stops at `COPY --parents`.
+   <Aside type="note">
+   The images are published for `linux/amd64` and `linux/arm64`, so this file runs natively on Apple Silicon and other arm64 hosts.
    </Aside>
 
 4. **Start the services**
@@ -85,7 +99,7 @@ Docker Compose runs the platform and web UI as two containers. This is the recom
 
    The platform API runs on port 27247 (internal). The web UI is published on port 27246 of this machine only (`127.0.0.1`). Health is checked internally at `http://localhost:27247/v1/health`.
 
-   The platform does not start without `instance.json` (see [Authentication](#authentication) below). For a local trial, write the `dev` adapter first: `echo '{"auth":{"adapter":"dev"}}' > instance.json`.
+   Go to [http://127.0.0.1:27246](http://127.0.0.1:27246), the address connector sign-ins return to and the sign-in cookie is set on.
 
 </Steps>
 
@@ -142,7 +156,7 @@ Run from source for development. Requires [Bun](https://bun.sh) 1.2.0 or newer (
    bun run dev
    ```
 
-   This starts both the API server (with file watching and auto-restart) and the web client (Vite HMR) in a single terminal. The dev workdir is project-local (`.nimblebrain/`). The launcher writes the `dev` adapter to the workdir's `instance.json` when it has none, so no auth setup is required locally.
+   This starts both the API server (with file watching and auto-restart) and the web client (Vite HMR) in a single terminal. The dev workdir is `~/.nimblebrain` unless `NB_WORK_DIR` or a config file's `workDir` names another (see [Config resolution](/cli/overview/#config-resolution)). The launcher writes the `dev` adapter to the workdir's `instance.json` when it has none, so no auth setup is required locally.
 
 </Steps>
 
@@ -167,9 +181,8 @@ bun run eval          # LLM evals (requires ANTHROPIC_API_KEY)
 | `GOOGLE_GENERATIVE_AI_API_KEY` | No | Google provider key. |
 | `PORT` | No | HTTP port for the API server. Default: `27247`. |
 | `NB_PUBLIC_ORIGIN` | No | Canonical public origin used to build absolute URLs (OAuth callbacks, post-login landing). Default in dev: `http://localhost:27247`. Set this in production. See [Environment Variables](/config/environment/#public-origin-and-callbacks). |
-| `NB_WORK_DIR` | No | Working directory for conversations, skills, and app state. Default: `.nimblebrain/` (project-local) or `~/.nimblebrain` (global serve). Set to `/data` in the Docker image. |
-| `ALLOWED_ORIGINS` | No | Comma-separated allowed CORS origins. Default: all origins. |
-| `NB_TELEMETRY_DISABLED` | No | Set to `1` to disable anonymous telemetry. |
+| `NB_WORK_DIR` | No | Working directory for conversations, skills, and app state. Default: `~/.nimblebrain`. Set to `/data` in the Docker image. |
+| `ALLOWED_ORIGINS` | No | Comma-separated additional CORS origins. Unset: same-origin only. |
 | `DO_NOT_TRACK` | No | Set to `1` to disable anonymous telemetry. |
 
 <Aside type="note">
@@ -181,7 +194,7 @@ There is no `NB_API_KEY` request-auth variable. Authentication is configured thr
 `<workDir>/instance.json` names the identity provider, and the platform does not start without it:
 
 - **`"adapter": "dev"`** — no login: every request resolves to a single built-in user. Fine for local development; not for shared or networked deployments.
-- **`"adapter": "oidc"` or `"workos"`** — a real identity provider (any OpenID Connect issuer, or WorkOS). On successful login the provider's callback sets an `nb_session` cookie.
+- **`"adapter": "oidc"` or `"workos"`** — a real identity provider (any OpenID Connect issuer, or WorkOS). On successful login the provider's callback sets a `__Host-nb_session` cookie, which requires HTTPS or `http://localhost`.
 
 ```json title="instance.json (OIDC example)"
 {
@@ -200,7 +213,7 @@ NimbleBrain reads `nimblebrain.json` at startup. A minimal config:
 
 ```json title="nimblebrain.json"
 {
-  "$schema": "https://schemas.nimblebrain.ai/v1/nimblebrain-config.schema.json",
+  "$schema": "https://schemas.nimblebrain.ai/config/v1/config.schema.json",
   "version": "1"
 }
 ```

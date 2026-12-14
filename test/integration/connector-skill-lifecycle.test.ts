@@ -7,18 +7,17 @@ import { extractText, textContent } from "../../src/engine/content-helpers.ts";
 import { DEV_IDENTITY } from "../../src/identity/providers/dev.ts";
 import { runWithRequestContext } from "../../src/runtime/request-context.ts";
 import { Runtime } from "../../src/runtime/runtime.ts";
+import { managedSkillRoots, materializeManagedSkill } from "../../src/skills/managed-skills.ts";
 import { devProvider } from "../helpers/dev-provider.ts";
-import { fakeFetch } from "../helpers/fake-fetch.ts";
 import { makeInProcessSource } from "../helpers/in-process-source.ts";
 import { createMockModel } from "../helpers/mock-model.ts";
 import { provisionTestWorkspace, TEST_WORKSPACE_ID } from "../helpers/test-workspace.ts";
 
 /**
- * Connector-skill binding lifecycle (P4), through the real Runtime — hermetic
- * (resolver fetch injected, no network):
- *   install (syncBoundSkills) → materialized + loaded as a candidate +
- *   surfaced by list_bound_skills + ABSENT from skills__list →
- *   uninstall (removeBoundSkills) → gone.
+ * Connector-skill lifecycle, through the real Runtime: a plugin's bound skill,
+ * materialized as a plugin install writes it → loaded as a candidate +
+ * surfaced by list_bound_skills + ABSENT from skills__list →
+ * uninstall (removeBoundSkills) → gone.
  *
  * The surface-once-into-history chat behavior is proven at the engine+store
  * level in `connector-skill-binding.test.ts`; this test covers the lifecycle +
@@ -37,6 +36,7 @@ metadata:
   nimblebrain:
     loading-strategy: dynamic
     priority: 40
+    server: gmail
 ---
 
 Confirm the recipient before calling gmail__send.
@@ -46,15 +46,17 @@ function fixtureModel(): LanguageModelV4 {
   return createMockModel(() => ({ content: [{ type: "text", text: "ok" }] }));
 }
 
-function fixtureFetch(): typeof fetch {
-  // Serve the fixture overlay for any curated `<identity>/SKILL.md` lookup; 404
-  // otherwise. Hermetic — never touches the network.
-  return fakeFetch(async (url) => {
-    const u = typeof url === "string" ? url : url.toString();
-    return u.endsWith("/SKILL.md")
-      ? new Response(OVERLAY, { status: 200 })
-      : new Response("", { status: 404 });
+/** Materialize OVERLAY as plugin `address`'s skill bound to connection `serverName`. */
+function bindOverlay(runtime: Runtime, address: string, serverName: string): void {
+  const written = materializeManagedSkill({
+    roots: managedSkillRoots(runtime.getWorkDir(), { kind: "workspace", wsId: TEST_WORKSPACE_ID }),
+    address,
+    skill: "gmail-usage",
+    body: OVERLAY,
+    serverName,
+    now: new Date().toISOString(),
   });
+  expect(written?.name).toBe("gmail-usage");
 }
 
 async function callTool(
@@ -74,7 +76,7 @@ async function callTool(
 }
 
 describe("connector-skill binding lifecycle (runtime wiring)", () => {
-  it("binds at install, loads as a candidate, lists, hides from skills__list, removes on uninstall", async () => {
+  it("a bound skill loads as a candidate, lists, hides from skills__list, removes on uninstall", async () => {
     const workDir = join(testDir, "bind-cycle");
     const runtime = await Runtime.start({
       identityProvider: devProvider,
@@ -86,17 +88,8 @@ describe("connector-skill binding lifecycle (runtime wiring)", () => {
     await provisionTestWorkspace(runtime);
 
     const lifecycle = runtime.getLifecycle();
-    lifecycle.setConnectorSkillFetch(fixtureFetch());
-
-    // --- Install: bind the curated overlay for a Composio gmail connector. ---
-    const lock = await lifecycle.syncBoundSkills(
-      "gmail",
-      "gmail",
-      TEST_WORKSPACE_ID,
-      runtime.getWorkDir(),
-    );
-    expect(lock).toHaveLength(1);
-    expect(lock[0]!.identity).toBe("gmail");
+    // --- Install: the gmail plugin's skill bound to its connection. ---
+    bindOverlay(runtime, "gmail@nimblebrain", "gmail");
 
     // Loaded into the engine candidate pool with the right tool-affinity.
     const candidates = runtime.loadConnectorSkillCandidates(TEST_WORKSPACE_ID);
@@ -109,7 +102,7 @@ describe("connector-skill binding lifecycle (runtime wiring)", () => {
     const overlays = runtime.listConnectorOverlays(TEST_WORKSPACE_ID);
     expect(overlays).toHaveLength(1);
     expect(overlays[0]!.server).toBe("gmail");
-    expect(overlays[0]!.source).toBe("connector:gmail@v0.5.0");
+    expect(overlays[0]!.source).toBe("plugin:gmail@nimblebrain:gmail-usage");
 
     // Absent from the authored-skill listing — a separate store, filtered out.
     const list = await callTool(runtime, "skills__list", {});
@@ -175,12 +168,8 @@ describe("connector-skill binding lifecycle (runtime wiring)", () => {
     ]);
     runtime.getRegistryForWorkspace(TEST_WORKSPACE_ID).addSource(source);
 
-    // Bind a curated overlay for server "mytool" (tool-affinity `mytool__*`).
-    runtime.getLifecycle().setConnectorSkillFetch(fixtureFetch());
-    const lock = await runtime
-      .getLifecycle()
-      .syncBoundSkills("mytool", "mytool", TEST_WORKSPACE_ID, runtime.getWorkDir());
-    expect(lock).toHaveLength(1);
+    // A bound skill for server "mytool" (tool-affinity `mytool__*`).
+    bindOverlay(runtime, "mytool@nimblebrain", "mytool");
 
     const t1 = await runtime.chat({
       identity: DEV_IDENTITY,
@@ -197,9 +186,13 @@ describe("connector-skill binding lifecycle (runtime wiring)", () => {
     });
     expect(t2.conversationId).toBe(t1.conversationId);
 
-    const store = await runtime.resolveConversationStore(t1.conversationId);
+    const store = await runtime.resolveConversationStore(
+      TEST_WORKSPACE_ID,
+      t1.conversationId,
+      DEV_IDENTITY.id,
+    );
     const events = await store!.readEvents(t1.conversationId);
-    const injected = events.filter((e) => e.type === "connector.skill.injected");
+    const injected = events.filter((e) => e.type === "ai.nimblebrain.connector.skill.injected");
     // Exactly once across both turns — re-injection (length 2) is the bug.
     expect(injected).toHaveLength(1);
 

@@ -27,7 +27,7 @@ function context(
 ): ContextAssembledEvent {
   return {
     ts: TS,
-    type: "context.assembled",
+    type: "ai.nimblebrain.context.assembled",
     runId,
     sources,
     excluded: [],

@@ -19,7 +19,7 @@ import { isDisallowed, type PermissionOwner, type PermissionStore } from "./perm
  *
  * The connector gate is its sibling, not part of it: a workspace-routed
  * connector tool also passes `Runtime.connectorAdminDenial` (the catalog's
- * `lifecycle` handlers, `./host-only-tools.ts`, and `admin_tools`,
+ * `lifecycle` handlers, `./host-only-tools.ts`, and `adminTools`,
  * `./admin-tools.ts`) at each of these doors. The two take different inputs —
  * a policy owner here, membership and the catalog there — and the personal
  * arm, which this gate also serves, has no workspace role to check.
@@ -34,7 +34,7 @@ export async function assertToolAllowed(
   if (!isDisallowed(policy)) return null;
   return {
     content: textContent(
-      `Tool "${serverName}__${toolName}" is disabled by policy. Adjust in Settings → Connectors → ${serverName} → Configure.`,
+      `Tool "${serverName}__${toolName}" is disabled by policy. Adjust it on the plugin's page under Plugins.`,
     ),
     isError: true,
     structuredContent: {

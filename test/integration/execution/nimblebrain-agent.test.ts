@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { existsSync } from "node:fs";
-import { dirname } from "node:path";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import type { McpServer as AcpMcpServer } from "@agentclientprotocol/sdk/unstable";
 import { createAnthropic } from "@ai-sdk/anthropic";
 import { StaticToolRouter } from "../../../src/adapters/static-router.ts";
@@ -15,8 +16,13 @@ import { createAcpRuntime } from "../../../src/execution/acp/acp-runtime.ts";
 import { createNimbleBrainAgentDriver } from "../../../src/execution/acp/drivers/nimblebrain-agent.ts";
 import { createNativeRuntime } from "../../../src/execution/native-runtime.ts";
 import type { AgentRuntime, ResolvedRun } from "../../../src/execution/types.ts";
+import { DEV_IDENTITY } from "../../../src/identity/providers/dev.ts";
+import { Runtime } from "../../../src/runtime/runtime.ts";
 import { agentCommand, agentConnection } from "../../helpers/acp/nimblebrain-agent-driver.ts";
+import { devProvider } from "../../helpers/dev-provider.ts";
+import { createEchoModel } from "../../helpers/echo-model.ts";
 import { type FakeAnthropic, startFakeAnthropic } from "../../helpers/fake-anthropic.ts";
+import { provisionTestWorkspace, TEST_WORKSPACE_ID } from "../../helpers/test-workspace.ts";
 
 // nimblebrain-agent, the pinned dev dependency, against the native runtime on
 // the same run, with both pointed at one fake Anthropic endpoint: no network,
@@ -168,4 +174,381 @@ describe("nimblebrain-agent against the native runtime", () => {
     ).toMatch(/^nb_[0-9a-f]{32}$/);
     expect(opened.projection && "url" in opened.projection).toBe(false);
   }, 30_000);
+});
+
+// Through the door: the agent's model writes the tool-use id, the agent sends it
+// on the call, and the record keeps it, so turn 2 replays turn 1 as the agent
+// sent it and the agent's first request of turn 2 starts with its last request of
+// turn 1. A call recorded under any other id changes that prefix, and the
+// provider's cache misses from the first tool call.
+
+/** A request as sent, without cache markers: those move every call by design. */
+const wire = (value: unknown) =>
+  JSON.stringify(value, (key, v) => (key === "cache_control" ? undefined : v));
+
+/**
+ * One scripted model reply: optional thinking (signed `sig_<request number>`),
+ * optional text, then an optional call to the call tool, and `more` calls side
+ * by side after it. A call with no `arguments` reads the tool's schema.
+ */
+interface ScriptedStep {
+  thinking?: string;
+  text?: string;
+  call?: { name: string; arguments?: Record<string, unknown> };
+  more?: { name: string; arguments?: Record<string, unknown> }[];
+}
+
+interface ScriptedRequest {
+  messages: unknown[];
+}
+
+/**
+ * A fake Messages API that answers each request with the next scripted step,
+ * so a model call can open with text before its tool call.
+ */
+function startScriptedAnthropic(steps: ScriptedStep[]) {
+  const requests: ScriptedRequest[] = [];
+  let n = 0;
+  const sse = (event: string, data: unknown) =>
+    `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(req) {
+      if (!new URL(req.url).pathname.endsWith("/messages")) {
+        return new Response(null, { status: 404 });
+      }
+      requests.push((await req.json()) as ScriptedRequest);
+      n++;
+      const step = steps[n - 1] ?? { text: "Done." };
+      let body = sse("message_start", {
+        type: "message_start",
+        message: {
+          id: `msg_${n}`,
+          type: "message",
+          role: "assistant",
+          model: "claude-sonnet-4-6",
+          content: [],
+          stop_reason: null,
+          usage: { input_tokens: 1, output_tokens: 0 },
+        },
+      });
+      let index = 0;
+      if (step.thinking) {
+        body += sse("content_block_start", {
+          type: "content_block_start",
+          index,
+          content_block: { type: "thinking", thinking: "", signature: "" },
+        });
+        body += sse("content_block_delta", {
+          type: "content_block_delta",
+          index,
+          delta: { type: "thinking_delta", thinking: step.thinking },
+        });
+        body += sse("content_block_delta", {
+          type: "content_block_delta",
+          index,
+          delta: { type: "signature_delta", signature: `sig_${n}` },
+        });
+        body += sse("content_block_stop", { type: "content_block_stop", index });
+        index++;
+      }
+      if (step.text) {
+        body += sse("content_block_start", {
+          type: "content_block_start",
+          index,
+          content_block: { type: "text", text: "" },
+        });
+        body += sse("content_block_delta", {
+          type: "content_block_delta",
+          index,
+          delta: { type: "text_delta", text: step.text },
+        });
+        body += sse("content_block_stop", { type: "content_block_stop", index });
+        index++;
+      }
+      if (step.call) {
+        body += sse("content_block_start", {
+          type: "content_block_start",
+          index,
+          content_block: { type: "tool_use", id: `toolu_${n}`, name: "nb__call_tool", input: {} },
+        });
+        body += sse("content_block_delta", {
+          type: "content_block_delta",
+          index,
+          delta: { type: "input_json_delta", partial_json: JSON.stringify(step.call) },
+        });
+        body += sse("content_block_stop", { type: "content_block_stop", index });
+        index++;
+      }
+      for (const [k, extra] of (step.more ?? []).entries()) {
+        body += sse("content_block_start", {
+          type: "content_block_start",
+          index,
+          content_block: {
+            type: "tool_use",
+            id: `toolu_${n}_${k}`,
+            name: "nb__call_tool",
+            input: {},
+          },
+        });
+        body += sse("content_block_delta", {
+          type: "content_block_delta",
+          index,
+          delta: { type: "input_json_delta", partial_json: JSON.stringify(extra) },
+        });
+        body += sse("content_block_stop", { type: "content_block_stop", index });
+        index++;
+      }
+      body += sse("message_delta", {
+        type: "message_delta",
+        delta: { stop_reason: step.call ? "tool_use" : "end_turn" },
+        usage: { output_tokens: 1 },
+      });
+      body += sse("message_stop", { type: "message_stop" });
+      return new Response(body, { headers: { "content-type": "text/event-stream" } });
+    },
+  });
+  return {
+    baseUrl: `http://127.0.0.1:${server.port}/v1`,
+    requests,
+    close: () => server.stop(true),
+  };
+}
+
+describe("nimblebrain-agent through the door", () => {
+  test("turn 2's first model request starts with turn 1's last, cache markers aside", async () => {
+    // The door serves the call tool first, so the fake model calls it, naming a
+    // tool every run has: input the agent itself would refuse never reaches the run.
+    const model = startFakeAnthropic({ toolInput: '{"name":"nb__status","arguments":{}}' });
+    const driver = createNimbleBrainAgentDriver();
+    const agent = createAcpRuntime(
+      "nimblebrain-agent",
+      driver,
+      agentConnection({ modelEndpoint: model.baseUrl }, { NB_AGENT_API_KEY: "sk-test" }),
+    );
+    const workDir = mkdtempSync(join(tmpdir(), "agent-turns-"));
+    const runtime = await Runtime.start({
+      identityProvider: devProvider,
+      logging: { disabled: true },
+      workDir,
+      telemetry: { enabled: false },
+      languageModel: createEchoModel(),
+      execution: { default: "nimblebrain-agent" },
+      agentRuntimes: [agent],
+    });
+    try {
+      await provisionTestWorkspace(runtime);
+      const first = await runtime.chat({
+        identity: DEV_IDENTITY,
+        workspaceId: TEST_WORKSPACE_ID,
+        message: "What is the status?",
+      });
+      const turnOneCalls = model.requests.length;
+      await runtime.chat({
+        identity: DEV_IDENTITY,
+        workspaceId: TEST_WORKSPACE_ID,
+        conversationId: first.conversationId,
+        message: "And again?",
+      });
+
+      // Turn 1: the tool call, then the answer to its result.
+      expect(turnOneCalls).toBe(2);
+      const turnOneLast = model.requests[turnOneCalls - 1];
+      const turnTwoFirst = model.requests[turnOneCalls];
+      if (!turnOneLast || !turnTwoFirst) throw new Error("a turn made no model request");
+      expect(
+        turnOneLast.messages.some(
+          (m) => Array.isArray(m.content) && m.content.some((p) => p.type === "tool_result"),
+        ),
+      ).toBe(true);
+      expect(wire(turnTwoFirst.tools)).toBe(wire(turnOneLast.tools));
+      expect(wire(turnTwoFirst.messages.slice(0, turnOneLast.messages.length))).toBe(
+        wire(turnOneLast.messages),
+      );
+    } finally {
+      await runtime.shutdown();
+      await model.close();
+      rmSync(workDir, { recursive: true, force: true });
+    }
+  }, 60_000);
+  test("text written before a later tool call replays as the model wrote it", async () => {
+    // The second model call opens with text: the agent joins it to the first
+    // segment in its output, and turn 2 must still replay the text unchanged.
+    const status = { name: "nb__status", arguments: {} };
+    const model = startScriptedAnthropic([
+      { text: "Let me check.", call: status },
+      { text: "Let me check again.", call: status },
+      { text: "All good." },
+      { text: "Still good." },
+    ]);
+    const agent = createAcpRuntime(
+      "nimblebrain-agent",
+      createNimbleBrainAgentDriver(),
+      agentConnection({ modelEndpoint: model.baseUrl }, { NB_AGENT_API_KEY: "sk-test" }),
+    );
+    const workDir = mkdtempSync(join(tmpdir(), "agent-text-"));
+    const runtime = await Runtime.start({
+      identityProvider: devProvider,
+      logging: { disabled: true },
+      workDir,
+      telemetry: { enabled: false },
+      languageModel: createEchoModel(),
+      execution: { default: "nimblebrain-agent" },
+      agentRuntimes: [agent],
+    });
+    try {
+      await provisionTestWorkspace(runtime);
+      const first = await runtime.chat({
+        identity: DEV_IDENTITY,
+        workspaceId: TEST_WORKSPACE_ID,
+        message: "Status?",
+      });
+      const turnOneCalls = model.requests.length;
+      await runtime.chat({
+        identity: DEV_IDENTITY,
+        workspaceId: TEST_WORKSPACE_ID,
+        conversationId: first.conversationId,
+        message: "Again?",
+      });
+
+      expect(turnOneCalls).toBe(3);
+      const turnOneLast = model.requests[turnOneCalls - 1];
+      const turnTwoFirst = model.requests[turnOneCalls];
+      if (!turnOneLast || !turnTwoFirst) throw new Error("a turn made no model request");
+      expect(wire(turnTwoFirst.messages.slice(0, turnOneLast.messages.length))).toBe(
+        wire(turnOneLast.messages),
+      );
+    } finally {
+      await runtime.shutdown();
+      await model.close();
+      rmSync(workDir, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  test("thinking before a tool call replays with its signature, byte for byte", async () => {
+    // The thinking is signed at its block's end, after its last delta. The
+    // agent closes the block with that signature, so the record keeps it and
+    // turn 2 sends the block back as the model wrote it.
+    const model = startScriptedAnthropic([
+      { call: { name: "nb__status" } },
+      {
+        thinking: "The status tool takes no input, so call it with {}.",
+        call: { name: "nb__status", arguments: {} },
+      },
+      { text: "All good." },
+      { text: "You're welcome." },
+    ]);
+    const agent = createAcpRuntime(
+      "nimblebrain-agent",
+      createNimbleBrainAgentDriver(),
+      agentConnection({ modelEndpoint: model.baseUrl }, { NB_AGENT_API_KEY: "sk-test" }),
+    );
+    const workDir = mkdtempSync(join(tmpdir(), "agent-thinking-"));
+    const runtime = await Runtime.start({
+      identityProvider: devProvider,
+      logging: { disabled: true },
+      workDir,
+      telemetry: { enabled: false },
+      languageModel: createEchoModel(),
+      execution: { default: "nimblebrain-agent" },
+      agentRuntimes: [agent],
+    });
+    try {
+      await provisionTestWorkspace(runtime);
+      const first = await runtime.chat({
+        identity: DEV_IDENTITY,
+        workspaceId: TEST_WORKSPACE_ID,
+        message: "Status?",
+      });
+      const turnOneCalls = model.requests.length;
+      await runtime.chat({
+        identity: DEV_IDENTITY,
+        workspaceId: TEST_WORKSPACE_ID,
+        conversationId: first.conversationId,
+        message: "Thanks.",
+      });
+
+      expect(turnOneCalls).toBe(3);
+      const turnOneLast = model.requests[turnOneCalls - 1];
+      const turnTwoFirst = model.requests[turnOneCalls];
+      if (!turnOneLast || !turnTwoFirst) throw new Error("a turn made no model request");
+      const thinkingOf = (request: ScriptedRequest) =>
+        (request.messages as { content?: unknown }[]).flatMap((m) =>
+          Array.isArray(m.content)
+            ? m.content.filter((p: { type?: string }) => p.type === "thinking").map(wire)
+            : [],
+        );
+      expect(thinkingOf(turnOneLast)).toEqual([
+        wire({
+          type: "thinking",
+          thinking: "The status tool takes no input, so call it with {}.",
+          signature: "sig_2",
+        }),
+      ]);
+      expect(thinkingOf(turnTwoFirst)).toEqual(thinkingOf(turnOneLast));
+      expect(wire(turnTwoFirst.messages.slice(0, turnOneLast.messages.length))).toBe(
+        wire(turnOneLast.messages),
+      );
+    } finally {
+      await runtime.shutdown();
+      await model.close();
+      rmSync(workDir, { recursive: true, force: true });
+    }
+  }, 60_000);
+  test("thinking before parallel calls replays as one assistant message", async () => {
+    // One model message thinks, then calls the status tool twice side by side.
+    // The record holds the message whole, so turn 2 sends it back as one
+    // assistant message with both calls, its thinking with them, then one
+    // message of both results, as turn 1 sent it.
+    const status = { name: "nb__status", arguments: {} };
+    const model = startScriptedAnthropic([
+      { call: { name: "nb__status" } },
+      { thinking: "Check status twice, side by side.", call: status, more: [status] },
+      { text: "All good." },
+      { text: "You're welcome." },
+    ]);
+    const agent = createAcpRuntime(
+      "nimblebrain-agent",
+      createNimbleBrainAgentDriver(),
+      agentConnection({ modelEndpoint: model.baseUrl }, { NB_AGENT_API_KEY: "sk-test" }),
+    );
+    const workDir = mkdtempSync(join(tmpdir(), "agent-parallel-"));
+    const runtime = await Runtime.start({
+      identityProvider: devProvider,
+      logging: { disabled: true },
+      workDir,
+      telemetry: { enabled: false },
+      languageModel: createEchoModel(),
+      execution: { default: "nimblebrain-agent" },
+      agentRuntimes: [agent],
+    });
+    try {
+      await provisionTestWorkspace(runtime);
+      const first = await runtime.chat({
+        identity: DEV_IDENTITY,
+        workspaceId: TEST_WORKSPACE_ID,
+        message: "Status?",
+      });
+      const turnOneCalls = model.requests.length;
+      await runtime.chat({
+        identity: DEV_IDENTITY,
+        workspaceId: TEST_WORKSPACE_ID,
+        conversationId: first.conversationId,
+        message: "Thanks.",
+      });
+
+      expect(turnOneCalls).toBe(3);
+      const turnOneLast = model.requests[turnOneCalls - 1];
+      const turnTwoFirst = model.requests[turnOneCalls];
+      if (!turnOneLast || !turnTwoFirst) throw new Error("a turn made no model request");
+      expect(wire(turnTwoFirst.messages.slice(0, turnOneLast.messages.length))).toBe(
+        wire(turnOneLast.messages),
+      );
+    } finally {
+      await runtime.shutdown();
+      await model.close();
+      rmSync(workDir, { recursive: true, force: true });
+    }
+  }, 60_000);
 });

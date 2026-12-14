@@ -15,12 +15,13 @@ import type { McpSource } from "../tools/mcp-source.ts";
 import { createApp } from "./app.ts";
 import { ConversationEventManager } from "./conversation-events.ts";
 import { SseEventManager } from "./events.ts";
-import { McpServerHost } from "./mcp-server.ts";
+import { MAX_MCP_REQUEST_BODY_BYTES, McpServerHost } from "./mcp-server.ts";
 import {
   registerConnectorHealthGauge,
   registerConnectorReauthGauge,
   registerGatewayProvidersGauge,
 } from "./metrics.ts";
+import { serverBodyCeiling } from "./middleware/body-limit.ts";
 import { RequestRateLimiter } from "./rate-limiter.ts";
 import {
   HOOK_ANON_BUCKET_MAX,
@@ -44,7 +45,7 @@ export interface ServerHandle {
   sseManager: SseEventManager;
   /** Shorthand for server.port */
   port: number;
-  /** Stop the server and health monitor. */
+  /** Stop the server and its scheduled jobs (the health check, the revalidator). */
   stop(closeConnections?: boolean): void;
 }
 
@@ -70,7 +71,8 @@ function readEnvAllowedOrigins(): Set<string> | null {
  * Start an HTTP API server wrapping a Runtime instance.
  *
  * Uses Hono for routing and middleware composition.
- * Creates a HealthMonitor for MCP connector sources and starts it.
+ * Creates a HealthMonitor for MCP connector sources and schedules its check on
+ * the runtime's scheduler, beside the connection revalidator's sweep.
  * Returns a ServerHandle for lifecycle control.
  */
 export function startServer(options: ServerOptions): ServerHandle {
@@ -103,7 +105,8 @@ export function startServer(options: ServerOptions): ServerHandle {
   const healthMonitor = new HealthMonitor(() => runtime.mcpSources(), runtime.getEventSink(), {
     awaitingReconnect,
   });
-  healthMonitor.start();
+  const scheduler = runtime.getScheduler();
+  const healthJob = healthMonitor.schedule(scheduler);
   // Expose connectors whose transport is down as the `nb_connector_unhealthy`
   // gauge (read through this provider at scrape time). The gauge stays asserted
   // for the whole outage, unlike the crash counter which goes flat once a source
@@ -129,7 +132,7 @@ export function startServer(options: ServerOptions): ServerHandle {
   // omits it. Sweep cadence: NB_CONNECTION_REVALIDATE_INTERVAL_SECONDS (default 300).
   const revalidatorProbes: ConnectionHealthProbe[] = [];
   for (const provider of runtime.getManagedConnectorRegistry().list()) {
-    const probe = provider.probe?.(runtime.getConnectorCatalog());
+    const probe = provider.probe?.((owner) => runtime.getConnectorCatalog(owner));
     if (probe) revalidatorProbes.push(probe);
   }
   const intervalMs = revalidatorIntervalMsFromEnv();
@@ -138,7 +141,7 @@ export function startServer(options: ServerOptions): ServerHandle {
     revalidatorProbes,
     intervalMs !== undefined ? { intervalMs } : {},
   );
-  connectionRevalidator.start();
+  const revalidatorJob = connectionRevalidator.schedule(scheduler);
 
   // SSE event manager — listens to runtime events and broadcasts to clients.
   // Wired with the workspace store so `addIdentityClient` (the /v1/events
@@ -154,8 +157,8 @@ export function startServer(options: ServerOptions): ServerHandle {
   // Bridge detached-turn events (RunBus) to the per-conversation SSE manager
   // so connected viewers tail live. Replay-on-connect is sourced separately
   // from the RunBus buffer (see the conversation-events route).
-  runtime.onTurnEvent = (conversationId, event) => {
-    conversationEventManager.publishEvent(conversationId, event);
+  runtime.onTurnEvent = (key, event) => {
+    conversationEventManager.publishEvent(key, event);
   };
 
   // Per-identity request rate limiters. The limit lives on the caller's
@@ -225,12 +228,6 @@ export function startServer(options: ServerOptions): ServerHandle {
     toolCallLimiter,
     mcpLimiter,
     eventSink: runtime.getEventSink(),
-    // Every provider's cookies are `Secure`. A deployment is fronted by a
-    // TLS-terminating edge, so the browser↔edge leg is HTTPS regardless of the
-    // container's plain-HTTP listen address, and browsers treat
-    // http://localhost as a secure context. Deriving this from the listen
-    // address is wrong: Bun binds `0.0.0.0` in production.
-    secureCookies: true,
     // Post-login landing — a user-facing browser destination, so it uses
     // webOrigin() like the connectors return (one rule: browser-facing →
     // webOrigin, vendor-facing → publicOrigin). Identical to publicOrigin() in
@@ -241,10 +238,19 @@ export function startServer(options: ServerOptions): ServerHandle {
 
   const app = createApp(ctx, allowedOrigins);
 
+  // The largest body any route accepts is an upload (`files.maxTotalSize`);
+  // every JSON route, `/mcp` among them, takes 1 MB. The server refuses
+  // anything past `serverBodyCeiling` itself, chunked bodies included.
+  const largestRouteLimit = Math.max(
+    MAX_MCP_REQUEST_BODY_BYTES,
+    runtime.getFilesConfig().maxTotalSize,
+  );
+
   const server = Bun.serve({
     port,
     hostname,
     idleTimeout: 255, // seconds — max Bun allows; needed for SSE streams and long chat requests
+    maxRequestBodySize: serverBodyCeiling(largestRouteLimit),
     fetch: app.fetch,
   });
 
@@ -264,8 +270,8 @@ export function startServer(options: ServerOptions): ServerHandle {
       hookWorkspaceLimiter.stop();
       sseManager.stop();
       conversationEventManager.stop();
-      healthMonitor.stop();
-      connectionRevalidator.stop();
+      void healthJob.cancel();
+      void revalidatorJob?.cancel();
       server.stop(closeConnections);
     },
   };

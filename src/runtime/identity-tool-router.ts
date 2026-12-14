@@ -35,9 +35,11 @@ import type { ToolCall, ToolResult, ToolRouter, ToolSchema } from "../engine/typ
 // going through it would close a cycle for no gain.
 import { mapOrchestratorErrorToToolResult } from "../orchestrator/error-mapping.ts";
 import {
+  ConnectorGrantDenied,
   type OrchestratorRuntime,
   type RoutedToolCall,
   routeToolCall,
+  UnknownIdentitySource,
 } from "../orchestrator/route.ts";
 import type { AdminToolCaller } from "../permissions/admin-tools.ts";
 import { assertToolAllowed } from "../permissions/assert-tool-allowed.ts";
@@ -137,6 +139,12 @@ function buildPerCallContext(
     // running on answers from the run rather than from config.
     ...(outer?.model !== undefined ? { model: outer.model } : {}),
     ...(outer?.toolPromotion !== undefined ? { toolPromotion: outer.toolPromotion } : {}),
+    // How the run reaches an unlisted tool rides the restamp so `nb__search`
+    // describes its matches for the loop it runs in.
+    ...(outer?.callsUnlistedTools ? { callsUnlistedTools: true as const } : {}),
+    // The skills the turn composed ride the restamp so `nb__use_skill`, called
+    // below the top level, does not deliver one of them a second time.
+    ...(outer?.composedSkills !== undefined ? { composedSkills: outer.composedSkills } : {}),
     // `unattended` rides the restamp so a tool dispatched from an unattended
     // run stays walled from the task-authoring surface. Dropping it here
     // would reopen the wall for anything below the top level.
@@ -183,6 +191,22 @@ export class IdentityToolRouter implements ToolRouter {
   }
 
   /**
+   * For a personal-connector name that did not route, the runtime's answer when
+   * it names one of the caller's own plugins turned off here: what reaches the
+   * model is then how to ask for it, not "no such source".
+   */
+  private async pluginGuidance(err: unknown, call: ToolCall): Promise<string | null> {
+    if (!(err instanceof ConnectorGrantDenied || err instanceof UnknownIdentitySource)) return null;
+    return (
+      (await this.runtime.ungrantedPluginGuidance?.(
+        this.identityId,
+        this.workspaceId,
+        call.name,
+      )) ?? null
+    );
+  }
+
+  /**
    * Route + dispatch a tool call.
    *
    * Every name is bare `<source>__<tool>`; the source segment picks the door.
@@ -215,7 +239,7 @@ export class IdentityToolRouter implements ToolRouter {
         runtime: this.runtime,
       });
     } catch (err) {
-      return mapOrchestratorErrorToToolResult(err, call.name);
+      return mapOrchestratorErrorToToolResult(err, call.name, await this.pluginGuidance(err, call));
     }
 
     if (routed.kind === "workspace" && this.onWorkspaceDispatch) {
@@ -272,7 +296,7 @@ export class IdentityToolRouter implements ToolRouter {
   }
 
   /**
-   * Connector gate (`lifecycle` handlers, `admin_tools`), beside the
+   * Connector gate (`lifecycle` handlers, `adminTools`), beside the
    * `disallow` gate. Only a workspace route is checked: a personal connector acts on its owner's own
    * account, and a kernel identity source keeps its own gates.
    *

@@ -158,11 +158,13 @@ uv run pytest
 | Feature | Names | Guide |
 | --- | --- | --- |
 | Tool annotations | `READS`, `ADDS`, `CHANGES` | [Tools and annotations](https://docs.nimblebrain.ai/server-sdk/tools/) |
+| The host context | `host_context`, `HostContext`, `is_host` | [Host context](https://docs.nimblebrain.ai/server-sdk/host-context/) |
 | Change announcements | `announce_resource_list_changed` | [Announcing changes](https://docs.nimblebrain.ai/server-sdk/announcing-changes/) |
 | Skills | `add_skills`, `SkillDefinition` | [Skills](https://docs.nimblebrain.ai/server-sdk/skills/) |
 | Facets | `facet_meta`, `facet_count` | [Facets](https://docs.nimblebrain.ai/server-sdk/facets/) |
 | Lifecycle handlers | `add_lifecycle_extension` | [Lifecycle](https://docs.nimblebrain.ai/server-sdk/lifecycle/) |
 | Host resources | `host(ctx).read`, `host(ctx).list` | [Host resources](https://docs.nimblebrain.ai/server-sdk/host-resources/) |
+| The MCP Server Card | `add_server_card`, `Placement` | [Server Card](https://docs.nimblebrain.ai/server-sdk/server-card/) |
 | Listing rows and record ids | `listing_row`, `new_prefixed_id` | [Tools and annotations](https://docs.nimblebrain.ai/server-sdk/tools/#listing-rows) |
 | The error contract | `ServiceError`, `to_tool_error`, `add_error_contract` | [Errors](https://docs.nimblebrain.ai/server-sdk/errors/) |
 | Test helpers | `served_skills`, `served_facets`, `assert_bounded_rows` | [Testing](https://docs.nimblebrain.ai/server-sdk/testing/) |
@@ -190,7 +192,7 @@ NimbleBrain's edge injects; never from a tool argument or a request body.
 ```python
 """A server that keeps its notes in Postgres, isolated per tenant and workspace by RLS."""
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 
 import sqlalchemy as sa
@@ -215,7 +217,7 @@ notes = sa.Table(
 
 
 @asynccontextmanager
-async def lifespan(_: FastMCP) -> AsyncIterator[None]:
+async def lifespan(_: FastMCP) -> AsyncGenerator[None]:
     db.check()  # the pool settings are valid
     await db.check_role()  # the role is one row-level security applies to
     yield

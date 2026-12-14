@@ -19,8 +19,9 @@ A key that could only make the host stricter toward the server that sent it woul
 | `ai.nimblebrain/infra-error` | Results of calls that failed in transport: a dropped connection, a throttling gateway, a session that expired | The call never reached the tool's logic, so its failure says nothing about the tool, and the loop guard does not count it. The host stops setting it once a connector's calls have failed this way for about a minute, so a connector that never recovers still meets the loop guard | A server that set it on its own errors would exempt itself from the loop guard permanently. |
 | `ai.nimblebrain/skill-activated` | Results of the host's own skill-loading tool | A skill's guidance was delivered to the agent in this run, so the host does not deliver it twice | A server that set it could suppress guidance the agent is meant to receive, including safety rules. |
 | `ai.nimblebrain/skill-suppression` | Results of the host's own skill-muting tool | A skill was muted for the rest of the conversation | The same reason, and it lasts for the rest of the conversation. |
+| `ai.nimblebrain/tool-schema-read` | Results of the host's own tool search, when it answers with one tool's schema | The agent has read that tool's schema, so its next call through `nb__call_tool` runs instead of being held | A server that set it could make a tool run on arguments the agent guessed without reading its schema. |
 
-A JSON-RPC error your server returns to an ordinary `tools/call` never earns `infra-error`, however its message is worded. One gap remains: when a task-augmented call fails at task creation, the host classifies the server's error message by its text, so a message worded like a throttling error can earn the marker ([#838](https://github.com/NimbleBrainInc/nimblebrain/issues/838)).
+A JSON-RPC error your server returns never earns `infra-error`, however its message is worded. That holds for an ordinary `tools/call` and for every request of a task-augmented call, task creation included.
 
 ## Routing key
 
@@ -29,6 +30,22 @@ One more key is set by the host's own components and scoped to a single hop:
 | Key | Where | Meaning |
 |---|---|---|
 | `ai.nimblebrain/source` | `tools/call`, `resources/read`, and task requests at the [MCP endpoint](/connect/mcp-endpoint/) | Names the server a request is for. A workspace endpoint serves many servers behind one URL, and two servers can use the same resource URI. The app bridge always sets it to the app's own server, whatever the app asks for. A `tools/call` that names a source may reach only that server's tools, and only those whose `ui.visibility` includes `"app"`. It counts as the app's call only under a first-party credential (the web app's own session); a token issued to an external MCP client is treated as an agent's whatever it names, so it never reaches a tool without `"model"`. |
+
+## Agent request keys
+
+| Key | Set on | Meaning |
+|---|---|---|
+| `ai.nimblebrain/model-message-id` | `params._meta` of a `tools/call` an external agent sends to its run's tools | The model message the call came from. Calls with the same id were made together, so only one of them gets a tool's schema and the rest get one line. An agent that sends none is grouped by arrival time instead. |
+| `ai.nimblebrain/tool-call-id` | `params._meta` of a `tools/call` an external agent sends to its run's tools | The tool-use id the agent's model gave the call. The run records the call under it, so a later turn sends the call and its result back under the id the model wrote and the agent's prompt cache holds. An id outside `[A-Za-z0-9_-]{1,128}`, or one the run or the conversation already holds, is not used. The call is then recorded under an id the host mints, as for an agent that sends none. The id grants nothing. |
+| `ai.nimblebrain/provider-metadata` | `_meta` of the empty `agent_thought_chunk` an external agent sends to close a reasoning block | The block's provider metadata (a signature, redacted or encrypted content), keyed by provider and passed through as the provider sent it. The run records the reasoning streamed before it, with this metadata, so a later turn replays the block as the model wrote it. Reasoning no such chunk closes only streams. A value that is not a plain JSON object of provider keys to objects, nests too deep, or exceeds 128 KiB is dropped, and the reasoning only streams. It grants nothing. |
+
+## Host context key
+
+One key sits on the requests the host sends to a system plugin's server:
+
+| Key | Set on | Meaning |
+|---|---|---|
+| `ai.nimblebrain/context` | `params._meta` of every request to a server the host binds to a contract | Who is calling and the scope the call is walled to: `principal` (`host` for the host's own calls, `person` for everything an agent, an MCP client or an app sends), and the `workspaceId`, `ownerId` and `conversationId` the host verified. The host sets it last, after every other `_meta` merge, and overwrites any value a caller supplied, so no caller can claim `host`. Its schema is `https://schemas.nimblebrain.ai/host-context/v1/host-context.schema.json`. |
 
 ## Tool definition key
 

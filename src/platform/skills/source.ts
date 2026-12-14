@@ -17,15 +17,14 @@
  * Resource surfaced:
  *   skill://skills/authoring-guide — Layer 1 vendored markdown
  *
- * Mutation tools (create/update/history/restore/delete/set_status) and the
+ * Mutation tools (create/update/history/restore/delete/set_status/set_here) and the
  * per-conversation mute (activate/deactivate) register here too.
  */
 
 import { existsSync, readFileSync, realpathSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, relative, resolve, sep } from "node:path";
 import { Value } from "@sinclair/typebox/value";
 import { isToolEnabled, type ResolvedFeatures } from "../../config/features.ts";
-import { collectDeliveredSkillNames } from "../../conversation/event-reconstructor.ts";
 import type { ConversationEvent } from "../../conversation/types.ts";
 import { textContent } from "../../engine/content-helpers.ts";
 import {
@@ -34,6 +33,8 @@ import {
   SKILL_SUPPRESSION_META_KEY,
   type ToolResult,
 } from "../../engine/types.ts";
+import { collectDeliveredSkillNames } from "../../history/event-reconstructor.ts";
+import { clearSkillOffs, setSkillOnIn, skillsOffIn } from "../../identity/skills-off-store.ts";
 import { ORG_ADMIN_ROLES } from "../../identity/types.ts";
 import { log } from "../../observability/log.ts";
 import { formatActivatedSkillBlock } from "../../prompt/containment.ts";
@@ -49,7 +50,12 @@ import {
   type SkillLoadRow,
 } from "../../skills/load-ledger.ts";
 import { parseSkillContent, parseSkillFile, readSkillMtime } from "../../skills/loader.ts";
-import { resolveLoadingMechanism, type SkillLoadingMechanism } from "../../skills/loading.ts";
+import {
+  type LoadingSignals,
+  resolveLoadingMechanism,
+  type SkillLoadingMechanism,
+} from "../../skills/loading.ts";
+import { isManagedSkillPath, managedSkillPlugin } from "../../skills/managed-skills.ts";
 import {
   DEFAULT_LOADING_STRATEGY,
   DEFAULT_SKILL_PRIORITY,
@@ -81,6 +87,7 @@ import {
 import {
   defineInProcessApp,
   type InProcessTool,
+  READ_ONLY,
   type ToolErrorResult,
   type TypedToolResult,
   typedTool,
@@ -94,6 +101,8 @@ import {
   SkillPriority,
   SkillsActivateInput,
   SkillsActivationOutput,
+  SkillsCopyInput,
+  SkillsCopyOutput,
   SkillsCreateInput,
   SkillsDeactivateInput,
   SkillsDeleteInput,
@@ -108,6 +117,8 @@ import {
   SkillsReadOutput,
   SkillsRestoreInput,
   SkillsRestoreOutput,
+  SkillsSetHereInput,
+  SkillsSetHereOutput,
   SkillsSetStatusInput,
   SkillsUpdateInput,
   SkillsUseOutput,
@@ -132,6 +143,9 @@ const SKILLS_LIST_DESCRIPTION =
   "Filter by `scope` (org | workspace | user | provided), `layer` (1 | 3), `loading_strategy` (always | dynamic), " +
   "`tool_affinity` (a tool name; returns skills whose `tool-affinity` glob matches it), " +
   "`status` (active | disabled), or `modified_since` (ISO 8601). " +
+  "Unfiltered, a name in several tiers lists once, the one conversations load (user over workspace over org); " +
+  "a `scope` filter lists that tier whole. " +
+  "With `scope: user` in a workspace, each of your skills reports `onHere`: false when you turned it off there. " +
   "Returns id, name, layer, scope, status, token count, and source metadata for each skill. " +
   "Use this to answer 'what skills do I have?' or 'what's available for the active tool set?'";
 
@@ -155,8 +169,11 @@ const SKILLS_CREATE_DESCRIPTION =
   "Create a Layer 3 skill at the given scope (`org`, `workspace`, or `user`). Writes a " +
   "markdown file with YAML frontmatter — `manifest` becomes the frontmatter, `body` is the " +
   "markdown below it. **Confirm with the user before creating org- or workspace-scope " +
-  "skills** — they affect every conversation in that scope. Returns the new skill's id " +
-  "(filesystem path).";
+  "skills** — they affect every conversation in that scope. Save it on request (no " +
+  "`loading-strategy: always`, `tool-affinity` or `triggers`): the catalog lists it and you " +
+  "load it when the job needs it. A skill that would load on its own is refused here; the user " +
+  "adds the trigger or tool-affinity in Skills settings, so give them the one you would use. " +
+  "Returns the new skill's id (filesystem path).";
 
 const SKILLS_UPDATE_DESCRIPTION =
   "Update an existing Layer 3 skill. The `id` is the filesystem path returned by `skills__list` " +
@@ -166,7 +183,10 @@ const SKILLS_UPDATE_DESCRIPTION =
   "`body` you MUST also pass `body_mode`: `append` adds it to the skill (use this to add a " +
   "rule — it keeps everything already there), `replace` overwrites the whole body. Snapshots " +
   "the current version to `_versions/` first; `skills__history` lists those snapshots and " +
-  "`skills__restore` puts one back. Connector (Layer 1) skills are not editable.";
+  "`skills__restore` puts one back. Connector (Layer 1) skills are not editable, nor is a " +
+  "plugin's managed skill: copy that with `skills__copy` and edit the copy. A change that " +
+  "leaves a skill loading on its own (`always`, `tool-affinity` or `triggers`: setting one, or " +
+  "editing a skill that already has one) is refused: the user makes it in Skills settings.";
 
 // Tool input schemas live in `./schemas/skills.ts` — see the catalog at
 // `./schemas/catalog.ts`. The LLM-facing create/update input is a SUBSET of the
@@ -185,13 +205,23 @@ const SKILLS_HISTORY_DESCRIPTION =
 const SKILLS_RESTORE_DESCRIPTION =
   "Restore a skill's body and manifest from a snapshot listed by `skills__history`. The current " +
   "version is snapshotted first, so a restore is itself undoable. Use this to recover content " +
-  'an over-broad `body_mode: "replace"` discarded.';
+  'an over-broad `body_mode: "replace"` discarded. Restoring a version that loads on its own ' +
+  "(`always`, `tool-affinity` or `triggers`) is refused, as on `skills__update`.";
 
 const SKILLS_DELETE_DESCRIPTION =
   "Delete a Layer 3 skill. The `id` is the filesystem path returned by `skills__list`. " +
   "Snapshots to `_versions/` before removing the live file. Confirm with the user before " +
   "deleting org- or workspace-scope skills. Connector (Layer 1) skills cannot be deleted via " +
   "the platform — those ship with the connector.";
+
+const SKILLS_COPY_DESCRIPTION =
+  "Copy a skill you can read into an editable personal (user-scope) skill. The `id` is the " +
+  "filesystem path returned by `skills__list`. Use it for a plugin's managed skill, which is " +
+  "read-only: the plugin replaces it on update and removes it on uninstall, while the copy is " +
+  "yours and no plugin touches it (nor does it receive the plugin's updates). `name` defaults " +
+  "to the original's file name; a personal skill of that name already existing is refused. A " +
+  "copy that would load on its own (`always`, `tool-affinity` or `triggers`) is refused: the " +
+  "user makes it in Skills settings.";
 
 const SKILLS_SET_STATUS_DESCRIPTION =
   "Durably enable or disable a skill by writing `status` to its frontmatter. INTERNAL: the Skills " +
@@ -200,19 +230,22 @@ const SKILLS_SET_STATUS_DESCRIPTION =
   "flipping it is a decision for a human looking at the surface that shows what they are changing. " +
   "The agent's `activate`/`deactivate` mute for one conversation instead.";
 
+const SKILLS_SET_HERE_DESCRIPTION =
+  "Turn one of your own (`user`-scope) skills on or off in THIS workspace. INTERNAL: the " +
+  "Plugins page invokes this by name; the model never sees it. Your own skills apply in every " +
+  "workspace you are in unless you turn one off in a workspace. The setting is yours, stored " +
+  "on your own record: other members never see it, and other workspaces are unaffected. " +
+  "While yours is off here, a workspace or org skill with the same name applies instead. " +
+  "Workspace and org skills are not changed here.";
+
 const SKILLS_ACTIVATE_DESCRIPTION =
   "Un-mute a skill previously muted with `deactivate` in this conversation, so it composes again " +
   "from the next turn. Scope is this conversation only. This does NOT load a skill on demand — for " +
   "that use `nb__use_skill`, which delivers the body immediately.";
 
 const USE_SKILL_DESCRIPTION =
-  "Load a skill from the Skill Catalog into this conversation. Pass `name` exactly as listed " +
-  "in the Skill Catalog section of your instructions — the catalog is the authoritative name " +
-  "list (`skills__list` covers only authored skills, not connector-published ones or connector " +
-  "overlays); on a miss the error lists every valid name. The skill's full guidance comes " +
-  "back in the tool result — apply it to the task at hand. A skill already delivered in this " +
-  "conversation returns a short 'already loaded' note instead of a second copy. Read-only: " +
-  "does NOT change the skill's stored status (that is `activate`/`deactivate`).";
+  "When a task matches a skill in the Skill Catalog, load it before starting the task it " +
+  "covers: pass its `name` exactly as listed, and its guidance comes back in the result.";
 
 const SKILLS_DEACTIVATE_DESCRIPTION =
   "Mute a skill for THIS CONVERSATION — it stops composing into your context from the next turn. " +
@@ -233,8 +266,7 @@ const SKILLS_DEACTIVATE_DESCRIPTION =
  * Skills tools that stay reachable inside an unattended run: the read-only
  * half. Everything else in the namespace — the authoring tools, and any tool
  * added to it later — is barred, so the boundary fails CLOSED as the surface
- * grows (an allowlist, not a denylist), matching
- * {@link TASK_RUN_SAFE_TOOLS}.
+ * grows (an allowlist, not a denylist).
  *
  * A skill is durable, cross-conversation guidance the runtime composes into a
  * prompt on its own: `loading_strategy: always` reaches every later turn, and
@@ -260,8 +292,8 @@ const SKILLS_TASK_SAFE_TOOLS: ReadonlySet<string> = new Set([
 /**
  * Whether a `skills__*` wire name is barred from an unattended run.
  *
- * Two layers read this one predicate, the same split
- * {@link isTaskForbiddenIdentityTool} uses. Surfacing subtraction in
+ * Two layers read this one predicate, the same split the contract markings
+ * (`unattended: "refused"`) get. Surfacing subtraction in
  * `executeTask` keeps the model from being shown a tool it cannot call.
  * {@link createSkillsSource} refuses them at dispatch, so the wall holds
  * regardless of what was surfaced. Surfacing is the courtesy; the source is the
@@ -303,6 +335,7 @@ export function createSkillsSource(
   const tools: InProcessTool[] = [
     typedTool({
       name: "list",
+      annotations: READ_ONLY,
       description: SKILLS_LIST_DESCRIPTION,
       meta: { ...WORKSPACE_OPTIONAL_META },
       inputSchema: SkillsListInput,
@@ -322,6 +355,7 @@ export function createSkillsSource(
     }),
     typedTool({
       name: "read",
+      annotations: READ_ONLY,
       description: SKILLS_READ_DESCRIPTION,
       meta: { ...WORKSPACE_OPTIONAL_META },
       inputSchema: SkillsReadInput,
@@ -336,6 +370,7 @@ export function createSkillsSource(
     }),
     typedTool({
       name: "loading_log",
+      annotations: READ_ONLY,
       description: SKILLS_LOADING_LOG_DESCRIPTION,
       inputSchema: SkillsLoadingLogInput,
       outputSchema: SkillsLoadingLogOutput,
@@ -382,6 +417,7 @@ export function createSkillsSource(
     }),
     typedTool({
       name: "history",
+      annotations: READ_ONLY,
       description: SKILLS_HISTORY_DESCRIPTION,
       inputSchema: SkillsHistoryInput,
       outputSchema: SkillsHistoryOutput,
@@ -421,6 +457,20 @@ export function createSkillsSource(
       },
     }),
     typedTool({
+      name: "copy",
+      description: SKILLS_COPY_DESCRIPTION,
+      meta: { ...WORKSPACE_OPTIONAL_META },
+      inputSchema: SkillsCopyInput,
+      outputSchema: SkillsCopyOutput,
+      handler: async (input) => {
+        try {
+          return await copySkillHandler(runtime, input, eventSink, authoringGuidePath);
+        } catch (err) {
+          return errorResult(err);
+        }
+      },
+    }),
+    typedTool({
       name: "set_status",
       description: SKILLS_SET_STATUS_DESCRIPTION,
       meta: { ui: { visibility: ["app"] }, ...WORKSPACE_OPTIONAL_META },
@@ -436,6 +486,20 @@ export function createSkillsSource(
             authoringGuidePath,
             { allowStatus: true },
           );
+        } catch (err) {
+          return errorResult(err);
+        }
+      },
+    }),
+    typedTool({
+      name: "set_here",
+      description: SKILLS_SET_HERE_DESCRIPTION,
+      meta: { ui: { visibility: ["app"] } },
+      inputSchema: SkillsSetHereInput,
+      outputSchema: SkillsSetHereOutput,
+      handler: async (input) => {
+        try {
+          return await setHereHandler(runtime, input, authoringGuidePath);
         } catch (err) {
           return errorResult(err);
         }
@@ -499,7 +563,7 @@ export function createSkillsSource(
   // `unattended` rides the ambient request context (set by `executeTask`,
   // preserved across the per-call restamp), so the wall does not depend on
   // which router dispatched the call, or on the tool ever having been surfaced
-  // to the model. Same placement and reasoning as `createTasksSource`.
+  // to the model.
   const walled: InProcessTool[] = enabled.map((tool) =>
     SKILLS_TASK_SAFE_TOOLS.has(tool.name)
       ? tool
@@ -616,10 +680,12 @@ async function listSkills(
   // entry below.
   const layer1SourcePaths = new Set<string>([resolve(authoringGuidePath)]);
   if (includeLayer3) {
-    const { wsId, userId } = resolveCallContext(runtime);
-    const skills = runtime.loadConversationSkills(wsId, userId);
-    for (const skill of skills) {
-      if (isListableLayer3Skill(skill, layer1SourcePaths)) out.push(skillToListed(skill));
+    const offHere = offHereForCaller(runtime);
+    for (const skill of loadListedTiers(runtime, filter.scope)) {
+      if (!isListableLayer3Skill(skill, layer1SourcePaths)) continue;
+      const listed = skillToListed(skill);
+      if (offHere && listed.scope === "user") listed.onHere = !offHere.has(listed.name);
+      out.push(listed);
     }
   }
 
@@ -633,6 +699,31 @@ async function listSkills(
 
   // Apply scalar filters
   return out.filter((s) => matchesListFilters(s, filter));
+}
+
+/**
+ * The Layer 3 skills `skills__list` draws from. A scope filter lists that tier
+ * whole: the overlay merges by name with user > workspace > org precedence, so
+ * loading only the tiers at or below the one asked for keeps a skill that a
+ * higher tier shadows. For the same reason the `user` tier keeps the skills
+ * its owner turned off in this workspace (each reports `onHere: false`), while
+ * an unfiltered listing shows what conversations here load, which they don't.
+ */
+function loadListedTiers(runtime: Runtime, scope: SkillsListInput["scope"]): Skill[] {
+  const { wsId, userId } = resolveCallContext(runtime);
+  if (scope === "org") return runtime.loadConversationSkills(null, null);
+  if (scope === "workspace") return runtime.loadConversationSkills(wsId, null);
+  return runtime.loadConversationSkills(wsId, userId, { keepOffHere: scope === "user" });
+}
+
+/**
+ * The caller's own skills turned off in the request's workspace, or `null`
+ * when the request names no workspace or caller (no `onHere` to report).
+ */
+function offHereForCaller(runtime: Runtime): Set<string> | null {
+  const { wsId, userId } = resolveCallContext(runtime);
+  if (!wsId || !userId) return null;
+  return skillsOffIn(runtime.getWorkDir(), userId, wsId);
 }
 
 /**
@@ -715,50 +806,67 @@ function matchesToolAffinityFilter(s: ListedSkill, toolAffinity: string): boolea
 }
 
 /**
- * Resolve every directory a skill is allowed to be read from. Used by
- * `skills__read` to reject path traversal — the requested filesystem path
- * must resolve under one of these roots.
+ * The tier of the skills directory `path` sits in, given `workDir`, or `null`
+ * when it is in none. A Layer 3 skill id names a file in a directory the loader
+ * scans, and only those: `{workDir}/skills/`, `{workDir}/workspaces/<wsId>/skills/`
+ * and `{workDir}/users/<userId>/skills/`. The rest of a workspace or user tree
+ * (its files, conversations, tasks) is not a skill, whatever its contents parse
+ * as, so no skill tool reads or writes there.
  */
-function allowedReadRoots(runtime: Runtime, authoringGuidePath: string): string[] {
-  const workDir = runtime.getWorkDir();
-  return [
-    join(workDir, "skills"),
-    join(workDir, "workspaces"),
-    join(workDir, "users"),
-    ...connectorSkillRoots(authoringGuidePath),
-  ].map((r) => resolve(r));
-}
-
-function isPathUnderAnyRoot(target: string, roots: string[]): boolean {
-  const resolved = resolve(target);
-  return roots.some((root) => resolved === root || resolved.startsWith(`${root}/`));
+function skillTierOfPath(workDir: string, path: string): WritableScope | null {
+  const work = resolve(workDir);
+  const target = resolve(path);
+  if (target.startsWith(`${join(work, "skills")}/`)) return "org";
+  for (const [dir, scope] of [
+    ["workspaces", "workspace"],
+    ["users", "user"],
+  ] as const) {
+    const root = `${join(work, dir)}/`;
+    if (!target.startsWith(root)) continue;
+    // `<owner>/skills/<entry>…`: an owner, the skills dir, and something in it.
+    const [owner, skillsDir, entry] = target.slice(root.length).split("/");
+    return owner && skillsDir === "skills" && entry ? scope : null;
+  }
+  return null;
 }
 
 /**
- * Defend against symlink escape from inside an allowed root. A writer
- * with access to `{workDir}/workspaces/{wsId}/skills/` could drop a
- * symlink (`evil.md` → `/etc/passwd`); `path.resolve()` normalizes `..`
- * but doesn't resolve symlinks, so the lexical under-root check passes.
- * `realpathSync` chases the link before the second under-root check.
+ * Defend against symlink escape from inside a skills directory. A writer with
+ * access to `{workDir}/workspaces/{wsId}/skills/` could drop a symlink
+ * (`evil.md` → `/etc/passwd`, or → a file elsewhere in the workspace tree);
+ * `path.resolve()` normalizes `..` but doesn't resolve symlinks, so the lexical
+ * check passes. `realpathSync` chases the link, and the real path must again
+ * sit in a skills directory or a connector skill root.
  *
- * Roots are real-pathed too, since the work dir itself may pass through a
- * symlink (e.g. macOS tmpdirs live under `/var/folders/...` which is a
+ * The work dir and the connector roots are real-pathed too, since they may pass
+ * through a symlink (e.g. macOS tmpdirs live under `/var/folders/...` which is a
  * symlink into `/private/var/...`).
  *
  * Throws if the realpath escapes; returns the real path on success.
  * Caller has already verified existence (this is the second gate).
  */
-function realPathUnderAnyRootOrThrow(target: string, roots: string[]): string {
+function realPathInSkillDirOrThrow(
+  runtime: Runtime,
+  target: string,
+  authoringGuidePath: string,
+): string {
   const real = realpathSync(target);
-  const realRoots = roots.map((r) => {
+  const realOrSelf = (p: string) => {
     try {
-      return realpathSync(r);
+      return realpathSync(p);
     } catch {
-      return r;
+      return p;
     }
-  });
-  const ok = realRoots.some((root) => real === root || real.startsWith(`${root}/`));
-  if (!ok) {
+  };
+  const inConnectorRoot = connectorSkillRoots(authoringGuidePath)
+    .map(realOrSelf)
+    .some((root) => real === root || real.startsWith(`${root}/`));
+  const realWorkDir = realOrSelf(runtime.getWorkDir());
+  if (
+    !inConnectorRoot &&
+    !skillTierOfPath(realWorkDir, real) &&
+    !isManagedSkillPath(realWorkDir, real)
+  ) {
     throw new Error(`Skill path "${target}" resolves through a symlink outside allowed roots`);
   }
   return real;
@@ -808,15 +916,25 @@ function assertSymlinkBoundaryOrThrow(
     /* fall back to lexical workDir */
   }
 
-  // Compute realScope from the realpath against the realpath'd workDir.
-  const wsRoot = `${join(realWorkDir, "workspaces")}/`;
-  const userRoot = `${join(realWorkDir, "users")}/`;
-  const orgRoot = `${join(realWorkDir, "skills")}/`;
-  let realScope: WritableScope | "provided";
-  if (real.startsWith(wsRoot)) realScope = "workspace";
-  else if (real.startsWith(userRoot)) realScope = "user";
-  else if (real.startsWith(orgRoot)) realScope = "org";
-  else realScope = "provided";
+  // Compute realScope from the realpath against the realpath'd workDir, with
+  // the same skills-directory rule as `scopeOfPath`: a link out of `skills/`
+  // into the rest of the workspace or user tree is not in any tier.
+  const realScope: WritableScope | "provided" = skillTierOfPath(realWorkDir, real) ?? "provided";
+
+  // A managed skill links only within its own owner's managed stores.
+  if (isManagedSkillPath(workDir, target)) {
+    const owner = (p: string, base: string) =>
+      relative(resolve(base), p).split(sep).slice(0, 2).join("/");
+    if (
+      !isManagedSkillPath(realWorkDir, real) ||
+      owner(real, realWorkDir) !== owner(resolve(target), workDir)
+    ) {
+      throw new Error(
+        `Skill path "${target}" resolves through a symlink outside its plugin's store`,
+      );
+    }
+    return;
+  }
 
   if (realScope !== expectedScope) {
     throw new Error(
@@ -873,17 +991,17 @@ async function readSkillById(
   }
 
   // Treat as filesystem path. Two security gates:
-  //   1. Lexical: the resolved path (.. normalized) sits under an allowed
-  //      root. Cheap; rejects most attacks before any FS access.
-  //   2. Real: realpath chases symlinks and re-checks under-root. Defends
-  //      against symlink escape from inside an allowed dir.
-  const roots = allowedReadRoots(runtime, authoringGuidePath);
-  if (!isPathUnderAnyRoot(id, roots)) {
+  //   1. Lexical: the resolved path (.. normalized) sits in a skills directory
+  //      or a connector skill root. Cheap; rejects most attacks before any FS
+  //      access.
+  //   2. Real: realpath chases symlinks and re-checks. Defends against symlink
+  //      escape from inside a skills directory.
+  if (!scopeOfPath(runtime, id, authoringGuidePath)) {
     throw new Error(unrecognizedIdMessage(id));
   }
 
   if (!existsSync(id)) return null;
-  realPathUnderAnyRootOrThrow(id, roots);
+  realPathInSkillDirOrThrow(runtime, id, authoringGuidePath);
   const skill = parseSkillFile(id);
   if (!skill) return null;
   return buildReadResult(skill, {
@@ -1078,6 +1196,27 @@ function skillLoadFailureMessage(name: string, reason: "unreachable" | "unverifi
 }
 
 /**
+ * Whether a skill is already in this conversation's context: delivered by an
+ * earlier activation or surface-once injection, or composed into this turn's
+ * prompt (declared, or matched by a trigger), which no event records. A task
+ * run has no conversation, so only the composed check applies there.
+ */
+async function alreadyLoaded(runtime: Runtime, name: string): Promise<boolean> {
+  const ctx = getRequestContext();
+  if (ctx?.composedSkills?.includes(name)) return true;
+  if (!ctx?.conversationId) return false;
+  // The conversation is read in the request's workspace only; both lookups
+  // throw when the request carries no workspace or no identity.
+  const events = await readConvEvents(
+    runtime,
+    runtime.requireWorkspaceId(),
+    ctx.conversationId,
+    runtime.resolveRequestUserId(runtime.getCurrentIdentity() ?? undefined),
+  );
+  return !!events && collectDeliveredSkillNames(events).has(name);
+}
+
+/**
  * `nb__use_skill` core: deliver a catalog skill's full body into the
  * conversation, exactly once.
  *
@@ -1096,6 +1235,7 @@ function skillLoadFailureMessage(name: string, reason: "unreachable" | "unverifi
  * surface-once dedup set. The body itself persists via the normal `tool.done`
  * event — no synthetic history message, no `connector.skill.injected`.
  */
+
 async function handleUseSkill(
   runtime: Runtime,
   input: UseSkillInput,
@@ -1126,23 +1266,18 @@ async function handleUseSkill(
     };
   }
 
-  // Already-delivered check against the CURRENT conversation (from request
-  // context — never a caller-named id, so no ownership gate is needed).
-  // Task runs persist no conversation, so they skip the check and always
-  // deliver — a task is a single fresh run.
-  const convId = getRequestContext()?.conversationId;
-  if (convId) {
-    const events = await readConvEvents(runtime, convId);
-    if (events && collectDeliveredSkillNames(events).has(name)) {
-      const out: SkillsUseOutput = { status: "already_loaded", name };
-      return {
-        content: textContent(
-          `Skill "${name}" is already loaded in this conversation — its guidance is in context above; no need to load it again.`,
-        ),
-        structuredContent: out,
-        isError: false,
-      };
-    }
+  // Already in context: delivered earlier in this conversation, or composed
+  // into this turn (`alreadyLoaded`). Read from request context, never a
+  // caller-named id, so no ownership gate is needed.
+  if (await alreadyLoaded(runtime, name)) {
+    const out: SkillsUseOutput = { status: "already_loaded", name };
+    return {
+      content: textContent(
+        `Skill "${name}" is already loaded in this conversation — its guidance is in context above; no need to load it again.`,
+      ),
+      structuredContent: out,
+      isError: false,
+    };
   }
 
   // A server-published skill's body is fetched here, on activation — the
@@ -1227,10 +1362,10 @@ function inferScopeFromPath(
  * Replay the skill-load ledger — every channel, not just `skills.loaded`.
  *
  * The projection lives in `skills/load-ledger.ts`; this function owns the
- * access gate, the conversation set, and the filters. When `conversation_id`
- * is provided, scan just that conversation (owner-gated, and resolvable from
- * any workspace — the same by-id read a deep link does); otherwise scan every
- * conversation the caller owns in the active workspace. The cross-conv scan
+ * access gate, the conversation set, and the filters. Every read is in the
+ * active workspace: when `conversation_id` is provided, scan just that
+ * conversation if the caller owns it there; otherwise scan every conversation
+ * the caller owns there. A conversation in another workspace yields no rows. The cross-conv scan
  * reads each jsonl in turn — intentionally simple; there is no derived index.
  */
 async function loadingLog(
@@ -1246,12 +1381,14 @@ async function loadingLog(
     throw new Error("skills__loading_log requires an authenticated identity");
   }
   const access = { userId: identity.id };
+  // Throws when no workspace is in scope: never a read across workspaces.
+  const wsId = runtime.requireWorkspaceId();
 
-  const convIds = await resolveLoadingLogConvIds(runtime, filter, access);
+  const convIds = await resolveLoadingLogConvIds(runtime, wsId, filter, access);
 
   const out: SkillLoadRow[] = [];
   for (const convId of convIds) {
-    const events = await readConvEvents(runtime, convId);
+    const events = await readConvEvents(runtime, wsId, convId, access.userId);
     if (!events) continue;
     for (const row of projectSkillLoads(convId, events)) {
       if (matchesLoadingLogFilter(row, filter)) out.push(row);
@@ -1265,18 +1402,19 @@ async function loadingLog(
 /** Resolve the conversation ids to scan for `skills__loading_log`, scoped to the caller. */
 async function resolveLoadingLogConvIds(
   runtime: Runtime,
+  wsId: string,
   filter: SkillsLoadingLogInput,
   access: { userId: string },
 ): Promise<string[]> {
   if (filter.conversation_id) {
-    // Explicit-id branch: verify ownership before reading events.
-    // `findConversation(id, access)` returns null for both not-found
-    // and foreign-owner, so we treat them the same: no entries.
-    const owned = await runtime.findConversation(filter.conversation_id, access);
+    // Explicit-id branch: verify ownership in this workspace before reading
+    // events. `findConversation` returns null for not-found, foreign-owner,
+    // and another workspace alike, so all three yield no entries.
+    const owned = await runtime.findConversation(wsId, filter.conversation_id, access);
     if (!owned) return [];
     return [filter.conversation_id];
   }
-  return listOwnedConversationIds(runtime, access);
+  return listOwnedConversationIds(runtime, wsId, access);
 }
 
 /**
@@ -1296,40 +1434,38 @@ function matchesLoadingLogFilter(row: SkillLoadRow, filter: SkillsLoadingLogInpu
 }
 
 /**
- * Read raw conversation events for the given id from the top-level
- * conversation store. Returns `null` for not-found, `[]` for a conversation
- * that holds no events.
+ * Read raw conversation events for the given id from the caller's partition
+ * of `wsId`. Returns `null` for not-found, `[]` for a conversation that holds
+ * no events.
  */
 async function readConvEvents(
   runtime: Runtime,
+  wsId: string,
   convId: string,
+  ownerId: string,
 ): Promise<ConversationEvent[] | null> {
-  // The locator resolves the conversation's workspace store (null if not found,
-  // which folds in the existence check).
-  const store = await runtime.resolveConversationStore(convId);
+  const store = await runtime.resolveConversationStore(wsId, convId, ownerId);
   if (!store) return null;
   return store.readEvents(convId);
 }
 
 /**
- * Conversation ids owned by the caller IN THE ACTIVE WORKSPACE. Goes through
- * the locator's `list(workspaceId, opts, access)`, which applies the same
- * workspace wall and ownership filter the platform conversation tools use.
- * Walks paginated results so a workspace with many owned conversations is
- * covered.
+ * Conversation ids owned by the caller IN THE ACTIVE WORKSPACE, through
+ * `runtime.listConversations`, which reads only the caller's partition of
+ * that workspace. Walks paginated results so a workspace with many owned
+ * conversations is covered.
  *
  * Workspace-scoped because `skills` is a workspace source and skills are
  * workspace-tiered: "which skills loaded" is a question about THIS workspace.
  */
 async function listOwnedConversationIds(
   runtime: Runtime,
+  wsId: string,
   access: { userId: string },
 ): Promise<string[]> {
-  const wsId = runtime.requireWorkspaceId();
   const ids: string[] = [];
   let cursor: string | undefined;
-  // Fixed page size; enough that a normal tenant gets one page. The locator's
-  // `list` is in-memory after populate, so paging is cheap. Loop until done.
+  // Fixed page size; enough that a normal workspace gets one page. Loop until done.
   while (true) {
     const page = await runtime.listConversations(
       wsId,
@@ -1500,6 +1636,9 @@ async function checkPathAccess(
 
   const workDir = runtime.getWorkDir();
 
+  if (isManagedSkillPath(workDir, path)) {
+    return managedSkillAccess(runtime, path, workDir, identity, mode);
+  }
   if (scope === "provided") return connectorAccess(mode);
   if (scope === "org") return orgAccess(mode, ORG_ADMIN_ROLES.has(identity.orgRole));
   if (scope === "user") return userScopeAccess(path, workDir, identity);
@@ -1508,6 +1647,25 @@ async function checkPathAccess(
 
 /** Authenticated caller identity — the non-null shape `checkPathAccess` has already gated on. */
 type SkillIdentity = NonNullable<ReturnType<Runtime["getCurrentIdentity"]>>;
+
+/**
+ * A plugin's managed skill: read under its owner's wall (a member of the
+ * workspace whose store holds it, or the person whose store does), never
+ * written.
+ */
+async function managedSkillAccess(
+  runtime: Runtime,
+  path: string,
+  workDir: string,
+  identity: SkillIdentity,
+  mode: AccessMode,
+): Promise<PermissionDecision> {
+  if (mode === "write") {
+    return { allowed: false, reason: managedSkillMessage(path) };
+  }
+  if (extractUserIdFromPath(path, workDir)) return userScopeAccess(path, workDir, identity);
+  return workspaceScopeAccess(runtime, path, workDir, identity, "read");
+}
 
 /** Connector-tier access: Layer 1 vendored skills are world-readable, never mutable. */
 function connectorAccess(mode: AccessMode): PermissionDecision {
@@ -1630,7 +1788,9 @@ function connectorSkillRoots(authoringGuidePath: string): string[] {
 /**
  * Classify a filesystem path into a writable scope (`workspace` / `user` /
  * `org`), the read-only `connector` tier, or `null` if the path doesn't sit
- * under any known skill root.
+ * in any skill directory ({@link skillTierOfPath}). Every skill tool that
+ * takes a path id classifies it here first, so a path outside the skills
+ * directories is an unrecognized id for all of them.
  *
  * Returning `null` for unclassified paths (rather than the previous "treat
  * as connector" fallback) is load-bearing: callers — especially mutation
@@ -1644,11 +1804,11 @@ function scopeOfPath(
   path: string,
   authoringGuidePath: string,
 ): WritableScope | "provided" | null {
-  const work = resolve(runtime.getWorkDir());
+  const tier = skillTierOfPath(runtime.getWorkDir(), path);
+  if (tier) return tier;
+  // A plugin's managed skill: read-only, read under its owner's wall.
+  if (isManagedSkillPath(runtime.getWorkDir(), path)) return "provided";
   const real = resolve(path);
-  if (real.startsWith(`${join(work, "workspaces")}/`)) return "workspace";
-  if (real.startsWith(`${join(work, "users")}/`)) return "user";
-  if (real.startsWith(`${join(work, "skills")}/`)) return "org";
   for (const root of connectorSkillRoots(authoringGuidePath)) {
     if (real === root || real.startsWith(`${root}/`)) return "provided";
   }
@@ -1744,6 +1904,43 @@ function currentRoleHint(runtime: Runtime, scope: WritableScope | "provided"): s
     return `org=${identity.orgRole}`;
   }
   return identity.orgRole;
+}
+
+/**
+ * Why a plugin's managed skill is not edited in place, and what to do instead.
+ * Names the skill and its plugin when the file says them.
+ */
+function managedSkillMessage(path: string): string {
+  let name = (path.split("/").pop() ?? "").replace(/\.md$/, "");
+  let address: string | null = null;
+  try {
+    const skill = existsSync(path) ? parseSkillFile(path) : null;
+    if (skill) {
+      name = skill.manifest.name;
+      address = managedSkillPlugin(skill.manifest.provenance?.source);
+    }
+  } catch {
+    // An unreadable file is still in a plugin's store, and still not edited here.
+  }
+  return (
+    `"${name}" is managed by ${address ? `the plugin ${address}` : "a plugin"}: it is replaced ` +
+    "when the plugin updates and removed when it is uninstalled. Make your own copy with " +
+    "skills__copy, then edit the copy."
+  );
+}
+
+/** The error a write to a managed skill returns. */
+function managedNotMutable(path: string): ToolErrorResult {
+  const message = managedSkillMessage(path);
+  return {
+    content: textContent(message),
+    structuredContent: {
+      error: "skill_managed_by_plugin",
+      suggested_action: "copy_with_skills__copy",
+      message,
+    },
+    isError: true,
+  };
 }
 
 function connectorNotMutable(): ToolErrorResult {
@@ -1917,8 +2114,19 @@ function absorbPastedFrontmatter(
  */
 function loadsNote(mechanism: SkillLoadingMechanism): string {
   return mechanism === "on_request"
-    ? "on request — the model loads it from the catalog when the job needs it; add tool-affinity or a trigger to load it without being asked"
+    ? "on request — the model loads it from the catalog when the job needs it; the user can add tool-affinity or a trigger in Skills settings to load it without being asked"
     : mechanism;
+}
+
+/** How an auto-loading skill reaches the model, in the words a refusal uses. */
+const AUTO_LOAD_REACH: Record<Exclude<SkillLoadingMechanism, "on_request">, string> = {
+  always: "`loading-strategy: always`, every conversation in its scope",
+  tool_affinity: "`tool-affinity`, before its tool's first call in any conversation",
+  trigger: "`triggers`, whenever a message contains one",
+};
+
+function autoLoadReach(mechanism: SkillLoadingMechanism): string {
+  return mechanism === "on_request" ? mechanism : AUTO_LOAD_REACH[mechanism];
 }
 
 /**
@@ -1998,11 +2206,9 @@ async function createSkill(
     ...buildCreateManifest(manifest, ctx, createdBy, now),
     ...pasted.fields,
   };
+  const autoLoad = autoLoadWriteRefusal(fullManifest, undefined);
+  if (autoLoad) return autoLoad;
 
-  // A `dynamic` skill with neither tool-affinity nor triggers is catalog-only:
-  // it won't auto-load until the catalog ships (P3). We honor that rather than
-  // silently bumping it to `always` — the author can add a trigger/tool-affinity,
-  // or set `loading-strategy: always`, to make it load now.
   const mechanism = resolveLoadingMechanism(fullManifest);
 
   const validation = validateSkill(name, fullManifest, pasted.body);
@@ -2067,6 +2273,62 @@ function buildUpdatePatch(
     if (patch[key] !== undefined) out[key] = patch[key] ?? undefined;
   }
   return out;
+}
+
+/**
+ * Refuse a write that leaves a skill loading on its own unless the person made
+ * it from the web shell.
+ *
+ * A skill that loads without the conversation's model choosing it (always-on,
+ * tool-affinity or a trigger, per {@link resolveLoadingMechanism}) puts its body
+ * in front of the model in later conversations: a user skill in every workspace
+ * that user is in, a workspace skill for every member. Prose that reaches the
+ * model that way is the person's to write, so a write from the agent (a chat
+ * turn, a task run, an MCP client) that would leave the skill anything but
+ * `on_request` is refused, whether it sets the signal (manifest, patch or pasted
+ * frontmatter) or edits a skill that already has one. An on-request skill is
+ * listed in the catalog, and the model chooses whether to load it.
+ *
+ * The verdict comes from the loader's own predicate, so a mechanism added to
+ * `loading.ts` is covered here without a second list.
+ *
+ * `shellCall` is the signal: only the shell's REST door and an app view's
+ * `/mcp` call set it, and a run's context never carries it, so the rule fails
+ * closed for any door that does not. It is the same line app-only visibility
+ * draws for `set_status`.
+ *
+ * `stored` (the live manifest, absent on create) picks the message: the agent
+ * cannot make a skill load on its own, nor change one that already does. A new
+ * always-on skill is a standing rule, so its message says how to hand one to
+ * the user: this refusal is where a model that tried to write one learns it.
+ */
+function autoLoadWriteRefusal(
+  resulting: LoadingSignals,
+  stored: LoadingSignals | undefined,
+): ToolErrorResult | null {
+  const mechanism = resolveLoadingMechanism(resulting);
+  if (mechanism === "on_request") return null;
+  if (getRequestContext()?.shellCall) return null;
+  const message =
+    stored && resolveLoadingMechanism(stored) !== "on_request"
+      ? `Not saved: this skill loads on its own (${autoLoadReach(resolveLoadingMechanism(stored))}), ` +
+        "so changes to it are made by the user in Skills settings. Give the user the exact " +
+        "change and ask them to make it there."
+      : mechanism === "always"
+        ? `Not saved: a skill that is always on (${autoLoadReach(mechanism)}) is a standing rule, ` +
+          "and only the user adds one, in Skills settings. Draft its exact text for the user, " +
+          "fitted to the always-on skills already in your context, and point them to Skills " +
+          "settings to add it. A fact to remember goes to a memory app instead, when the " +
+          "workspace has one."
+        : `Not saved: this skill would load on its own (${autoLoadReach(mechanism)}), ` +
+          "and only the user sets that, in Skills settings. Save it without `loading-strategy: always`, " +
+          "`tool-affinity` or `triggers` (the catalog lists it and you load it when the job needs it), " +
+          "then give the user the trigger or tool-affinity you would use and ask them to add it there.";
+  return {
+    content: textContent(message),
+    structuredContent: { error: message, code: "auto_load_set_by_user" },
+    isError: true,
+  };
 }
 
 // Input shape for `skills__update`. `manifest` is a partial of the
@@ -2224,6 +2486,32 @@ function absorbForUpdate(
 }
 
 /**
+ * An update's body ({@link prepareUpdateBody}), then the auto-load rule
+ * ({@link autoLoadWriteRefusal}) against the manifest the skill would have
+ * after the write: the stored one, overlaid by the patch, overlaid by the
+ * pasted document (the same merge the write does). `set_status` passes
+ * `allowStatus` and is exempt: it is app-only and changes only `status`.
+ */
+function prepareUpdateWrite(
+  dir: string,
+  name: string,
+  input: SkillsUpdateInput,
+  mode: SkillBodyMode,
+  allowStatus: boolean,
+): ReturnType<typeof prepareUpdateBody> {
+  const prepared = prepareUpdateBody(dir, name, input.body, mode, input.frontmatter);
+  if ("error" in prepared || allowStatus) return prepared;
+  const stored = readSkill(dir, name)?.manifest;
+  const resulting: LoadingSignals = {
+    ...stored,
+    ...buildUpdatePatch(input.manifest),
+    ...(prepared.pasted?.fields ?? {}),
+  };
+  const refusal = autoLoadWriteRefusal(resulting, stored);
+  return refusal ? { error: refusal } : prepared;
+}
+
+/**
  * `skills__update`'s input, plus the `manifest.status` that only `set_status`
  * passes (and only with `opts.allowStatus`).
  */
@@ -2245,7 +2533,7 @@ async function updateSkillHandler(
    */
   opts: { allowStatus?: boolean } = {},
 ): Promise<TypedToolResult<typeof SkillsWriteOutput>> {
-  const { id, manifest: patch, body, body_mode: bodyMode, frontmatter } = input;
+  const { id, manifest: patch, body, body_mode: bodyMode } = input;
 
   // Same gate the history/restore pair runs: scope, existence-before-permission,
   // write authority, and the symlink-boundary check that stops a link from
@@ -2262,9 +2550,9 @@ async function updateSkillHandler(
   if (refusal) return refusal;
 
   const effectiveMode = bodyMode ?? "replace";
-  // The body is sized before the snapshot, so a refused update leaves neither a
-  // changed file nor a history entry.
-  const prepared = prepareUpdateBody(dir, name, body, effectiveMode, frontmatter);
+  // The body is sized, and the auto-load rule checked, before the snapshot, so
+  // a refused update leaves neither a changed file nor a history entry.
+  const prepared = prepareUpdateWrite(dir, name, input, effectiveMode, opts.allowStatus === true);
   if ("error" in prepared) return prepared.error;
   const { pasted, nextBody } = prepared;
 
@@ -2348,6 +2636,9 @@ async function gateSkillPath(
   const snapErr = snapshotPathError(id);
   if (snapErr) return { error: snapErr };
   if (id.startsWith(SKILL_URI_PREFIX)) return { error: connectorNotMutable() };
+  if (access === "write" && isManagedSkillPath(runtime.getWorkDir(), id)) {
+    return { error: managedNotMutable(id) };
+  }
   const scope = scopeOfPath(runtime, id, authoringGuidePath);
   if (scope === "provided") return { error: connectorNotMutable() };
   if (!scope) return { error: errorResult(new Error(unrecognizedIdMessage(id))) };
@@ -2423,13 +2714,16 @@ async function restoreSkillHandler(
     return errorResult(new Error(`Snapshot "${version}" of "${path}" could not be parsed.`));
   }
 
+  const dir = dirname(path);
+  const name = (path.split("/").pop() ?? "").replace(/\.md$/, "");
+  const autoLoad = autoLoadWriteRefusal(parsed.manifest, readSkill(dir, name)?.manifest);
+  if (autoLoad) return autoLoad;
+
   // Snapshot the CURRENT file before overwriting it, so restoring to the
   // wrong version is itself recoverable — the property whose absence made
   // the original loss permanent.
   snapshotSkillVersion(path);
 
-  const dir = dirname(path);
-  const name = (path.split("/").pop() ?? "").replace(/\.md$/, "");
   // A restore recovers CONTENT, never the durable on/off state. A snapshot is
   // taken before every write, including the one that re-enables a skill — so
   // any skill toggled off and back on leaves a `status: disabled` snapshot
@@ -2459,6 +2753,112 @@ async function restoreSkillHandler(
   };
 }
 
+/**
+ * `skills__copy`: an editable personal skill from one the caller can read. The
+ * original is read through the same gates `skills__read` runs; the copy is
+ * written as `skills__create` writes a user-scope skill, so it obeys the same
+ * auto-load rule. It carries the original's manifest and body and an `import`
+ * provenance naming where it came from, so nothing marks it as a plugin's.
+ */
+async function copySkillHandler(
+  runtime: Runtime,
+  input: SkillsCopyInput,
+  eventSink: EventSink,
+  authoringGuidePath: string,
+): Promise<TypedToolResult<typeof SkillsCopyOutput>> {
+  const { id } = input;
+  if (!id || id.startsWith(SKILL_URI_PREFIX)) {
+    return errorResult(new Error("`id` must be a skill's filesystem path from skills__list."));
+  }
+  const gate = await gateCopySource(runtime, id, authoringGuidePath);
+  if (gate) return gate;
+  const original = parseSkillFile(id);
+  if (!original) return errorResult(new Error(`Skill at "${id}" could not be parsed`));
+
+  const name = input.name ?? (id.split("/").pop() ?? "").replace(/\.md$/, "");
+  assertValidName(name);
+  let dir: string;
+  try {
+    dir = scopeDir(runtime, "user");
+  } catch (err) {
+    return errorResult(err);
+  }
+  const target = join(dir, `${name}.md`);
+  const permission = await checkPathAccess(runtime, target, "user", "write");
+  if (!permission.allowed) {
+    return permissionDenied(permission.reason ?? "Permission denied", {
+      path: target,
+      scope: "user",
+    });
+  }
+  if (existsSync(target)) {
+    return errorResult(
+      new Error(`You already have a skill named "${name}". Pass another \`name\` for the copy.`),
+    );
+  }
+
+  const now = new Date().toISOString();
+  const createdBy = runtime.getCurrentIdentity()?.id;
+  const { scope: _scope, provenance: _provenance, ...rest } = original.manifest;
+  const manifest: SkillManifest = {
+    ...rest,
+    name,
+    status: "active",
+    provenance: {
+      origin: "import",
+      source: id,
+      createdAt: now,
+      updatedAt: now,
+      ...(createdBy ? { createdBy } : {}),
+    },
+  };
+  const autoLoad = autoLoadWriteRefusal(manifest, undefined);
+  if (autoLoad) return autoLoad;
+  try {
+    writeSkill(dir, name, manifest, original.body);
+  } catch (err) {
+    return errorResult(err instanceof Error ? err : new Error(String(err)));
+  }
+  await reloadBootSkills(runtime);
+  eventSink.emit({ type: "skill.created", data: { id: target, name, scope: "user" } });
+  return {
+    content: textContent(
+      `Copied "${original.manifest.name}" to your own skill "${name}" → ${target}. Edit the copy; ` +
+        "it does not receive the original's updates.",
+    ),
+    structuredContent: { id: target, name, scope: "user", copiedFrom: id },
+    isError: false,
+  };
+}
+
+/** The read gates a copy's original passes, or the error that stops it. */
+async function gateCopySource(
+  runtime: Runtime,
+  id: string,
+  authoringGuidePath: string,
+): Promise<ToolErrorResult | null> {
+  const snapErr = snapshotPathError(id);
+  if (snapErr) return snapErr;
+  const scope = scopeOfPath(runtime, id, authoringGuidePath);
+  if (!scope) return errorResult(new Error(unrecognizedIdMessage(id)));
+  if (!existsSync(id)) {
+    return errorResult(
+      new Error(`Skill not found at "${id}". Call skills__list to get current paths.`),
+    );
+  }
+  const permission = await checkPathAccess(runtime, id, scope, "read");
+  if (!permission.allowed) {
+    return permissionDenied(permission.reason ?? "Permission denied", { path: id, scope });
+  }
+  try {
+    realPathInSkillDirOrThrow(runtime, id, authoringGuidePath);
+    assertSymlinkBoundaryOrThrow(runtime, id, scope);
+  } catch (err) {
+    return errorResult(err);
+  }
+  return null;
+}
+
 async function deleteSkillHandler(
   runtime: Runtime,
   input: SkillsDeleteInput,
@@ -2479,14 +2879,66 @@ async function deleteSkillHandler(
   const name = (id.split("/").pop() ?? "").replace(/\.md$/, "");
   if (!name) return errorResult(new Error(`Cannot derive skill name from path "${id}"`));
 
+  // A user skill's per-workspace offs key on its manifest name; read it before
+  // the file goes, so a later skill of the same name starts on everywhere.
+  const userId = scope === "user" ? runtime.getCurrentIdentity()?.id : undefined;
+  const manifestName = userId ? (parseSkillFile(id)?.manifest.name ?? name) : name;
+
   snapshotSkillVersion(id);
   deleteSkill(dir, name);
+  if (userId) await clearSkillOffs(runtime.getWorkDir(), userId, manifestName);
   await reloadBootSkills(runtime);
 
   eventSink.emit({ type: "skill.deleted", data: { id, name, scope } });
   return {
     content: textContent(`Deleted ${scope} skill "${name}" (snapshotted to _versions/)`),
     structuredContent: { id, name, scope },
+    isError: false,
+  };
+}
+
+/**
+ * Turn one of the caller's own skills on or off in the request's workspace
+ * (ADR-0072). Writes the person's own record, never the skill file and never
+ * the workspace's partition, so no other member or workspace is touched.
+ *
+ * The off list is read where user-tier skills are collected for a run
+ * (`Runtime.loadConversationSkills`), so the change reaches the catalog, the
+ * trigger matcher and bound delivery from the next turn, and moves the catalog's
+ * bytes once, as an authoring edit does (ADR-0015, ADR-0018).
+ */
+async function setHereHandler(
+  runtime: Runtime,
+  input: SkillsSetHereInput,
+  authoringGuidePath: string,
+): Promise<TypedToolResult<typeof SkillsSetHereOutput>> {
+  const { id, on } = input;
+  const wsId = runtime.requireWorkspaceId();
+  const userId = runtime.getCurrentIdentity()?.id;
+  if (!userId) return errorResult(new Error("Turning a skill on or off needs a signed-in person"));
+
+  const gate = await gateSkillPath(runtime, id, authoringGuidePath, "write");
+  if ("error" in gate) return gate.error;
+  if (gate.scope !== "user") {
+    return errorResult(
+      new Error(
+        `Only your own (user-scope) skills are turned on or off per workspace; "${id}" is a ` +
+          `${gate.scope} skill, which its owner changes in that skill's settings.`,
+      ),
+    );
+  }
+  const name = parseSkillFile(id)?.manifest.name;
+  if (!name) return errorResult(new Error(`Skill at "${id}" could not be parsed`));
+
+  await setSkillOnIn(runtime.getWorkDir(), userId, wsId, name, on);
+  return {
+    content: textContent(
+      on
+        ? `Your skill "${name}" applies in this workspace again from the next turn.`
+        : `Your skill "${name}" is off in this workspace from the next turn. It still applies in ` +
+            `your other workspaces, and other members are unaffected.`,
+    ),
+    structuredContent: { id, name, workspaceId: wsId, onHere: on },
     isError: false,
   };
 }

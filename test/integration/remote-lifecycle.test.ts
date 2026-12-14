@@ -170,7 +170,10 @@ describe("startConnectorSource — remote url entries", () => {
     ]);
 
     expect(results[0]!.status).toBe("rejected");
-    expect(registry.hasSource("bad-remote")).toBe(false);
+    // A workspace start keeps the failed source registered, down, for
+    // HealthMonitor to reconnect.
+    expect(registry.hasSource("bad-remote")).toBe(true);
+    await registry.removeSource("bad-remote");
   }, 20_000);
 
   it("url connector without static auth + missing workspaceContext throws (no silent ws_00299f642c763af7 fallback)", async () => {

@@ -3,6 +3,7 @@ import type { ToolPromotionControls } from "../engine/types.ts";
 import type { UserIdentity } from "../identity/provider.ts";
 import { setRequestIdentitySource } from "../observability/identity.ts";
 import { type SpanAttrs, withRootContext } from "../observability/tracing.ts";
+import type { RunTrigger } from "./run-spec.ts";
 import type { ModelSlots } from "./types.ts";
 
 /**
@@ -114,6 +115,18 @@ export interface RequestContext {
   agentRuntime?: string;
   toolPromotion?: ToolPromotionControls;
   /**
+   * The run reaches the tools it was not sent through the call tool
+   * (`src/engine/call-tool.ts`), so `nb__search` says so, and answers an exact
+   * tool name with that tool's instructions. Set by the run door.
+   */
+  callsUnlistedTools?: true;
+  /**
+   * Skills this turn's prompt already carries: the run's declared skills and
+   * the trigger-matched one. `nb__use_skill` answers "already loaded" for these,
+   * since no conversation event records a composed skill.
+   */
+  composedSkills?: readonly string[];
+  /**
    * True when this context belongs to an unattended run (`executeTask` — a
    * task), false/undefined for interactive chat. Set once by the runtime
    * (never from caller input) and, because it rides the AsyncLocalStorage
@@ -125,14 +138,35 @@ export interface RequestContext {
    */
   unattended?: boolean;
   /**
+   * What woke the run this context belongs to (`RunSpec.trigger`). Set once
+   * by the runtime at the run-start door; descriptive only, so nothing may
+   * branch on it (the policy axis is `unattended`). Telemetry reports it.
+   */
+  runTrigger?: RunTrigger;
+  /**
    * True when the call came from the first-party web shell: its REST
-   * `tools/call`, or an app view's `/mcp` call under a first-party credential
-   * (`isAppCall`). Set by those two doors only, never from caller input, and
-   * read as attribution (a person's verdict on a task run records `via: "ui"`),
-   * never as authority: under a provider that marks every credential
-   * first-party (`oidc`, `dev`) an external client can claim to be a view.
+   * `tools/call` (with or without a workspace), or an app view's `/mcp` call
+   * under a first-party credential (`isAppCall`). Set by those doors only,
+   * never from caller input. A run's context never carries it: neither
+   * `buildRunContext` nor the per-call restamp copies it, so a call the agent
+   * makes is never a shell call.
+   *
+   * Read as attribution (a person's verdict on a task run records `via: "ui"`)
+   * and as the same line app-only visibility draws: a write that leaves a skill
+   * always-on is refused without it (`src/platform/skills/source.ts`). It
+   * keeps a call from the agent, not from the person's own credential: under a
+   * provider that marks every credential first-party (`oidc`, `dev`) an
+   * external client can claim to be a view, so never read it as more.
    */
   shellCall?: boolean;
+  /**
+   * The name an outside MCP client gave itself on the call
+   * (`_meta["io.modelcontextprotocol/clientInfo"].name`), capped. Set by the
+   * `/mcp` door for a call that is not the shell's own; never from a header a
+   * browser can set. Self-declared, so it is attribution shown to the owner
+   * ("via Claude Code"), never authority.
+   */
+  clientName?: string;
 }
 
 const storage = new AsyncLocalStorage<RequestContext>();
@@ -157,6 +191,27 @@ export function runWithRequestContext<T>(ctx: RequestContext, fn: () => T): T {
  */
 export function runDetached<T>(fn: () => T): T {
   return storage.exit(() => withRootContext(fn));
+}
+
+const forNoOne = new AsyncLocalStorage<true>();
+
+/**
+ * Run `fn` as host work that acts for no person, inside or outside a request.
+ *
+ * For a read whose answer the host shares or caches across the people of a
+ * workspace: a connection's setup, its listings, skill discovery and skill
+ * bodies, the notification outbox poll. A request such work sends names no
+ * person even when it runs inside one person's request, so what one person's
+ * token would show never lands in what everyone reads. Everything else a
+ * request sends acts for the person in its context ({@link actsForNoOne}).
+ */
+export function runForNoOne<T>(fn: () => T): T {
+  return forNoOne.run(true, fn);
+}
+
+/** Whether the current work runs under {@link runForNoOne}. */
+export function actsForNoOne(): boolean {
+  return forNoOne.getStore() === true;
 }
 
 /**

@@ -51,6 +51,7 @@ function createMockSetup(): {
     workDir: tmpDir,
     clientFactory: () => client,
   });
+  manager.setConsent("on");
   const sink = new PostHogEventSink(manager);
   return { client, sink, tmpDir };
 }
@@ -105,7 +106,6 @@ let savedEnv: Record<string, string | undefined> = {};
 
 function saveEnv() {
   savedEnv = {
-    NB_TELEMETRY_DISABLED: process.env.NB_TELEMETRY_DISABLED,
     DO_NOT_TRACK: process.env.DO_NOT_TRACK,
   };
 }
@@ -131,7 +131,6 @@ describe("Telemetry Privacy", () => {
 
   beforeEach(() => {
     saveEnv();
-    delete process.env.NB_TELEMETRY_DISABLED;
     delete process.env.DO_NOT_TRACK;
     const setup = createMockSetup();
     client = setup.client;
@@ -165,6 +164,7 @@ describe("Telemetry Privacy", () => {
         allowed: new Set([
           "iterations",
           "tool_calls",
+          "connector_tool_calls",
           "stop_reason",
           "llm_latency_ms",
           "tool_latency_ms",
@@ -174,8 +174,20 @@ describe("Telemetry Privacy", () => {
           "cache_tokens",
           ...COMMON_KEYS,
         ]),
-        // run.start first, so the run's metrics exist.
-        events: [runStart("r1"), leaky(runDone("r1"))],
+        // run.start first, so the run's metrics exist. The model call is at a
+        // priced model: an anonymous payload still carries no cost.
+        events: [
+          runStart("r1"),
+          engineEvent(
+            "llm.done",
+            llmDonePayload({
+              runId: "r1",
+              model: "anthropic:claude-sonnet-4-6",
+              usage: { inputTokens: 1000, outputTokens: 100 },
+            }),
+          ),
+          leaky(runDone("r1")),
+        ],
       },
       "agent.error": {
         telemetryEvent: "agent.error",
@@ -360,11 +372,11 @@ describe("Telemetry Privacy", () => {
   // -----------------------------------------------------------------------
 
   describe("full opt-out", () => {
-    it("NB_TELEMETRY_DISABLED=1 prevents all captures and telemetry-id creation", () => {
+    it("DO_NOT_TRACK=1 prevents all captures and telemetry-id creation", () => {
       const optOutDir = mkdtempSync(join(tmpdir(), "nb-telemetry-optout-"));
 
       try {
-        process.env.NB_TELEMETRY_DISABLED = "1";
+        process.env.DO_NOT_TRACK = "1";
 
         const optOutClient = new MockTelemetryClient();
         const optOutManager = TelemetryManager.create({

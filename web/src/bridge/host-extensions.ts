@@ -15,6 +15,7 @@
 // non-spec keys.
 // ---------------------------------------------------------------------------
 
+import type { DeliveryOffer } from "../lib/delivery-offers";
 import type { FileLimits } from "../types";
 import { getHostFontFaceCss } from "./fonts";
 import { getThemeTokens, type ThemeTokens } from "./theme";
@@ -34,7 +35,7 @@ export type WorkspaceForHostContext = {
  *
  * - `allowedTools`: the bare names of this connector's tools the viewer may
  *   call, from the server's installed-connector entry, decided by the same gate
- *   that refuses a call (`admin_tools` against the viewer's workspace role, and
+ *   that refuses a call (`adminTools` against the viewer's workspace role, and
  *   the host-only lifecycle handlers). An app gates a control on whether the
  *   tool behind it is listed. It names tools, never a role, so a change to who
  *   may call what changes the list and no app. Sent on both mounts once the
@@ -59,11 +60,17 @@ export type UploadLimits = Pick<FileLimits, "maxFileSize" | "maxTotalSize">;
  * Non-spec extension keys to merge into the `ui/initialize` hostContext
  * response. Bridge merges these alongside theme/styles; spec fields win
  * on key collisions.
+ *
+ * `deliveries` is sent only by a mount that passes it: an app page whose app
+ * is in `DELIVERIES_APPS` (`AppWithChat`). It is the list of deliveries the
+ * workspace's connectors offer the viewer (`offeredDeliveries`), `[]` when
+ * none does, so the app can tell "none" from a host that sends no list.
  */
 export function buildHostExtensions(
   workspace: WorkspaceForHostContext,
   connector?: ConnectorForHostContext,
   uploads?: UploadLimits,
+  deliveries?: readonly DeliveryOffer[],
 ): Record<string, unknown> {
   const ext: Record<string, unknown> = workspace
     ? {
@@ -82,6 +89,7 @@ export function buildHostExtensions(
   if (uploads) {
     ext.uploads = { maxFileSize: uploads.maxFileSize, maxTotalSize: uploads.maxTotalSize };
   }
+  if (deliveries) ext.deliveries = deliveries.map((d) => ({ ...d }));
   return ext;
 }
 
@@ -113,10 +121,11 @@ export function buildHostContext(
   workspace: WorkspaceForHostContext,
   connector?: ConnectorForHostContext,
   uploads?: UploadLimits,
+  deliveries?: readonly DeliveryOffer[],
 ): Record<string, unknown> {
   const tokens = getThemeTokens(mode);
   return {
-    ...buildHostExtensions(workspace, connector, uploads),
+    ...buildHostExtensions(workspace, connector, uploads, deliveries),
     theme: mode,
     styles: buildHostStyles(tokens),
   };

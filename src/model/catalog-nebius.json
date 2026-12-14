@@ -90,28 +90,6 @@
           "output": ["text"]
         }
       },
-      "nvidia/Nemotron-3-Ultra-550b-a55b": {
-        "id": "nvidia/Nemotron-3-Ultra-550b-a55b",
-        "name": "Nemotron 3 Ultra",
-        "family": "nvidia",
-        "cost": {
-          "input": 1,
-          "output": 3
-        },
-        "limits": {
-          "context": 1048576,
-          "output": 16384
-        },
-        "capabilities": {
-          "toolCall": true,
-          "reasoning": true,
-          "attachment": false
-        },
-        "modalities": {
-          "input": ["text"],
-          "output": ["text"]
-        }
-      },
       "moonshotai/Kimi-K2.6": {
         "id": "moonshotai/Kimi-K2.6",
         "name": "Kimi K2.6",

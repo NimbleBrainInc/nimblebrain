@@ -120,6 +120,7 @@ export default defineConfig({
               { label: 'Quickstart', slug: 'quickstart' },
               { label: 'Installation', slug: 'installation' },
               { label: 'Core Concepts', slug: 'concepts' },
+              { label: 'Architecture', slug: 'concepts/architecture' },
               { label: 'MCP Apps', slug: 'concepts/mcp-apps' },
             ],
           },
@@ -146,7 +147,7 @@ export default defineConfig({
                   { label: 'Files', slug: 'using/files' },
                   { label: 'File Context', slug: 'using/file-context' },
                   { label: 'Skills', slug: 'using/skills' },
-                  { label: 'Tasks', slug: 'using/tasks' },
+                  { label: 'Scheduled tasks', slug: 'using/tasks' },
                   {
                     label: 'Notifications',
                     items: [
@@ -220,11 +221,13 @@ export default defineConfig({
                     label: 'Guides',
                     items: [
                       { label: 'Tools and annotations', slug: 'server-sdk/tools' },
+                      { label: 'Host context', slug: 'server-sdk/host-context' },
                       { label: 'Announcing changes', slug: 'server-sdk/announcing-changes' },
                       { label: 'Skills', slug: 'server-sdk/skills' },
                       { label: 'Facets', slug: 'server-sdk/facets' },
                       { label: 'Lifecycle', slug: 'server-sdk/lifecycle' },
                       { label: 'Host resources', slug: 'server-sdk/host-resources' },
+                      { label: 'Server Card', slug: 'server-sdk/server-card' },
                       { label: 'Notifications', slug: 'server-sdk/notifications' },
                       { label: 'Data', slug: 'server-sdk/data' },
                     ],
@@ -250,6 +253,7 @@ export default defineConfig({
                   { label: 'Admin-only Tools', slug: 'host/admin-tools' },
                   { label: 'Inbound Webhooks', slug: 'host/webhooks' },
                   { label: 'Notifications', slug: 'host/notifications' },
+                  { label: 'Deliveries', slug: 'host/deliveries' },
                 ],
               },
               {
@@ -273,6 +277,7 @@ export default defineConfig({
             icon: 'seti:shell',
             items: [
               { label: 'Overview', slug: 'cli/overview' },
+              { label: 'npx nimblebrain', slug: 'cli/nimblebrain' },
               { label: 'Running the server', slug: 'cli/serve' },
               { label: 'Managing secrets', slug: 'cli/secrets' },
               { label: 'Dev mode', slug: 'cli/dev' },
@@ -284,6 +289,8 @@ export default defineConfig({
             icon: 'setting',
             items: [
               { label: 'nimblebrain.json', slug: 'config/nimblebrain-json' },
+              { label: 'Local Models', slug: 'config/local-models' },
+              { label: 'Run on Your Subscription', slug: 'config/subscriptions' },
               { label: 'instance.json', slug: 'config/instance-json' },
               { label: 'workspace.json', slug: 'config/workspace-json' },
               { label: 'Connector Configuration', slug: 'config/connectors' },

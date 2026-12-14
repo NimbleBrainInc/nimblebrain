@@ -34,6 +34,13 @@ import { addUsage, emptyUsage, tokenUsageFromV4 } from "../usage/types.ts";
 import { mapWithConcurrency } from "../util/concurrency.ts";
 import { splitInnerToolName } from "../util/tool-name.ts";
 import {
+  CALL_TOOL_NAME,
+  createSchemaReads,
+  parseCallTool,
+  type SchemaReads,
+  unavailableInner,
+} from "./call-tool.ts";
+import {
   boundToolResultForModel,
   extractResourceLinks,
   extractTextForModel,
@@ -42,7 +49,7 @@ import {
 } from "./content-helpers.ts";
 import { isContextOverflowError } from "./context-overflow.ts";
 import { withRetry } from "./retry.ts";
-import type { RunErrorPayload } from "./schemas/events.ts";
+import type { RunErrorPayload, SchemaRead } from "./schemas/events.ts";
 import {
   createSkillDelivery,
   guidanceByToolCall,
@@ -55,6 +62,7 @@ import {
   buildToolDoneData,
   coerceAndValidateToolInput,
   enforceMaxToolResultSize,
+  errorReasonField,
 } from "./tool-call.ts";
 import { toolSchemaForLlm } from "./tool-schema-for-llm.ts";
 import {
@@ -65,6 +73,7 @@ import {
   type EngineResult,
   type EventSink,
   type FinishReason,
+  isAgentCallable,
   isModelVisible,
   type ResolvedThinking,
   SKILL_ACTIVATED_META_KEY,
@@ -73,6 +82,7 @@ import {
   SKILL_SUPPRESSION_META_KEY,
   type StopReason,
   type ThinkingEffort,
+  TOOL_SCHEMA_PENDING,
   type ToolCall,
   type ToolCallRecord,
   type ToolResult,
@@ -731,8 +741,8 @@ function buildToolLookups(allRouterTools: ToolSchema[]): {
  * Fold a fresh router listing into the run's lookups in place (the tool
  * controls and per-call contexts hold these same Map objects). Adds and
  * overwrites, never removes: a connector that is down at refresh time is
- * absent from the listing, and dropping its `toolMeta` entries would read its
- * app-only tools as model-visible (absent meta defaults to visible).
+ * absent from the listing, and its tools keep the entries the run already
+ * read for them, visibility included.
  */
 function mergeToolLookups(
   fresh: ToolSchema[],
@@ -980,6 +990,27 @@ function parseToolCallInput(input: LanguageModelV4ToolCall["input"]): Record<str
 }
 
 /**
+ * The name a call is recorded under: the tool it reached, for a call through
+ * the call tool. The result part sent back to the model keeps the name it called.
+ */
+function recordedName(toolCall: LanguageModelV4ToolCall, gatedCall: ToolCall): string {
+  return toolCall.toolName === CALL_TOOL_NAME ? gatedCall.name : toolCall.toolName;
+}
+
+/** A record's `held` and `heldReason`, each present only when set. */
+function heldFields(
+  held: true | undefined,
+  heldReason: typeof TOOL_SCHEMA_PENDING | undefined,
+): Pick<ToolCallRecord, "held" | "heldReason"> {
+  return { ...(held ? { held } : {}), ...(heldReason ? { heldReason } : {}) };
+}
+
+/** Marks `tool.start` of a call made through the call tool. */
+function unwrappedField(toolCall: LanguageModelV4ToolCall): { unwrapped?: true } {
+  return toolCall.toolName === CALL_TOOL_NAME ? { unwrapped: true } : {};
+}
+
+/**
  * The schema a model call is checked against. The iteration map lacks a tool
  * promoted by `nb__manage_tools` in this same assistant message, so fall back
  * to the router-wide map for it.
@@ -989,19 +1020,71 @@ function toolSchemaFor(ctx: ToolExecContext, name: string): ToolSchema | undefin
 }
 
 /**
- * Refusal for a call naming a tool without "model" in its `ui.visibility`.
- * Such a tool is withheld from every list the model sees, and that alone does
- * not stop a model that names it: an injected instruction can carry the name.
- * The engine is the host on this door, so the refusal is enforced at the call.
+ * Whether the tool a call names declares itself read-only. Absent, the MCP
+ * spec reads the tool as one that may write, and so does this.
  */
-function notAvailableToAgent(toolCall: LanguageModelV4ToolCall, call: ToolCall): ToolExecResult {
+function isReadOnlyTool(ctx: ToolExecContext, name: string): boolean {
+  return toolSchemaFor(ctx, name)?.annotations?.readOnlyHint === true;
+}
+
+/**
+ * Split calls, in order, into the phases {@link AgentEngine} runs one after
+ * another: each maximal run of consecutive read-only calls is one phase, and
+ * every other call is a phase of its own. Returns call indices.
+ */
+function orderPhases(
+  toolCalls: readonly LanguageModelV4ToolCall[],
+  isReadOnly: (toolName: string) => boolean,
+): number[][] {
+  const phases: number[][] = [];
+  let reads: number[] | null = null;
+  for (let i = 0; i < toolCalls.length; i++) {
+    if (!isReadOnly((toolCalls[i] as LanguageModelV4ToolCall).toolName)) {
+      reads = null;
+      phases.push([i]);
+    } else if (reads) {
+      reads.push(i);
+    } else {
+      reads = [i];
+      phases.push(reads);
+    }
+  }
+  return phases;
+}
+
+/**
+ * The run's listing of the tool a call names. On a miss the router is re-read
+ * once (the run's per-iteration refresh), so a connector that came back mid-run
+ * is callable; a name still missing after that is returned as undefined.
+ */
+async function listedTool(ctx: ToolExecContext, name: string): Promise<ToolSchema | undefined> {
+  const listed = ctx.allToolSchemaMap.get(name);
+  if (listed) return listed;
+  await ctx.refreshToolLookups();
+  return ctx.allToolSchemaMap.get(name);
+}
+
+/**
+ * The refusal for a call the agent door does not dispatch, or null. A tool
+ * without "model" in its `ui.visibility` is withheld from every list the model
+ * sees, and that alone does not stop a model that names it: an instruction in
+ * a tool result can carry the name. A tool the run cannot list has unknown
+ * visibility, so it is refused too (`isAgentCallable`). The engine is the host
+ * on this door, so the refusal is enforced at the call.
+ */
+function agentDoorRefusal(
+  toolCall: LanguageModelV4ToolCall,
+  call: ToolCall,
+  tool: ToolSchema | undefined,
+): ToolExecResult | null {
+  if (isAgentCallable(tool)) return null;
+  const message = tool
+    ? `${call.name} is not available to the agent.`
+    : `${call.name} is not available to the agent: it is not in this run's tool list. Use nb__search to find the tools you can call; a tool whose connector is reconnecting is listed again on a later step.`;
   return {
     toolCall,
     gatedCall: call,
-    result: {
-      content: textContent(`${call.name} is not available to the agent.`),
-      isError: true,
-    } as ToolResult,
+    result: { content: textContent(message), isError: true } as ToolResult,
     ms: 0,
   };
 }
@@ -1045,13 +1128,14 @@ function buildToolResults(toolResults: ToolExecResult[]): {
     resourceLinks: links,
     modelOutput,
     held,
+    heldReason,
   } of toolResults) {
     const llmText =
       modelOutput ??
       boundToolResultForModel(extractTextForModel(result.content), { hasUiResource: !!uri });
     toolCallRecords.push({
       id: toolCall.toolCallId,
-      name: toolCall.toolName,
+      name: recordedName(toolCall, gatedCall),
       // Reuse the input parsed once in executeToolCall — never re-parse the raw
       // stream string (a malformed input would throw here and abort the run).
       input: gatedCall.input,
@@ -1059,12 +1143,11 @@ function buildToolResults(toolResults: ToolExecResult[]): {
       ok: !result.isError,
       ms,
       // Surface the structured failure reason (orchestrator routing
-      // classes, etc.) so consumers can tell an unroutable connector
-      // from a tool that ran and errored. See ToolCallRecord.errorReason.
-      ...(result.isError && typeof result.structuredContent?.reason === "string"
-        ? { errorReason: result.structuredContent.reason }
-        : {}),
-      ...(held ? { held } : {}),
+      // classes, a rejected argument, a connector's error code) so consumers
+      // can tell an unroutable connector or a rejected call from a tool that
+      // ran and errored. See ToolCallRecord.errorReason.
+      ...(result.isError ? errorReasonField(result) : {}),
+      ...heldFields(held, heldReason),
       ...(uri ? { resourceUri: uri } : {}),
       ...(links && links.length > 0 ? { resourceLinks: links } : {}),
     });
@@ -1105,9 +1188,18 @@ interface ToolExecContext {
   runId: string;
   toolMeta: Map<string, Record<string, unknown>>;
   skills: SkillDelivery;
+  /** Tools whose instructions the model has read (`call-tool.ts`). */
+  reads: SchemaReads;
+  /** Names one model message's calls: the iteration they were made in. */
+  messageId: string;
   toolSchemaMap: Map<string, ToolSchema>;
-  /** Every router tool's schema: validates a call to a tool promoted in the same message. */
+  /**
+   * Every router tool's schema: the listing a call must be in to run, and the
+   * schema for a call to a tool promoted in the same message.
+   */
   allToolSchemaMap: Map<string, ToolSchema>;
+  /** Re-read the router into the run's lookups, at most once per iteration. */
+  refreshToolLookups: () => Promise<void>;
   supervisor: RunSupervisor;
 }
 
@@ -1120,8 +1212,9 @@ interface ToolExecResult {
   resourceUri?: string;
   resourceLinks?: ResourceLinkInfo[];
   modelOutput?: string;
-  /** The call did not run; see {@link SKILL_GUIDANCE_PENDING}. */
+  /** The call did not run; see {@link SKILL_GUIDANCE_PENDING} and {@link TOOL_SCHEMA_PENDING}. */
   held?: true;
+  heldReason?: typeof TOOL_SCHEMA_PENDING;
 }
 
 export class AgentEngine {
@@ -1173,6 +1266,8 @@ export class AgentEngine {
       delivered: injectedConnectorSkills,
       events: this.events,
     });
+
+    const reads = createSchemaReads(config.schemaReads ?? [], config.maxToolResultSize);
 
     const allRouterTools = await this.tools.availableTools();
     const { toolMeta, allToolSchemaMap } = buildToolLookups(allRouterTools);
@@ -1462,7 +1557,7 @@ export class AgentEngine {
         let estimatedInputTokens = 0;
         // The attempt the run's cancel cut off, if one was: what it had
         // streamed, and whether it was sent re-windowed after an overflow.
-        let cutOff: { streamed: string; rewindowed: boolean } | undefined;
+        let cutOff: { streamed: string; text: string; rewindowed: boolean } | undefined;
         const callOnce = (msgs: LanguageModelV4Message[]) => {
           // Provider-scoped prompt-cache policy: places the rolling step-anchor
           // + tail breakpoints (Anthropic) so the growing prefix is read back,
@@ -1492,6 +1587,7 @@ export class AgentEngine {
               // it is never recorded as cut off.
               throwIfAborted(config.signal);
               let streamed = "";
+              let text = "";
               return callModel(
                 this.model,
                 {
@@ -1510,9 +1606,10 @@ export class AgentEngine {
                     ? { providerOptions: callProviderOptions }
                     : {}),
                 },
-                (text) => {
-                  streamed += text;
-                  this.events.emit({ type: "text.delta", data: { runId, text } });
+                (delta) => {
+                  streamed += delta;
+                  text += delta;
+                  this.events.emit({ type: "text.delta", data: { runId, text: delta } });
                 },
                 (text) => {
                   streamed += text;
@@ -1522,7 +1619,7 @@ export class AgentEngine {
                   this.events.emit({ type: "tool.preparing", data: { runId, id, name } }),
                 (id) => this.events.emit({ type: "tool.preparing.done", data: { runId, id } }),
               ).catch((err: unknown) => {
-                if (isCancellation(err, config.signal)) cutOff = { streamed, rewindowed };
+                if (isCancellation(err, config.signal)) cutOff = { streamed, text, rewindowed };
                 throw err;
               });
             },
@@ -1553,6 +1650,7 @@ export class AgentEngine {
               estimatedInputTokens,
               cachedPrefix: historyRewritten || cutOff.rewindowed ? undefined : lastCallUsage,
               streamed: cutOff.streamed,
+              text: cutOff.text,
               maxOutputTokens: callMaxOutputTokens + thinkingBeyondMaxOutput(callProviderOptions),
               llmMs: Math.round(performance.now() - llmStart),
             });
@@ -1625,19 +1723,23 @@ export class AgentEngine {
         const historyContent = normalizeForReplay(response.content);
         history.push({ role: "assistant", content: historyContent });
 
-        // 5. Execute tools in PARALLEL (sync + task-augmented concurrently, §13)
+        // 5. Execute tools: reads concurrently, writes in the model's order
+        // (see executeToolCallsBounded).
         const toolExecContext: ToolExecContext = {
           config,
           runId,
           toolMeta,
           skills,
+          reads,
+          messageId: `${runId}:${iteration}`,
           toolSchemaMap,
           allToolSchemaMap,
+          refreshToolLookups,
           supervisor,
         };
         const toolResults = await this.executeToolCallsBounded(toolCalls, toolExecContext);
 
-        // Build result arrays from parallel results. `modelOutput` is the
+        // Build result arrays from the per-call results. `modelOutput` is the
         // already-bounded text the model sees (computed once, during execution,
         // and persisted on tool.done) — so the live prompt and the replayed
         // prompt carry the identical bounded result.
@@ -1896,10 +1998,12 @@ export class AgentEngine {
    * append-only; absent (the run's first call, or a prefix rewritten this
    * iteration), all of it is priced uncached, an upper bound.
    *
-   * The call is debited from the spend accounts and emitted as a usage-only
-   * `llm.done`: no content, finish `stop` (which replays as nothing), and
+   * The call is debited from the spend accounts and emitted as an `llm.done`
+   * whose content is the text the call streamed before the cut (the reply the
+   * person watched arrive, so a stopped reply keeps it), finish `stop`, and
    * `finishReasonRaw` `CUT_OFF_FINISH_RAW`, so readers can tell an estimate
-   * from a reported call. It carries the call's pre-flight estimate like any
+   * from a reported call. Reasoning and tool-call input are left out: a replay
+   * cannot send a partial thinking block or a call that never ran. It carries the call's pre-flight estimate like any
    * other, so the estimator-drift ratio's two sides both count it.
    */
   private recordCutOffCall(params: {
@@ -1909,6 +2013,7 @@ export class AgentEngine {
     estimatedInputTokens: number;
     cachedPrefix: TokenUsage | undefined;
     streamed: string;
+    text: string;
     maxOutputTokens: number;
     llmMs: number;
   }): void {
@@ -1919,6 +2024,7 @@ export class AgentEngine {
       estimatedInputTokens,
       cachedPrefix,
       streamed,
+      text,
       maxOutputTokens,
       llmMs,
     } = params;
@@ -1939,7 +2045,7 @@ export class AgentEngine {
       data: {
         runId,
         model: config.model,
-        content: [],
+        content: text ? [{ type: "text", text }] : [],
         usage,
         llmMs,
         estimatedInputTokens,
@@ -2179,32 +2285,74 @@ export class AgentEngine {
   }
 
   /**
-   * Execute one iteration's tool calls, grouped by source and bounded within
-   * each group. See {@link MAX_PARALLEL_TOOL_CALLS_PER_SOURCE_PER_RUN} for the
-   * scope this does and does not enforce.
+   * Execute one iteration's tool calls in the order the model emitted them
+   * wherever order can matter, and concurrently wherever it cannot.
    *
-   * The grouping key is the source prefix `ToolRegistry.execute` routes on — the
-   * same first-`__` split every dispatch door performs, though each hand-rolls
-   * it rather than sharing one function, so the correspondence is CONVENTION,
-   * not enforcement: changing the decomposition means changing every site, or
-   * this grouping silently desyncs from the registry's routing. The
-   * correspondence is what makes the bound meaningful — one group is exactly one
-   * `ToolSource`, so the thing bounded is the thing that owns the connection.
+   * The model's order is its intent: "record X, then show me Y" emitted as two
+   * calls in one response means Y should see X. Running every call at once
+   * discards that, and a read issued after a write can finish first and report
+   * the state before it. So the calls are split, in model order, into phases:
    *
-   * Calls to different sources still go out together; only depth against any one
-   * source is capped. Results are written by index, so `buildToolResults`, which
-   * pairs positionally, is unaffected.
+   *   - a maximal run of consecutive calls whose tools are read-only
+   *     (`annotations.readOnlyHint === true`) is one phase, and runs
+   *     concurrently;
+   *   - every other call is a phase of its own. The MCP spec reads an absent
+   *     annotation as "may write", so an unannotated tool, or one the registry
+   *     does not know, is treated as a write.
    *
-   * In-process sources are bounded too. Every `nb__*` tool shares the `nb` key,
-   * so the cap covers 6 concurrent `nb__*` calls of any kind.
+   * Phases run one after another, so a write waits for every call before it
+   * and every call after it waits for the write. Reads never reorder against
+   * each other, so a response of reads only is one phase and runs exactly as
+   * fast as it would unordered. A read-only hint is the server's claim about
+   * itself; trusting it can only parallelize what the server says changes
+   * nothing, and a false claim costs that server's own ordering, never a
+   * check. The tool is classified by the name the model sent: a
+   * `beforeToolCall` hook that renames a call does so inside that call's phase.
+   * A call held for its skill guidance does not run, so its phase ends as soon
+   * as the hold answers. Once the run is cancelled no further phase starts;
+   * replay drops the calls that never ran.
+   *
+   * Within a phase, calls are grouped by source and bounded within each group.
+   * See {@link MAX_PARALLEL_TOOL_CALLS_PER_SOURCE_PER_RUN} for the scope this
+   * does and does not enforce. The grouping key is the source prefix
+   * `ToolRegistry.execute` routes on — the same first-`__` split every
+   * dispatch door performs, though each hand-rolls it rather than sharing one
+   * function, so the correspondence is CONVENTION, not enforcement: changing
+   * the decomposition means changing every site, or this grouping silently
+   * desyncs from the registry's routing. The correspondence is what makes the
+   * bound meaningful — one group is exactly one `ToolSource`, so the thing
+   * bounded is the thing that owns the connection. Calls to different sources
+   * in one phase go out together; only depth against any one source is capped.
+   * In-process sources are bounded too: every `nb__*` tool shares the `nb` key.
+   *
+   * Results are written by call index, so `buildToolResults`, which pairs
+   * positionally, is unaffected by phases or completion order.
    */
   private async executeToolCallsBounded(
     toolCalls: LanguageModelV4ToolCall[],
     ctx: ToolExecContext,
   ): Promise<ToolExecResult[]> {
     const results = new Array<ToolExecResult>(toolCalls.length);
+    const phases = orderPhases(toolCalls, (name) => isReadOnlyTool(ctx, name));
+    for (let p = 0; p < phases.length; p++) {
+      if (p > 0) throwIfAborted(ctx.config.signal);
+      await this.executePhase(phases[p] as number[], toolCalls, ctx, results);
+    }
+    return results;
+  }
+
+  /**
+   * Run one phase's calls concurrently, grouped by source and bounded per
+   * source, writing each result at its call index.
+   */
+  private async executePhase(
+    phase: number[],
+    toolCalls: LanguageModelV4ToolCall[],
+    ctx: ToolExecContext,
+    results: ToolExecResult[],
+  ): Promise<void> {
     const bySource = new Map<string, number[]>();
-    for (let i = 0; i < toolCalls.length; i++) {
+    for (const i of phase) {
       // Passing the raw wire name: `splitInnerToolName` documents its input as
       // already stripped of any `ws_<id>-` prefix, which holds here because that
       // form is rejected at the door before a call reaches the engine.
@@ -2233,8 +2381,6 @@ export class AgentEngine {
         ),
       ),
     );
-
-    return results;
   }
 
   /**
@@ -2250,10 +2396,17 @@ export class AgentEngine {
     result: ToolResult,
     parsedInput: Record<string, unknown>,
     ctx: ToolExecContext,
+    read: { heldReason?: typeof TOOL_SCHEMA_PENDING; schemaRead?: SchemaRead } = {},
   ): ToolExecResult {
     this.events.emit({
       type: "tool.start",
-      data: { runId: ctx.runId, name: gatedCall.name, id: gatedCall.id, input: parsedInput },
+      data: {
+        runId: ctx.runId,
+        name: gatedCall.name,
+        id: gatedCall.id,
+        input: parsedInput,
+        ...unwrappedField(toolCall),
+      },
     });
     const outputText = extractTextForModel(result.content);
     this.events.emit({
@@ -2271,9 +2424,63 @@ export class AgentEngine {
         resourceLinks: [],
         verdict: { type: "pass" },
         held: true,
+        ...read,
       }),
     });
-    return { toolCall, gatedCall, result, ms: 0, modelOutput: outputText, held: true };
+    return {
+      toolCall,
+      gatedCall,
+      result,
+      ms: 0,
+      modelOutput: outputText,
+      held: true,
+      ...(read.heldReason ? { heldReason: read.heldReason } : {}),
+    };
+  }
+
+  /**
+   * Record a call refused before it ran (unknown or hidden tool, bad input
+   * JSON, a call-tool refusal, a policy denial, a repeat of a trip):
+   * `tool.start` and a failed `tool.done` carrying the text the model is sent,
+   * so replay sends the call and its error result as the live run did. It
+   * skips everything that reads a call's outcome, as a held call does.
+   */
+  private finishRefusedCall(
+    refused: ToolExecResult,
+    parsedInput: Record<string, unknown>,
+    ctx: ToolExecContext,
+  ): ToolExecResult {
+    const { toolCall, gatedCall, result } = refused;
+    this.events.emit({
+      type: "tool.start",
+      data: {
+        runId: ctx.runId,
+        name: gatedCall.name,
+        id: gatedCall.id,
+        input: parsedInput,
+        // A call tool refused before it named a tool is recorded as itself.
+        ...(gatedCall.name === CALL_TOOL_NAME ? {} : unwrappedField(toolCall)),
+      },
+    });
+    const outputText = extractTextForModel(result.content);
+    const modelOutput = boundToolResultForModel(outputText);
+    this.events.emit({
+      type: "tool.done",
+      data: buildToolDoneData({
+        runId: ctx.runId,
+        name: gatedCall.name,
+        id: gatedCall.id,
+        finalResult: result,
+        ms: 0,
+        resourceUri: undefined,
+        outputText,
+        bounded: modelOutput !== outputText,
+        modelOutput,
+        resourceLinks: [],
+        verdict: { type: "pass" },
+      }),
+    });
+    return { ...refused, modelOutput };
   }
 
   /**
@@ -2296,26 +2503,20 @@ export class AgentEngine {
    * A valid call that repeats the exact call a tool was tripped on is refused
    * here too, before the gate (see `RunSupervisor.repeatRefusal`); every other
    * call to a tripped tool proceeds. `refused` is a call that ends here,
-   * before tool.start.
+   * without running; the caller records it.
    */
   private async checkAndGate(
     toolCall: LanguageModelV4ToolCall,
-    parsedInput: Record<string, unknown>,
+    offered: ToolCall,
     ctx: ToolExecContext,
   ): Promise<
     | { refused: ToolExecResult }
     | { gatedCall: ToolCall; result: ToolResult; held: true }
     | { gatedCall: ToolCall; result?: ToolResult; held?: undefined }
   > {
-    const offered: ToolCall = {
-      id: toolCall.toolCallId,
-      name: toolCall.toolName,
-      input: parsedInput,
-    };
-    if (!isModelVisible({ meta: ctx.toolMeta.get(offered.name) })) {
-      return { refused: notAvailableToAgent(toolCall, offered) };
-    }
-    const checked = coerceAndValidateToolInput(parsedInput, toolSchemaFor(ctx, offered.name));
+    const offeredRefusal = agentDoorRefusal(toolCall, offered, await listedTool(ctx, offered.name));
+    if (offeredRefusal) return { refused: offeredRefusal };
+    const checked = coerceAndValidateToolInput(offered.input, toolSchemaFor(ctx, offered.name));
     const validated: ToolCall = { ...offered, input: checked.input };
     if (checked.errorResult) return { gatedCall: validated, result: checked.errorResult };
     const repeat = repeatOfTrip(toolCall, validated, ctx);
@@ -2343,9 +2544,8 @@ export class AgentEngine {
         },
       };
     }
-    if (!isModelVisible({ meta: ctx.toolMeta.get(hooked.name) })) {
-      return { refused: notAvailableToAgent(toolCall, hooked) };
-    }
+    const hookedRefusal = agentDoorRefusal(toolCall, hooked, await listedTool(ctx, hooked.name));
+    if (hookedRefusal) return { refused: hookedRefusal };
     const rechecked = coerceAndValidateToolInput(hooked.input, toolSchemaFor(ctx, hooked.name));
     const gatedCall: ToolCall = { ...hooked, input: rechecked.input };
     if (rechecked.errorResult) return { gatedCall, result: rechecked.errorResult };
@@ -2356,10 +2556,62 @@ export class AgentEngine {
   }
 
   /**
+   * The call the engine checks and runs: a call to the call tool is the tool it
+   * names, once its instructions have been read (`call-tool.ts`). The engine
+   * does not list the call tool, but a history written on a runtime that does
+   * replays here, and its model calls tools the same way. `done` is a call that
+   * ends here: refused, or answered with the tool's instructions.
+   */
+  private async unwrap(
+    toolCall: LanguageModelV4ToolCall,
+    parsedInput: Record<string, unknown>,
+    ctx: ToolExecContext,
+  ): Promise<{ call: ToolCall } | { done: ToolExecResult }> {
+    const id = toolCall.toolCallId;
+    if (toolCall.toolName !== CALL_TOOL_NAME) {
+      return { call: { id, name: toolCall.toolName, input: parsedInput } };
+    }
+    const parsed = parseCallTool(parsedInput);
+    if ("refusal" in parsed) {
+      const gatedCall = { id, name: toolCall.toolName, input: parsedInput };
+      return { done: { toolCall, gatedCall, result: parsed.refusal, ms: 0 } };
+    }
+    const call: ToolCall = { id, name: parsed.name, input: parsed.arguments ?? {} };
+    const tool = await listedTool(ctx, parsed.name);
+    const eligible =
+      tool &&
+      isAgentCallable(tool) &&
+      (ctx.toolSchemaMap.has(tool.name) ||
+        (ctx.config.toolPromotion?.isToolEligible(tool) ?? true));
+    if (!eligible) {
+      return { done: { toolCall, gatedCall: call, result: unavailableInner(parsed.name), ms: 0 } };
+    }
+    const decision = ctx.reads.decide(tool, {
+      arguments: parsed.arguments,
+      messageId: ctx.messageId,
+      listed: ctx.toolSchemaMap.has(tool.name),
+    });
+    if (decision.type === "run") return { call };
+    if (decision.type === "refused") {
+      return { done: { toolCall, gatedCall: call, result: decision.result, ms: 0 } };
+    }
+    if (decision.read) {
+      ctx.skills.claimFor(tool.name);
+      ctx.reads.answered(tool.name);
+    }
+    return {
+      done: this.finishHeldCall(toolCall, call, decision.result, call.input, ctx, {
+        heldReason: TOOL_SCHEMA_PENDING,
+        ...(decision.read ? { schemaRead: decision.read } : {}),
+      }),
+    };
+  }
+
+  /**
    * Run one tool call end-to-end: check and gate (checkAndGate) → execute →
    * bound → afterToolCall → supervisor → emit. Returns the record the loop
-   * needs to build history and telemetry. Called concurrently (up to the
-   * per-source cap) from the iteration's bounded dispatch above.
+   * needs to build history and telemetry. Called from one phase of the
+   * iteration's dispatch above, concurrently with that phase's other calls.
    */
   private async executeToolCall(
     toolCall: LanguageModelV4ToolCall,
@@ -2373,7 +2625,7 @@ export class AgentEngine {
       // stray comma). Surface it as an invalid-input tool result — the same
       // shape a schema-validation failure produces — so the model can correct
       // on the next iteration, rather than throwing and aborting the whole run.
-      return {
+      const refused: ToolExecResult = {
         toolCall,
         gatedCall: { id: toolCall.toolCallId, name: toolCall.toolName, input: {} },
         result: {
@@ -2382,10 +2634,19 @@ export class AgentEngine {
         } as ToolResult,
         ms: 0,
       };
+      return this.finishRefusedCall(refused, {}, ctx);
     }
 
-    const checked = await this.checkAndGate(toolCall, parsedInput, ctx);
-    if ("refused" in checked) return checked.refused;
+    const offered = await this.unwrap(toolCall, parsedInput, ctx);
+    if ("done" in offered) {
+      return offered.done.held
+        ? offered.done
+        : this.finishRefusedCall(offered.done, offered.done.gatedCall.input, ctx);
+    }
+    parsedInput = offered.call.input;
+
+    const checked = await this.checkAndGate(toolCall, offered.call, ctx);
+    if ("refused" in checked) return this.finishRefusedCall(checked.refused, parsedInput, ctx);
     if (checked.held)
       return this.finishHeldCall(toolCall, checked.gatedCall, checked.result, parsedInput, ctx);
     const { gatedCall } = checked;
@@ -2408,6 +2669,7 @@ export class AgentEngine {
         id: gatedCall.id,
         resourceUri,
         input: parsedInput,
+        ...unwrappedField(toolCall),
       },
     });
 

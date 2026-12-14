@@ -101,8 +101,33 @@ def test_all_is_unchanged() -> None:
             "add_error_contract",
             "lifecycle_meta",
         }
+        | SERVER_CARD
         | HOST_RESOURCES
+        | HOST_CONTEXT
     )
+
+
+#: Reading the host context a call carries.
+HOST_CONTEXT = {
+    "HOST_CONTEXT_META_KEY",
+    "VERSION_UNSUPPORTED",
+    "HostContext",
+    "Principal",
+    "contract_version_met",
+    "host_context",
+    "is_host",
+    "read_host_context",
+}
+
+
+#: The Server Card a server serves under its MCP path.
+SERVER_CARD = {
+    "HOST_META_KEY",
+    "SERVER_CARD_MEDIA_TYPE",
+    "SERVER_CARD_SCHEMA",
+    "Placement",
+    "add_server_card",
+}
 
 
 #: The names the SDK exported before it took in the server helpers, unchanged by them.
@@ -127,6 +152,13 @@ def test_wire_constants() -> None:
     assert sdk.LIFECYCLE_EXTENSION_ID == "ai.nimblebrain/lifecycle"
     assert sdk.RECORD_VIEW_META == "ai.nimblebrain/view"
     assert sdk.SKILLS_EXTENSION_ID == "io.modelcontextprotocol/skills"
+    assert sdk.SERVER_CARD_MEDIA_TYPE == "application/mcp-server-card+json"
+    assert sdk.SERVER_CARD_SCHEMA == (
+        "https://static.modelcontextprotocol.io/schemas/v1/server-card.schema.json"
+    )
+    assert sdk.HOST_META_KEY == "ai.nimblebrain/host"
+    assert sdk.HOST_CONTEXT_META_KEY == "ai.nimblebrain/context"
+    assert typing.get_args(sdk.Principal) == ("host", "person")
     assert sdk.PREVIEW_CHARS == 200
     assert rows.ELLIPSIS == "…"
     assert sdk.FACET_LEVELS == ("critical", "warning", "info")
@@ -185,6 +217,10 @@ def test_annotations() -> None:
             ],
         ),
         (sdk.announce_resource_list_changed, [("ctx", POS, None), ("tool", KW, None)]),
+        (
+            sdk.add_server_card,
+            [("mcp", POS, E), ("description", KW, E), ("title", KW, None), ("placements", KW, ())],
+        ),
         (sdk.facet_meta, [("level", POS, E)]),
         (sdk.facet_count, [("count", POS, E)]),
         (sdk.lifecycle_meta, [("event", POS, E)]),
@@ -196,6 +232,23 @@ def test_annotations() -> None:
         (sdk.preview_text, [("text", POS, E), ("chars", POS, 200)]),
         (sdk.new_ulid, []),
         (sdk.new_prefixed_id, [("prefix", POS, E)]),
+        (sdk.read_host_context, [("meta", POS, E)]),
+        (sdk.host_context, [("ctx", POS, E)]),
+        (sdk.is_host, [("context", POS, E)]),
+        (sdk.contract_version_met, [("own", POS, E), ("context", POS, E)]),
+        (
+            sdk.HostContext,
+            [
+                ("principal", KW, E),
+                ("workspace_id", KW, None),
+                ("owner_id", KW, None),
+                ("conversation_id", KW, None),
+                ("run_id", KW, None),
+                ("unattended", KW, None),
+                ("now", KW, None),
+                ("contract_version", KW, None),
+            ],
+        ),
         (testing.served_skills, [("mcp", POS, E), ("mode", POS, "auto")]),
         (testing.served_facets, [("mcp", POS, E), ("mode", POS, "auto")]),
         (

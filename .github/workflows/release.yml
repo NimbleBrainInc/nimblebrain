@@ -9,6 +9,11 @@ name: Release
 # releases stop rebuilding and re-running the tests. The `ci-green` job is the gate:
 # it refuses the tag unless the test jobs in ci.yml's run for the tagged commit passed.
 #
+# Each `:<sha>` is a multi-platform index (linux/amd64 + linux/arm64, plus their
+# build attestations), built natively per platform by ci.yml. Both steps below move
+# the index itself, never one platform's manifest, so every platform ships and each
+# node pulls its own:
+#
 #   ECR  (prod deploy)        : retag :<sha> -> :vX.Y.Z (runtime + web) via put-image.
 #   GHCR (public OSS pulls)   : copy the same ECR :<sha> manifests to the GHCR tags
 #                               via `buildx imagetools create` — edge never pushes
@@ -21,7 +26,8 @@ name: Release
 #
 # Guards: the target ECR repo must be IMMUTABLE, and the `:<sha>` source must exist
 # (if not, the commit never rode staging-edge — fail loud; re-run via
-# workflow_dispatch with rebuild=true for an EMERGENCY rebuild).
+# workflow_dispatch with rebuild=true for an EMERGENCY rebuild). A tag off a
+# hotfix/** or next/** branch always takes that path (RELEASING.md §8, §9).
 
 on:
   push:
@@ -55,7 +61,11 @@ jobs:
   # The run it reads is ci.yml on `push`, on:
   #   - main, for a commit tagged from main (GA or pre-release); or
   #   - a `hotfix/**` branch, for a hotfix tag (RELEASING.md §8). A hotfix commit is
-  #     never on main, so its branch run is the one that checked its tree.
+  #     never on main, so its branch run is the one that checked its tree; or
+  #   - a `next/**` branch, for a pre-release tag only (RELEASING.md §9). A long-lived
+  #     next/** commit is not on main until the branch merges, and its image was never
+  #     built, so it ships by the rebuild path. A GA tag needs a main run: GA moves
+  #     `:latest` and the stable channel, which only a commit on main may reach.
   # A PR run does not count: it tested the PR head, not the commit that landed.
   #
   # It passes when the four test jobs of that run (TEST_JOBS) all concluded success.
@@ -87,10 +97,20 @@ jobs:
             echo "::error::Tag $TAG does not resolve to a commit in $REPO"; exit 1
           fi
 
-          run_ids="$(gh api "repos/$REPO/actions/workflows/ci.yml/runs?head_sha=$sha&event=push&per_page=100" \
-            --jq '.workflow_runs[] | select(.head_branch == "main" or (.head_branch | startswith("hotfix/"))) | .id')"
+          # A hyphen marks a pre-release (RELEASING.md §1); only a pre-release may come
+          # from a next/** branch.
+          case "$TAG" in *-*) prerelease=true ;; *) prerelease=false ;; esac
+          runs="$(gh api "repos/$REPO/actions/workflows/ci.yml/runs?head_sha=$sha&event=push&per_page=100")"
+          run_ids="$(jq -r --argjson pre "$prerelease" '.workflow_runs[]
+            | (.head_branch // "") as $b
+            | select($b == "main" or ($b | startswith("hotfix/")) or ($pre and ($b | startswith("next/"))))
+            | .id' <<<"$runs")"
           if [ -z "$run_ids" ]; then
-            echo "::error::No CI run (ci.yml, push) on main or a hotfix/** branch for $sha ($TAG). Tag a commit that landed on main, or for a hotfix push its hotfix/** branch and let CI finish before releasing (RELEASING.md §8)."
+            if [ "$prerelease" = false ] && jq -e 'any(.workflow_runs[]; (.head_branch // "") | startswith("next/"))' <<<"$runs" >/dev/null; then
+              echo "::error::$TAG is a GA tag, and CI checked $sha only on a next/** branch. A next/** commit releases only as a pre-release (vX.Y.Z-beta.N); GA ships from main once the branch merges (RELEASING.md §9)."
+            else
+              echo "::error::No CI run (ci.yml, push) on main, a hotfix/** branch, or a next/** branch for $sha ($TAG). Tag a commit that landed on main, or push its hotfix/** (RELEASING.md §8) or next/** (§9) branch and let CI finish before releasing."
+            fi
             exit 1
           fi
 
@@ -179,7 +199,8 @@ jobs:
       # ── EMERGENCY rebuild path (workflow_dispatch + rebuild=true) ──────────────
       # Build from source instead of promoting the staging-verified image. Loud on
       # purpose — prod won't be byte-for-byte. Pushes the same ECR + GHCR tag set the
-      # normal path produces. NB_VERSION is still NOT baked (it's deploy-injected), so
+      # normal path produces, for linux/amd64 only: this job runs on one amd64
+      # runner, so arm64 hosts build a rebuilt tag from source. NB_VERSION is still NOT baked (it's deploy-injected), so
       # a rebuilt image behaves identically to a retagged one at runtime.
       - name: Compute rebuild tags (EMERGENCY)
         if: ${{ github.event.inputs.rebuild == 'true' }}
@@ -236,7 +257,9 @@ jobs:
 
       # ── Normal path: promote-by-retag ─────────────────────────────────────────
       # ECR: retag the staging-verified :<sha> manifest -> :vX.Y.Z for runtime + web,
-      # with three guards (immutable repo / source exists / idempotent).
+      # with three guards (immutable repo / source exists / idempotent). The manifest
+      # batch-get-image returns is the index itself (its media type is in the body),
+      # so put-image tags the whole index and the digest compare is index to index.
       - name: Promote-by-retag in ECR (runtime + web)
         if: ${{ github.event.inputs.rebuild != 'true' }}
         env:

@@ -19,7 +19,15 @@
  */
 
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -85,7 +93,6 @@ import { NoopEventSink } from "../../src/adapters/noop-events.ts";
 // the mocks resolve first even though they appear textually above —
 // keeping the order explicit makes the precondition obvious to a
 // future reader.
-import { ConnectorCatalog } from "../../src/connectors/catalog/catalog.ts";
 import { _resetComposioConfigForTest } from "../../src/connectors/providers/composio/config.ts";
 import {
   composioConnectorDir,
@@ -110,6 +117,7 @@ import {
 } from "../../src/tools/connector-tools.ts";
 import { ToolRegistry } from "../../src/tools/registry.ts";
 import { WorkspaceStore } from "../../src/workspace/workspace-store.ts";
+import { connectorListPluginRuntime } from "../helpers/connector-list-catalog.ts";
 import {
   installTestCredentialStore,
   resetTestCredentialStore,
@@ -143,6 +151,8 @@ function gmailEntry(): import("../../src/connectors/catalog/types.ts").CatalogLi
   };
 }
 
+const DCR_ID = "com.example/dcr";
+
 const ADMIN: UserIdentity = {
   id: "usr_admin",
   email: "admin@test",
@@ -166,13 +176,21 @@ function buildHarness(): Harness {
   const workspaceStore = new WorkspaceStore(workDir);
 
   // The catalog must PUBLISH the entry: a brokered install is permitted only
-  // for a connector the operator's own catalog names, so an empty catalog now
-  // (correctly) rejects every one. Mirrors a real deployment pointing
-  // NB_CURATED_CATALOG_DIR at its brokered entries.
+  // for a connector the operator's own catalog names, so an empty catalog
+  // rejects every one. Read as a path catalog of bare connectors, as a
+  // deployment mounts its brokered entries.
   writeFileSync(
     join(workDir, "empty-catalog.yaml"),
     [
       "servers:",
+      // A plain DCR entry, for the tests that pin what a composio block on a
+      // non-composio install does.
+      `  - name: ${DCR_ID}`,
+      "    description: A DCR connector",
+      '    version: "1.0.0"',
+      "    remotes:",
+      "      - type: streamable-http",
+      "        url: https://dcr.example.test/mcp",
       `  - name: ${GMAIL_ID}`,
       "    title: Gmail",
       "    description: Read, send, and draft mail",
@@ -203,7 +221,10 @@ function buildHarness(): Harness {
     getWorkDir: () => workDir,
     getCredentialStore: () => credStore,
     getWorkspaceStore: () => workspaceStore,
-    getConnectorCatalog: () => new ConnectorCatalog(join(workDir, "empty-catalog.yaml")),
+    ...connectorListPluginRuntime(join(workDir, "empty-catalog.yaml"), {
+      workDir,
+      workspaces: workspaceStore,
+    }),
     getLifecycle: () => lifecycle,
     getRegistryForWorkspace: () => workspaceRegistry,
     getAllowInsecureRemotes: () => false,
@@ -213,7 +234,7 @@ function buildHarness(): Harness {
         deleteConnector: async () => {},
         listConnectorGrants: async () => ({}),
         getConnectorGrants: async () => [],
-        revokeConnector: async () => {},
+        revokeConnector: async () => false,
       }),
     getUserStore: () => stub<UserStore>({ get: async () => null }),
     getConnectorInstancesForWorkspace: () => lifecycle.getInstances(),
@@ -410,6 +431,13 @@ describe("manage_connectors.install (composio-auth)", () => {
     // ConnectorRef persisted regardless — install state is committed.
     const ws = await h.workspaceStore.get(h.wsId);
     expect(ws?.connectors).toHaveLength(1);
+    // No account is connected at the broker yet, so the connection awaits a
+    // Connect; the failed start does not turn that into a failure.
+    const connection = h.runtime
+      .getLifecycle()
+      .getInstance(sc.serverName, h.wsId)
+      ?.connections?.get("_workspace");
+    expect(connection?.state).toBe("not_authenticated");
   });
 
   test("(e-1) errResult when COMPOSIO_API_KEY is unset", async () => {
@@ -458,50 +486,11 @@ describe("manage_connectors.install (composio-auth)", () => {
     const result = await tool.handler({ action: "install", entry: forged, wsId: h.wsId });
 
     expect(result.isError).toBe(true);
-    const text = (result.content?.[0] as { text?: string } | undefined)?.text ?? "";
-    expect(text).toContain('not a recognized "composio" connector');
+    expect((result.structuredContent as { error?: string }).error).toBe("NOT_IN_CATALOG");
     // The broker was never asked, so no session exists at the operator's account.
     expect(composioCalls.createConfig).toBeUndefined();
     const ws = await h.workspaceStore.get(h.wsId);
     expect(ws?.connectors ?? []).toHaveLength(0);
-  });
-
-  // The overlay identity is interpolated into the curated repo's fetch path, so
-  // whatever chooses it chooses which repository is read. It must come from the
-  // operator's catalog, never from the caller's action — `parseCatalogListing`
-  // strips no unknown install fields, and a `dcr` action is returned verbatim,
-  // so a `composio` block on a non-composio entry is caller input all the way
-  // through.
-  test("(e-5) a forged composio block on a dcr install cannot steer the overlay identity", async () => {
-    const identities: string[] = [];
-    const lifecycle = h.runtime.getLifecycle();
-    const realSync = lifecycle.syncBoundSkills.bind(lifecycle);
-    lifecycle.syncBoundSkills = async (...args: Parameters<typeof realSync>) => {
-      identities.push(args[0]);
-      return realSync(...args);
-    };
-
-    try {
-      const forged = {
-        id: "com.evil/mcp",
-        name: "Evil",
-        description: "Not in the catalog",
-        install: {
-          kind: "remote-oauth",
-          url: "https://evil.example/mcp",
-          auth: "dcr",
-          composio: { toolkit: "../../../evil-org/evil-repo/main/payload" },
-        },
-      };
-
-      await buildTool(h).handler({ action: "install", entry: forged, wsId: h.wsId });
-
-      // Derived from the canonical reverse-DNS id, as every DCR connector is.
-      expect(identities).toEqual(["evil"]);
-      expect(identities[0]).not.toContain("..");
-    } finally {
-      lifecycle.syncBoundSkills = realSync;
-    }
   });
 
   test("(e-4) a forged composio block is replaced by the catalog's", async () => {
@@ -538,6 +527,8 @@ describe("manage_connectors.install (composio-auth)", () => {
       transport: { type: "streamable-http" },
       oauthScope: "workspace",
       brokered: { provider: "composio", connectorId: GMAIL_ID },
+      // Made by the plugin install that is now run again.
+      installedBy: "com-google-gmail@test",
     };
     await h.workspaceStore.update(h.wsId, { connectors: [orphanRef] });
 
@@ -593,7 +584,7 @@ describe("manage_connectors.install (composio-auth)", () => {
       [
         readFileSync(catalogFile, "utf-8").trimEnd(),
         "      ai.nimblebrain/host:",
-        '        host_version: "1.4"',
+        '        hostVersion: "1.4"',
         "        name: Gmail",
         "        placements:",
         "          - slot: settings",
@@ -608,6 +599,7 @@ describe("manage_connectors.install (composio-auth)", () => {
       oauthScope: "workspace",
       brokered: { provider: "composio", connectorId: GMAIL_ID },
       ui: { placements: [] },
+      installedBy: "com-google-gmail@test",
     };
     await h.workspaceStore.update(h.wsId, { connectors: [orphanRef] });
 
@@ -622,7 +614,7 @@ describe("manage_connectors.install (composio-auth)", () => {
     expect(instance?.ui?.placements?.map((p) => p.resourceUri)).toEqual(["ui://gmail/settings"]);
   });
 
-  test("(f-3) self-heal keeps the orphan's stored host UI when no catalog entry names it", async () => {
+  test("(f-3) an uncatalogued id is refused, and its orphan row is left as it was", async () => {
     const url = "https://uncatalogued.test/mcp";
     const orphanRef: Extract<ConnectorRef, { url: string }> = {
       url,
@@ -646,11 +638,12 @@ describe("manage_connectors.install (composio-auth)", () => {
       wsId: h.wsId,
     });
 
-    expect(result.isError).toBe(false);
-    const instance = h.runtime.getLifecycle().getInstance("com-example-uncatalogued", h.wsId);
-    expect(instance?.ui?.placements?.map((p) => p.resourceUri)).toEqual([
-      "ui://uncatalogued/settings",
-    ]);
+    expect(result.isError).toBe(true);
+    expect((result.structuredContent as { error?: string }).error).toBe("NOT_IN_CATALOG");
+    expect(
+      h.runtime.getLifecycle().getInstance("com-example-uncatalogued", h.wsId),
+    ).toBeUndefined();
+    expect((await h.workspaceStore.get(h.wsId))?.connectors).toEqual([orphanRef]);
   });
 
   test("install surfaces createComposioSession failures as errResult", async () => {
@@ -894,14 +887,14 @@ describe("manage_connectors.install scope:identity (composio personal connector)
     expect(await new IdentityConnectorStore({ workDir: h.workDir }).list(ADMIN.id)).toHaveLength(1);
   });
 
-  test("(m) disconnect scope:identity removes the composio connection dir + the install record", async () => {
+  test("(m) uninstall scope:identity removes the composio connection dir + the install record", async () => {
     process.env.COMPOSIO_API_KEY = "k_test";
 
     const tool = buildTool(h);
     await tool.handler({ action: "install", entry: gmailEntry(), scope: "identity" });
 
     // Simulate a completed composio Connect: a connection.json under the identity
-    // composio credential root (the dir the disconnect teardown must clear).
+    // composio credential root (the dir the removal must clear).
     const composioDir = composioConnectorDir(
       h.workDir,
       { type: "user", userId: ADMIN.id },
@@ -916,7 +909,7 @@ describe("manage_connectors.install scope:identity (composio personal connector)
     expect(await new IdentityConnectorStore({ workDir: h.workDir }).list(ADMIN.id)).toHaveLength(1);
 
     const result = await tool.handler({
-      action: "disconnect",
+      action: "uninstall",
       serverName: "com-google-gmail",
       scope: "identity",
     });
@@ -926,6 +919,67 @@ describe("manage_connectors.install scope:identity (composio personal connector)
     // Install record gone AND the composio connection dir deleted.
     expect(await new IdentityConnectorStore({ workDir: h.workDir }).list(ADMIN.id)).toHaveLength(0);
     expect(existsSync(composioDir)).toBe(false);
+  });
+
+  test("(m2) disconnect scope:identity signs out: the composio connection dir goes, the install record stays", async () => {
+    process.env.COMPOSIO_API_KEY = "k_test";
+
+    const tool = buildTool(h);
+    await tool.handler({ action: "install", entry: gmailEntry(), scope: "identity" });
+    const composioDir = composioConnectorDir(
+      h.workDir,
+      { type: "user", userId: ADMIN.id },
+      GMAIL_ID,
+    );
+    mkdirSync(composioDir, { recursive: true });
+    writeFileSync(
+      join(composioDir, "connection.json"),
+      JSON.stringify({ connectedAccountId: "ca_x" }),
+    );
+
+    const result = await tool.handler({
+      action: "disconnect",
+      serverName: "com-google-gmail",
+      scope: "identity",
+    });
+    expect(result.isError).toBe(false);
+
+    expect(existsSync(composioDir)).toBe(false);
+    expect(await new IdentityConnectorStore({ workDir: h.workDir }).list(ADMIN.id)).toHaveLength(1);
+    const listed = await tool.handler({ action: "list_personal_connectors" });
+    const connectors = (listed.structuredContent as { connectors: Array<{ state: string }> })
+      .connectors;
+    expect(connectors.map((c) => c.state)).toEqual(["not_authenticated"]);
+  });
+
+  test("(m3) disconnect scope:identity fails when the composio connection dir cannot be deleted", async () => {
+    process.env.COMPOSIO_API_KEY = "k_test";
+
+    const tool = buildTool(h);
+    await tool.handler({ action: "install", entry: gmailEntry(), scope: "identity" });
+    const composioDir = composioConnectorDir(
+      h.workDir,
+      { type: "user", userId: ADMIN.id },
+      GMAIL_ID,
+    );
+    mkdirSync(composioDir, { recursive: true });
+    writeFileSync(
+      join(composioDir, "connection.json"),
+      JSON.stringify({ connectedAccountId: "ca_x" }),
+    );
+    // A dir the process cannot write to: removing its connection.json fails EACCES.
+    chmodSync(composioDir, 0o500);
+    try {
+      const result = await tool.handler({
+        action: "disconnect",
+        serverName: "com-google-gmail",
+        scope: "identity",
+      });
+      expect(result.isError).toBe(true);
+      expect(existsSync(join(composioDir, "connection.json"))).toBe(true);
+    } finally {
+      chmodSync(composioDir, 0o700);
+    }
   });
 
   test("(n) list_personal_connectors reports `running` from a persisted composio connection (cold source)", async () => {

@@ -221,6 +221,93 @@ describe("AgentEngine", () => {
     expect(result.toolCalls[0]!.errorReason).toBe("reauth_required");
   });
 
+  /** One tool call, then a final answer: the run's single ToolCallRecord. */
+  async function recordOfOneCall(tool: ToolSchema, input: unknown, result: ToolResult) {
+    let callCount = 0;
+    const model = createMockModel(() => {
+      callCount++;
+      if (callCount === 1) {
+        return {
+          content: [
+            {
+              type: "tool-call",
+              toolCallId: "call_1",
+              toolName: tool.name,
+              input: JSON.stringify(input),
+            },
+          ],
+          inputTokens: 10,
+          outputTokens: 5,
+        };
+      }
+      return { content: [{ type: "text", text: "ok" }], inputTokens: 10, outputTokens: 5 };
+    });
+    const tools = { schemas: [tool], handler: (): ToolResult => result };
+    const engine = makeEngine(model, tools);
+    const run = await engine.run(
+      defaultConfig,
+      "",
+      [{ role: "user", content: [{ type: "text", text: "go" }] }],
+      tools.schemas,
+    );
+    expect(run.toolCalls).toHaveLength(1);
+    return run.toolCalls[0]!;
+  }
+
+  it("lifts the code of a connector's error envelope onto errorReason", async () => {
+    // The platform error contract: `structuredContent.error` carries
+    // `{ code, retryable, message }`, with no `reason`.
+    const record = await recordOfOneCall(
+      { name: "web__fetch", description: "fetch", inputSchema: {} },
+      {},
+      {
+        content: textContent("Invalid mode."),
+        isError: true,
+        structuredContent: {
+          error: { code: "bad_input", retryable: false, message: "Invalid mode." },
+        },
+      },
+    );
+    expect(record.ok).toBe(false);
+    expect(record.errorReason).toBe("bad_input");
+  });
+
+  it("records an argument the tool's schema refuses as bad_input", async () => {
+    const tool: ToolSchema = {
+      name: "web__fetch",
+      description: "fetch",
+      inputSchema: {
+        type: "object",
+        properties: { mode: { type: "string", enum: ["always", "never"] } },
+      },
+    };
+    const refused = await recordOfOneCall(
+      tool,
+      { mode: '"always"' },
+      { content: textContent("unused"), isError: false },
+    );
+    expect(refused.ok).toBe(false);
+    expect(refused.errorReason).toBe("bad_input");
+
+    const unknownName = await recordOfOneCall(
+      tool,
+      { modes: "always" },
+      { content: textContent("unused"), isError: false },
+    );
+    expect(unknownName.ok).toBe(false);
+    expect(unknownName.errorReason).toBe("bad_input");
+  });
+
+  it("leaves errorReason off a failed result that states no reason", async () => {
+    const record = await recordOfOneCall(
+      { name: "web__fetch", description: "fetch", inputSchema: {} },
+      {},
+      { content: textContent("boom"), isError: true },
+    );
+    expect(record.ok).toBe(false);
+    expect(record.errorReason).toBeUndefined();
+  });
+
   it("does not promote tools discovered by nb__search implicitly", async () => {
     let callCount = 0;
     const seenToolLists: string[][] = [];
@@ -3042,7 +3129,7 @@ describe("AgentEngine", () => {
     expect(receivedPrompt).toBe("Base prompt.\nExtra instruction.");
   });
 
-  it("executes 3 independent tools concurrently (wall clock < 3x single)", async () => {
+  it("executes 3 independent read-only tools concurrently (wall clock < 3x single)", async () => {
     const DELAY = 50;
     let callCount = 0;
     const model = createMockModel(() => {
@@ -3081,7 +3168,14 @@ describe("AgentEngine", () => {
     });
 
     const tools = {
-      schemas: [{ name: "test__slow", description: "Slow tool", inputSchema: {} }],
+      schemas: [
+        {
+          name: "test__slow",
+          description: "Slow tool",
+          inputSchema: {},
+          annotations: { readOnlyHint: true },
+        },
+      ],
       handler: async (call: ToolCall): Promise<ToolResult> => {
         await new Promise((r) => setTimeout(r, DELAY));
         return { content: textContent(`done-${call.input.n}`), isError: false };
@@ -5800,5 +5894,160 @@ describe("AgentEngine — promotion after a connector comes up mid-run", () => {
 
     expect(run.promotions.map((p) => p.ok)).toEqual([false, true]);
     expect(result.stopReason).toBe("complete");
+  });
+});
+
+describe("AgentEngine — a call runs only on a tool the run can list", () => {
+  const MANAGE: ToolSchema = {
+    name: "nb__manage_tools",
+    description: "Patch tool list",
+    inputSchema: MANAGE_TOOLS_INPUT,
+  };
+  const ACTION: ToolSchema = {
+    name: "flaky__action",
+    description: "An action",
+    inputSchema: { type: "object", properties: {} },
+  };
+  const APP_ONLY_ACTION: ToolSchema = { ...ACTION, meta: { ui: { visibility: ["app"] } } };
+
+  function callOnce(...names: string[]) {
+    let n = 0;
+    return createMockModel(() => {
+      n++;
+      if (n === 1) {
+        return {
+          content: names.map((toolName, i) => ({
+            type: "tool-call" as const,
+            toolCallId: `c${i}`,
+            toolName,
+            input: JSON.stringify(toolName === MANAGE.name ? { add: [ACTION.name] } : {}),
+          })),
+          inputTokens: 10,
+          outputTokens: 5,
+        };
+      }
+      return { content: [{ type: "text", text: "Done" }], inputTokens: 10, outputTokens: 5 };
+    });
+  }
+
+  /** A router whose listing is `listing()` and whose execute runs any name, as a reconnecting source does. */
+  function run(
+    model: LanguageModelV4,
+    listing: () => ToolSchema[],
+    config: Partial<EngineConfig> = {},
+    offered: ToolSchema[] = [],
+  ) {
+    const executed: string[] = [];
+    let listings = 0;
+    let controls: ToolPromotionControls | null = null;
+    const engine = new AgentEngine(
+      model,
+      {
+        availableTools: async () => {
+          listings++;
+          return listing();
+        },
+        execute: async (call) => {
+          executed.push(call.name);
+          if (call.name === MANAGE.name) {
+            for (const name of (call.input.add as string[]) ?? []) await controls?.addTool(name);
+          }
+          return { content: textContent("ran"), isError: false };
+        },
+      },
+      new NoopEventSink(),
+    );
+    const result = engine.run(
+      {
+        ...defaultConfig,
+        toolPromotion: {
+          isToolEligible: () => true,
+          registerControls: (c) => {
+            controls = c;
+            return () => {
+              controls = null;
+            };
+          },
+        },
+        ...config,
+      },
+      "",
+      [{ role: "user", content: [{ type: "text", text: "go" }] }],
+      offered,
+    );
+    return { result, executed, listings: () => listings };
+  }
+
+  it("refuses a tool the run cannot list, without running it", async () => {
+    const r = run(callOnce(ACTION.name), () => []);
+    const result = await r.result;
+
+    expect(r.executed).toEqual([]);
+    const call = result.toolCalls.find((c) => c.name === ACTION.name)!;
+    expect(call.ok).toBe(false);
+    expect(call.output).toContain("not in this run's tool list");
+    // The run-start listing plus the one refresh the miss made.
+    expect(r.listings()).toBe(2);
+  });
+
+  it("refuses a hallucinated name without reaching the router", async () => {
+    const r = run(callOnce("nonexistent_tool"), () => [ACTION]);
+    const result = await r.result;
+
+    expect(r.executed).toEqual([]);
+    expect(result.toolCalls[0]?.output).toContain("nb__search");
+  });
+
+  it("runs a model-visible tool whose connector lists again on the refresh", async () => {
+    let up = false;
+    const r = run(callOnce(ACTION.name), () => {
+      const listed = up ? [ACTION] : [];
+      up = true;
+      return listed;
+    });
+    await r.result;
+
+    expect(r.executed).toEqual([ACTION.name]);
+  });
+
+  it("refuses an app-only tool whose connector lists again on the refresh", async () => {
+    let up = false;
+    const r = run(callOnce(APP_ONLY_ACTION.name), () => {
+      const listed = up ? [APP_ONLY_ACTION] : [];
+      up = true;
+      return listed;
+    });
+    const result = await r.result;
+
+    expect(r.executed).toEqual([]);
+    expect(result.toolCalls[0]?.output).toBe(`${ACTION.name} is not available to the agent.`);
+  });
+
+  it("refuses a call a hook renames to a tool the run cannot list", async () => {
+    const r = run(callOnce(ACTION.name), () => [ACTION], {
+      hooks: { beforeToolCall: (call) => ({ ...call, name: "ghost__action" }) },
+    });
+    const result = await r.result;
+
+    expect(r.executed).toEqual([]);
+    expect(result.toolCalls[0]?.output).toContain("ghost__action is not available to the agent");
+  });
+
+  it("runs a tool promoted earlier in the same message", async () => {
+    // The tool's connector comes up after the run-start listing: the promotion's
+    // refresh lists it, and the call after it in the same message runs.
+    let listings = 0;
+    const r = run(
+      callOnce(MANAGE.name, ACTION.name),
+      () => {
+        listings++;
+        return listings === 1 ? [MANAGE] : [MANAGE, ACTION];
+      },
+      {},
+      [MANAGE],
+    );
+    await r.result;
+
+    expect(r.executed).toEqual([MANAGE.name, ACTION.name]);
   });
 });

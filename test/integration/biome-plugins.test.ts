@@ -25,6 +25,15 @@ const BIOME = join(ROOT, "node_modules", ".bin", "biome");
 const SPAWN_TIMEOUT_MS = 30_000;
 
 const CASES: Record<string, string> = {
+  "acp-test-nested-wait.grit": `
+declare const expect: (v: unknown) => any;
+declare const p: Promise<unknown>;
+await expect(p).rejects.toThrow(); // flagged
+await expect(p).resolves.toBe(1); // flagged
+expect(await p.catch((e) => e)).toBeDefined();
+expect({ rejects: 1 }).toBeDefined();
+export {};
+`,
   "containment-tag.grit": `
 const a = "<app-state>"; // flagged
 const b = \`</skill-instructions>\`; // flagged
@@ -72,6 +81,15 @@ router.get("/a", (c) => c.text("a")).use(async (_c, next) => next()); // flagged
 router.get("/b", (c) => c.text("b"));
 const use = (x: unknown) => x;
 use(router);
+`,
+  "gray-matter-door.grit": `
+import matter from "gray-matter"; // flagged
+import * as gm from "gray-matter"; // flagged
+import { stringify } from "gray-matter"; // flagged
+const r = require("gray-matter"); // flagged
+const d = import("gray-matter"); // flagged
+import { parse } from "yaml";
+export { matter, gm, stringify, r, d, parse };
 `,
   "no-agent-process.grit": `
 export const a = Bun.spawn(["goose", "acp"]); // flagged

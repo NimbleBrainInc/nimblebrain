@@ -40,10 +40,9 @@
  *   hint) than role-based skill composition.
  */
 
-import matter from "gray-matter";
-
 import { log } from "../observability/log.ts";
 import { toolNameMatchesPattern } from "../tools/tool-pattern.ts";
+import { parseFrontmatter } from "./frontmatter.ts";
 import { resolveLoadingMechanism, type SkillLoadingMechanism } from "./loading.ts";
 import type { SkillEntry } from "./skills-extension.ts";
 import type { Skill, SkillBodyLoad, SkillLoadingStrategy, SkillScope } from "./types.ts";
@@ -69,6 +68,39 @@ const DEFAULT_CONNECTOR_LOADING_STRATEGY: SkillLoadingStrategy = "dynamic";
  * colons), so a name carrying this prefix can only have been built here.
  */
 const CONNECTOR_SKILL_NAME_PREFIX = "connector:";
+
+/**
+ * The name, within one connector, of the entry that delivers its MCP server's
+ * `instructions` and record shapes ({@link CONNECTOR_INSTRUCTIONS_SKILL}).
+ * Names that start with {@link RESERVED_SKILL_NAME_PREFIX} are the runtime's:
+ * a server-published skill whose name starts with it is dropped at discovery,
+ * so no server skill can take this one's place.
+ */
+export const CONNECTOR_INSTRUCTIONS_SKILL = "_instructions";
+
+/** The first character of a connector skill name the runtime keeps for itself. */
+export const RESERVED_SKILL_NAME_PREFIX = "_";
+
+/**
+ * Drop the skills a server published under a reserved name, with a warning.
+ * Runs after names are made distinct, so a name built from a skill path is
+ * checked too.
+ */
+export function withoutReservedSkillNames<T extends { name: string; uri: string }>(
+  skills: T[],
+  serverName: string,
+): T[] {
+  return skills.filter((skill) => {
+    if (!skill.name.startsWith(RESERVED_SKILL_NAME_PREFIX)) return true;
+    log.warn("[skill] server skill dropped: its name starts with a reserved character", {
+      event: "skills.name.reserved",
+      server: serverName,
+      skill: skill.name,
+      uri: skill.uri,
+    });
+    return false;
+  });
+}
 
 /** Manifest name (identity) for a skill published by `connector`. */
 export function connectorSkillManifestName(connector: string, skillName: string): string {
@@ -323,7 +355,7 @@ export function parseSkillMarkdown(
 ): { name: string; description: string; body: string } & ReturnType<typeof readDeclaredLoading> {
   const fallbackName = skillPathSegment(uri);
   try {
-    const { data, content } = matter(raw);
+    const { data, content } = parseFrontmatter(raw);
     const name = typeof data.name === "string" && data.name ? data.name : fallbackName;
     const description = typeof data.description === "string" ? data.description : "";
     return { name, description, body: content, ...readDeclaredLoading(data) };

@@ -9,14 +9,17 @@ name: CI
 #   - push to a hotfix/** branch: every check, no build. A hotfix commit never reaches
 #     main, so this run is the one release.yml's gate reads for a hotfix tag
 #     (RELEASING.md §8).
+#   - push to a next/** branch: every check, no build. A long-lived next/** commit
+#     reaches main only when the branch merges, so this run is the one release.yml's
+#     gate reads for a pre-release tag cut from it (RELEASING.md §9).
 #   - merge_group: every check. The triggers stay so the merge queue can be required
 #     again from the ruleset alone; with it required, a push the queue tested skips the
 #     checks (verified-on-pr).
 on:
   push:
-    branches: [main, 'hotfix/**']
+    branches: [main, 'hotfix/**', 'next/**']
   pull_request:
-    branches: [main]
+    branches: [main, 'next/**']
     types: [opened, synchronize, reopened, ready_for_review]
   # The merge queue tests each queued PR on top of main plus the entries ahead of
   # it; the required checks below must report on that commit or the queue stalls.
@@ -43,7 +46,7 @@ concurrency:
 # Pinned (not `latest`) for deterministic CI; bump here to upgrade.
 env:
   # renovate: datasource=github-releases depName=oven-sh/bun extractVersion=^bun-v(?<version>.+)$
-  BUN_VERSION: "1.4.3"
+  BUN_VERSION: "1.4.5"
 
 # Each job runs a single `bun run verify:*` (or underlying) script. Do not
 # inline individual check steps here — package.json is the source of truth
@@ -80,7 +83,7 @@ env:
 # `test-unit-bare-deps` — its isolation is about which packages get LINKED, and
 # widening `path:` to cover a `node_modules` tree would be what breaks it.
 jobs:
-  # On a push to main, the four check jobs below skip when main advanced to the exact
+  # On a push to main, the check jobs below skip when main advanced to the exact
   # commit the merge queue tested: the latest merge_group run of this workflow on this
   # SHA succeeded. Otherwise, including on an API error, they run. A pull_request run
   # is no proof, since it tested the PR's head, not main with it merged.
@@ -129,7 +132,7 @@ jobs:
         uses: actions/cache@v6
         with:
           path: ~/.bun/install/cache
-          key: ${{ runner.os }}-bun-${{ github.job }}-${{ hashFiles('bun.lock', 'web/bun.lock', 'src/platform/*/ui/bun.lock') }}
+          key: ${{ runner.os }}-bun-${{ github.job }}-${{ hashFiles('bun.lock', 'web/bun.lock', 'src/platform/*/ui/bun.lock', 'packages/*/ui/bun.lock') }}
           restore-keys: |
             ${{ runner.os }}-bun-${{ github.job }}-
             ${{ runner.os }}-bun-
@@ -160,7 +163,7 @@ jobs:
         uses: actions/cache@v6
         with:
           path: ~/.bun/install/cache
-          key: ${{ runner.os }}-bun-${{ github.job }}-${{ hashFiles('bun.lock', 'web/bun.lock', 'src/platform/*/ui/bun.lock') }}
+          key: ${{ runner.os }}-bun-${{ github.job }}-${{ hashFiles('bun.lock', 'web/bun.lock', 'src/platform/*/ui/bun.lock', 'packages/*/ui/bun.lock') }}
           restore-keys: |
             ${{ runner.os }}-bun-${{ github.job }}-
             ${{ runner.os }}-bun-
@@ -171,19 +174,22 @@ jobs:
       # Platform app UI deps must be installed so each app's co-located tests
       # (e.g. the tasks markdown sanitizer contract) can resolve their
       # own npm dependencies (marked, dompurify, happy-dom). `test:platform-apps`
-      # runs `bun test` inside each src/platform/*/ui package. Mirrors the
+      # runs `bun test` inside each src/platform/*/ui and packages/*/ui package. Mirrors the
       # install loop inside build:platform-apps; CI doesn't build the app UIs for
       # the unit job, so the install must be explicit.
       - name: Install platform app UI dependencies
         run: bun run install:platform-apps
-      # The root unit suite (`test:unit`, the other half of `verify:test-unit`)
-      # runs once, in test-unit-bare-deps below: root deps alone are the stricter
-      # environment for it, and the web/app-UI installs here only serve `test:ui`.
+      # This job runs the rest of `verify:test-unit` (`test:ui` and `test:cli`).
+      # The root unit suite (`test:unit`) runs once, in test-unit-bare-deps below:
+      # root deps alone are the stricter environment for it, and the web/app-UI
+      # installs here only serve `test:ui`.
       - name: Web and platform app UI tests
         run: bun run test:ui
+      - name: CLI tests
+        run: bun run test:cli
 
   # The root unit suite must run on a fresh checkout with ONLY root deps — no
-  # `web/` or `src/platform/*/ui` install. `test-unit` above installs both, so it
+  # `web/`, `src/platform/*/ui` or `packages/*/ui` install. `test-unit` above installs both, so it
   # cannot catch a web-only (or app-UI-only) module leaking into the backend
   # test graph: such a regression stays green there and surfaces only on a
   # contributor's fresh clone/worktree (`bun install && bun test test/unit/`).
@@ -206,7 +212,7 @@ jobs:
         uses: actions/cache@v6
         with:
           path: ~/.bun/install/cache
-          key: ${{ runner.os }}-bun-${{ github.job }}-${{ hashFiles('bun.lock', 'web/bun.lock', 'src/platform/*/ui/bun.lock') }}
+          key: ${{ runner.os }}-bun-${{ github.job }}-${{ hashFiles('bun.lock', 'web/bun.lock', 'src/platform/*/ui/bun.lock', 'packages/*/ui/bun.lock') }}
           restore-keys: |
             ${{ runner.os }}-bun-${{ github.job }}-
             ${{ runner.os }}-bun-
@@ -215,30 +221,100 @@ jobs:
       - name: Unit tests must pass on root deps alone
         run: bun run test:unit
 
-  test-integration:
-    name: Integration Tests
+  # The integration suite runs as parallel jobs, `bun test --shard=K/N` over the files
+  # `bun test` discovers. `--timings` balances the shards by the per-file durations in
+  # test/integration/shard-timings.json, so a file's shard depends only on the file list
+  # and that committed file. A stale or incomplete timings file costs balance, never
+  # coverage. Each shard writes a JUnit report.
+  #
+  # `Integration Tests` below is the one status the main ruleset requires and release.yml
+  # reads, so the shard count can change without touching either. It fails unless every
+  # shard passed and the shards' reports together name every integration test file exactly
+  # once (scripts/integration-shard-coverage.ts). A file that registers no tests fails it
+  # too: it ran nothing.
+  test-integration-shard:
+    name: Integration Tests (shard ${{ matrix.shard }}/${{ strategy.job-total }})
     needs: verified-on-pr
     if: ${{ !cancelled() && needs.verified-on-pr.outputs.verified != 'true' && !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
+    strategy:
+      # Every shard runs to the end, so one red run reports every failing file.
+      fail-fast: false
+      matrix:
+        # The shard count is this list's length (strategy.job-total); add a number to add a shard.
+        shard: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@v7
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: ${{ env.BUN_VERSION }}
       # Why the key is per-job, and why `path:` must never grow to cover a
-      # node_modules tree: see the cache note above `jobs:`.
+      # node_modules tree: see the cache note above `jobs:`. The shards install the
+      # same set, so they share one entry; the first to finish saves it.
       - name: Cache bun dependencies
         uses: actions/cache@v6
         with:
           path: ~/.bun/install/cache
-          key: ${{ runner.os }}-bun-${{ github.job }}-${{ hashFiles('bun.lock', 'web/bun.lock', 'src/platform/*/ui/bun.lock') }}
+          key: ${{ runner.os }}-bun-${{ github.job }}-${{ hashFiles('bun.lock', 'web/bun.lock', 'src/platform/*/ui/bun.lock', 'packages/*/ui/bun.lock') }}
           restore-keys: |
             ${{ runner.os }}-bun-${{ github.job }}-
             ${{ runner.os }}-bun-
       - name: Install dependencies
         run: bun install --frozen-lockfile
       - name: Integration tests
-        run: bun run test:integration
+        env:
+          SHARD: ${{ matrix.shard }}
+          SHARDS: ${{ strategy.job-total }}
+        run: >-
+          bun run test:integration --shard="$SHARD/$SHARDS"
+          --timings=test/integration/shard-timings.json
+          --reporter=junit --reporter-outfile="integration-junit-$SHARD.xml"
+      - name: Upload the shard's JUnit report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: integration-junit-${{ matrix.shard }}
+          path: integration-junit-${{ matrix.shard }}.xml
+          # Bun reports a failed report write but still exits 0 on passing tests.
+          if-no-files-found: error
+          retention-days: 7
+
+  test-integration:
+    name: Integration Tests
+    needs: [verified-on-pr, test-integration-shard]
+    # The shards' condition, so this skips exactly when they do (a draft, or a main
+    # push the merge queue already verified) and runs when one of them fails.
+    if: ${{ !cancelled() && needs.verified-on-pr.outputs.verified != 'true' && !github.event.pull_request.draft }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Every shard passed
+        if: needs.test-integration-shard.result != 'success'
+        env:
+          RESULT: ${{ needs.test-integration-shard.result }}
+        run: |
+          echo "::error::An integration shard did not pass ($RESULT); see the Integration Tests (shard K/N) jobs."
+          exit 1
+      - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+      - name: Download the shards' JUnit reports
+        uses: actions/download-artifact@v8
+        with:
+          pattern: integration-junit-*
+          path: junit
+          merge-multiple: true
+      - name: Every integration test file ran in exactly one shard
+        run: bun --no-env-file scripts/integration-shard-coverage.ts junit shard-timings.json
+      # This run's per-file durations. To rebalance the shards, download it from a recent
+      # main run (`gh run download <run-id> -n integration-shard-timings`) and commit it
+      # over test/integration/shard-timings.json.
+      - name: Upload the measured timings
+        uses: actions/upload-artifact@v7
+        with:
+          name: integration-shard-timings
+          path: shard-timings.json
+          retention-days: 30
 
   # Does this push change anything that ships in an image? Gates only the edge
   # bump (roll-staging-edge) — NOT build-and-push, which still publishes a
@@ -320,17 +396,26 @@ jobs:
   # merge-queue run verified-on-pr matched), which closes the "deployed a tag that was
   # never pushed" hole.
   #
-  # The ECR repos are immutable: a `<sha>` tag is written once. Both steps pass
-  # `skip-existing`, so a tag already pushed for this commit skips its build.
-  # A second push run of the same commit, or "Re-run failed jobs" after a
-  # partial push, then completes instead of failing on the immutable tag.
+  # The `:<sha>` tag is a multi-platform index (linux/amd64 + linux/arm64), so the
+  # public images run natively on arm64 hosts and an amd64 node still pulls the
+  # amd64 image. Each platform builds natively on its own runner (build-image): the
+  # runtime is Bun, which crashes under QEMU emulation. Each leg pushes its image
+  # to ECR untagged by digest; build-and-push then joins the digests under the one
+  # `:<sha>` tag. release.yml retags and copies that index whole.
+  #
+  # The ECR repos are immutable: a `<sha>` tag is written once. Both jobs skip
+  # an image whose `<sha>` tag already holds this commit's build, so a second
+  # push run of the same commit, or "Re-run failed jobs" after a partial push,
+  # completes instead of failing on the immutable tag. A leg pushes untagged, so
+  # rebuilding a leg never collides with anything; re-running every build-image
+  # leg is always safe.
   #
   # `if` restricts this to direct pushes to main (post-merge), never PRs — so
   # the OIDC/ECR credentials are never exposed to fork PRs, and only verified
   # main commits get published.
-  build-and-push:
-    name: Build & Push Images
-    needs: [lint-and-check, test-unit, test-unit-bare-deps, test-integration]
+  build-image:
+    name: Build image (${{ matrix.arch }})
+    needs: [lint-and-check, test-unit, test-unit-bare-deps, test-integration-shard, test-integration]
     # `!failure() && !cancelled()` rather than the default success(): the checks
     # are skipped, not failed, when verified-on-pr found this tree already passed,
     # and a skipped need would otherwise skip this job too.
@@ -338,18 +423,33 @@ jobs:
       github.event_name == 'push' && github.ref == 'refs/heads/main'
       && !failure() && !cancelled()
     # Two push runs of one commit (a duplicate push delivery) would otherwise build
-    # side by side, both find no `<sha>` tag, and the second push fails on the
-    # immutable tag. Queued per commit, the second starts after the first has
-    # pushed, and skip-existing then skips its builds.
+    # side by side. Queued per commit and platform, the second starts after the
+    # first has finished, and skip-existing then skips its builds once the first
+    # run has tagged the merged image.
     concurrency:
-      group: build-and-push-${{ github.sha }}
+      group: build-image-${{ github.sha }}-${{ matrix.arch }}
       cancel-in-progress: false
-    runs-on: ubuntu-latest
+    strategy:
+      # One platform failing leaves the other's digest in place, so "Re-run failed
+      # jobs" rebuilds only the failed platform.
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-latest
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
     permissions:
       id-token: write
       contents: read
+    # Each leg sets only its own architecture's outputs; a matrix job's outputs
+    # merge across legs, so build-and-push sees both.
     outputs:
-      sha: ${{ steps.tag.outputs.sha }}
+      runtime_amd64: ${{ steps.digests.outputs.runtime_amd64 }}
+      runtime_arm64: ${{ steps.digests.outputs.runtime_arm64 }}
+      web_amd64: ${{ steps.digests.outputs.web_amd64 }}
+      web_arm64: ${{ steps.digests.outputs.web_arm64 }}
     steps:
       - uses: actions/checkout@v7
       # buildx (docker-container driver) is required for the GitHub Actions
@@ -367,22 +467,106 @@ jobs:
         id: tag
         run: echo "sha=$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
       - name: Build and push platform image
+        id: runtime
         uses: ./.github/actions/build-push-image
         with:
           context: .
           file: Dockerfile
+          platform: linux/${{ matrix.arch }}
           cache-scope: platform
           skip-existing: "true"
           build-args: BUILD_SHA=${{ steps.tag.outputs.sha }}
           tags: ${{ steps.ecr.outputs.registry }}/nimblebrain/nimblebrain-runtime:${{ steps.tag.outputs.sha }}
+          push-by-digest: ${{ steps.ecr.outputs.registry }}/nimblebrain/nimblebrain-runtime
       - name: Build and push web image
+        id: web
         uses: ./.github/actions/build-push-image
         with:
           context: web
           file: web/Dockerfile
+          platform: linux/${{ matrix.arch }}
           cache-scope: web
           skip-existing: "true"
           tags: ${{ steps.ecr.outputs.registry }}/nimblebrain/nimblebrain-web:${{ steps.tag.outputs.sha }}
+          push-by-digest: ${{ steps.ecr.outputs.registry }}/nimblebrain/nimblebrain-web
+      - name: Record digests
+        id: digests
+        env:
+          ARCH: ${{ matrix.arch }}
+          RUNTIME: ${{ steps.runtime.outputs.digest }}
+          WEB: ${{ steps.web.outputs.digest }}
+        run: |
+          if [ -n "$RUNTIME" ]; then echo "runtime_$ARCH=$RUNTIME" >> "$GITHUB_OUTPUT"; fi
+          if [ -n "$WEB" ]; then echo "web_$ARCH=$WEB" >> "$GITHUB_OUTPUT"; fi
+          echo "runtime ${RUNTIME:-skipped (tag exists)}, web ${WEB:-skipped (tag exists)}"
+
+  # Join the per-platform digests under the `:<sha>` tag, one multi-platform index
+  # per image. An image whose tag already holds this commit's build is skipped (see
+  # skip-existing in the build-push-image action); otherwise both platforms' digests
+  # must be present, or the job fails before writing the immutable tag.
+  build-and-push:
+    name: Build & Push Images
+    needs: build-image
+    if: >-
+      github.event_name == 'push' && github.ref == 'refs/heads/main'
+      && !failure() && !cancelled()
+    concurrency:
+      group: build-and-push-${{ github.sha }}
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+      contents: read
+    outputs:
+      sha: ${{ steps.tag.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/setup-buildx-action@v4
+      - uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: us-east-1
+      - uses: aws-actions/amazon-ecr-login@v2
+        id: ecr
+      - name: Set image tag
+        id: tag
+        run: echo "sha=$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
+      - name: Tag the multi-platform images
+        env:
+          REG: ${{ steps.ecr.outputs.registry }}
+          SHA: ${{ steps.tag.outputs.sha }}
+          REVISION: ${{ github.sha }}
+          RUNTIME_AMD64: ${{ needs.build-image.outputs.runtime_amd64 }}
+          RUNTIME_ARM64: ${{ needs.build-image.outputs.runtime_arm64 }}
+          WEB_AMD64: ${{ needs.build-image.outputs.web_amd64 }}
+          WEB_ARM64: ${{ needs.build-image.outputs.web_arm64 }}
+        run: |
+          set -euo pipefail
+          merge() {
+            local repo="$REG/nimblebrain/$1" amd64="$2" arm64="$3"
+            local tag="$repo:$SHA" out
+            if out=$(docker buildx imagetools inspect "$tag" --format '{{json .Image}}' 2>&1); then
+              if grep -qE "\"org\.opencontainers\.image\.revision\": *\"$REVISION\"" <<< "$out"; then
+                echo "exists: $tag"; return 0
+              fi
+              echo "::error::$tag exists but is not an image of $REVISION"; exit 1
+            elif ! grep -qF ": not found" <<< "$out"; then
+              echo "::error::could not inspect $tag: $out"; exit 1
+            fi
+            if [ -z "$amd64" ] || [ -z "$arm64" ]; then
+              echo "::error::$tag is missing and a platform digest is absent (amd64='$amd64' arm64='$arm64'); re-run the build-image jobs"
+              exit 1
+            fi
+            docker buildx imagetools create -t "$tag" "$repo@$amd64" "$repo@$arm64"
+            # The tag must resolve to both platforms before staging rolls onto it.
+            platforms=$(docker buildx imagetools inspect "$tag" --raw \
+              | jq -r '[.manifests[].platform | select(.os != "unknown") | "\(.os)/\(.architecture)"] | sort | join(",")')
+            [ "$platforms" = "linux/amd64,linux/arm64" ] \
+              || { echo "::error::$tag holds '$platforms', expected linux/amd64,linux/arm64"; exit 1; }
+            echo "tagged $tag ($platforms)"
+          }
+          merge nimblebrain-runtime "$RUNTIME_AMD64" "$RUNTIME_ARM64"
+          merge nimblebrain-web "$WEB_AMD64" "$WEB_ARM64"
 
   # Roll the staging "edge" channel onto this build. Fires a single
   # repository_dispatch into the private deploy-config repo, whose staging

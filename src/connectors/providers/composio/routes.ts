@@ -1,22 +1,33 @@
-import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import { type Context, Hono } from "hono";
 import { requireAuth } from "../../../api/middleware/auth.ts";
 import { requireWorkspace, WORKSPACE_ROUTE_PREFIX } from "../../../api/middleware/workspace.ts";
 import {
-  profileConnectorsUrl,
-  workspaceConnectorsUrl,
+  connectorReturnUrl,
+  type ReturnTarget,
+  resolveReturnTarget,
 } from "../../../api/routes/connectors-redirect.ts";
-import { reinitiateParagraph, successPage } from "../../../api/routes/oauth-success-page.ts";
+import { reinitiateParagraph } from "../../../api/routes/oauth-error-page.ts";
 import type { ComposioInitiateResponse } from "../../../api/schemas/responses.ts";
 import { type AppContext, type AppEnv, apiError, json } from "../../../api/types.ts";
 import { WORKSPACE_PRINCIPAL_ID } from "../../../connectors/runtime/connection.ts";
 import { slugifyServerName } from "../../../connectors/runtime/paths.ts";
 import { type ConnectorOwner, connectorOwnerKey } from "../../../identity/connector-owner.ts";
 import { IdentityConnectorStore } from "../../../identity/connector-store.ts";
+import {
+  browserBindingMatches,
+  buildFlowCookie,
+  mintBrowserBinding,
+} from "../../../oauth/flow-binding.ts";
 import { log } from "../../../observability/log.ts";
+import type { CatalogOwner } from "../../catalog/binding.ts";
 import type { ConnectorCatalogEntry } from "../../catalog/types.ts";
 import { composioAuthConfigId, validateComposioConfig } from "./config.ts";
-import { consumeConnectFlow, registerConnectFlow } from "./connect-flow-registry.ts";
+import {
+  consumeConnectFlow,
+  peekConnectFlow,
+  registerConnectFlow,
+} from "./connect-flow-registry.ts";
 import { type ComposioConnection, saveComposioConnection } from "./connection.ts";
 import {
   COMPOSIO_CALLBACK_PATH,
@@ -37,19 +48,19 @@ import {
  * Three endpoints:
  *
  * - `POST /v1/workspaces/:wsId/composio-auth/initiate` (workspace-authed):
- *   asks Composio to begin a connection for this workspace, sets a session-
- *   bound `nb_composio_state` cookie, and returns the redirect URL the
+ *   asks Composio to begin a connection for a connector installed in this
+ *   workspace, binds the caller's browser with a random `nb_composio_state`
+ *   cookie, which only this host can set (`src/oauth/flow-binding.ts`), and returns the redirect URL the
  *   browser should navigate to. **POST-only**, and a cross-site write under
  *   `/v1/workspaces/` is refused — same posture as the workspace
  *   `mcp-auth/initiate`.
  *
  * - `GET /v1/composio-auth/callback` (unauthenticated): the return
- *   leg from Composio after the user consents at the vendor. Recovers
- *   the (owner, connectorId) from the server-side flow record that an
- *   authenticated `/initiate` created under the URL nonce — never from
- *   the query — so an unauthenticated caller can't land a connection
- *   under another owner. A session cookie binds the nonce to the
- *   calling browser on top. Then writes `connection.json`.
+ *   leg from Composio after the user consents at the vendor. Admits only
+ *   the browser the initiate bound, consumes the flow, and writes
+ *   `connection.json` from the server-side flow record: the owner, the
+ *   connector and the connected account all come from what the initiate
+ *   recorded, never from the query.
  *
  * - `GET /v1/composio-auth/proxy` (unauthenticated): white-label
  *   forwarder. Registered with the vendor as our OAuth client's
@@ -93,9 +104,23 @@ function isValidConnectorId(cid: string): boolean {
   return CID_RE.test(cid) && !cid.includes("..") && !cid.includes("//");
 }
 
-/** Where the browser returns after a successful connect — the owner's connectors surface. */
-function connectorsReturnUrl(owner: ConnectorOwner): string {
-  return owner.type === "workspace" ? workspaceConnectorsUrl(owner.wsId) : profileConnectorsUrl();
+/**
+ * Where the browser returns after a successful connect: the owner's workspace's
+ * Plugins page, or for a personal connector the workspace its connect was
+ * started from (`returnTarget`, reopening its conversation if it names one),
+ * else the profile.
+ */
+function connectorsReturnUrl(
+  owner: ConnectorOwner,
+  returnTarget: ReturnTarget | undefined,
+  connected?: string,
+): string {
+  const isWorkspace = owner.type === "workspace";
+  return connectorReturnUrl(
+    isWorkspace ? owner.wsId : returnTarget?.wsId,
+    connected ? { serverName: connected, owner: isWorkspace ? "workspace" : "person" } : undefined,
+    isWorkspace ? undefined : returnTarget?.conversationId,
+  );
 }
 
 export function composioAuthRoutes(ctx: AppContext) {
@@ -118,7 +143,13 @@ export function composioAuthRoutes(ctx: AppContext) {
       const { connectorId } = parsed;
       const wsId = c.var.workspaceId;
 
-      const entry = await loadInitiateCatalogEntry(ctx, connectorId);
+      // Connecting writes the workspace's connection for this connector, so it
+      // must be installed here first — mirrors the OAuth `/initiate`.
+      if (!ctx.runtime.getLifecycle().getInstance(slugifyServerName(connectorId), wsId)) {
+        return apiError(404, "connector_not_found", `Connector "${connectorId}" not installed.`);
+      }
+
+      const entry = await loadInitiateCatalogEntry(ctx, connectorId, { kind: "workspace", wsId });
       if (entry instanceof Response) return entry;
 
       const creds = resolveComposioCredentials(entry, connectorId, wsId);
@@ -138,15 +169,19 @@ export function composioAuthRoutes(ctx: AppContext) {
   // ── POST /v1/composio-auth/initiate-identity ──────────────────────
   // The identity-plane sibling of `/initiate`: connect a PERSONAL Composio
   // connector on the caller's own identity (the "Connect" click from the
-  // profile). No workspace — the connection binds `{type:"user"}`, its
-  // `connection.json` lives under the user's credential root, and the callback
-  // lands the user on `/profile/connectors`.
+  // profile or a workspace's Plugins page). No workspace owns it — the connection
+  // binds `{type:"user"}` and its `connection.json` lives under the user's
+  // credential root. The callback lands the user on the Plugins page of
+  // `returnWorkspaceId` when the body names one (reopening the chat on
+  // `returnConversationId` when it names one too), else on `/profile/connectors`.
   app.post("/v1/composio-auth/initiate-identity", requireAuth(ctx.authOptions), async (c) => {
     const parsed = await parseInitiateRequest(c);
     if (parsed instanceof Response) return parsed;
     const { connectorId } = parsed;
 
     const userId = ctx.runtime.resolveRequestUserId(c.var.identity);
+    const returnTarget = await resolveReturnTarget(ctx.workspaceStore, ctx.runtime, parsed, userId);
+    if (returnTarget instanceof Response) return returnTarget;
 
     // A personal connector must be installed on the caller's identity before it
     // can be connected — mirrors the OAuth identity initiate
@@ -162,7 +197,7 @@ export function composioAuthRoutes(ctx: AppContext) {
       return apiError(404, "connector_not_found", `"${serverName}" is not one of your connectors.`);
     }
 
-    const entry = await loadInitiateCatalogEntry(ctx, connectorId);
+    const entry = await loadInitiateCatalogEntry(ctx, connectorId, { kind: "person", userId });
     if (entry instanceof Response) return entry;
 
     // `resolveComposioCredentials` uses its second arg only for log context —
@@ -177,6 +212,7 @@ export function composioAuthRoutes(ctx: AppContext) {
       owner: { type: "user", userId },
       apiKey,
       authConfigId,
+      returnTarget,
     });
   });
 
@@ -187,9 +223,16 @@ export function composioAuthRoutes(ctx: AppContext) {
 
     const validated = await validateCallbackParams(c);
     if (validated instanceof Response) return validated;
-    const { connectedAccountId, status, cid, owner } = validated;
+    const { connectedAccountId, status, cid, owner, returnTarget } = validated;
 
-    const entry = await loadCallbackCatalogEntry(ctx, c, cid);
+    const entry = await loadCallbackCatalogEntry(
+      ctx,
+      c,
+      cid,
+      owner.type === "workspace"
+        ? { kind: "workspace", wsId: owner.wsId }
+        : { kind: "person", userId: owner.userId },
+    );
     if (entry instanceof Response) return entry;
 
     const composioUser = composioUserId(owner);
@@ -220,14 +263,12 @@ export function composioAuthRoutes(ctx: AppContext) {
 
     await recoverCallbackSource(ctx, cid, owner);
 
-    // One-shot cookie — clear on success so a refresh of this page
-    // can't be used as a replay vector.
-    c.header("Set-Cookie", buildComposioStateCookie("", 0, ctx.secureCookies));
+    // One-shot cookie — clear on success so the callback URL can't be
+    // replayed.
+    c.header("Set-Cookie", buildComposioStateCookie("", 0));
 
-    const returnUrl = connectorsReturnUrl(owner);
-    const page = successPage("Connection complete", returnUrl);
-    c.header("Content-Security-Policy", page.csp);
-    return c.html(page.html);
+    // Back to the connectors page, naming what connected; the page confirms it.
+    return c.redirect(connectorsReturnUrl(owner, returnTarget, slugifyServerName(cid)), 302);
   });
 
   // ── GET /v1/composio-auth/proxy ───────────────────────────────────
@@ -275,8 +316,10 @@ function errMessage(err: unknown): string {
 /** Parse the initiate body and validate `connectorId` is a catalog id, else an error Response. */
 async function parseInitiateRequest(
   c: Context<AppEnv>,
-): Promise<{ connectorId: string } | Response> {
-  let body: { connectorId?: unknown };
+): Promise<
+  { connectorId: string; returnWorkspaceId: unknown; returnConversationId: unknown } | Response
+> {
+  let body: { connectorId?: unknown; returnWorkspaceId?: unknown; returnConversationId?: unknown };
   try {
     body = await c.req.json();
   } catch {
@@ -286,15 +329,20 @@ async function parseInitiateRequest(
   if (!connectorId || !isValidConnectorId(connectorId)) {
     return apiError(400, "bad_request", "connectorId is required and must be a catalog id.");
   }
-  return { connectorId };
+  return {
+    connectorId,
+    returnWorkspaceId: body.returnWorkspaceId,
+    returnConversationId: body.returnConversationId,
+  };
 }
 
 /** Load `connectorId` from the catalog and confirm it is Composio-backed, else an error Response. */
 async function loadInitiateCatalogEntry(
   ctx: AppContext,
   connectorId: string,
+  owner: CatalogOwner,
 ): Promise<ComposioCatalogEntry | Response> {
-  const directory = ctx.runtime.getConnectorCatalog();
+  const directory = ctx.runtime.getConnectorCatalog(owner);
   const entry = await directory.catalogById(connectorId);
   if (!entry) {
     return apiError(404, "connector_not_found", `Connector "${connectorId}" not in catalog.`);
@@ -360,9 +408,10 @@ async function adoptExistingComposioConnection(
     owner: ConnectorOwner;
     apiKey: string;
     authConfigId: string;
+    returnTarget?: ReturnTarget;
   },
 ): Promise<Response | null> {
-  const { entry, connectorId, owner, apiKey, authConfigId } = args;
+  const { entry, connectorId, owner, apiKey, authConfigId, returnTarget } = args;
   const composioUser = composioUserId(owner);
   const ownerLabel = connectorOwnerKey(owner);
   // The chat-side `manageConnections` flow and an earlier explicit
@@ -418,7 +467,7 @@ async function adoptExistingComposioConnection(
         return apiError(
           502,
           "composio_adopt_source_start_failed",
-          "Reconnect failed: the existing Composio account was found but the MCP source could not start. Try Disconnect, then Connect again.",
+          "Reconnect failed: the existing Composio account was found but the MCP source could not start. Try Sign out, then Connect again.",
         );
       }
       const connection: ComposioConnection = {
@@ -439,7 +488,7 @@ async function adoptExistingComposioConnection(
         );
       }
       return json<ComposioInitiateResponse>({
-        authorizationUrl: connectorsReturnUrl(owner),
+        authorizationUrl: connectorsReturnUrl(owner, returnTarget),
         alreadyConnected: true,
       });
     }
@@ -466,29 +515,30 @@ async function connectComposio(
     owner: ConnectorOwner;
     apiKey: string;
     authConfigId: string;
+    /** A personal connect's starting workspace and conversation, checked by the caller. */
+    returnTarget?: ReturnTarget;
   },
 ): Promise<Response> {
   const adopted = await adoptExistingComposioConnection(ctx, args);
   if (adopted) return adopted;
-  return initiateFreshComposioConnection(ctx, {
+  return initiateFreshComposioConnection({
     connectorId: args.connectorId,
     owner: args.owner,
     apiKey: args.apiKey,
     authConfigId: args.authConfigId,
+    ...(args.returnTarget ? { returnTarget: args.returnTarget } : {}),
   });
 }
 
 /** Begin a fresh Composio OAuth connection: bind the state cookie and return the vendor authorization URL. */
-async function initiateFreshComposioConnection(
-  ctx: AppContext,
-  args: {
-    connectorId: string;
-    owner: ConnectorOwner;
-    apiKey: string;
-    authConfigId: string;
-  },
-): Promise<Response> {
-  const { connectorId, owner, apiKey, authConfigId } = args;
+async function initiateFreshComposioConnection(args: {
+  connectorId: string;
+  owner: ConnectorOwner;
+  apiKey: string;
+  authConfigId: string;
+  returnTarget?: ReturnTarget;
+}): Promise<Response> {
+  const { connectorId, owner, apiKey, authConfigId, returnTarget } = args;
   const composioUser = composioUserId(owner);
   const ownerLabel = connectorOwnerKey(owner);
   const nonce = randomBytes(32).toString("hex");
@@ -517,41 +567,67 @@ async function initiateFreshComposioConnection(
   }
 
   // Register the flow only once Composio has accepted the initiate, so a failed
-  // initiate leaves no orphan record. The nonce is a value only this
-  // authenticated initiate could mint — that's what makes the record the
-  // callback's anti-forgery gate.
-  registerConnectFlow(nonce, owner, connectorId);
+  // initiate leaves no orphan record. The record keeps the connected account
+  // `link()` created: that account, not one the callback's query names, is the
+  // one the callback persists. The browser binding's cookie goes only to this
+  // caller (scoped to the callback path), and the record keeps only its hash.
+  const binding = mintBrowserBinding();
+  registerConnectFlow(nonce, {
+    owner,
+    connectorId,
+    connectedAccountId: initiateResponse.connectedAccountId,
+    bindingHash: binding.bindingHash,
+    ...(returnTarget ? { returnWsId: returnTarget.wsId } : {}),
+    ...(returnTarget?.conversationId ? { returnConversationId: returnTarget.conversationId } : {}),
+  });
 
-  // Cookie scoped to /v1/composio-auth/callback so it's only sent on the return
-  // leg — never leaked to /initiate calls on adjacent paths or to the SPA. The
-  // server-side flow record is the anti-forgery gate; the cookie only adds
-  // browser-context binding — a third-party web origin can't set this same-origin
-  // HttpOnly cookie in the victim's browser. It is NOT tamper resistance: the
-  // value is sha256(nonce) and the nonce rides in the callback URL, so any client
-  // that already holds the nonce recomputes it. Kept for parity with
-  // /v1/mcp-auth/callback as cheap defense-in-depth.
-  const stateHash = sha256Hex(nonce);
   return json<ComposioInitiateResponse>({ authorizationUrl: initiateResponse.redirectUrl }, 200, {
-    "Set-Cookie": buildComposioStateCookie(stateHash, 900, ctx.secureCookies),
+    "Set-Cookie": buildComposioStateCookie(binding.cookieValue, 900),
   });
 }
 
-/** Validate the callback (nonce, browser-binding cookie, server-side flow record) and return the trusted (owner, connectorId) plus the vendor fields, or an error Response. */
+/**
+ * Validate the callback and return what to persist, or an error Response.
+ *
+ * Order matters. The nonce finds the flow, and the browser binding is checked
+ * before anything else, so a request from a browser the initiate did not bind
+ * neither completes nor ends someone else's flow. Once the binding verifies,
+ * the flow is consumed whatever the outcome: a denied or failed callback
+ * cannot be replayed with other parameters. The connected account is the one
+ * the initiate recorded; the query's id is only a cross-check, and a callback
+ * that names another account is refused.
+ */
 async function validateCallbackParams(c: Context<AppEnv>): Promise<
   | {
       connectedAccountId: string;
       status: string;
       cid: string;
       owner: ConnectorOwner;
+      returnTarget?: ReturnTarget;
     }
   | Response
 > {
-  const connectedAccountId =
-    c.req.query("connectedAccountId") ?? c.req.query("connected_account_id");
-  const status = c.req.query("status") ?? "ACTIVE";
-  const error = c.req.query("error");
   const nonce = c.req.query("n");
+  if (!nonce) {
+    return c.text("missing nonce", 400);
+  }
 
+  const pending = peekConnectFlow(nonce);
+  if (!pending) {
+    return errorPage(c, "<h3>Unknown or expired authorization flow.</h3>");
+  }
+  if (
+    !browserBindingMatches(c.req.header("cookie"), COMPOSIO_STATE_COOKIE, [pending.bindingHash])
+  ) {
+    return errorPage(c, "<h3>Authorization session mismatch.</h3>");
+  }
+  // Bound to this browser: from here every outcome ends the flow.
+  const flow = consumeConnectFlow(nonce);
+  if (!flow) {
+    return errorPage(c, "<h3>Unknown or expired authorization flow.</h3>");
+  }
+
+  const error = c.req.query("error");
   if (error) {
     c.header("Content-Security-Policy", ERROR_PAGE_CSP);
     return c.html(
@@ -571,6 +647,7 @@ async function validateCallbackParams(c: Context<AppEnv>): Promise<
   // Deny-listed rather than allow-listed on purpose: an unrecognised status
   // keeps today's behaviour, where an allow-list would turn one unseen success
   // spelling into "nobody can connect anything".
+  const status = c.req.query("status") ?? "ACTIVE";
   if (FAILED_CALLBACK_STATUSES.has(status.trim().toLowerCase())) {
     c.header("Content-Security-Policy", ERROR_PAGE_CSP);
     return c.html(
@@ -579,43 +656,36 @@ async function validateCallbackParams(c: Context<AppEnv>): Promise<
       400,
     );
   }
-  if (!nonce) {
-    return c.text("missing nonce", 400);
-  }
-  if (!connectedAccountId) {
+
+  // Composio appends the account it created at initiate. Its absence means the
+  // return did not come from a completed hosted flow; a different id is not
+  // this flow's account. Either way nothing is persisted.
+  const queryAccountId = c.req.query("connectedAccountId") ?? c.req.query("connected_account_id");
+  if (!queryAccountId) {
     return c.text("missing connectedAccountId", 400);
   }
-
-  // Browser-context binding (defense-in-depth): the cookie set by /initiate must
-  // hash to the nonce. This only stops a third-party web origin from driving the
-  // callback in the victim's browser — a client that holds the nonce recomputes
-  // sha256(nonce) itself. The server-side record consumed below is the real gate.
-  const cookieValue = readCookie(c.req.header("cookie"), "nb_composio_state");
-  if (!cookieValue || !timingSafeEqualHex(cookieValue, sha256Hex(nonce))) {
-    c.header("Content-Security-Policy", ERROR_PAGE_CSP);
-    return c.html(
-      "<html><body><h3>Authorization session mismatch.</h3>" +
-        `${reinitiateParagraph()}</body></html>`,
-      400,
-    );
+  if (queryAccountId !== flow.connectedAccountId) {
+    log.warn("[composio-auth] callback named a connected account other than the flow's", {
+      event: "composio_auth.callback",
+      outcome: "account_mismatch",
+      connector: flow.connectorId,
+      owner: connectorOwnerKey(flow.owner),
+    });
+    return errorPage(c, "<h3>Connection does not match this authorization flow.</h3>");
   }
 
-  // Anti-forgery gate: recover (owner, connectorId) from the server-side record
-  // an authenticated /initiate created under this nonce. No record ⟹ the nonce
-  // was never issued (or is already used / expired) — reject rather than trust
-  // the query. This is what stops an unauthenticated caller from landing a
-  // connection under another owner. One-shot: `consume` removes the record.
-  const flow = consumeConnectFlow(nonce);
-  if (!flow) {
-    c.header("Content-Security-Policy", ERROR_PAGE_CSP);
-    return c.html(
-      "<html><body><h3>Unknown or expired authorization flow.</h3>" +
-        `${reinitiateParagraph()}</body></html>`,
-      400,
-    );
-  }
+  const { connectorId: cid, owner, connectedAccountId, returnWsId, returnConversationId } = flow;
+  if (!returnWsId) return { connectedAccountId, status, cid, owner };
+  const returnTarget: ReturnTarget = returnConversationId
+    ? { wsId: returnWsId, conversationId: returnConversationId }
+    : { wsId: returnWsId };
+  return { connectedAccountId, status, cid, owner, returnTarget };
+}
 
-  return { connectedAccountId, status, cid: flow.connectorId, owner: flow.owner };
+/** A 400 error page with the restrictive CSP and the "connect again" hint. */
+function errorPage(c: Context<AppEnv>, heading: string): Response {
+  c.header("Content-Security-Policy", ERROR_PAGE_CSP);
+  return c.html(`<html><body>${heading}${reinitiateParagraph()}</body></html>`, 400);
 }
 
 /** Load a callback `cid` from the catalog and confirm it is Composio-backed, else an error Response. */
@@ -623,8 +693,9 @@ async function loadCallbackCatalogEntry(
   ctx: AppContext,
   c: Context<AppEnv>,
   cid: string,
+  owner: CatalogOwner,
 ): Promise<ComposioCatalogEntry | Response> {
-  const directory = ctx.runtime.getConnectorCatalog();
+  const directory = ctx.runtime.getConnectorCatalog(owner);
   const entry = await directory.catalogById(cid);
   if (entry?.auth !== "composio" || !entry.composio) {
     return c.text(`connector "${cid}" is not Composio-backed`, 400);
@@ -681,44 +752,11 @@ async function recoverCallbackSource(
   }
 }
 
-/** Build the `nb_composio_state` Set-Cookie value scoped to the callback path. */
-function buildComposioStateCookie(value: string, maxAgeSeconds: number, secure: boolean): string {
-  const parts = [
-    `nb_composio_state=${value}`,
-    "HttpOnly",
-    "SameSite=Lax",
-    "Path=/v1/composio-auth/callback",
-    `Max-Age=${maxAgeSeconds}`,
-  ];
-  if (secure) parts.push("Secure");
-  return parts.join("; ");
-}
+const COMPOSIO_STATE_COOKIE = "nb_composio_state";
 
-// ── Helpers shared with mcp-auth.ts in shape (kept inline to avoid
-// cross-route coupling — these are stock building blocks). ─────────
-
-function sha256Hex(input: string): string {
-  return createHash("sha256").update(input).digest("hex");
-}
-
-const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
-function timingSafeEqualHex(a: string, b: string): boolean {
-  if (!SHA256_HEX_RE.test(a) || !SHA256_HEX_RE.test(b)) return false;
-  return timingSafeEqual(Buffer.from(a, "hex"), Buffer.from(b, "hex"));
-}
-
-function readCookie(header: string | undefined, name: string): string | null {
-  if (!header) return null;
-  const parts = header.split(";");
-  for (const part of parts) {
-    const trimmed = part.trim();
-    const eq = trimmed.indexOf("=");
-    if (eq < 0) continue;
-    const k = trimmed.slice(0, eq);
-    const v = trimmed.slice(eq + 1);
-    if (k === name) return v;
-  }
-  return null;
+/** Build the `__Host-nb_composio_state` flow cookie. */
+function buildComposioStateCookie(value: string, maxAgeSeconds: number): string {
+  return buildFlowCookie(COMPOSIO_STATE_COOKIE, value, maxAgeSeconds);
 }
 
 function escapeHtml(s: string): string {

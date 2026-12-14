@@ -118,7 +118,8 @@ function promptText(): string {
 async function callTool(name: string, input: Record<string, unknown>) {
   const registry = runtime.getRegistryForWorkspace(TEST_WORKSPACE_ID);
   const result = await runWithRequestContext(
-    { identity: DEV_IDENTITY, workspaceId: TEST_WORKSPACE_ID },
+    // The Skills settings page's REST door, where an always-on skill is written.
+    { identity: DEV_IDENTITY, workspaceId: TEST_WORKSPACE_ID, shellCall: true },
     () => registry.execute({ id: `t-${Math.random()}`, name, input }),
   );
   return { content: extractText(result.content), isError: result.isError ?? false };
@@ -265,7 +266,9 @@ describe("muting a skill is conversation-scoped", () => {
     // The skill is untouched, and the failure named the reason.
     await chat("after", conv);
     expect(promptText()).toContain(MARKER);
-    const events = await (await runtime.resolveConversationStore(conv))?.readEvents(conv);
+    const events = await (
+      await runtime.resolveConversationStore(TEST_WORKSPACE_ID, conv, DEV_IDENTITY.id)
+    )?.readEvents(conv);
     const errored = events?.find(
       (e) => e.type === "tool.done" && e.name === "skills__deactivate" && e.ok === false,
     );

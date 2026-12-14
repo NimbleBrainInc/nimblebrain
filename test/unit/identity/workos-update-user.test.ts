@@ -94,6 +94,12 @@ describe("WorkOS updateUser", () => {
     expect(recorded.userUpdates).toEqual([{ userId: "user_bo", firstName: "Bo", lastName: "" }]);
   });
 
+  it("writes a name the local profile already has, since the local copy can be stale", async () => {
+    const { provider, recorded } = makeProvider("member");
+    await provider.updateUser("user_bo", { displayName: "Bo Old" });
+    expect(recorded.userUpdates).toHaveLength(1);
+  });
+
   it("refuses an email change", async () => {
     const { provider, recorded } = makeProvider("member");
     await expect(provider.updateUser("user_bo", { email: "new@example.com" })).rejects.toThrow(

@@ -128,6 +128,7 @@ describe("skills source — tools list", () => {
     const names = tools.tools.map((t) => t.name).sort();
     expect(names).toEqual([
       "activate",
+      "copy",
       "create",
       "deactivate",
       "delete",
@@ -136,6 +137,7 @@ describe("skills source — tools list", () => {
       "loading_log",
       "read",
       "restore",
+      "set_here",
       "set_status",
       "update",
     ]);
@@ -228,6 +230,8 @@ describe("skills source — unattended-run wall", () => {
     "deactivate",
     "restore",
     "set_status",
+    "set_here",
+    "copy",
   ];
   const READS = ["list", "read", "history", "loading_log"];
 

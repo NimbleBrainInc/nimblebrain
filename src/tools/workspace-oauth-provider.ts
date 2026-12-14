@@ -6,14 +6,17 @@ import type {
   OAuthClientMetadata,
   OAuthClientProvider,
   OAuthTokens,
+  StoredOAuthTokens,
 } from "@modelcontextprotocol/client";
 import { type FetchLike, UnauthorizedError } from "@modelcontextprotocol/client";
 import { DEFAULT_OAUTH_CLIENT_IDENTITY, type OAuthClientIdentity } from "../brand/index.ts";
+import { loopbackDial } from "../connectors/runtime/host-loopback.ts";
 import { validateConnectorUrl } from "../connectors/runtime/url-validator.ts";
 import type { ConnectorOwner } from "../identity/connector-owner.ts";
 import { log } from "../observability/log.ts";
 import { validateAdditionalAuthorizationParams } from "../util/oauth-params.ts";
 import type { WorkspaceContext } from "../workspace/context.ts";
+import { CredentialSealError } from "./credential-seal.ts";
 import { McpOAuthRecords } from "./mcp-oauth-records.ts";
 import {
   type AuthorizationResponse,
@@ -204,8 +207,8 @@ export interface WorkspaceOAuthProviderOptions {
    * AbortSignal threaded into every outbound `fetch()` the provider
    * makes — the redirect-probe loop in `redirectToAuthorization` and
    * the revocation requests in `revokeAndDeleteTokens`. Lifecycle
-   * aborts this when its 15s `startAuth` timeout fires (or when the
-   * race resolves cleanly), so an unresponsive auth server's TCP
+   * aborts this when a `startAuth` attempt fails or Disconnect's 15s
+   * revocation deadline expires, so an unresponsive auth server's TCP
    * read doesn't outlive the user's intent.
    *
    * Optional — flows started outside the lifecycle path (CLI utilities,
@@ -283,20 +286,17 @@ function applyConfiguredScopes(url: URL, scopes: string[] | undefined): void {
  * preserving order.
  *
  * Best-effort — network errors at the protected-resource layer return
- * just the connector-origin fallback. SSRF-validated by the caller (the
- * fetcher itself doesn't enforce, since revocation discovery happens
- * post-auth in a trusted context).
+ * just the connector-origin fallback. `fetchImpl` is the caller's
+ * SSRF-guarded fetch, which validates the URL and every redirect hop.
  */
 async function discoverAuthorizationServerOrigins(
-  fetchImpl: typeof fetch,
+  fetchImpl: FetchLike,
   connectorOrigin: string,
-  allowInsecure: boolean,
 ): Promise<string[]> {
   const origins = new Set<string>();
   // 1. RFC 9728 — Protected Resource Metadata.
   try {
     const prMetadataUrl = `${connectorOrigin}/.well-known/oauth-protected-resource`;
-    validateConnectorUrl(new URL(prMetadataUrl), { allowInsecure });
     const res = await fetchImpl(prMetadataUrl);
     if (res.ok) {
       const body = (await res.json()) as { authorization_servers?: unknown };
@@ -335,7 +335,7 @@ async function discoverAuthorizationServerOrigins(
  * "none"` skip the secret).
  */
 async function postRevoke(
-  fetchImpl: typeof fetch,
+  fetchImpl: FetchLike,
   endpoint: string,
   token: string,
   tokenTypeHint: "access_token" | "refresh_token",
@@ -420,6 +420,24 @@ function deferred<T>(): Deferred<T> {
     reject = rej;
   });
   return { promise, resolve, reject };
+}
+
+/**
+ * `tokens` bound to `issuer` when they carry no `issuer` stamp of their own
+ * (SEP-2352; tokens saved before the SDK stamped them). The SDK binds an
+ * unstamped credential by saving its own copy back with the stamp, and that
+ * copy is a read from before any rotation a sibling landed since: saved, it
+ * would write a spent refresh token over the newer stored one. Stamping on
+ * read binds the credential the same way with no write. The stored record
+ * takes its stamp at the next refresh, whose result the SDK stamps.
+ */
+function withIssuerStamp(
+  tokens: OAuthTokens | undefined,
+  issuer: string | undefined,
+): StoredOAuthTokens | undefined {
+  if (!tokens || issuer === undefined) return tokens;
+  const stamped: StoredOAuthTokens = tokens;
+  return typeof stamped.issuer === "string" ? stamped : { ...stamped, issuer };
 }
 
 /** How many recently served refresh tokens a provider remembers (see `servedRefreshTokens`). */
@@ -544,6 +562,13 @@ export class WorkspaceOAuthProvider implements OAuthClientProvider {
   /** Cached DCR result + tokens to avoid redundant store reads within a flow. */
   private cachedClientInfo: OAuthClientInformationFull | null = null;
   private cachedTokens: OAuthTokens | null = null;
+  /**
+   * Counts every change to `cachedTokens` (a save caching its tokens, an
+   * invalidation or a dropped result clearing them). A store read fills the
+   * cache only when no change landed while it ran, so a read that began before
+   * a save never overwrites the newer tokens that save cached.
+   */
+  private cachedTokensGeneration = 0;
   /**
    * The tail of this provider's token saves. Saves run one at a time, so a
    * save's stale check never reads the store before a sibling's write lands:
@@ -979,8 +1004,9 @@ export class WorkspaceOAuthProvider implements OAuthClientProvider {
    *
    * `ctx.issuer` is the authorization server a provider would key persisted
    * credentials by. This one has nothing to key: a provider instance is already
-   * scoped to one (workspace, server) pair and holds exactly one token set, so
-   * the parameter is accepted and ignored.
+   * scoped to one (workspace, server) pair and holds exactly one token set. It
+   * only stamps that issuer on tokens stored without one (`withIssuerStamp`),
+   * so the SDK never saves a stamped copy of a read back over a rotation.
    *
    * Every SDK-side read is a `"transport"` read for audit purposes: one
    * `tokens()` serves both presenting the access token and exchanging the
@@ -988,8 +1014,8 @@ export class WorkspaceOAuthProvider implements OAuthClientProvider {
    * after the read — so a separate `"refresh"` purpose would be a guess. The
    * one call site that knows better goes through `readTokens` directly.
    */
-  async tokens(_ctx?: OAuthClientInformationContext): Promise<OAuthTokens | undefined> {
-    const tokens = await this.readTokens("transport");
+  async tokens(ctx?: OAuthClientInformationContext): Promise<StoredOAuthTokens | undefined> {
+    const tokens = withIssuerStamp(await this.readTokens("transport"), ctx?.issuer);
     const refresh = tokens?.refresh_token;
     if (refresh) {
       this.servedRefreshTokens.delete(refresh);
@@ -1002,15 +1028,31 @@ export class WorkspaceOAuthProvider implements OAuthClientProvider {
     return tokens;
   }
 
-  /** The token read proper. `purpose` is what the audit line says it was for. */
+  /**
+   * The token read proper. `purpose` is what the audit line says it was for.
+   *
+   * A store read that a cache change overtook is read again: the change may be
+   * a save whose newer tokens the read predates, or an invalidation of the
+   * tokens the read returned. Caching that read would serve a superseded token.
+   */
   private async readTokens(purpose: "transport" | "revoke"): Promise<OAuthTokens | undefined> {
-    if (this.cachedTokens) return this.cachedTokens;
-    const data = await this.records.read<OAuthTokens>("tokens", {
-      caller: "oauth:tokens",
-      purpose: `${purpose} ${this.serverName}`,
-    });
-    if (data) this.cachedTokens = data;
-    return data ?? undefined;
+    for (;;) {
+      if (this.cachedTokens) return this.cachedTokens;
+      const generation = this.cachedTokensGeneration;
+      const data = await this.records.read<OAuthTokens>("tokens", {
+        caller: "oauth:tokens",
+        purpose: `${purpose} ${this.serverName}`,
+      });
+      if (this.cachedTokensGeneration !== generation) continue;
+      if (data) this.cachedTokens = data;
+      return data ?? undefined;
+    }
+  }
+
+  /** Set or clear the token cache, marking the change for reads in flight. */
+  private setCachedTokens(tokens: OAuthTokens | null): void {
+    this.cachedTokens = tokens;
+    this.cachedTokensGeneration++;
   }
 
   saveTokens(tokens: OAuthTokens): Promise<void> {
@@ -1030,7 +1072,7 @@ export class WorkspaceOAuthProvider implements OAuthClientProvider {
     const received = tokens.refresh_token;
     const spent = this.exchangingCode || !received ? undefined : spentRefreshTokenHash(received);
     if (await this.droppedStaleResult(received, spent)) return;
-    this.cachedTokens = tokens;
+    this.setCachedTokens(tokens);
     // Fresh tokens landed — a subsequent auth loss is a NEW episode, so
     // re-arm the one-shot `notifyAuthLost` guard. Without this, a connection
     // that went reauth_required, reconnected, then expired again would never
@@ -1557,10 +1599,13 @@ export class WorkspaceOAuthProvider implements OAuthClientProvider {
     // Honor lifecycle's timeout: when the controller aborts, the in-flight TCP
     // read terminates with an AbortError instead of running its full network
     // timeout in the background.
-    const res = await fetch(current.toString(), {
+    // Dialed at the host alias on a local install; the hop was validated, and
+    // the next one resolves, against `current` as stored.
+    const dial = loopbackDial(current, {
       redirect: "manual",
       ...(this.abortSignal ? { signal: this.abortSignal } : {}),
     });
+    const res = await fetch(dial.url.toString(), dial.init);
     // Non-redirect response — provider sent us a login page (200) or an error
     // (4xx/5xx). Not headless.
     if (res.status < 300 || res.status >= 400) return {};
@@ -1658,8 +1703,11 @@ export class WorkspaceOAuthProvider implements OAuthClientProvider {
     }
     if (scope === "tokens" && (await this.keptStoredTokens())) return;
     if (scope === "all" || scope === "tokens") {
-      this.cachedTokens = null;
+      this.setCachedTokens(null);
       await this.records.delete("tokens");
+      // A read that began during the delete may have cached the tokens it was
+      // deleting; clearing again drops that copy and sends such a read round.
+      this.setCachedTokens(null);
       // The identity record is bound 1:1 with tokens — when tokens go, the
       // captured identity is no longer meaningful (the user might
       // re-auth as someone else next time).
@@ -1685,7 +1733,7 @@ export class WorkspaceOAuthProvider implements OAuthClientProvider {
     if (stored === undefined || stored === received || refreshTokenHash(stored) === spent) {
       return false;
     }
-    this.cachedTokens = null;
+    this.setCachedTokens(null);
     this.logRefreshOutcome("dropped-stale", {
       spent_refresh_hash: spent.slice(0, 8),
       received_refresh_hash: refreshTokenTag(received),
@@ -1724,7 +1772,7 @@ export class WorkspaceOAuthProvider implements OAuthClientProvider {
       });
       return false;
     }
-    this.cachedTokens = null;
+    this.setCachedTokens(null);
     this.logRefreshOutcome("kept-stored", {
       error: refreshTokenRefusal(refusedServed),
       spent_refresh_hash: refreshTokenTag(refusedServed),
@@ -1801,7 +1849,9 @@ export class WorkspaceOAuthProvider implements OAuthClientProvider {
    * Order of operations:
    *
    *   1. Read the stored tokens + DCR client info (or static client
-   *      from `oauthClient` / cached in-memory).
+   *      from `oauthClient` / cached in-memory). A sealed record that
+   *      cannot open skips revocation and goes straight to step 4,
+   *      clearing every record and reporting `error`.
    *   2. Discover the AS's `revocation_endpoint` via the well-known
    *      OAuth metadata path: `<server-origin>/.well-known/oauth-authorization-server`.
    *      We bind discovery to the connector URL's origin since that's the
@@ -1837,11 +1887,18 @@ export class WorkspaceOAuthProvider implements OAuthClientProvider {
     // No caller in this path sets its own `init.signal`, so the spread
     // is unambiguous.
     const signal = this.abortSignal;
-    const fetcher: typeof fetch = signal
-      ? (((input, init) => baseFetcher(input, { ...init, signal })) as typeof fetch)
-      : baseFetcher;
-    const tokens = await this.readTokens("revoke");
-    const clientInfo = await this.clientInformation();
+    const fetcher: FetchLike = (input, init) =>
+      baseFetcher(input, signal ? { ...init, signal } : init);
+    // Discovery URLs come from the connector and from remote metadata, so
+    // discovery runs through the guard every connector request uses: each URL
+    // and each redirect hop is validated, and only same-origin hops are
+    // followed. The RFC 7009 POSTs carry credentials and follow no redirect
+    // at all (`postRevoke`), so they use `fetcher` against an endpoint
+    // validated in `fetchRevocationEndpoint`.
+    const discoveryFetch = createSsrfGuardedFetch(fetcher, {
+      allowInsecure: this.allowInsecureRemotes,
+      fleetInternal: false,
+    });
     const result: {
       revoked: { access?: boolean; refresh?: boolean };
       deletedLocal: boolean;
@@ -1850,6 +1907,24 @@ export class WorkspaceOAuthProvider implements OAuthClientProvider {
       revoked: {},
       deletedLocal: false,
     };
+    let tokens: OAuthTokens | undefined;
+    let clientInfo: OAuthClientInformationMixed | undefined;
+    try {
+      tokens = await this.readTokens("revoke");
+      clientInfo = await this.clientInformation();
+    } catch (err) {
+      if (!(err instanceof CredentialSealError)) throw err;
+      // Disconnect deliberately discards local credentials. A sealed record
+      // that cannot open prevents upstream revocation, but must not strand the
+      // connection in a state where Connect reads the same broken record.
+      log.warn(
+        `[oauth] ${this.serverName} skipping upstream revoke: stored credentials could not open (${err.reason}). Local records will be cleared.`,
+      );
+      await this.invalidateCredentials("all");
+      result.deletedLocal = true;
+      result.error = "Stored OAuth credentials could not be opened; upstream revocation skipped";
+      return result;
+    }
 
     // No tokens to revoke — just clear local state.
     if (!tokens) {
@@ -1861,7 +1936,10 @@ export class WorkspaceOAuthProvider implements OAuthClientProvider {
 
     // Discover the revocation endpoint (best-effort — undefined when the server
     // advertises none, in which case there's nothing to revoke upstream).
-    const revocationEndpoint = await this.discoverRevocationEndpoint(fetcher, opts.connectorUrl);
+    const revocationEndpoint = await this.discoverRevocationEndpoint(
+      discoveryFetch,
+      opts.connectorUrl,
+    );
 
     if (!clientInfo) {
       // `clientInformation()` returned undefined despite tokens being
@@ -1916,16 +1994,12 @@ export class WorkspaceOAuthProvider implements OAuthClientProvider {
    *      that co-locate the AS with the resource (Granola, Notion, HubSpot).
    */
   private async discoverRevocationEndpoint(
-    fetcher: typeof fetch,
+    fetcher: FetchLike,
     connectorUrl: string,
   ): Promise<string | undefined> {
     try {
       const connectorOrigin = new URL(connectorUrl).origin;
-      const asOrigins = await discoverAuthorizationServerOrigins(
-        fetcher,
-        connectorOrigin,
-        this.allowInsecureRemotes,
-      );
+      const asOrigins = await discoverAuthorizationServerOrigins(fetcher, connectorOrigin);
       // Try each AS in order. First one that advertises a usable
       // revocation_endpoint (a well-formed URL that passes SSRF/scheme
       // validation) wins. An AS whose endpoint is malformed, relative, or
@@ -1948,21 +2022,18 @@ export class WorkspaceOAuthProvider implements OAuthClientProvider {
    * undefined (SSRF-blocked, unreachable, non-2xx, or not advertised).
    */
   private async fetchRevocationEndpoint(
-    fetcher: typeof fetch,
+    fetcher: FetchLike,
     asOrigin: string,
   ): Promise<string | undefined> {
     const metadataUrl = `${asOrigin}/.well-known/oauth-authorization-server`;
     try {
-      validateConnectorUrl(new URL(metadataUrl), {
-        allowInsecure: this.allowInsecureRemotes,
-      });
       const res = await fetcher(metadataUrl);
       if (!res.ok) return undefined;
       const meta = (await res.json()) as { revocation_endpoint?: unknown };
       if (typeof meta.revocation_endpoint === "string") {
         // The endpoint is a URL lifted from the (attacker-influenceable) AS
         // metadata *body* — an independent target from the metadata URL
-        // validated above, and one we POST the refresh token + client_secret
+        // the guarded fetch validated, and one we POST the refresh token + client_secret
         // to. Re-validate it against the same SSRF/scheme rules so a
         // malicious server can't point revocation at a private/metadata
         // address or a non-HTTPS host. A malformed or rejected endpoint
@@ -1994,7 +2065,7 @@ export class WorkspaceOAuthProvider implements OAuthClientProvider {
    * `result.error` so disconnect continues to local cleanup.
    */
   private async revokeTokenPair(
-    fetcher: typeof fetch,
+    fetcher: FetchLike,
     endpoint: string,
     tokens: OAuthTokens,
     clientInfo: OAuthClientInformationMixed,

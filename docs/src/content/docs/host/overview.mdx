@@ -19,9 +19,10 @@ The catalog entry carries one more block, `ai.nimblebrain/connector`, which the 
 |---|---|---|
 | [Placements & navigation](/host/placements/) | A page in the shell and an entry in the workspace's sidebar | `placements` |
 | [Settings sections](/host/settings-sections/) | Your own settings UI on the connector's settings page | `placements` (`settings` slot) |
-| [Admin-only tools](/host/admin-tools/) | Tools only a workspace admin may call, enforced by the host on every path | `admin_tools` |
+| [Admin-only tools](/host/admin-tools/) | Tools only a workspace admin may call, enforced by the host on every path | `adminTools` |
 | [Inbound webhooks](/host/webhooks/) | A URL a vendor can deliver events to, forwarded to your server | `hooks` |
 | [Notifications](/host/notifications/) | Facts nobody asked for, delivered to the workspace inbox, the agent, and an admin's routes | `notifications` |
+| [Deliveries](/host/deliveries/) | A switch on every scheduled task's page that sends the task's result through one of your tools | `deliveries` |
 
 `ai.nimblebrain/host` is **one** block with several fields. The [Manifest Reference](/host/manifest/) gives the shape of each and a full catalog entry; the pages above say what the host does with each field.
 

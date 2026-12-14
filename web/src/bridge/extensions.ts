@@ -47,6 +47,14 @@ export const UPLOAD_FILES_METHOD = "ai.nimblebrain/upload-files";
  * connector can claim it.
  */
 export const UPLOAD_FILES_APPS: ReadonlySet<string> = new Set(["files"]);
+/**
+ * The apps sent the `deliveries` host-context key (`buildHostExtensions`), by
+ * server name: the source the runtime gives the server bound to the tasks
+ * contract, whose task page offers them. An offer names a connector installed
+ * in the workspace, which no other app needs to learn. `tasks` is a reserved
+ * source name, so no connector can claim it.
+ */
+export const DELIVERIES_APPS: ReadonlySet<string> = new Set(["tasks"]);
 /** App → host notification: a keyboard shortcut pressed inside the frame. */
 export const KEYDOWN_METHOD = "ai.nimblebrain/keydown";
 /**

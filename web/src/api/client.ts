@@ -9,6 +9,8 @@ import type {
   RemoteOAuthInstall,
 } from "../_generated/connector-catalog/connectors/catalog/types";
 import type { ToolInput } from "../_generated/platform-schemas/catalog";
+import type { PluginsListOutput } from "../_generated/platform-schemas/plugins";
+import type { SkillsSetHereOutput } from "../_generated/platform-schemas/skills";
 import { addAuthBreadcrumb, captureLogout, setSentryWorkspace } from "../sentry";
 import type {
   ApiErrorBody,
@@ -157,14 +159,16 @@ export function workspacePath(suffix: string, workspaceId?: string): string {
 }
 
 /**
- * Build the browser URL for a stored file. File ids are globally unique, so the
- * bare id addresses the file — the server resolves which workspace it lives in
- * from the id (within the caller's own files). No workspace in the URL: the id
- * already locates it, and a link to a file stays valid whichever workspace is
- * active when it is opened.
+ * The browser URL of a stored file: the caller's own file in a workspace,
+ * `/v1/workspaces/<wsId>/files/<id>`. A file belongs to the workspace it was
+ * stored in and is served from there alone, so the URL names it; a link to a
+ * file opens it in that workspace whichever is active. Null when no workspace
+ * is given or active.
  */
-export function fileUrl(fileId: string): string {
-  return `${API_BASE}/v1/files/${encodeURIComponent(fileId)}`;
+export function fileUrl(fileId: string, workspaceId?: string): string | null {
+  const wsId = workspaceId ?? activeWorkspaceId;
+  if (!wsId) return null;
+  return `${API_BASE}${workspacePath(`/files/${encodeURIComponent(fileId)}`, wsId)}`;
 }
 
 /** Register a callback invoked on 401 responses. */
@@ -471,10 +475,14 @@ export async function uploadResource(files: File[]): Promise<UploadResourceRespo
 /**
  * Start a server-authoritative turn. Returns the conversation id immediately;
  * the turn runs to completion on the server regardless of this client. Watch
- * it via `connectConversationStream`.
+ * it via `connectConversationStream` in the same workspace. `workspaceId`
+ * defaults to the active workspace.
  */
-export async function startChatTurn(req: ChatRequest): Promise<ChatStartResponse> {
-  const res = await fetchWithRefresh(`${API_BASE}${workspacePath("/chat/start")}`, {
+export async function startChatTurn(
+  req: ChatRequest,
+  workspaceId?: string,
+): Promise<ChatStartResponse> {
+  const res = await fetchWithRefresh(`${API_BASE}${workspacePath("/chat/start", workspaceId)}`, {
     method: "POST",
     credentials: "include",
     headers: headers(),
@@ -495,6 +503,7 @@ export async function startChatTurn(req: ChatRequest): Promise<ChatStartResponse
 export async function startChatTurnMultipart(
   req: ChatRequest,
   files: File[],
+  workspaceId?: string,
 ): Promise<ChatStartResponse> {
   const formData = new FormData();
   formData.append("message", req.message);
@@ -506,7 +515,7 @@ export async function startChatTurnMultipart(
   const h: Record<string, string> = {};
   if (authToken && authToken !== "__cookie__") h.Authorization = `Bearer ${authToken}`;
 
-  const res = await fetchWithRefresh(`${API_BASE}${workspacePath("/chat/start")}`, {
+  const res = await fetchWithRefresh(`${API_BASE}${workspacePath("/chat/start", workspaceId)}`, {
     method: "POST",
     credentials: "include",
     headers: h,
@@ -523,10 +532,13 @@ export async function startChatTurnMultipart(
   return res.json() as Promise<ChatStartResponse>;
 }
 
-/** Explicitly stop an in-flight turn (the Stop button). */
-export async function cancelChatTurn(conversationId: string): Promise<void> {
+/**
+ * Explicitly stop an in-flight turn (the Stop button). `workspaceId` is the
+ * workspace the conversation lives in: the server looks for it there only.
+ */
+export async function cancelChatTurn(conversationId: string, workspaceId: string): Promise<void> {
   await fetchWithRefresh(
-    `${API_BASE}/v1/conversations/${encodeURIComponent(conversationId)}/cancel`,
+    `${API_BASE}${workspacePath(`/conversations/${encodeURIComponent(conversationId)}/cancel`, workspaceId)}`,
     { method: "POST", credentials: "include", headers: headers() },
   ).catch(() => {
     // Best-effort — the turn may have already finished.
@@ -575,34 +587,60 @@ export async function initiateMcpOAuth(
 /**
  * Begin the interactive OAuth flow to connect a PERSONAL connector on the
  * caller's identity. Returns the authorization URL to send the browser to; the
- * callback lands back on `/profile/connectors`. The identity-plane sibling of
- * `initiateMcpOAuth` (no workspace / principal).
+ * callback lands back on the Plugins page of `returnWorkspaceId` (the workspace
+ * the sign-in is started from), or on `/profile/connectors` without one. With
+ * `returnConversationId` (the caller's conversation in that workspace) it also
+ * reopens the chat on it. The identity-plane sibling of `initiateMcpOAuth`: the
+ * connection belongs to no workspace either way.
  */
-export async function initiateIdentityConnect(serverName: string): Promise<OAuthInitiateResponse> {
+export async function initiateIdentityConnect(
+  serverName: string,
+  returnWorkspaceId?: string,
+  returnConversationId?: string,
+): Promise<OAuthInitiateResponse> {
   // `authorizationUrl` is null when the connector connected without an interactive
   // flow (already authenticated) — caller must not redirect.
   return request<OAuthInitiateResponse>("/v1/mcp-auth/initiate-identity", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ serverName }),
+    body: JSON.stringify({
+      serverName,
+      ...returnTargetBody(returnWorkspaceId, returnConversationId),
+    }),
   });
 }
 
 /**
  * Begin the Composio Connect flow for a PERSONAL connector on the caller's
  * identity. The composio sibling of {@link initiateIdentityConnect}: keyed on the
- * catalog connector id (Composio auth is per-toolkit), no workspace. The callback
- * lands back on `/profile/connectors`. `alreadyConnected` is returned when an
- * existing active Composio account was adopted without a second OAuth round-trip.
+ * catalog connector id (Composio auth is per-toolkit), and returning to the
+ * Plugins page of `returnWorkspaceId` (reopening `returnConversationId` when
+ * given), or `/profile/connectors` without one. `alreadyConnected` is returned
+ * when an existing active Composio account was adopted without a second OAuth
+ * round-trip.
  */
 export async function initiateComposioIdentityConnect(
   connectorId: string,
+  returnWorkspaceId?: string,
+  returnConversationId?: string,
 ): Promise<ComposioInitiateResponse> {
   return request<ComposioInitiateResponse>("/v1/composio-auth/initiate-identity", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ connectorId }),
+    body: JSON.stringify({
+      connectorId,
+      ...returnTargetBody(returnWorkspaceId, returnConversationId),
+    }),
   });
+}
+
+/** The return fields a personal initiate sends: none, the workspace, or the workspace and conversation. */
+function returnTargetBody(
+  returnWorkspaceId: string | undefined,
+  returnConversationId: string | undefined,
+): { returnWorkspaceId?: string; returnConversationId?: string } {
+  if (!returnWorkspaceId) return {};
+  return returnConversationId ? { returnWorkspaceId, returnConversationId } : { returnWorkspaceId };
 }
 
 /**
@@ -829,6 +867,35 @@ export async function readConnectorSkill(
   return unwrapStructured(result, "read_bound_skill");
 }
 
+/**
+ * Turn one of the caller's own skills on or off in a workspace. `skillId` is
+ * the path `skills__list` reports for a `user`-scope skill; that listing's
+ * `onHere` is the current state.
+ */
+export async function setSkillOnHere(
+  workspaceId: string,
+  skillId: string,
+  on: boolean,
+): Promise<SkillsSetHereOutput> {
+  const result = await callTool("skills", "set_here", { id: skillId, on }, { workspaceId });
+  return unwrapStructured(result, "set_here");
+}
+
+/**
+ * The plugins in a workspace: its own, and the caller's personal ones with
+ * whether each is granted there. Each plugin says whose it is, and each of its
+ * servers the account it is signed in as.
+ */
+export async function listPlugins(workspaceId: string): Promise<PluginsListOutput> {
+  const result = await callTool(
+    "nb",
+    "manage_connectors",
+    { action: "list_plugins" },
+    { workspaceId },
+  );
+  return unwrapStructured(result, "list_plugins");
+}
+
 /** A personal connector (a remote MCP connection owned by the caller's identity) + where it's granted. */
 export interface PersonalConnector {
   serverName: string;
@@ -879,9 +946,10 @@ export async function listPersonalCatalog(): Promise<{ catalog: CatalogListing[]
 
 /**
  * Grant the caller's personal connector `serverName` for use inside `wsId`. A
- * personal connector is identity-bound and must be granted into EVERY workspace
- * it's used in (no free-at-home). Its tools
- * then surface to the agent in that workspace.
+ * personal connector is identity-bound and must be granted into every workspace
+ * it is used in. Its tools then surface to the agent in that workspace. Only the
+ * person grants (ADR-0069): this is their own choice in Profile → Connectors,
+ * and an agent cannot call the action.
  */
 export async function grantConnector(serverName: string, wsId: string): Promise<void> {
   const result = await callToolWithoutWorkspace("nb", "manage_connectors", {
@@ -903,21 +971,37 @@ export async function revokeConnector(serverName: string, wsId: string): Promise
 }
 
 /**
- * Fully remove a PERSONAL connector from the caller's identity: revokes every
- * workspace grant, deletes the identity credentials, and drops the install
- * record. The inverse of {@link installPersonalConnector} + Connect + grant; the
- * connector returns to the "Add a connector" picker. `revokedWorkspaces` is how
- * many grants were cleared.
+ * Sign a PERSONAL connector out and keep it: deletes the identity credentials
+ * and ends its live connection. The install, every workspace it is on in, and
+ * its tool permissions stay, so Connect signs it back in.
  */
-export async function disconnectPersonalConnector(
+export async function signOutPersonalConnector(
   serverName: string,
-): Promise<{ ok: boolean; scope: "identity"; serverName: string; revokedWorkspaces: number }> {
+): Promise<{ ok: boolean; scope: "identity"; serverName: string }> {
   const result = await callToolWithoutWorkspace("nb", "manage_connectors", {
     action: "disconnect",
     scope: "identity",
     serverName,
   });
   return unwrapStructured(result, "disconnect");
+}
+
+/**
+ * Fully remove a PERSONAL connector from the caller's identity: revokes every
+ * workspace grant, deletes the identity credentials, and drops the install
+ * record. The inverse of {@link installPersonalConnector} + Connect + grant; the
+ * connector returns to the "Add a connector" picker. `revokedWorkspaces` is how
+ * many grants were cleared.
+ */
+export async function removePersonalConnector(
+  serverName: string,
+): Promise<{ ok: boolean; scope: "identity"; serverName: string; revokedWorkspaces: number }> {
+  const result = await callToolWithoutWorkspace("nb", "manage_connectors", {
+    action: "uninstall",
+    scope: "identity",
+    serverName,
+  });
+  return unwrapStructured(result, "uninstall");
 }
 
 export async function disconnectConnector(
@@ -939,9 +1023,9 @@ export async function disconnectConnector(
 }
 
 /**
- * Full uninstall — works for any connector type. For OAuth connectors,
- * revokes tokens upstream first; for local connectors, just removes from
- * workspace.json. Drops tool permissions associated with the connector.
+ * Remove a workspace connector (the `uninstall` action) — works for any
+ * connector type. For OAuth connectors, revokes tokens upstream first; for local
+ * connectors, just removes from workspace.json. Drops tool permissions associated with the connector.
  *
  * The workspace secrets the connector's catalog entry declares go with it.
  * Which keys those are is the server's decision, read from the connector's own
@@ -972,6 +1056,25 @@ export async function uninstallConnector(
     scope,
   });
   return unwrapStructured(result, "uninstall");
+}
+
+/**
+ * Apply a catalog plugin's update (`update_plugin`): replace what it runs with
+ * what its catalog lists now. A workspace plugin is updated in `workspaceId`;
+ * a person's own plugin on their identity.
+ */
+export async function updatePlugin(
+  address: string,
+  owner: "workspace" | "person",
+  workspaceId: string,
+): Promise<{ ok: boolean; address: string; updated: boolean }> {
+  const result = await callTool(
+    "nb",
+    "manage_connectors",
+    { action: "update_plugin", address, ...(owner === "person" ? { scope: "identity" } : {}) },
+    { workspaceId },
+  );
+  return unwrapStructured(result, "update_plugin");
 }
 
 /**
@@ -1022,11 +1125,23 @@ export async function installConnector(
  */
 export async function installPersonalConnector(
   entry: CatalogListing,
-): Promise<{ ok: boolean; alreadyInstalled?: boolean; serverName: string; scope: "identity" }> {
+  grantWsId?: string,
+): Promise<{
+  ok: boolean;
+  alreadyInstalled?: boolean;
+  serverName: string;
+  scope: "identity";
+  /** The workspace the install granted the connector into, when `grantWsId` was given. */
+  grantedWsId?: string;
+}> {
   const result = await callToolWithoutWorkspace("nb", "manage_connectors", {
     action: "install",
     scope: "identity",
     entry,
+    // Installing from inside a workspace grants it there in the same act
+    // (ADR-0069). The grant needs only the install, so it holds across the
+    // Connect round trip that follows.
+    ...(grantWsId ? { wsId: grantWsId } : {}),
   });
   return unwrapStructured(result, "install");
 }
@@ -1111,14 +1226,28 @@ export async function setConnectorOAuthClient(
   catalogId: string,
   clientId: string,
   clientSecret: string,
+  /** A Browse row's address, when its server is a plugin's not installed yet. */
+  address?: string,
 ): Promise<{ ok: boolean; catalogId: string; clientId: string }> {
   const result = await callTool("nb", "manage_connectors", {
     action: "set_oauth_client",
     catalogId,
     clientId,
     clientSecret,
+    ...(address ? { address } : {}),
   });
   return unwrapStructured(result, "set_oauth_client");
+}
+
+/**
+ * A Browse row with its full install action. A row marked `setupFromArtifact`
+ * shows only its server's auth; the server reads the rest (an OAuth client
+ * portal and secret key, a broker's fields, secret headers) from that one
+ * plugin's verified artifact. Any other row comes back as listed.
+ */
+export async function getCatalogSetup(address: string): Promise<CatalogListing> {
+  const result = await callTool("nb", "manage_connectors", { action: "get_setup", address });
+  return unwrapStructured<{ entry: CatalogListing }>(result, "get_setup").entry;
 }
 
 /**
@@ -1222,7 +1351,7 @@ export async function logout(): Promise<void> {
  * authenticated, null if 401 or network error. Used as the single auth check.
  *
  * Routes through {@link fetchWithRefresh} so a returning user with an expired
- * access-token cookie but a valid `nb_refresh` cookie is silently re-authed
+ * access-token cookie but a valid `__Host-nb_refresh` cookie is silently re-authed
  * on cold load instead of being bounced to the login screen. `onAuthError`
  * is null at this point in the App lifecycle (App.tsx wires it inside
  * initFromBootstrap, after this call) so a failed refresh just leaves the
@@ -1234,14 +1363,30 @@ export async function logout(): Promise<void> {
  * workspace on its own.
  */
 export async function tryBootstrap(): Promise<BootstrapResponse | null> {
+  const probe = await probeBootstrap();
+  return probe.kind === "signedIn" ? probe.data : null;
+}
+
+/**
+ * What one bootstrap call says about the session. `signedOut` is only the
+ * server refusing it (401, after the silent refresh); a network error or any
+ * other status is `unavailable`, since a server that is starting or failing has
+ * said nothing about whether anyone is signed in.
+ */
+export type BootstrapProbe =
+  | { kind: "signedIn"; data: BootstrapResponse }
+  | { kind: "signedOut" }
+  | { kind: "unavailable" };
+
+export async function probeBootstrap(): Promise<BootstrapProbe> {
   try {
     const res = await fetchWithRefresh(`${API_BASE}/v1/bootstrap`, {
       credentials: "include",
       headers: headers(),
     });
-    if (!res.ok) return null;
-    return (await res.json()) as BootstrapResponse;
+    if (res.ok) return { kind: "signedIn", data: (await res.json()) as BootstrapResponse };
+    return res.status === 401 ? { kind: "signedOut" } : { kind: "unavailable" };
   } catch {
-    return null;
+    return { kind: "unavailable" };
   }
 }

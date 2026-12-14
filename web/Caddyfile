@@ -9,6 +9,13 @@
 }
 
 :8080 {
+	# A deployment kept out of search indexes (NB_NOINDEX=true) says so on every
+	# response, not only in robots.txt: a crawler that ignores robots.txt, or one
+	# that reaches a page through a link, still reads noindex. Substituted at
+	# config load, so unset means the header is never sent.
+	@noindex expression `"{$NB_NOINDEX:false}" == "true"`
+	header @noindex X-Robots-Tag "noindex, nofollow"
+
 	# Status-transparent passthrough: the upstream's HTTP status must reach the
 	# browser unaltered. The web client distinguishes a 401 (log out) from a 503
 	# (`/v1/auth/refresh` transient — keep session, retry), so do NOT add
@@ -105,7 +112,15 @@
 		# are served here), so no page can put the shell's controls under a click it chose.
 		header Referrer-Policy "strict-origin-when-cross-origin"
 		header X-Frame-Options "DENY"
-		header Content-Security-Policy "frame-ancestors 'none'"
+		# Images load from this origin (stored files, bundled artwork), `data:` and
+		# `blob:` (inlined assets, attachment previews), and the static host the
+		# plugin catalog's connector icons and NimbleBrain's brand artwork live on.
+		# NB_IMG_SRC adds sources: the hosts of an operator's own brand logos,
+		# favicon or catalog icons. An icon on a host not listed falls back to the
+		# connector's letter avatar. Rendered markdown loads images from this origin
+		# only (web/src/lib/streamdown-config.tsx); this directive holds the same for
+		# what the shell's own frames inherit (an HTML artifact's srcdoc preview).
+		header Content-Security-Policy "frame-ancestors 'none'; img-src 'self' data: blob: https://static.nimblebrain.ai {$NB_IMG_SRC:}"
 		try_files {path} /index.html
 		file_server
 	}

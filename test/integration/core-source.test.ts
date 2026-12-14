@@ -5,11 +5,13 @@ import { join } from "node:path";
 import { loadConfig } from "../../src/cli/config.ts";
 import { deriveOverridePath, OVERRIDE_WRITABLE_KEYS } from "../../src/config/overrides.ts";
 import { extractText } from "../../src/engine/content-helpers.ts";
+import type { UserIdentity } from "../../src/identity/provider.ts";
 import { DEV_IDENTITY } from "../../src/identity/providers/dev.ts";
 import { DEFAULT_MAX_ITERATIONS } from "../../src/limits.ts";
 import { log } from "../../src/observability/log.ts";
 import { runWithRequestContext } from "../../src/runtime/request-context.ts";
 import { Runtime } from "../../src/runtime/runtime.ts";
+import { TelemetryManager } from "../../src/telemetry/manager.ts";
 import { createCoreToolDefs } from "../../src/tools/core-source.ts";
 import type { McpSource } from "../../src/tools/mcp-source.ts";
 import {
@@ -73,32 +75,63 @@ async function makeRuntime(): Promise<Runtime> {
   return Runtime.start({
     identityProvider: devProvider,
     languageModel: createEchoModel(),
+    providers: { anthropic: {} },
     workDir,
     logging: { disabled: true },
   });
 }
 
 describe("Core Source", () => {
-  it("tools() returns 8 tools with nb__ prefix", async () => {
+  it("tools() returns the core tools with nb__ prefix", async () => {
     const runtime = await makeRuntime();
     try {
       const source = await makeInProcessSource("nb", createCoreToolDefs(runtime));
       const tools = await source.tools();
-      expect(tools).toHaveLength(8);
       for (const tool of tools) {
         expect(tool.name).toMatch(/^nb__/);
       }
       const names = tools.map((t) => t.name).sort();
       expect(names).toEqual([
         "nb__briefing",
+        "nb__conversation_starters",
         "nb__get_config",
         "nb__list_artifacts",
         "nb__open_app",
         "nb__read_artifact",
         "nb__set_model_config",
         "nb__set_preferences",
+        "nb__set_telemetry",
         "nb__workspace_info",
       ]);
+    } finally {
+      await runtime.shutdown();
+    }
+  });
+
+  it("set_telemetry records an org admin's answer and refuses anyone else", async () => {
+    const runtime = await makeRuntime();
+    try {
+      // A manager with a destination, so only the org-admin check can refuse.
+      const manager = TelemetryManager.create({
+        workDir: join(testDir, `telemetry-${Date.now()}`),
+        clientFactory: () => ({ capture: () => {}, shutdown: async () => {} }),
+        env: {},
+      });
+      runtime.getTelemetryManager = () => manager;
+      const tool = createCoreToolDefs(runtime).find((t) => t.name === "set_telemetry");
+      const ask = (orgRole: UserIdentity["orgRole"]) =>
+        runWithRequestContext({ identity: makeIdentity({ id: `user-${orgRole}`, orgRole }) }, () =>
+          tool?.handler({ consent: "on" }),
+        );
+
+      const refused = await ask("member");
+      expect(refused?.isError).toBe(true);
+      expect(extractText(refused?.content ?? [])).toContain("Only an org admin");
+      expect(manager.status().consent).toBe("undecided");
+
+      const recorded = await ask("admin");
+      expect(recorded?.isError).toBe(false);
+      expect(manager.status().consent).toBe("on");
     } finally {
       await runtime.shutdown();
     }
@@ -132,6 +165,9 @@ describe("Core Source", () => {
       expect(result.isError).toBe(false);
       const data = result.structuredContent as Record<string, unknown>;
       expect(typeof data.version).toBe("string");
+      // A deployment that did not set telemetry.identify never names the person.
+      expect(data.telemetryIdentify).toBe(false);
+      expect(data.tenantId).toBeUndefined();
     } finally {
       await runtime.shutdown();
     }
@@ -158,6 +194,7 @@ describe("Core Source", () => {
     const runtime = await Runtime.start({
       identityProvider: devProvider,
       languageModel: createEchoModel(),
+      providers: { anthropic: {} },
       workDir,
       configPath,
       logging: { disabled: true },
@@ -192,6 +229,7 @@ describe("Core Source", () => {
     const runtime = await Runtime.start({
       identityProvider: devProvider,
       languageModel: createEchoModel(),
+      providers: { anthropic: {} },
       workDir,
       configPath,
       logging: { disabled: true },
@@ -218,6 +256,7 @@ describe("Core Source", () => {
     const runtime = await Runtime.start({
       identityProvider: devProvider,
       languageModel: createEchoModel(),
+      providers: { anthropic: {} },
       workDir,
       configPath,
       logging: { disabled: true },
@@ -245,6 +284,7 @@ describe("Core Source", () => {
     const runtime = await Runtime.start({
       identityProvider: devProvider,
       languageModel: createEchoModel(),
+      providers: { anthropic: {} },
       workDir,
       configPath,
       logging: { disabled: true },
@@ -272,6 +312,7 @@ describe("Core Source", () => {
     const runtime = await Runtime.start({
       identityProvider: devProvider,
       languageModel: createEchoModel(),
+      providers: { anthropic: {} },
       workDir,
       configPath,
       logging: { disabled: true },
@@ -313,6 +354,7 @@ describe("Core Source", () => {
     const runtime = await Runtime.start({
       identityProvider: devProvider,
       languageModel: createEchoModel(),
+      providers: { anthropic: {} },
       workDir,
       configPath,
       logging: { disabled: true },
@@ -341,6 +383,7 @@ describe("Core Source", () => {
     const runtime = await Runtime.start({
       identityProvider: devProvider,
       languageModel: createEchoModel(),
+      providers: { anthropic: {} },
       workDir,
       configPath,
       logging: { disabled: true },
@@ -398,6 +441,7 @@ describe("Core Source", () => {
     const runtime = await Runtime.start({
       identityProvider: devProvider,
       languageModel: createEchoModel(),
+      providers: { anthropic: {} },
       workDir,
       configPath,
       logging: { disabled: true },
@@ -467,6 +511,7 @@ describe("Core Source", () => {
     const runtime = await Runtime.start({
       identityProvider: devProvider,
       languageModel: createEchoModel(),
+      providers: { anthropic: {} },
       workDir,
       configPath,
       logging: { disabled: true },
@@ -495,6 +540,7 @@ describe("Core Source", () => {
     const runtime = await Runtime.start({
       identityProvider: devProvider,
       languageModel: createEchoModel(),
+      providers: { anthropic: {} },
       workDir,
       configPath,
       logging: { disabled: true },
@@ -538,6 +584,7 @@ describe("Core Source", () => {
     const runtime = await Runtime.start({
       identityProvider: devProvider,
       languageModel: createEchoModel(),
+      providers: { anthropic: {} },
       workDir,
       configPath,
       logging: { disabled: true },
@@ -575,6 +622,7 @@ describe("Core Source", () => {
     const runtime = await Runtime.start({
       identityProvider: devProvider,
       languageModel: createEchoModel(),
+      providers: { anthropic: {} },
       workDir,
       configPath,
       logging: { disabled: true },
@@ -614,6 +662,7 @@ describe("Core Source", () => {
     const runtime = await Runtime.start({
       identityProvider: devProvider,
       languageModel: createEchoModel(),
+      providers: { anthropic: {} },
       workDir,
       configPath,
       logging: { disabled: true },
@@ -644,6 +693,7 @@ describe("Core Source", () => {
     const runtime = await Runtime.start({
       identityProvider: devProvider,
       languageModel: createEchoModel(),
+      providers: { anthropic: {} },
       workDir,
       configPath,
       logging: { disabled: true },
@@ -682,6 +732,7 @@ describe("Core Source", () => {
     const runtime = await Runtime.start({
       identityProvider: devProvider,
       languageModel: createEchoModel(),
+      providers: { anthropic: {} },
       workDir,
       configPath,
       logging: { disabled: true },
@@ -712,6 +763,7 @@ describe("Core Source", () => {
       const runtime = await Runtime.start({
         identityProvider: devProvider,
         languageModel: createEchoModel(),
+        providers: { anthropic: {} },
         workDir,
         configPath,
         logging: { disabled: true },
@@ -875,6 +927,7 @@ describe("Core Source", () => {
         identityProvider: devProvider,
         ...loaded,
         languageModel: createEchoModel(),
+        providers: { anthropic: {} },
         workDir,
         logging: { disabled: true },
       });
@@ -980,7 +1033,7 @@ describe("Core Source", () => {
       // `models.default`, so the list names both.
       const { runtime, source } = await startWithPolicy("clear-sentinel", [
         "anthropic:claude-sonnet-5",
-        "anthropic:claude-sonnet-4-6",
+        "anthropic:claude-sonnet-5-5",
       ]);
       try {
         const res = await asDevUser(() =>
@@ -988,7 +1041,7 @@ describe("Core Source", () => {
         );
         expect(`isError: ${res.isError} — ${extractText(res.content)}`).toContain("isError: false");
         // Cleared, so it falls back to the built-in default — which policy allows.
-        expect(runtime.configuredModelSlots().fast).toBe("anthropic:claude-sonnet-4-6");
+        expect(runtime.configuredModelSlots().fast).toBe("anthropic:claude-sonnet-5-5");
       } finally {
         await runtime.shutdown();
       }
@@ -997,16 +1050,32 @@ describe("Core Source", () => {
     it("catches a clear that strands a slot under a policy already in force", async () => {
       // The check runs on every write, not only one that sets a policy: with
       // a list already in place, clearing a slot drops it to a fallback that
-      // the list may not contain.
-      const { runtime, source } = await startWithPolicy("clear-strands", [
-        "anthropic:claude-sonnet-5",
-      ]);
+      // the list may not contain. The default model follows the policy where a
+      // configured provider has a permitted model, so here none does.
+      const { runtime, source } = await startWithPolicy("clear-strands", ["openai:gpt-5.5"], {
+        models: { default: "openai:gpt-5.5", fast: "openai:gpt-5.5" },
+      });
       try {
         const res = await asDevUser(() =>
           source.execute("set_model_config", { models: { fast: null } }),
         );
         expect(res.isError).toBe(true);
         expect(extractText(res.content)).toContain("which the fast slot uses");
+      } finally {
+        await runtime.shutdown();
+      }
+    });
+
+    it("lets a clear land on a permitted model of a configured provider", async () => {
+      const { runtime, source } = await startWithPolicy("clear-follows-policy", [
+        "anthropic:claude-sonnet-5",
+      ]);
+      try {
+        const res = await asDevUser(() =>
+          source.execute("set_model_config", { models: { fast: null } }),
+        );
+        expect(res.isError).toBe(false);
+        expect(runtime.configuredModelSlots().fast).toBe("anthropic:claude-sonnet-5");
       } finally {
         await runtime.shutdown();
       }
@@ -1118,6 +1187,7 @@ describe("Core Source", () => {
       const runtime = await Runtime.start({
         identityProvider: devProvider,
         languageModel: createEchoModel(),
+        providers: { anthropic: {} },
         workDir,
         configPath,
         logging: { disabled: true },
@@ -1296,6 +1366,7 @@ describe("Core Source", () => {
     const r1 = await Runtime.start({
       identityProvider: devProvider,
       languageModel: createEchoModel(),
+      providers: { anthropic: {} },
       workDir,
       configPath,
       logging: { disabled: true },
@@ -1329,6 +1400,7 @@ describe("Core Source", () => {
       identityProvider: devProvider,
       ...loaded,
       languageModel: createEchoModel(),
+      providers: { anthropic: {} },
       workDir,
       logging: { disabled: true },
     });

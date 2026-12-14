@@ -35,6 +35,11 @@ import { Input } from "../ui/input";
 export interface OAuthClientSetupTarget {
   /** Catalog entry id — what `set_oauth_client` writes against. */
   id: string;
+  /**
+   * The Browse row's address, for a plugin not installed yet: the server
+   * reads the entry's setup from that plugin's artifact.
+   */
+  address?: string;
   /** Display name, for the dialog's title. */
   name: string;
   /** Vendor portal + hint + the key the client secret is stored at. */
@@ -47,6 +52,7 @@ export function OAuthClientSetupModal({
   open,
   onClose,
   onSaved,
+  saveLabel,
 }: {
   entry: OAuthClientSetupTarget;
   /** Pre-fill for the rotate case. Empty string for first-time setup. */
@@ -54,6 +60,11 @@ export function OAuthClientSetupModal({
   open: boolean;
   onClose: () => void;
   onSaved: () => void;
+  /**
+   * The submit button's label when saving does more than save: on Browse, the
+   * client is the first step of an install, so it reads "Save and install".
+   */
+  saveLabel?: string;
 }) {
   const [clientId, setClientId] = useState(initialClientId ?? "");
   const [clientSecret, setClientSecret] = useState("");
@@ -138,7 +149,7 @@ export function OAuthClientSetupModal({
     setBusy(true);
     setError(null);
     try {
-      await setConnectorOAuthClient(entry.id, clientId.trim(), clientSecret.trim());
+      await setConnectorOAuthClient(entry.id, clientId.trim(), clientSecret.trim(), entry.address);
       onSaved();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -258,7 +269,7 @@ export function OAuthClientSetupModal({
               Cancel
             </Button>
             <Button type="submit" size="sm" disabled={busy}>
-              {busy ? "Saving…" : isEdit ? "Save changes" : "Save"}
+              {busy ? "Saving…" : (saveLabel ?? (isEdit ? "Save changes" : "Save"))}
             </Button>
           </div>
         </form>
