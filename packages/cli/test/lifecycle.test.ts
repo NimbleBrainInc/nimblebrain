@@ -204,7 +204,9 @@ describe("init", () => {
     expect(stdout).toContain("telemetry: off (no_destination)");
     expect(stdout).not.toContain("undefined");
     expect(stdout).not.toContain("{");
-    expect(m.asked.at(-1)).toBe("Choose 1-4, or claude-code, cursor, codex, none [4]: ");
+    expect(m.asked.at(-1)).toBe(
+      "Choose 1-5, or claude-code, cursor, codex, antigravity, none [5]: ",
+    );
   });
 
   test("a rerun's summary has no next step and the skill line only when it is missing", async () => {

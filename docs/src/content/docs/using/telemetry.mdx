@@ -39,7 +39,7 @@ The answer belongs to the install. The CLI, the web UI and the runtime read and 
 | `cli.init_started` | Agent named with `--agent`, whether a person was at the terminal |
 | `cli.doctor_failed` | Which check failed (Docker, Compose, architecture, memory, port) and its error code |
 | `cli.init_failed` | The error code |
-| `cli.agent_connected` | Which coding agent (`claude-code`, `cursor`, `codex`) |
+| `cli.agent_connected` | Which coding agent (`claude-code`, `cursor`, `codex`, `antigravity`) |
 | `cli.init_completed` | Time taken, whether a model key is set, the model provider (`anthropic`, `openai`, …, or `ollama` for a local model, never the model), what runs the agents (`claude`, `codex`, `api`, `local`, or none), and the coding agent connected, if any |
 
 Every CLI event also carries the CLI version, OS, CPU architecture and Node version.
