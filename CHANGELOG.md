@@ -2,6 +2,30 @@
 
 ## [Unreleased]
 
+## [0.96.0] - 2026-12-14
+
+### Breaking
+
+- An agent worker driven by the `nimblebrain-agent` driver must announce a contract version this runtime speaks, or every turn sent to it is refused with `agent_contract_mismatch` before a session opens. **Read [Upgrading from v0.95.x](#upgrading-from-v095x) if you run one.**
+
+### Added
+
+- The **About** page in organization settings says what runs turns: the built-in engine, or a worker with its agent's name, version and contract, and whether this runtime admits it; and the model gateway's providers and whether it enforces run limits ([docs](https://docs.nimblebrain.ai/deploy/observability/#health-and-readiness-probes)).
+- A worker's model calls carry the wall time the agent reports for each, so their latency appears where a native call's does ([#2448](https://github.com/NimbleBrainInc/nimblebrain/pull/2448)).
+
+### Changed
+
+- The runtime reads `nimblebrain-agent` through the contract the agent publishes (`contract/v1/contract.json`): a report outside it is logged and left out rather than trusted ([docs](https://docs.nimblebrain.ai/config/nimblebrain-json/#execution)).
+- A connector that stays connected while every call fails in transport counts toward the loop guard after 60 seconds, so such a turn ends sooner ([#2018](https://github.com/NimbleBrainInc/nimblebrain/pull/2018)).
+
+### Removed
+
+- Nemotron 3 Ultra from the Nebius catalog: Nebius is retiring it ([docs](https://docs.nimblebrain.ai/config/nimblebrain-json/#nebius-token-factory)).
+
+### Upgrading from v0.95.x
+
+Only an installation that runs a `nimblebrain-agent` worker (`execution.runtimes` with `driver: nimblebrain-agent`) needs to act. Upgrade the worker to `nimblebrain-agent` v0.6.1 or later **before** this runtime: v0.6.1 announces contract 1.0, and it runs unchanged on v0.95.x, so upgrading it first is safe. A worker on v0.6.0 or earlier announces none and is refused, and the **About** page names the refusal. To go back, return the runtime to v0.95.x; the worker can stay on v0.6.1.
+
 ## [0.95.0] - 2026-12-12
 
 ### Added
