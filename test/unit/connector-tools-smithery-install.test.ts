@@ -17,7 +17,6 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { NoopEventSink } from "../../src/adapters/noop-events.ts";
-import { ConnectorCatalog } from "../../src/connectors/catalog/catalog.ts";
 import type { CatalogListing } from "../../src/connectors/catalog/types.ts";
 import {
   _resetConnectorsConfigForTest,
@@ -36,6 +35,7 @@ import {
 } from "../../src/tools/connector-tools.ts";
 import { ToolRegistry } from "../../src/tools/registry.ts";
 import { WorkspaceStore } from "../../src/workspace/workspace-store.ts";
+import { connectorListPluginRuntime } from "../helpers/connector-list-catalog.ts";
 import {
   installTestCredentialStore,
   resetTestCredentialStore,
@@ -77,9 +77,9 @@ function buildHarness(): Harness {
   const wsId = "ws_0076759dbbe19fcc";
   const workspaceStore = new WorkspaceStore(workDir);
   // The catalog must PUBLISH the entry: a smithery install is permitted only for
-  // a server the operator's own catalog names, so an empty catalog would (now
-  // correctly) reject every install. This mirrors a real deployment pointing
-  // NB_CURATED_CATALOG_DIR at its brokered entries.
+  // a server the operator's own catalog names, so an empty catalog would reject
+  // every install. Read as a path catalog of bare connectors, as a deployment
+  // mounts its brokered entries.
   writeFileSync(
     join(workDir, "catalog.yaml"),
     [
@@ -105,7 +105,10 @@ function buildHarness(): Harness {
   const runtime = stub<Runtime>({
     getWorkDir: () => workDir,
     getWorkspaceStore: () => workspaceStore,
-    getConnectorCatalog: () => new ConnectorCatalog(join(workDir, "catalog.yaml")),
+    ...connectorListPluginRuntime(join(workDir, "catalog.yaml"), {
+      workDir,
+      workspaces: workspaceStore,
+    }),
     getLifecycle: () => lifecycle,
     getRegistryForWorkspace: () => workspaceRegistry,
     getAllowInsecureRemotes: () => false,
@@ -318,8 +321,18 @@ describe("manage_connectors.install (smithery-auth)", () => {
 
     // The harness has no real MCP server, so the eager start fails — but that it
     // was ATTEMPTED is the assertion: the warning only exists on that path.
-    const structured = result.structuredContent as { warning?: string } | undefined;
+    const structured = result.structuredContent as
+      | { warning?: string; serverName?: string }
+      | undefined;
     expect(structured?.warning).toBeTruthy();
+    // The seed recorded the connection running; the failed start must undo that,
+    // or the Plugins page reads it as Connected.
+    const connection = h.runtime
+      .getLifecycle()
+      .getInstance(structured?.serverName ?? "", h.wsId)
+      ?.connections?.get("_workspace");
+    expect(connection?.state).toBe("dead");
+    expect(connection?.lastError).toBe(structured?.warning);
   });
 
   test("(e2) refuses when the broker returns no session coordinates", async () => {

@@ -121,20 +121,20 @@ Three core skills are always-on for every workspace and need no setup:
 | Skill | What it does |
 |---|---|
 | `soul` | Base identity — use your tools, don't guess, be concise and direct. |
-| `customer-communication` | Talk about the customer's goal and the work, not the tool names, IDs, and internal state used to do it. |
+| `plain-replies` | How the assistant talks to the user: plain replies about their goal and the work, not the tool names, IDs, and internal state used to do it. |
 | `capabilities` | How to find the tools an app publishes and promote them into the active set. |
 
 All three ship with the platform, so they can't be edited in place — `skills__update` refuses to write a platform-vendored file. Change one by **authoring your own skill with the same name** in a scope that outranks it.
 
-Skills merge by `name`, with later tiers winning: **user > workspace > org (`~/.nimblebrain/skills/`) > platform**. So a file at `~/.nimblebrain/skills/customer-communication.md` replaces the shipped one for the whole org; the same name under a workspace or a single user narrows it further. Writing an org-scoped skill requires the org admin role.
+Skills merge by `name`, with later tiers winning: **user > workspace > org (`~/.nimblebrain/skills/`) > platform**. So a file at `~/.nimblebrain/skills/plain-replies.md` replaces the shipped one for the whole org; the same name under a workspace or a single user narrows it further. Writing an org-scoped skill requires the org admin role.
 
-`soul` and `capabilities` are reserved names — `skills__create` refuses them, so an override for those two has to be a file you write yourself. `customer-communication` is not reserved, so either route works.
+`soul` and `capabilities` are reserved names — `skills__create` refuses them, so an override for those two has to be a file you write yourself. `plain-replies` is not reserved, so either route works.
 
 To turn a default off rather than reword it, give the override `status: disabled` — an always-on skill that isn't `active` is dropped before the prompt is composed. Author it directly as a file, or create the override and toggle it off in the Skills app:
 
 ```markdown
 ---
-name: customer-communication
+name: plain-replies
 description: Disabled — this deployment wants the machinery visible
 metadata:
   nimblebrain:
@@ -168,9 +168,15 @@ It reaches the agent before its first call to one of those tools, on the same ca
 
 What a connector's author wants every workspace to know is the server's own guidance: its `instructions` and the [skills it publishes](#skills-published-by-an-mcp-server). The host does not read an `app://instructions` resource; text a server publishes there does not reach the prompt.
 
+## Managed skills
+
+A skill a plugin brought with it is **managed**: installing the plugin from a catalog wrote it, and the plugin owns it. Updating the plugin replaces it, and uninstalling the plugin removes it. A skill bound to one of the plugin's servers (it names the server under `metadata.nimblebrain.server`) is that connector's overlay, below. Any other loads like an authored skill, listed under the name `plugin:<plugin>@<catalog>:<skill>` so two plugins never shadow each other.
+
+A managed skill is read-only. `skills__update`, `skills__delete`, `skills__restore` and `skills__set_status` refuse it and say so. To change one, make your own copy with `skills__copy` (`id`, and an optional `name`): the copy is a personal skill you can edit, and no plugin update or uninstall touches it.
+
 ## Connector skill overlays
 
-Installing a connector can automatically apply a short **usage overlay** — curated guidance for *that* connector's tools (e.g. "confirm the recipient before sending mail"). Overlays target the connectors you don't author yourself (Composio and other third-party MCP servers). Each one is a skill in that connector's plugin in the [NimbleBrain catalog](https://catalog.nimblebrain.ai): the plugin names its server by registry name (`com.google/gmail`), and the skill names that server under `metadata.nimblebrain.server`. A connector whose server no catalog plugin binds a skill to gets no overlay.
+Installing a plugin can apply a short **usage overlay** — curated guidance for *that* connector's tools (e.g. "confirm the recipient before sending mail"). Overlays target the connectors you don't author yourself (Composio and other third-party MCP servers). Each one is a [managed skill](#managed-skills) in the connector's plugin: the plugin names its server by registry name (`com.google/gmail`), and the skill names that server's key under `metadata.nimblebrain.server`. A connector whose plugin binds no skill to it gets no overlay.
 
 Overlays differ from authored skills in three ways:
 
@@ -178,14 +184,7 @@ Overlays differ from authored skills in three ways:
 - **Bound to the connector's tools.** An overlay is bound to every tool of the connector it is installed for (`<server-name>__*`), or, when its frontmatter declares `metadata.nimblebrain.tool-affinity`, only to the tools it names (or to none, for `[]`), read the same way as for a [skill published by the server](#skills-published-by-an-mcp-server). The block needs nothing else: the other runtime fields are stamped on install, and an overlay always loads `dynamic`.
 - **Stored separately.** Materialized overlays live in a `connector-skills/` store, distinct from authored `skills/`. They don't appear in the `skills__list` tool output; list them with the connector tool's `list_bound_skills` action instead, or see them under **Skills** on the connector's plugin page.
 
-Resolution is **always on and fail-soft**. The runtime reads the catalog's NimbleBrain index pinned by its sha256, and each plugin's archive pinned by the sha256 that index lists; a body that does not match its digest is refused. It records the plugin, the pin, the archive digest and the skill's hash on the connector, caches by content, and treats a missing overlay (or any fetch error) as a no-op — a connector install never fails because its optional guidance couldn't be fetched, and there's nothing to enable. At startup the runtime re-binds any installed connector bound at another pin, so moving the pin reaches existing installs. When a connector has a curated overlay, the platform skips synthesizing the server's own `skill://<name>/SKILL.md` guidance so the model sees one set of instructions, not two.
-
-| Env | Default | What it sets |
-|---|---|---|
-| `NB_PLUGIN_CATALOG_URL` | `https://catalog.nimblebrain.ai` | The catalog to read |
-| `NB_PLUGIN_CATALOG_SHA256` | compiled into the release | The pin: `sha256sum` of the catalog's `nimblebrain/marketplace.json`, read from `nimblebrain/marketplace/<sha256>.json` |
-
-Uninstalling the connector removes its materialized overlays.
+Overlays come from the plugin's verified archive, read once at install or update; nothing resolves them at startup or from any other index. Updating the plugin replaces them, and uninstalling it removes them. A connector installed from a catalog before plugins were recorded becomes a plugin at startup when exactly one catalog lists its server and that item's verified archive contains it at the connector's URL, provided the connector carries something only a catalog install wrote (its skill lock, a broker's stamp, an OAuth client, or provider auth): its overlays become the plugin's managed skills, kept in place. A connector you added, by URL or as a workspace's connector, never is. Any other such connector keeps working as a plain connector with no overlay, and is adopted at a later startup once a catalog lists its server. When a connector has an overlay, the platform skips synthesizing the server's own `skill://<name>/SKILL.md` guidance so the model sees one set of instructions, not two.
 
 ## Skills published by an MCP server
 
@@ -226,7 +225,7 @@ How the platform uses them:
 - **Discovery reads the listing only.** The catalog and each skill's loading rules come from the listed frontmatter; no `SKILL.md` is fetched until the skill is needed. An `always` skill is fetched when a turn composes it, a `dynamic` skill when a call to a tool it is bound to, a trigger, or the agent's `nb__use_skill` needs it.
 - **Every fetched `SKILL.md` is verified.** Its bytes must match the listed digest and size, and its frontmatter the listed frontmatter, or the skill does not load that turn. A verified body is cached by digest, so an unchanged skill is not fetched again; a server that updates a skill lists the new digest.
 
-The skill's name is its frontmatter `name`. When two skills on one server share a name, each is named by its full skill path instead (`acme/billing/refunds`). The platform reads the **same** `metadata.nimblebrain.*` block documented above off that published frontmatter, so a published skill loads by the rules its author writes rather than a fixed convention:
+The skill's name is its frontmatter `name`. When two skills on one server share a name, each is named by its full skill path instead (`acme/billing/refunds`). A name that starts with `_` is kept for the platform, so a skill named that way is dropped and logged (`skills.name.reserved`). The platform delivers the server's own `instructions` under such a name, the first time the agent uses one of the server's tools. The platform reads the **same** `metadata.nimblebrain.*` block documented above off that published frontmatter, so a published skill loads by the rules its author writes rather than a fixed convention:
 
 | Field | Effect on a published skill |
 |-------|-----------------------------|

@@ -777,6 +777,92 @@ describe("the worker's login item", () => {
   });
 });
 
+describe("the worker's login folder", () => {
+  const plistOf = (m: ReturnType<typeof mac>) => m.files.get(PLIST)?.text ?? "";
+  const plistVar = (name: string, value: string) =>
+    `<key>${name}</key>\n      <string>${value}</string>`;
+  /** The environment the last sign-in check of `line` ran with. */
+  const checkedWith = (m: ReturnType<typeof mac>, line: string) =>
+    m.execEnvs.filter((e) => e.line === line).at(-1)?.env ?? {};
+
+  test("use saves the shell's CLAUDE_CONFIG_DIR, and up from a shell without it keeps that sign-in", async () => {
+    const m = mac({ env: { CLAUDE_CONFIG_DIR: "/home/dana/.claude-work" } });
+    await json(["use", "claude", "--model", "opus"], m);
+    expect(envOf(m)).toContain("NB_AGENT_WORKER_CONFIG_DIR=/home/dana/.claude-work\n");
+    expect(plistOf(m)).toContain(plistVar("CLAUDE_CONFIG_DIR", "/home/dana/.claude-work"));
+
+    delete m.deps.env.CLAUDE_CONFIG_DIR;
+    const loads = () => m.calls.filter((c) => c.includes("launchctl bootstrap")).length;
+    await json(["up"], m);
+    // The item is still the one use wrote, so the running worker is left alone.
+    expect(loads()).toBe(1);
+    expect(checkedWith(m, CLAUDE_STATUS).CLAUDE_CONFIG_DIR).toBe("/home/dana/.claude-work");
+
+    await json(["down"], m);
+    await json(["up"], m);
+    expect(m.spawned.at(-1)?.line).toContain("--model opus");
+    expect(plistOf(m)).toContain(plistVar("CLAUDE_CONFIG_DIR", "/home/dana/.claude-work"));
+  });
+
+  test("update reinstalls it with the newer CLI file and the same folder", async () => {
+    const m = mac({ tags: ["v0.73.0"], env: { CLAUDE_CONFIG_DIR: "/home/dana/.claude-work" } });
+    await json(["use", "claude"], m);
+    delete m.deps.env.CLAUDE_CONFIG_DIR;
+    m.files.set(BUNDLE, { text: "// nimblebrain 0.9.1\n", mode: 0o644 });
+    const { code } = await json(["update"], m);
+    expect(code).toBe(0);
+    expect(m.files.get(BIN)?.text).toBe("// nimblebrain 0.9.1\n");
+    expect(plistOf(m)).toContain(plistVar("CLAUDE_CONFIG_DIR", "/home/dana/.claude-work"));
+  });
+
+  test("codex keeps the CODEX_HOME use ran with the same way", async () => {
+    const m = mac({ env: { CODEX_HOME: "/home/dana/.codex-work" } });
+    await json(["use", "codex"], m);
+    expect(envOf(m)).toContain("NB_AGENT_WORKER_CONFIG_DIR=/home/dana/.codex-work\n");
+    delete m.deps.env.CODEX_HOME;
+    await json(["down"], m);
+    await json(["up"], m);
+    expect(plistOf(m)).toContain(plistVar("CODEX_HOME", "/home/dana/.codex-work"));
+    expect(checkedWith(m, CODEX_STATUS).CODEX_HOME).toBe("/home/dana/.codex-work");
+  });
+
+  test("use from a shell without one saves none, and up from a shell with one stays on the default", async () => {
+    const m = mac();
+    await json(["use", "claude"], m);
+    expect(envOf(m)).toContain("NB_AGENT_WORKER_CONFIG_DIR=\n");
+    m.deps.env.CLAUDE_CONFIG_DIR = "/home/dana/.claude-other";
+    await json(["down"], m);
+    await json(["up"], m);
+    expect(plistOf(m)).not.toContain("CLAUDE_CONFIG_DIR");
+    expect(checkedWith(m, CLAUDE_STATUS).CLAUDE_CONFIG_DIR).toBeUndefined();
+  });
+
+  test("an install whose .env predates the saved folder keeps the shell's, as before", async () => {
+    const m = mac({ env: { CLAUDE_CONFIG_DIR: "/home/dana/.claude-work" } });
+    await json(["use", "claude"], m);
+    const text = envOf(m).replace(/^NB_AGENT_WORKER_CONFIG_DIR=.*\n/m, "");
+    m.files.set(ENV, { text, mode: 0o600 });
+    await json(["down"], m);
+    await json(["up"], m);
+    expect(plistOf(m)).toContain(plistVar("CLAUDE_CONFIG_DIR", "/home/dana/.claude-work"));
+  });
+
+  test("a relative folder is saved and passed as a full path, from the folder use ran in", async () => {
+    const m = mac({ env: { CLAUDE_CONFIG_DIR: "../.claude-work" } });
+    await json(["use", "claude"], m);
+    expect(envOf(m)).toContain("NB_AGENT_WORKER_CONFIG_DIR=/home/dana/.claude-work\n");
+    expect(plistOf(m)).toContain(plistVar("CLAUDE_CONFIG_DIR", "/home/dana/.claude-work"));
+    expect(checkedWith(m, CLAUDE_STATUS).CLAUDE_CONFIG_DIR).toBe("/home/dana/.claude-work");
+  });
+
+  test("use api empties it", async () => {
+    const m = mac({ env: { CLAUDE_CONFIG_DIR: "/home/dana/.claude-work" } });
+    await json(["use", "claude"], m);
+    await json(["use", "api"], m);
+    expect(envOf(m)).toContain("NB_AGENT_WORKER_CONFIG_DIR=\n");
+  });
+});
+
 describe("a worker that drains before it lets go of its port", () => {
   const plistOf = (m: ReturnType<typeof mac>) => m.files.get(PLIST)?.text ?? "";
   /** On Claude, whose worker holds 27290 for 3 s after launchd stops it. */

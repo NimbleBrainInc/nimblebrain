@@ -139,3 +139,42 @@ describe("a conversation keeps what it loaded", () => {
     expect(fresh.tools).not.toContain("conversations__list");
   });
 });
+
+/** The per-turn head of the first model call the turn `send` runs. */
+async function firstCallHead(send: () => Promise<unknown>): Promise<string> {
+  const before = calls.length;
+  await send();
+  const prompt = calls[before]?.prompt ?? [];
+  const last = prompt.findLast((m) => m.role === "user");
+  if (!last || !Array.isArray(last.content)) return "";
+  const head = last.content.find(
+    (p) => p.type === "text" && p.text.startsWith("<runtime-context>"),
+  );
+  return head?.type === "text" ? head.text : "";
+}
+
+// One skill matches a message. A standing rule and a schedule can share
+// "from now on", so the task skill, earlier in the pool, wins a message that
+// names a schedule.
+describe("standing rules and scheduled tasks share a phrase", () => {
+  const send = (message: string) => () =>
+    runtime.chat({ identity: DEV_IDENTITY, workspaceId: TEST_WORKSPACE_ID, message });
+
+  it.each([
+    ["From now on, send me the sales digest every Monday.", "# Tasks"],
+    ["From now on, answer in French.", "# Standing rules"],
+    ["Remember this: our fiscal year starts in July.", "# Standing rules"],
+    ["Going forward, use our short date format.", "# Standing rules"],
+  ])("%s loads the right skill", async (message, heading) => {
+    const head = await firstCallHead(send(message));
+    expect(head).toContain(heading);
+    for (const other of ["# Tasks", "# Standing rules"].filter((h) => h !== heading)) {
+      expect(head).not.toContain(other);
+    }
+  });
+
+  it("does not load the standing rules on 'always do'", async () => {
+    const head = await firstCallHead(send("Always do a spell check before you answer."));
+    expect(head).not.toContain("# Standing rules");
+  });
+});

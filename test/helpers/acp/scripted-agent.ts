@@ -2,8 +2,9 @@
  * A scripted ACP agent, for tests of the generic ACP runtime with no model and
  * no external agent. It speaks plain ACP over an in-memory connection, reaches
  * tools only through the MCP servers named at `session/new` (the run's tool
- * projection), and plays a script: each step streams its text, then calls its
- * tools in order, as a model's turn would.
+ * projection), and plays a script: each step streams its reasoning (closed with
+ * its provider metadata, when it has any), then its text, then calls its tools
+ * in order, as a model's turn would.
  *
  * Given the same steps as an echo model's responses, it leaves the record the
  * native engine leaves for that script, which is what the parity tests compare.
@@ -11,6 +12,12 @@
 
 import { tmpdir } from "node:os";
 import * as acp from "@agentclientprotocol/sdk/unstable";
+import type { SharedV4ProviderMetadata } from "@ai-sdk/provider";
+import {
+  MODEL_MESSAGE_ID_META_KEY,
+  PROVIDER_METADATA_META_KEY,
+  TOOL_CALL_ID_META_KEY,
+} from "../../../src/engine/types.ts";
 import type { AcpConnection, AcpDriver } from "../../../src/execution/acp/driver.ts";
 import type { EchoModelResponse } from "../echo-model.ts";
 import { acpMcpClientTransport } from "./acp-mcp-client-transport.ts";
@@ -20,8 +27,11 @@ import {
   type ReachableMcpServer,
 } from "./mcp-tool-router.ts";
 
-/** One model call's worth of a turn: its text, then its tool calls. */
+/** One model call's worth of a turn: its reasoning, its text, then its tool calls. */
 export interface ScriptStep {
+  reasoning?: string;
+  /** Sent on the chunk that closes the reasoning, as nimblebrain-agent sends a signature. */
+  reasoningProviderMetadata?: SharedV4ProviderMetadata;
   text?: string;
   toolCalls?: { toolName: string; input: Record<string, unknown> }[];
 }
@@ -30,8 +40,12 @@ export interface ScriptStep {
 export interface ScriptedAgentLog {
   /** Each turn's prompt, as text. */
   prompts: string[];
+  /** The id of each tool call the agent made, in order. */
+  toolCallIds: string[];
   /** Each tool result's text, in the order they returned. */
   toolResults: string[];
+  /** Whether each of those results was an error, in the same order. */
+  toolErrors: boolean[];
   /** Each session's `_meta`. */
   sessionMeta: (Record<string, unknown> | undefined)[];
   /** Each session's MCP servers, as declared. */
@@ -58,6 +72,17 @@ export interface ScriptedAgentOptions {
   systemPrompt?: { override?: boolean };
   /** Advertise ACP's `providers/*`, listing these. */
   providers?: acp.ProviderInfo[];
+  /**
+   * Send each call's id as `TOOL_CALL_ID_META_KEY` on its `tools/call`, as an
+   * agent that reports its model's tool-use id does.
+   */
+  sendToolCallIds?: boolean;
+  /**
+   * Send one id per step as `MODEL_MESSAGE_ID_META_KEY` on each of its
+   * `tools/call`s, and run the step's calls side by side, as an agent whose
+   * model makes parallel calls does.
+   */
+  parallelCalls?: boolean;
   /** Fail the turn after its steps with this error, as a model call that failed would. */
   failTurn?: () => unknown;
   /** `_meta` on the `initialize` answer, as an agent that describes itself there would send. */
@@ -73,6 +98,10 @@ export interface ScriptedAgentOptions {
 /** An echo model's scripted responses as the agent's steps. */
 export function stepsFrom(responses: EchoModelResponse[]): ScriptStep[] {
   return responses.map((r) => ({
+    ...(r.reasoning !== undefined ? { reasoning: r.reasoning } : {}),
+    ...(r.reasoningProviderMetadata
+      ? { reasoningProviderMetadata: r.reasoningProviderMetadata }
+      : {}),
     ...(r.text ? { text: r.text } : {}),
     ...(r.toolCalls
       ? {
@@ -88,7 +117,9 @@ export function stepsFrom(responses: EchoModelResponse[]): ScriptStep[] {
 export function emptyLog(): ScriptedAgentLog {
   return {
     prompts: [],
+    toolCallIds: [],
     toolResults: [],
+    toolErrors: [],
     sessionMeta: [],
     mcpServers: [],
     systemPrompts: [],
@@ -163,13 +194,30 @@ export function createScriptedAgent(opts: ScriptedAgentOptions): acp.AgentApp {
       const cancelled = () => opts.cancelledAnswer?.() ?? { stopReason: "cancelled" as const };
       try {
         for (const step of opts.script(prompt)) {
+          if (step.reasoning) {
+            await send({
+              sessionUpdate: "agent_thought_chunk",
+              content: { type: "text", text: step.reasoning },
+            });
+          }
+          if (step.reasoningProviderMetadata) {
+            await send({
+              sessionUpdate: "agent_thought_chunk",
+              content: { type: "text", text: "" },
+              _meta: { [PROVIDER_METADATA_META_KEY]: step.reasoningProviderMetadata },
+            });
+          }
           if (step.text) {
             await send({
               sessionUpdate: "agent_message_chunk",
               content: { type: "text", text: step.text },
             });
           }
-          for (const [i, call] of (step.toolCalls ?? []).entries()) {
+          const messageId = `msg_${crypto.randomUUID().slice(0, 6)}`;
+          const runCall = async (
+            call: NonNullable<ScriptStep["toolCalls"]>[number],
+            i: number,
+          ): Promise<void> => {
             const toolCallId = `t${i}_${crypto.randomUUID().slice(0, 6)}`;
             await send({
               sessionUpdate: "tool_call",
@@ -177,18 +225,32 @@ export function createScriptedAgent(opts: ScriptedAgentOptions): acp.AgentApp {
               title: call.toolName,
               status: "in_progress",
             });
+            opts.log?.toolCallIds.push(toolCallId);
+            const meta = {
+              ...(opts.sendToolCallIds ? { [TOOL_CALL_ID_META_KEY]: toolCallId } : {}),
+              ...(opts.parallelCalls ? { [MODEL_MESSAGE_ID_META_KEY]: messageId } : {}),
+            };
             const result = await session.router.execute(
-              { id: toolCallId, name: call.toolName, input: call.input },
+              {
+                id: toolCallId,
+                name: call.toolName,
+                input: call.input,
+                ...(Object.keys(meta).length > 0 ? { _meta: meta } : {}),
+              },
               turn.signal,
             );
             const text = result.content.map((c) => (c.type === "text" ? c.text : "")).join("\n");
             opts.log?.toolResults.push(text);
+            opts.log?.toolErrors.push(result.isError === true);
             await send({
               sessionUpdate: "tool_call_update",
               toolCallId,
               status: result.isError ? "failed" : "completed",
             });
-          }
+          };
+          const calls = step.toolCalls ?? [];
+          if (opts.parallelCalls) await Promise.all(calls.map(runCall));
+          else for (const [i, call] of calls.entries()) await runCall(call, i);
           if (turn.signal.aborted) return cancelled();
         }
         if (opts.failTurn) throw opts.failTurn();

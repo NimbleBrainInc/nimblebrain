@@ -1,12 +1,15 @@
 /**
  * The Plugins page demo's seed (`scripts/lib/plugins-demo/`): seeded twice into
  * one workdir, then booted, the runtime lists every plugin in the state the
- * fixtures name, with nothing duplicated.
+ * fixtures name, with nothing duplicated, offers the mock's delivery, and
+ * serves the scheduled tasks with their runs' delivery outcomes.
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { join } from "node:path";
+import { writeDemoListing } from "../../scripts/dev-plugins-demo.ts";
 import {
+  DEMO_TASKS,
   DEMO_WORKSPACES,
   MOCK_SERVERS,
   PERSONAL_PLUGINS,
@@ -15,7 +18,6 @@ import { type MockFleet, startMockFleet } from "../../scripts/lib/plugins-demo/m
 import { type SeedSummary, seedPluginsDemo } from "../../scripts/lib/plugins-demo/seed.ts";
 import type { ToolCallResponse } from "../../src/api/schemas/responses.ts";
 import { type ServerHandle, startServer } from "../../src/api/server.ts";
-import { CATALOG_DIR_ENV } from "../../src/connectors/catalog/catalog.ts";
 import type { PluginsListOutput } from "../../src/platform/schemas/plugins.ts";
 import { Runtime } from "../../src/runtime/runtime.ts";
 import { WorkspaceStore } from "../../src/workspace/workspace-store.ts";
@@ -32,15 +34,11 @@ let fleet: MockFleet | undefined;
 let runtime: Runtime | undefined;
 let handle: ServerHandle | undefined;
 let summary: SeedSummary;
-const previousCatalogDir = process.env[CATALOG_DIR_ENV];
 const realFetch = globalThis.fetch;
 
 /**
- * Loopback reaches the mock fleet; anything else is a 404. Boot binds curated
- * connector skills for every seeded connector, and the lifecycle resolves them
- * with the global `fetch` it holds from construction, before a test could call
- * `setConnectorSkillFetch`. A 404 is the "nothing curated" answer, so boot
- * stays offline and every connector boots without skills, as the fixtures expect.
+ * Loopback reaches the mock fleet; anything else is a 404, so the boot stays
+ * offline whatever a seeded connector or catalog names.
  */
 const offlineFetch = fakeFetch(async (input, init) => {
   const url = new URL(input instanceof Request ? input.url : input);
@@ -54,8 +52,8 @@ const SETUP_TIMEOUT_MS = 30_000;
 
 beforeAll(async () => {
   globalThis.fetch = offlineFetch;
-  process.env[CATALOG_DIR_ENV] = CATALOG_DIR;
   fleet = startMockFleet(MOCK_SERVERS);
+  writeDemoListing(fleet, join(workDir, "listing"));
   await seedPluginsDemo({ workDir, catalogDir: CATALOG_DIR, fleet });
   summary = await seedPluginsDemo({ workDir, catalogDir: CATALOG_DIR, fleet });
   runtime = await Runtime.start({
@@ -64,6 +62,7 @@ beforeAll(async () => {
     logging: { disabled: true },
     workDir,
     allowInsecureRemotes: true,
+    catalogs: [{ source: join(workDir, "listing"), policy: "available", name: "plugins-demo" }],
   });
   handle = startServer({ runtime, port: 0 });
 }, SETUP_TIMEOUT_MS);
@@ -73,23 +72,27 @@ afterAll(async () => {
   await runtime?.shutdown();
   fleet?.close();
   globalThis.fetch = realFetch;
-  if (previousCatalogDir === undefined) delete process.env[CATALOG_DIR_ENV];
-  else process.env[CATALOG_DIR_ENV] = previousCatalogDir;
   cleanup();
 });
 
-async function listPlugins(wsId: string): Promise<PluginsListOutput> {
+/** A tool call through the REST door, answered with its structured content. */
+async function callAs<T = Record<string, unknown>>(
+  wsId: string,
+  server: string,
+  tool: string,
+  args: Record<string, unknown>,
+): Promise<T> {
   const res = await fetch(`http://localhost:${handle?.port}/v1/workspaces/${wsId}/tools/call`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      server: "nb",
-      tool: "manage_connectors",
-      arguments: { action: "list_plugins" },
-    }),
+    body: JSON.stringify({ server, tool, arguments: args }),
   });
   const body = await readJson<ToolCallResponse>(res);
-  return body.structuredContent as PluginsListOutput;
+  return body.structuredContent as T;
+}
+
+function listPlugins(wsId: string): Promise<PluginsListOutput> {
+  return callAs<PluginsListOutput>(wsId, "nb", "manage_connectors", { action: "list_plugins" });
 }
 
 const STATUS_OF = {
@@ -152,5 +155,49 @@ describe("the plugins demo seed", () => {
     expect(helpdesk?.servers[0]?.account).toEqual({ email: "support@acme.example" });
     const billing = plugins.find((p) => p.id === "workspace:billing-desk");
     expect(billing?.servers[0]?.account).toBeNull();
+  });
+});
+
+describe("the scheduled tasks and the delivery offer", () => {
+  const supportId = () => summary.workspaces.find((w) => w.name === "Acme Support")?.id ?? "";
+
+  it("lists the mailbox with the delivery its host block offers, for the dev user to call", async () => {
+    const out = await callAs(supportId(), "nb", "manage_connectors", { action: "list_installed" });
+    const mailbox = (
+      out.installed as {
+        serverName: string;
+        allowedTools: string[];
+        catalog?: { deliveries?: unknown[] };
+      }[]
+    ).find((c) => c.serverName === "mailbox");
+    expect(mailbox?.allowedTools).toContain("send_to_me");
+    expect(mailbox?.catalog?.deliveries).toEqual(
+      MOCK_SERVERS.find((m) => m.serverName === "mailbox")?.deliveries,
+    );
+  });
+
+  it("seeds each task once, with its runs and how each run's deliveries ended", async () => {
+    expect(summary.tasks).toBe(DEMO_TASKS.length);
+    const { tasks } = (await callAs(supportId(), "tasks", "list", {})) as {
+      tasks: { id: string; name: string }[];
+    };
+    expect(tasks.map((t) => t.name).sort()).toEqual(DEMO_TASKS.map((t) => t.name).sort());
+    const brief = DEMO_TASKS[0];
+    const id = tasks.find((t) => t.name === brief?.name)?.id;
+    const { runs } = (await callAs(supportId(), "tasks", "runs", { taskId: id })) as {
+      runs: { id: string; execution: string }[];
+    };
+    expect(runs.map((r) => r.execution)).toEqual(brief?.runs.map(() => "completed"));
+    const outcomes = [];
+    for (const run of runs) {
+      const read = (await callAs(supportId(), "tasks", "run_result", { runId: run.id })) as {
+        result: { deliveries: { status: string }[] };
+      };
+      outcomes.push(read.result.deliveries.map((d) => d.status));
+    }
+    // Newest first.
+    expect(outcomes).toEqual(
+      [...(brief?.runs ?? [])].reverse().map((r) => r.deliveries.map((d) => d.status)),
+    );
   });
 });

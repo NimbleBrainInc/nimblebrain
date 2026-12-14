@@ -19,10 +19,13 @@ type HostedProvider = (typeof MODEL_PROVIDERS)[number];
 export const PROVIDER_DEFAULT_MODEL: Record<HostedProvider, string> = {
   anthropic: "claude-sonnet-5-5",
   openai: "gpt-6.1-sol",
-  google: "gemini-4-argon",
+  google: "gemini-4-neon",
   xai: "grok-4.7",
   nebius: "zai-org/GLM-5.3",
   greenpt: "glm-5.3",
+  // gpt-oss rather than GLM-5.3: the larger models refuse a Workers Free
+  // account, and a default must answer on the plan a new account starts on.
+  cloudflare: "@cf/openai/gpt-oss-120b",
 };
 
 /**
@@ -34,7 +37,7 @@ export const PROVIDER_DEFAULT_MODEL: Record<HostedProvider, string> = {
  */
 const PREFERENCE = ["local", ...MODEL_PROVIDERS] as const;
 
-/** Used when no configured provider supplies one: none is configured, or a model gateway reaches them all. */
+/** Used when no configured provider supplies one: none is configured, or a model gateway has not yet said which it serves. */
 export const FALLBACK_DEFAULT_MODEL = `anthropic:${PROVIDER_DEFAULT_MODEL.anthropic}`;
 
 /**

@@ -58,6 +58,12 @@ export function mcpSourceInternals(source: McpSource) {
     set restartingSourceWait(value: McpSource["restartingSourceWait"]) {
       source["restartingSourceWait"] = value;
     },
+    get transportFailingSince() {
+      return source["transportFailingSince"];
+    },
+    set transportFailingSince(value) {
+      source["transportFailingSince"] = value;
+    },
     get dead() {
       return source["dead"];
     },

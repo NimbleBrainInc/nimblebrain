@@ -57,7 +57,7 @@ export interface OpenScope {
     opts?: { fresh?: boolean },
   ): Promise<readonly { uriTemplate: string; view?: string }[]>;
   /** Whether a conversation is one of the caller's in this workspace. */
-  hasConversation(id: string): boolean;
+  hasConversation(id: string): Promise<boolean>;
 }
 
 /** A placement the user can open: it has a route and sits in the shell's nav. */
@@ -104,7 +104,7 @@ export function openableAppNames(placements: readonly PlacementEntry[]): string[
 export async function resolveOpen(scope: OpenScope, uri: string): Promise<Resolution> {
   const conversationId = uriToConversationId(uri);
   if (conversationId !== null) {
-    return scope.hasConversation(conversationId)
+    return (await scope.hasConversation(conversationId))
       ? { destination: { conversationId } }
       : { error: `No conversation ${uri} in this workspace.` };
   }
@@ -158,11 +158,11 @@ function scopeFor(runtime: Runtime, wsId: string): OpenScope {
         : registry.getSource(serverName);
       return source instanceof McpSource ? source.resourceTemplates(opts) : [];
     },
-    hasConversation(id) {
+    async hasConversation(id) {
       const ownerId = runtime.getCurrentIdentity()?.id;
       if (!ownerId) return false;
       try {
-        runtime.assertConversationInWorkspace(id, wsId, ownerId);
+        await runtime.assertConversationInWorkspace(id, wsId, ownerId);
         return true;
       } catch {
         return false;
@@ -207,7 +207,7 @@ export function createOpenAppTool(runtime: Runtime): InProcessTool {
   return {
     name: OPEN_APP_TOOL,
     description:
-      "Open something on the user's screen. Pass `uri` to open what a resource URI names: a record (find it first with the app's own tools; its records often carry a `uri`), a file (`files://<id>`), or a conversation (`conversation://<id>`). The platform finds the app that shows it. Pass `app` instead to open an app at its home (\"open People\"). An app goes to the record only if it supports that address, so tell the user it is opening, not that the record is on screen. Opens only on the screen of the user who asked, in the conversation they are watching.",
+      "Open something on the user's screen. Pass `uri` for what a resource URI names: a record (its app's tool results often carry a `uri`), a file (`files://<id>`) or a conversation (`conversation://<id>`). Pass `app` to open an app at its home, by the name the sidebar shows (\"People\").",
     inputSchema: {
       type: "object",
       properties: {
@@ -215,14 +215,11 @@ export function createOpenAppTool(runtime: Runtime): InProcessTool {
           type: "string",
           minLength: 1,
           maxLength: 512,
-          description: "What to open, by its resource URI. Give this or `app`, not both.",
         },
         app: {
           type: "string",
           minLength: 1,
           maxLength: 200,
-          description:
-            "An app to open at its home, by its name as the sidebar shows it (e.g. 'People') or its id. Give this or `uri`, not both.",
         },
       },
       additionalProperties: false,

@@ -12,8 +12,9 @@ name: Deploy Schemas
 # layout and versioning rules.
 #
 # Content type follows the name: `*.schema.json` is application/schema+json,
-# any other `*.json` is application/json. Any other extension fails the deploy
-# until a type is added below.
+# any other `*.json` is application/json, and `*.d.ts` (a contract's emitted
+# types) is text/plain, so a browser shows it rather than running it as script.
+# Any other extension fails the deploy until a type is added below.
 #
 # Legacy aliases: the flat `/v1/<name>` keys served before the per-thing layout
 # stay served as copies of their files, because `$schema` lines already in
@@ -21,11 +22,9 @@ name: Deploy Schemas
 # listed in LEGACY_ALIASES below and are never removed.
 #
 # Auth: GitHub OIDC -> the schemas deploy IAM role. No long-lived AWS keys.
-# The role needs S3 write on the prefixes this tree publishes: each top-level
-# directory under `schemas/` (today `config/`, `host/`, `host-bridge/`), plus
-# the legacy `v1/` alias keys. Granting a new top-level directory is an infra change outside this
-# repo; until it lands, its upload is refused (403). Nothing else in the bucket
-# is writable by the role. Repo vars: SCHEMAS_DEPLOY_ROLE_ARN,
+# This tree is the only publisher of the schemas bucket, so the role may write
+# any key in it (no delete), and a new top-level directory needs no infra change.
+# Repo vars: SCHEMAS_DEPLOY_ROLE_ARN,
 # SCHEMAS_CF_DISTRIBUTION_ID.
 
 on:
@@ -75,6 +74,7 @@ jobs:
             case "$1" in
               *.schema.json) echo "application/schema+json" ;;
               *.json) echo "application/json" ;;
+              *.d.ts) echo "text/plain; charset=utf-8" ;;
               *) echo "no content type for $1; add one to schema-deploy.yml" >&2; return 1 ;;
             esac
           }

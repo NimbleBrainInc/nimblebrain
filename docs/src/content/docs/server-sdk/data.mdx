@@ -7,6 +7,8 @@ import { Aside, Code, Steps } from '@astrojs/starlight/components';
 import dbNotes from '@sdk-examples/db_notes.py?raw';
 import dbMigrate from '@sdk-examples/db_migrate.py?raw';
 import testDbNotes from '@sdk-examples/test_db_notes.py?raw';
+import edgePerson from '@sdk-examples/edge_person.py?raw';
+import testEdgePerson from '@sdk-examples/test_edge_person.py?raw';
 
 `nimblebrain-server-sdk[db]` is for a server that owns a Postgres database serving many tenants and workspaces. Isolation is enforced by Postgres row-level security, not by `WHERE` clauses, so a forgotten filter cannot leak.
 
@@ -89,6 +91,20 @@ Mixing shapes fails closed: a session bound for one shape matches no row of anot
 `security_context_from_edge_headers(get_http_headers())` reads `x-tenant-id` and `x-workspace-id` and nothing else. A request without either did not come through the edge, and the call raises `AuthError` instead of defaulting to a permissive scope. A deployment must admit only the edge to the server, so that a caller cannot set those headers itself.
 
 `AuthError` is the `auth_required` [service error](/server-sdk/errors/). Its message is safe to show a caller; the missing header is in `detail`, which is logged and never sent. With `add_error_contract(mcp)`, as above, a tool lets it propagate.
+
+### The person a request acts for
+
+A token [minted for a call that acts for a person](/config/connectors-catalog/#the-person-a-minted-token-names) names that person when the authorizer lets the server's audience receive one, and the edge injects them as `x-user-id` and `x-user-email`. `security_context_from_edge_headers` reads both into `ctx.user`, a `VerifiedUser` with `id` and `email`, the context's one user identity; `ctx.user_id` is its id. Without both headers, both are `None`.
+
+A tool that acts only for the caller, such as one that sends to the caller's own address, calls `require_verified_user(ctx)`. It returns the person, or raises `UserRequiredError` (an `auth_required` `AuthError`) when the token names no one. Take the recipient from it, never from a tool argument.
+
+<Code code={edgePerson} lang="python" title="edge_person.py" />
+
+The token proves that the tenant's runtime named this person. It does not prove that the person may do whatever the tool does. A server that sends to the address bounds it itself, for example with an allowlist of the tenant's own domains.
+
+The email is not a log field. The observability middleware binds only tenant and workspace, and `repr(ctx)` leaves the email out. Do not log `ctx.user.email` yourself.
+
+<Code code={testEdgePerson} lang="python" title="test_edge_person.py" />
 
 ### In a test
 

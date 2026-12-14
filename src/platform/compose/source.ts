@@ -31,7 +31,6 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { isToolVisibleToRole } from "../../config/features.ts";
-import { collectSuppressedSkillNames } from "../../conversation/event-reconstructor.ts";
 import {
   CONVERSATION_ID_RE,
   type ContextAssembledEvent,
@@ -40,6 +39,7 @@ import {
 } from "../../conversation/types.ts";
 import { textContent } from "../../engine/content-helpers.ts";
 import type { EventSink } from "../../engine/types.ts";
+import { collectSuppressedSkillNames } from "../../history/event-reconstructor.ts";
 import { filterAdmittedTools } from "../../permissions/admin-tools.ts";
 import {
   type ComposedPrompt,
@@ -233,7 +233,7 @@ export function createComposeSource(runtime: Runtime, eventSink: EventSink): Mcp
  *   - no Layer 3 skills: a skill bound to a tool reaches the model before
  *     that tool's first call, never at turn start (ADR-0053), and declared
  *     skills belong to task runs.
- *   - `prefs` = identity preferences.
+ *   - `prefs` = `runtime.promptPrefsFor(identity)`, the effective timezone included.
  *
  * Skipped vs. `runtime.chat()` (request-scoped, no signal in a debug
  * call):
@@ -283,6 +283,9 @@ async function composeLive(runtime: Runtime, convId: string): Promise<ComposeRes
   const allTools = filterAdmittedTools(await registry.availableTools(), admission).filter((t) =>
     isToolVisibleToRole(t.name, identity?.orgRole),
   );
+  // A runtime that does not promote reaches those tools through the call tool,
+  // and its prompt says that instead.
+  const promotes = runtime.chatPromotesTools();
   const { proxied } = surfaceTools(allTools, null, {});
 
   // Skill catalog — same projection `runtime.chat()` composes. Connector-skill
@@ -307,18 +310,13 @@ async function composeLive(runtime: Runtime, convId: string): Promise<ComposeRes
     apps,
     undefined, // focused app — request-scoped
     undefined, // app state — request-scoped
-    identity
-      ? {
-          displayName: identity.displayName ?? "",
-          timezone: identity.preferences?.timezone ?? "",
-          locale: identity.preferences?.locale ?? "en-US",
-        }
-      : undefined,
-    proxied.length > 0,
+    await runtime.promptPrefsFor(identity),
+    promotes && proxied.length > 0,
     workspaceContext,
     [],
     "chat",
     skillCatalog,
+    promotes ? undefined : { suggested: [] },
   );
 
   return {
@@ -475,7 +473,7 @@ function findLatestContextAssembled(
 ): ContextAssembledEvent | undefined {
   for (let i = events.length - 1; i >= 0; i--) {
     const e = events[i];
-    if (e?.type === "context.assembled") return e;
+    if (e?.type === "ai.nimblebrain.context.assembled") return e;
   }
   return undefined;
 }
@@ -576,7 +574,8 @@ function findContextAssembled(
   runId: string,
 ): ContextAssembledEvent | undefined {
   return events.find(
-    (e): e is ContextAssembledEvent => e.type === "context.assembled" && e.runId === runId,
+    (e): e is ContextAssembledEvent =>
+      e.type === "ai.nimblebrain.context.assembled" && e.runId === runId,
   );
 }
 

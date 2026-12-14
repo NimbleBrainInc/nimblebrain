@@ -1,14 +1,18 @@
 import { NoopEventSink } from "../adapters/noop-events.ts";
+import { browseCatalog } from "../catalogs/browse.ts";
 import { isToolEnabled, type ResolvedFeatures } from "../config/features.ts";
 import type { CatalogListing } from "../connectors/catalog/types.ts";
+import { SEARCH_GUIDANCE, searchedInstructions, searchedRead } from "../engine/call-tool.ts";
 import { textContent } from "../engine/content-helpers.ts";
 import type { EventSink, ToolPromotionControls, ToolResult, ToolSchema } from "../engine/types.ts";
 import { isModelVisible, NON_ADVANCING_META_KEY } from "../engine/types.ts";
+import { ORG_ADMIN_ROLES } from "../identity/types.ts";
 import { MAX_TOOL_RESULT_CHARS } from "../limits.ts";
 import { log } from "../observability/log.ts";
 import { createUseSkillToolDef } from "../platform/skills/source.ts";
 import { getRequestContext } from "../runtime/request-context.ts";
 import type { Runtime } from "../runtime/runtime.ts";
+import { formatJobs, reportJobs } from "../scheduling/report.ts";
 import { hydrateSkill } from "../skills/connector-skills.ts";
 import { approxTokens } from "../skills/tokens.ts";
 import type { Skill } from "../skills/types.ts";
@@ -233,7 +237,8 @@ function readLimitFor(uri: string): number {
  *
  * Walks every `McpSource` in the current workspace registry and returns the
  * first one that resolves the URI. This lets the LLM consume `skill://` and
- * `ui://` URIs referenced in an app's `<app-instructions>` block. After the
+ * `ui://` URIs referenced in an app's `<app-instructions>` block, which reaches
+ * the model with the app's first tool call. After the
  * platform unified on MCP-everywhere (issue #90), every source is an
  * `McpSource` with a uniform `readResource(uri): Promise<ResourceData|null>`
  * — no shape divergence, no type-guard duck-typing.
@@ -243,7 +248,7 @@ function createReadResourceTool(getRegistry: () => ToolRegistry): InProcessTool 
     name: "read_resource",
     annotations: READ_ONLY,
     description:
-      "Read a resource published by an installed app or by the platform. Use this when an app's instructions tell you to load a specific resource, when you need to inspect platform-published context, or to read one of an app's records whole: the URI shapes an app serves are listed under it in an `app-resource-templates` block, and its tool results often carry a record's `uri`. Supported URI schemes include " +
+      "Read a resource published by an installed app or by the platform. Use this when an app's instructions tell you to load a specific resource, when you need to inspect platform-published context, or to read one of an app's records whole: the URI shapes an app serves arrive in an `app-resource-templates` block with that app's instructions, and its tool results often carry a record's `uri`. Supported URI schemes include " +
       `${READ_RESOURCE_SCHEMES_PROSE}, and any connector-published scheme matching the connector's source name. ` +
       "Pass the full URI; the content comes back as text in the tool result.",
     inputSchema: {
@@ -339,20 +344,15 @@ function createStatusTool(
     name: "status",
     annotations: READ_ONLY,
     description:
-      "Get platform status. Default scope shows a concise overview. Use 'connectors' for per-connector health, 'skills' for loaded skills, or 'config' for model and limit details.",
+      "Get platform status, by `scope`: 'overview' (default), 'connectors' for each connector's health, 'skills' for loaded skills, 'config' for models and limits, or 'jobs' (org admins only) for the runtime's periodic jobs. Pass `name` for one connector or skill.",
     inputSchema: {
       type: "object",
       properties: {
         scope: {
           type: "string",
-          enum: ["overview", "connectors", "skills", "config"],
-          description:
-            "What to report. 'overview' (default): concise self-portrait. 'connectors': per-connector health/version. 'skills': loaded skills by category. 'config': model slots, providers, limits.",
+          enum: ["overview", "connectors", "skills", "config", "jobs"],
         },
-        name: {
-          type: "string",
-          description: "Optional name to get detail for a specific connector or skill.",
-        },
+        name: { type: "string" },
       },
     },
     handler: async (input): Promise<ToolResult> => {
@@ -401,6 +401,9 @@ async function resolveStatusScope(
   }
   if (scope === "config") {
     return handleConfigStatus(runtime);
+  }
+  if (scope === "jobs") {
+    return handleJobsStatus(runtime);
   }
   return handleOverviewStatus(getRegistry, getSkills, runtime);
 }
@@ -632,6 +635,23 @@ function buildSkillSection<T>(
   return lines.join("\n");
 }
 
+/**
+ * `status` scope=jobs: the scheduler's job list, for an org admin only. It
+ * names every workspace a keyed job serves, which only someone who governs the
+ * whole organization may see.
+ */
+function handleJobsStatus(runtime?: Runtime): ToolResult {
+  const identity = runtime?.getCurrentIdentity();
+  if (!runtime || !identity || !ORG_ADMIN_ROLES.has(identity.orgRole)) {
+    return {
+      content: textContent("Only an org admin can see the runtime's jobs."),
+      isError: true,
+    };
+  }
+  const jobs = reportJobs(runtime.getScheduler().status());
+  return { content: textContent(formatJobs(jobs)), structuredContent: { jobs }, isError: false };
+}
+
 function handleConfigStatus(runtime?: Runtime): ToolResult {
   if (!runtime) {
     return { content: textContent("Config status not available."), isError: false };
@@ -832,25 +852,38 @@ function checkSearchScopeGate(scope: string, features?: ResolvedFeatures): ToolR
   return null;
 }
 
+/**
+ * What a catalog result says about adding a match: the user adds it on the
+ * Plugins page, and one already installed for the job is reconfigured, not
+ * doubled.
+ */
+const CATALOG_GUIDANCE =
+  "\nThe user adds a plugin on the Plugins page. If an installed one already does this job, suggest reconfiguring it instead of adding another.";
+
 /** `search` scope=catalog — keyword-match installable entries from the connector catalog. */
 async function searchCatalog(runtime: Runtime | undefined, query: string): Promise<ToolResult> {
   try {
-    // Route agent discovery through the SAME method Browse uses —
-    // ConnectorCatalog.list(). It reads the catalog directory, runs the
-    // icon/URL safety scrub, projects, dedups and caches. One method, not
-    // two parallel read/filter paths, so the sets cannot drift — and the
-    // projection is load-bearing here, not incidental: it is what drops an
-    // entry this runtime cannot install, so the agent is never shown a
-    // connector whose install would be refused downstream.
+    // Route agent discovery through the SAME function Browse uses —
+    // `browseCatalog`. One read path, not two, so the sets cannot drift, and
+    // it is what drops an entry this runtime cannot install, so the agent is
+    // never shown a connector whose install would be refused downstream. Each
+    // result names the catalog item's address, which is what install takes.
     //
     // No runtime (non-agent/test paths) ⇒ no catalog ⇒ no results;
     // the production agent always has one.
-    const catalog = runtime?.getConnectorCatalog();
-    const aggregated = catalog ? await catalog.list() : null;
-    const results = matchEntriesByQuery(aggregated?.entries ?? [], query);
+    const aggregated = runtime
+      ? await browseCatalog({
+          listings: runtime.getCatalogListings(),
+          brokers: runtime.getManagedConnectorRegistry(),
+        })
+      : null;
+    // Match every row first: each catalog's row carries its own searchable
+    // text, so a server matches when any catalog's description of it does.
+    const matched = matchEntriesByQuery(aggregated?.entries ?? [], query);
+    const results = [...new Map(matched.map((e) => [e.address ?? e.id, e])).values()];
     if (results.length === 0) {
       // Distinguish "the catalog could not be read" from "no such server".
-      // list() collects a file-level failure into `errors` instead of
+      // Browse collects a read failure into `errors` instead of
       // throwing, so an unreadable catalog yields zero entries silently. If
       // a file errored and we got nothing back at all, surface a failure
       // rather than telling the agent the server doesn't exist. When one
@@ -869,8 +902,10 @@ async function searchCatalog(runtime: Runtime | undefined, query: string): Promi
     }
     const lines = [`Found ${results.length} result(s) for "${query}":\n`];
     for (const r of results) {
-      lines.push(`- **${r.id}** (${r.name}): ${r.description ?? ""}`);
+      const at = r.address ? `, ${r.address}` : "";
+      lines.push(`- **${r.id}** (${r.name}${at}): ${r.description ?? ""}`);
     }
+    lines.push(CATALOG_GUIDANCE);
     return { content: textContent(lines.join("\n")), isError: false };
   } catch {
     return {
@@ -893,6 +928,8 @@ async function searchTools(
   pluginCtx?: ManageConnectorsContext,
 ): Promise<ToolResult> {
   const found = await rankInstalledTools(runtime, getRegistry, toolEligibilityCtx, query);
+  // A tool's instructions are one tool's whole answer: nothing is added to them.
+  if (searchedRead(found) || found.isError) return found;
   // The caller's own plugins that are off here: named, never their tools, so
   // the model can ask for one (`src/tools/plugin-request.ts`).
   const offHere = pluginCtx ? await discoverUngrantedPlugins(pluginCtx, query) : [];
@@ -914,11 +951,11 @@ async function searchTools(
  * How to call a match, told for the loop the search runs in. The native engine
  * installs its promotion controls on the request context for the length of its
  * run (`EngineConfig.toolPromotion`), and only there can `nb__manage_tools`
- * promote. Without them (an external runtime's tool projection, which offers
- * every tool from the start, or a client outside a run) a match is called
- * directly.
+ * promote. A run on an external runtime calls it through the call tool. Outside
+ * both (a client outside a run) a match is called directly.
  */
 function callGuidance(): string {
+  if (getRequestContext()?.callsUnlistedTools) return SEARCH_GUIDANCE;
   if (getRequestContext()?.toolPromotion === undefined) {
     return "\nCall a match directly by its name: every tool you may use is already offered to you.";
   }
@@ -948,6 +985,10 @@ async function rankInstalledTools(
     (t) => toolEligibilityCtx?.isToolEligible(t) ?? isModelVisible(t),
   );
   if (!q) return groupToolsBySource(all);
+  if (getRequestContext()?.callsUnlistedTools) {
+    const exact = all.find((t) => t.name === query.trim());
+    if (exact) return searchedInstructions(exact, undefined);
+  }
   const matches = rankToolSearchResults(all, q);
   if (matches.length === 0)
     // Mark non-advancing (out-of-band, via `_meta`) so repeated empty

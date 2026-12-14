@@ -801,3 +801,113 @@ export const modelGatewayProvidersUnknown = new Gauge({
     if (status) this.set(status.known ? 0 : 1);
   },
 });
+
+// ---------------------------------------------------------------------------
+// Kernel scheduler jobs (`src/scheduling/`). `job` is the job's registered
+// name, a fixed set the kernel declares; a keyed job's key is never a label,
+// since keys (workspace ids) are unbounded.
+// ---------------------------------------------------------------------------
+
+/**
+ * Runs of each scheduler job, by how they ended: `ok` (returned), `error`
+ * (threw), `deadline` (overran `deadlineMs`), `not_owner` (an exclusive job
+ * another process owns).
+ */
+export const jobRunsTotal = new Counter({
+  name: "nb_job_runs_total",
+  help: "Scheduler job runs, by job and outcome (ok, error, deadline, not_owner).",
+  labelNames: ["job", "outcome"] as const,
+  registers: [metricsRegistry],
+});
+
+/** How long each scheduler job's runs took, start to settle, in seconds. */
+export const jobDurationSeconds = new Histogram({
+  name: "nb_job_duration_seconds",
+  help: "Scheduler job run duration in seconds, by job.",
+  labelNames: ["job"] as const,
+  buckets: [0.01, 0.05, 0.1, 0.5, 1, 5, 15, 30, 60, 300, 900],
+  registers: [metricsRegistry],
+});
+
+/**
+ * When each scheduler job last returned, epoch seconds. `time() - this` past
+ * a job's backstop means it has stopped succeeding.
+ */
+export const jobLastSuccessTimestamp = new Gauge({
+  name: "nb_job_last_success_timestamp",
+  help: "Epoch seconds of each scheduler job's last run that returned.",
+  labelNames: ["job"] as const,
+  registers: [metricsRegistry],
+});
+
+/** One slot's planned next run, as the next-run gauge reads it from the scheduler. */
+export interface JobNextRun {
+  name: string;
+  nextAt: number | null;
+}
+
+/** The scheduler's live slots, read at every scrape; `null` until a scheduler is wired. */
+let jobNextRunProvider: (() => readonly JobNextRun[]) | null = null;
+
+/**
+ * When each scheduler job next runs, epoch seconds: the earliest planned run
+ * among the job's slots (one, or one per key). Read from the live scheduler at
+ * scrape time, reset first, so a job with no planned run (running now, or a
+ * keyed job with no keys) has no series. `this - time()` far past a job's
+ * backstop means it is no longer being planned.
+ */
+export const jobNextRunTimestamp = new Gauge({
+  name: "nb_job_next_run_timestamp",
+  help: "Epoch seconds of each scheduler job's earliest planned run.",
+  labelNames: ["job"] as const,
+  registers: [metricsRegistry],
+  collect() {
+    this.reset();
+    const earliest = new Map<string, number>();
+    for (const slot of jobNextRunProvider?.() ?? []) {
+      if (slot.nextAt === null) continue;
+      const known = earliest.get(slot.name);
+      if (known === undefined || slot.nextAt < known) earliest.set(slot.name, slot.nextAt);
+    }
+    for (const [job, at] of earliest) this.set({ job }, at / 1000);
+  },
+});
+
+/**
+ * Wire the `nb_job_next_run_timestamp` gauge to the process's scheduler, with
+ * `() => scheduler.status()`. Last registration wins; the gauge reads through it
+ * at every scrape.
+ */
+export function registerJobNextRunGauge(getSlots: () => readonly JobNextRun[]): void {
+  jobNextRunProvider = getSlots;
+}
+
+// ---------------------------------------------------------------------------
+// The kernel's own calls to the servers bound to contracts (`BoundServer.call`,
+// `src/plugins/contract-calls.ts`). `contract` is a contract id and `tool` one of
+// its tools, both fixed by the contract documents the runtime binds; never a
+// plugin, workspace or owner.
+// ---------------------------------------------------------------------------
+
+/**
+ * The kernel's contract calls, by how each ended: `ok`, `tool_error` (the server
+ * answered a contract error), `answer_invalid` (an answer outside the contract),
+ * `refused` (the host refused it before sending), `timeout` (past its deadline),
+ * `aborted` (its caller cancelled it), `unavailable` (the server was not running)
+ * or `error`.
+ */
+export const contractCallsTotal = new Counter({
+  name: "nb_contract_calls_total",
+  help: "The kernel's calls to contract servers, by contract, tool and outcome.",
+  labelNames: ["contract", "tool", "outcome"] as const,
+  registers: [metricsRegistry],
+});
+
+/** How long each kernel contract call took, whatever its outcome, in seconds. */
+export const contractCallDurationSeconds = new Histogram({
+  name: "nb_contract_call_duration_seconds",
+  help: "Duration of the kernel's calls to contract servers in seconds, by contract and tool.",
+  labelNames: ["contract", "tool"] as const,
+  buckets: [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 15, 60, 300],
+  registers: [metricsRegistry],
+});

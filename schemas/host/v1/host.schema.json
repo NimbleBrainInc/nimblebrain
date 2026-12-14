@@ -58,6 +58,14 @@
     "recordArguments": {
       "type": "boolean",
       "description": "Whether the host reads resources for this server through the ai.nimblebrain/resource-arguments extension: the URIs its tools' declared arguments name (by scheme, or any scheme for an argument declared { \"records\": true }), read from whichever connector in the calling workspace serves them and handed to the call. true grants that in every workspace that installs this server; a workspace admin can narrow it to named source connectors or revoke it. Without it the host reads nothing for this server, and every declared URI comes back refused (not_granted). READ FROM A CATALOG CONNECTOR ONLY, like hooks and adminTools: the grant is the operator's, so nothing the running server sends can claim it. The host still reads only from connectors in the calling workspace, only what the caller could read itself, so the grant adds no source the agent could not already reach."
+    },
+    "deliveries": {
+      "type": "array",
+      "maxItems": 8,
+      "items": {
+        "$ref": "#/$defs/DeliveryOfferDeclaration"
+      },
+      "description": "Deliveries this server offers a scheduled task's results: each one call of one of THIS server's tools that a task can make after every run that completes (the tasks contract's `deliver`, §5.9). Declaring one grants nothing. The host lists the offers of a workspace's installed connectors on a task's page as switches, each only to a person who may call its tool; a person turning one on writes the call into that task's `deliver` and the tool into its `allowedTools`, which records their run consent for it, and turning it off removes exactly that call. The host qualifies `tool` with this server's own name, so an offer can never name another server's tool. Read from the catalog entry. A malformed offer, a repeated `id`, or an offer past the eighth is dropped and the rest kept; the connector works without them."
     }
   },
   "$defs": {
@@ -145,6 +153,42 @@
         "route": {
           "type": "string",
           "description": "Route path. Registers as /app/<path>. A route belongs to one server, compared ignoring case, percent-encoding and repeated, leading or trailing slashes: a placement whose route is one of the host's own views, or one another connector in the workspace registered first, is dropped with a logged warning."
+        }
+      }
+    },
+    "DeliveryOfferDeclaration": {
+      "type": "object",
+      "description": "One delivery: a label a person reads and the call it makes.",
+      "required": ["id", "label", "tool"],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9_-]{0,62}$",
+          "description": "Unique among this server's offers. Stable: the host matches a task's `deliver` entry to an offer by its tool and input, so a changed `input` reads as a different delivery, and the old entry stays on tasks that have it until a person removes it."
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "description": "What it does, in a person's words, shown beside the connector's name: \"Email me the result\"."
+        },
+        "tool": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$",
+          "not": {
+            "pattern": "__"
+          },
+          "description": "The bare name of the tool on THIS server that delivers, never a qualified name or a glob. The host offers the delivery only to a person who may call it."
+        },
+        "input": {
+          "type": "object",
+          "description": "The tool's arguments, at most 16 KiB serialized. Every string in it, keys included, may use {{task}} (the task's name), {{headline}} (the first sentence of the run's output), {{output}} (the whole output) and {{link}} (where a person reads the run), filled in for each run, and no other {{name}}."
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 200,
+          "description": "A sentence more, when the label needs one. Shown under it."
         }
       }
     }

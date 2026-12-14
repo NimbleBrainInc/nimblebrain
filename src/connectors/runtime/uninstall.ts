@@ -30,6 +30,7 @@ import type { PermissionStore } from "../../permissions/permission-store.ts";
 import { stopWatchingToolSurface } from "../../tools/connector-surface.ts";
 import type { CredentialStore } from "../../tools/credential-store.ts";
 import type { ToolRegistry } from "../../tools/registry.ts";
+import { serializePerWorkspace } from "../../workspace/serialize.ts";
 import type { WorkspaceStore } from "../../workspace/workspace-store.ts";
 import type { ConnectorLifecycleManager } from "./lifecycle.ts";
 import { matchesServerName } from "./paths.ts";
@@ -59,16 +60,12 @@ export interface UninstallConnectorOptions {
    * still standing.
    *
    * `manage_connectors` subtracts the keys a surviving sibling still names. A
-   * workspace delete passes none: every connector is going, so the subtraction
-   * has no meaning, and these keys are operator-set workspace secrets, which
-   * survive the archive-rename — deleting them out from under it would destroy
-   * exactly what the archive exists to keep.
+   * workspace purge passes none: every connector is going, and the purge
+   * deletes every workspace secret itself once the connectors are torn down.
    *
-   * Not everything under `credentials/` survives, and that is deliberate rather
-   * than an oversight this argument papers over: `lifecycle.uninstall` clears
-   * the connector's own OAuth record keys (`mcp-oauth.<server>.*`) and any
-   * brokered credential directory one step before the rename, because revoking
-   * upstream is the point and a revoked token is not worth archiving.
+   * `lifecycle.uninstall` clears the connector's own OAuth record keys
+   * (`mcp-oauth.<server>.*`) and any brokered credential directory whatever is
+   * passed here, because revoking upstream is the point.
    */
   secretKeys?: string[];
 }
@@ -230,12 +227,14 @@ async function stripUninstalledConnectorEntry(
   serverName: string,
 ): Promise<void> {
   const store = deps.getWorkspaceStore();
-  const wsAfter = await store.get(wsId);
-  if (!wsAfter) return;
-  const filtered = wsAfter.connectors.filter((b) => !matchesServerName(b, serverName));
-  if (filtered.length !== wsAfter.connectors.length) {
-    await store.update(wsId, { connectors: filtered });
-  }
+  await serializePerWorkspace(wsId, async () => {
+    const wsAfter = await store.get(wsId);
+    if (!wsAfter) return;
+    const filtered = wsAfter.connectors.filter((b) => !matchesServerName(b, serverName));
+    if (filtered.length !== wsAfter.connectors.length) {
+      await store.update(wsId, { connectors: filtered });
+    }
+  });
 }
 
 /**

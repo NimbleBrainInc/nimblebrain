@@ -54,7 +54,7 @@ export const COMMANDS = Object.keys(COMMAND_SPECS) as Command[];
 /** What `telemetry` takes: an answer, or `status` to read it. */
 const TELEMETRY_ARGS = ["on", "off", "status"];
 
-export const AGENTS = ["claude-code", "cursor", "codex", "none"] as const;
+export const AGENTS = ["claude-code", "cursor", "codex", "antigravity", "none"] as const;
 
 /**
  * What runs NimbleBrain's agents, the one question `init` asks and `use`

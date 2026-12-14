@@ -26,7 +26,8 @@ name: Release
 #
 # Guards: the target ECR repo must be IMMUTABLE, and the `:<sha>` source must exist
 # (if not, the commit never rode staging-edge — fail loud; re-run via
-# workflow_dispatch with rebuild=true for an EMERGENCY rebuild).
+# workflow_dispatch with rebuild=true for an EMERGENCY rebuild). A tag off a
+# hotfix/** or next/** branch always takes that path (RELEASING.md §8, §9).
 
 on:
   push:
@@ -60,7 +61,11 @@ jobs:
   # The run it reads is ci.yml on `push`, on:
   #   - main, for a commit tagged from main (GA or pre-release); or
   #   - a `hotfix/**` branch, for a hotfix tag (RELEASING.md §8). A hotfix commit is
-  #     never on main, so its branch run is the one that checked its tree.
+  #     never on main, so its branch run is the one that checked its tree; or
+  #   - a `next/**` branch, for a pre-release tag only (RELEASING.md §9). A long-lived
+  #     next/** commit is not on main until the branch merges, and its image was never
+  #     built, so it ships by the rebuild path. A GA tag needs a main run: GA moves
+  #     `:latest` and the stable channel, which only a commit on main may reach.
   # A PR run does not count: it tested the PR head, not the commit that landed.
   #
   # It passes when the four test jobs of that run (TEST_JOBS) all concluded success.
@@ -92,10 +97,20 @@ jobs:
             echo "::error::Tag $TAG does not resolve to a commit in $REPO"; exit 1
           fi
 
-          run_ids="$(gh api "repos/$REPO/actions/workflows/ci.yml/runs?head_sha=$sha&event=push&per_page=100" \
-            --jq '.workflow_runs[] | select(.head_branch == "main" or (.head_branch | startswith("hotfix/"))) | .id')"
+          # A hyphen marks a pre-release (RELEASING.md §1); only a pre-release may come
+          # from a next/** branch.
+          case "$TAG" in *-*) prerelease=true ;; *) prerelease=false ;; esac
+          runs="$(gh api "repos/$REPO/actions/workflows/ci.yml/runs?head_sha=$sha&event=push&per_page=100")"
+          run_ids="$(jq -r --argjson pre "$prerelease" '.workflow_runs[]
+            | (.head_branch // "") as $b
+            | select($b == "main" or ($b | startswith("hotfix/")) or ($pre and ($b | startswith("next/"))))
+            | .id' <<<"$runs")"
           if [ -z "$run_ids" ]; then
-            echo "::error::No CI run (ci.yml, push) on main or a hotfix/** branch for $sha ($TAG). Tag a commit that landed on main, or for a hotfix push its hotfix/** branch and let CI finish before releasing (RELEASING.md §8)."
+            if [ "$prerelease" = false ] && jq -e 'any(.workflow_runs[]; (.head_branch // "") | startswith("next/"))' <<<"$runs" >/dev/null; then
+              echo "::error::$TAG is a GA tag, and CI checked $sha only on a next/** branch. A next/** commit releases only as a pre-release (vX.Y.Z-beta.N); GA ships from main once the branch merges (RELEASING.md §9)."
+            else
+              echo "::error::No CI run (ci.yml, push) on main, a hotfix/** branch, or a next/** branch for $sha ($TAG). Tag a commit that landed on main, or push its hotfix/** (RELEASING.md §8) or next/** (§9) branch and let CI finish before releasing."
+            fi
             exit 1
           fi
 

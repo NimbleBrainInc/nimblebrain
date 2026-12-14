@@ -32,6 +32,7 @@ describe("Model Catalog", () => {
     expect(providers).toContain("openai");
     expect(providers).toContain("google");
     expect(providers).toContain("greenpt");
+    expect(providers).toContain("cloudflare");
   });
 
   it("getProviderName returns display names", () => {
@@ -40,6 +41,21 @@ describe("Model Catalog", () => {
     expect(getProviderName("google")).toBe("Google");
     expect(getProviderName("greenpt")).toBe("GreenPT");
     expect(getProviderName("unknown")).toBe("unknown");
+  });
+
+  it("includes Workers AI's chat models under cloudflare, by their @cf ids", () => {
+    const ids = listModels("cloudflare").map((model) => model.id);
+    expect(ids).toContain("@cf/openai/gpt-oss-120b");
+    expect(getModel("cloudflare", "@cf/openai/gpt-oss-120b")?.capabilities.toolCall).toBe(true);
+    // A classifier, and the models Workers Free refuses, are left out.
+    for (const excluded of [
+      "@cf/meta/llama-guard-3-8b",
+      "@cf/zai-org/glm-5.3",
+      "@cf/deepseek-ai/deepseek-v4.1-flash-1017",
+      "@cf/thinkingmachines/inkling-2-small",
+    ]) {
+      expect(ids).not.toContain(excluded);
+    }
   });
 
   it("includes GreenPT's chat models without its response-style variants", () => {
@@ -75,6 +91,22 @@ describe("Model Catalog", () => {
     expect(getAvailableModels({ google: {} }).google.some((m) => m.id === "gemini-4-argon")).toBe(
       true,
     );
+  });
+
+  it("resolves Gemini 4 Carbon, Neon and Hydrogen at Google's standard rates", () => {
+    const expected: Record<string, { input: number; output: number; cacheRead: number }> = {
+      "gemini-4-carbon": { input: 4, output: 20, cacheRead: 0.2 },
+      "gemini-4-neon": { input: 3, output: 15, cacheRead: 0.15 },
+      "gemini-4-hydrogen": { input: 1.5, output: 7.5, cacheRead: 0.075 },
+    };
+    const available = getAvailableModels({ google: {} }).google.map((m) => m.id);
+    for (const [id, cost] of Object.entries(expected)) {
+      const model = getModelByString(`google:${id}`);
+      expect(model?.cost, id).toEqual(cost);
+      expect(model?.limits.context, id).toBe(1_048_576);
+      expect(model?.capabilities.toolCall, id).toBe(true);
+      expect(available, id).toContain(id);
+    }
   });
 
   it("getModel returns undefined for unknown model", () => {
@@ -465,6 +497,9 @@ describe("Google thinking support", () => {
     // other. These rows are transcribed from Google's tables; changing one
     // should require changing this list and citing the source.
     const expected: Record<string, string[]> = {
+      "gemini-4-carbon": ["low", "medium", "high"],
+      "gemini-4-neon": ["low", "medium", "high"],
+      "gemini-4-hydrogen": ["low", "medium", "high"],
       "gemini-4-argon": ["low", "medium", "high"],
       "gemini-3.8-flash": ["low", "medium", "high"],
       "gemini-3.7-flash": ["low", "medium", "high"],

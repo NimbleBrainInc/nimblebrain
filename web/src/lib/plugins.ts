@@ -36,6 +36,21 @@ export function ownerLine(plugin: Plugin): string {
   return plugin.owner.kind === "person" ? "Uses your account" : "Uses the workspace's account";
 }
 
+/**
+ * What the plugin's catalog says about it, when that is worth a line: a
+ * required plugin cannot be removed here, one its catalog no longer offers
+ * stays installed but gets no updates, and one its catalog lists in a newer
+ * form runs as installed until someone updates it. Null otherwise.
+ */
+export function catalogLine(plugin: Plugin): string | null {
+  if (plugin.required) return "Required in every workspace; it cannot be removed here";
+  if (plugin.noLongerOffered) return "No longer offered by its catalog; it stays installed";
+  if (plugin.updateAvailable) {
+    return "Its catalog has an update; it runs as installed until it is updated";
+  }
+  return null;
+}
+
 /** A skill's scope as it appears in its page's URL: the tiers a person authors in. */
 export type AuthoredSkillScope = "workspace" | "user" | "org";
 

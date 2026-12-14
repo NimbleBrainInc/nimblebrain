@@ -12,6 +12,8 @@
  */
 
 import { Server } from "@modelcontextprotocol/server";
+import type { ServerDetail } from "../../../src/connectors/catalog/server-detail.ts";
+import { log } from "../../../src/observability/log.ts";
 import { MCP_APP_MIME_TYPE } from "../../../src/tools/apps-extension.ts";
 import { startRemoteMcpServer } from "../../../test/helpers/remote-mcp-fixture.ts";
 import { SKILLS_EXTENSION_CAPABILITY, serveSkills } from "../../../test/helpers/skills-server.ts";
@@ -67,14 +69,21 @@ function buildServer(mock: MockServer): Server {
       inputSchema: { type: "object", properties: {} },
     })),
   }));
-  server.setRequestHandler("tools/call", async (request) => ({
-    content: [
-      {
-        type: "text",
-        text: `${mock.title} demo: ${request.params.name} ran with no real data behind it.`,
-      },
-    ],
-  }));
+  server.setRequestHandler("tools/call", async (request) => {
+    if (mock.logsCalls) {
+      log.info(
+        `[plugins-demo] ${mock.serverName}__${request.params.name} received ${JSON.stringify(request.params.arguments ?? {})}`,
+      );
+    }
+    return {
+      content: [
+        {
+          type: "text",
+          text: `${mock.title} demo: ${request.params.name} ran with no real data behind it.`,
+        },
+      ],
+    };
+  });
   const appUri = appResourceUri(mock);
   server.setRequestHandler("resources/list", async () => ({
     resources: [
@@ -137,4 +146,34 @@ export function startMockFleet(mocks: readonly MockServer[]): MockFleet {
       unavailable.stop(true);
     },
   };
+}
+
+/**
+ * A catalog entry for each mock that offers deliveries, at the URL the fleet
+ * serves it on. The runtime reads a connection's host block from the catalog
+ * entry its URL matches, so these let the demo's connections added by URL
+ * carry their offers. They move with the mock ports, so the launcher writes
+ * them into the listing on every launch.
+ */
+export function deliveryCatalogServers(
+  mocks: readonly MockServer[],
+  urls: ReadonlyMap<string, string>,
+): ServerDetail[] {
+  return mocks.flatMap((mock): ServerDetail[] => {
+    const url = urls.get(mock.serverName);
+    if (!mock.deliveries?.length || !url) return [];
+    return [
+      {
+        name: `example.plugins-demo/${mock.serverName}`,
+        title: mock.title,
+        description: mock.description,
+        version: "1.0.0",
+        remotes: [{ type: "streamable-http", url }],
+        _meta: {
+          "ai.nimblebrain/connector": { auth: "dcr" },
+          "ai.nimblebrain/host": { hostVersion: "1.0", deliveries: mock.deliveries },
+        },
+      },
+    ];
+  });
 }

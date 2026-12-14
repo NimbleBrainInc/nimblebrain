@@ -24,6 +24,15 @@
       "@/*": ["./src/*"]
     }
   },
-  "include": ["src/**/*.ts", "instrument/**/*.ts", "scripts/**/*.ts"],
-  "exclude": ["node_modules", "src/platform/*/ui"]
+  "include": [
+    "contracts/**/*.ts",
+    "packages/server-sdk/**/*.ts",
+    "packages/conversations/**/*.ts",
+    "packages/tasks/**/*.ts",
+    "packages/files/**/*.ts",
+    "src/**/*.ts",
+    "instrument/**/*.ts",
+    "scripts/**/*.ts"
+  ],
+  "exclude": ["node_modules", "src/platform/*/ui", "packages/*/ui"]
 }

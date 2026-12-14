@@ -77,11 +77,11 @@ def lines() -> Iterator[io.StringIO]:
     configure_logging("redaction-svc")
     handler = logging.getLogger().handlers[0]
     buffer = io.StringIO()
-    original, handler.stream = handler.stream, buffer  # ty: ignore[unresolved-attribute]
+    original, handler.stream = handler.stream, buffer  # ty: ignore[missing-attribute]
     try:
         yield buffer
     finally:
-        handler.stream = original  # ty: ignore[unresolved-attribute]
+        handler.stream = original  # ty: ignore[missing-attribute]
 
 
 def _only_line(buffer: io.StringIO) -> tuple[str, dict]:

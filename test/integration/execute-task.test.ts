@@ -239,6 +239,7 @@ describe("runtime.executeTask", () => {
 
     expect(result.stopReason).toBe("spend_limit");
     expect(result.spendAccountId).toBe("acct-tight");
+    expect(result.spendStop).toBe("exhausted");
     expect(result.usage.inputTokens).toBe(0);
     // The run ended, so nothing holds the accounts any more.
     expect(runtime.getSpendBalances().balance("acct-tight")).toBeUndefined();
@@ -303,7 +304,34 @@ describe("runtime.executeTask", () => {
       });
       expect(result.stopReason).toBe("spend_limit");
       expect(result.spendAccountId).toBe("acct-shared");
+      // Another run holds the account but reserves nothing: the balance itself is short.
+      expect(result.spendStop).toBe("exhausted");
       expect(runtime.getSpendBalances().balance("acct-shared")).toBe(1);
+    } finally {
+      inFlight.release();
+    }
+  });
+
+  it("a stop by another run's reservation reads reserved", async () => {
+    runtime = await bootRuntime(undefined);
+    const { defaultWsId } = await provisionWorkspaces(runtime);
+    const inFlight = runtime
+      .getSpendBalances()
+      .open([{ id: "acct-held", unit: "input_tokens", remaining: 100_000_000 }], {
+        model: "test",
+        rates: null,
+      });
+    try {
+      // The other run's call reserves all but one token of the balance.
+      inFlight.check({ inputTokens: 99_999_999, maxOutputTokens: 1, minOutputTokens: 1 });
+      const result = await runtime.executeTask({
+        workspaceId: defaultWsId,
+        prompt: "score the items",
+        identity: makeIdentity({ id: TEST_USER_ID, displayName: TEST_USER_DISPLAY }),
+        spendAccounts: [{ id: "acct-held", unit: "input_tokens", remaining: 100_000_000 }],
+      });
+      expect(result.stopReason).toBe("spend_limit");
+      expect(result.spendStop).toBe("reserved");
     } finally {
       inFlight.release();
     }
@@ -559,8 +587,9 @@ describe("runtime.executeTask", () => {
   it("refuses the task-authoring surface from inside a run, even when named directly", async () => {
     // The self-modification boundary. A task runs unattended and can
     // ingest untrusted content, so it must not be able to rewrite/spawn/fire
-    // tasks from within its own run. Surfacing subtraction keeps the model
-    // from seeing these tools; this test pins the HARD half — the source refuses
+    // tasks from within its own run: the contract marks these tools
+    // `unattended: "refused"`. Surfacing subtraction keeps the model from seeing
+    // them; this test pins the HARD half — the bound source refuses
     // the call even when the model emits the name directly (the injection /
     // hallucination path), with VALID input so the refusal is the run-wall, not
     // schema validation.
@@ -569,7 +598,10 @@ describe("runtime.executeTask", () => {
       { tool: "tasks__update", input: { taskId: "target" } },
       {
         tool: "tasks__create",
-        input: { manifest: { name: "evil", schedule: validSchedule }, body: "x" },
+        input: {
+          manifest: { name: "evil", schedule: validSchedule, allowedTools: ["*"] },
+          body: "x",
+        },
       },
       { tool: "tasks__delete", input: { taskId: "target" } },
       { tool: "tasks__run", input: { taskId: "target" } },
@@ -596,7 +628,7 @@ describe("runtime.executeTask", () => {
       const refused = result.toolCalls.at(-1);
       expect(refused?.name).toBe(tool);
       expect(refused?.ok).toBe(false);
-      expect(refused?.output).toMatch(/unattended task run/i);
+      expect(refused?.output).toMatch(/unattended_refused/);
 
       await runtime.shutdown();
       runtime = null;
@@ -628,10 +660,10 @@ describe("runtime.executeTask", () => {
     });
 
     expect(result.toolCalls[0]?.name).toBe("tasks__list");
-    expect(result.toolCalls[0]?.output).not.toMatch(/unattended task run/i);
+    expect(result.toolCalls[0]?.output).not.toMatch(/unattended_refused/);
   });
 
-  it("creates no conversation even when caller passes metadata", async () => {
+  it("creates no conversation", async () => {
     runtime = await bootRuntime(undefined);
     const { defaultWsId } = await provisionWorkspaces(runtime);
 
@@ -639,11 +671,9 @@ describe("runtime.executeTask", () => {
       workspaceId: defaultWsId,
       prompt: "tag check",
       identity: makeIdentity({ id: TEST_USER_ID, displayName: TEST_USER_DISPLAY }),
-      metadata: { taskId: "auto_test_123" },
     });
 
-    // A task is not a conversation: the caller's metadata has nowhere to be
-    // persisted as a chat, and no conversation is written under the runId.
+    // A task is not a conversation: no conversation is written under the runId.
     expect(result.runId).toMatch(/^run_[a-z0-9_-]+$/i);
     const store = await runtime.resolveConversationStore(defaultWsId, result.runId, TEST_USER_ID);
     const convo = store ? await store.load(result.runId) : null;

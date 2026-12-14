@@ -26,11 +26,12 @@ const CLOBBER_PREFIX = "user-content-";
  * `clobberPrefix` pinned to `user-content-`.
  *
  * The markdown rendered here is untrusted (model output, artifacts, skill
- * bodies), and raw HTML in it passes through the sanitizer. Streamdown's
- * default schema sets `clobberPrefix: ""`, which emits raw-HTML `id` / `name`
- * attributes verbatim. An unprefixed `<img name="cookie">` shadows
- * `document.cookie`, and any `id` becomes a `window` named property (DOM
- * clobbering). The prefix keeps those attributes out of the global namespace.
+ * bodies), and raw HTML in it passes through the sanitizer. Without a
+ * `clobberPrefix`, raw-HTML `id` / `name` attributes are emitted verbatim: an
+ * unprefixed `<img name="cookie">` shadows `document.cookie`, and any `id`
+ * becomes a `window` named property (DOM clobbering). The prefix keeps those
+ * attributes out of the global namespace. Streamdown's default schema inherits
+ * this prefix today; the pin keeps it if an upstream release drops it again.
  */
 type RehypePlugins = NonNullable<StreamdownProps["rehypePlugins"]>;
 
@@ -53,7 +54,7 @@ interface HastNode {
 
 /**
  * Whether `src` resolves to the page's own origin. Relative URLs (a stored
- * file at `/v1/files/<id>`) resolve against the page and pass; anything that
+ * file at `/v1/workspaces/<wsId>/files/<id>`) resolve against the page and pass; anything that
  * does not parse, or names another host, does not.
  */
 function isOwnOrigin(src: unknown): boolean {
@@ -85,6 +86,13 @@ function imageAsLink(img: HastNode, insideLink: boolean): HastNode {
   };
 }
 
+/**
+ * The `src` remend gives a markdown image whose URL is still streaming in.
+ * Streamdown renders it as a loading skeleton with no `<img>` and no fetch, so
+ * it passes through rather than becoming a link to the placeholder.
+ */
+const INCOMPLETE_IMAGE_SRC = "streamdown:incomplete-image";
+
 function keepImagesOnOwnOrigin(parent: HastNode, insideLink: boolean): void {
   if (!parent.children) return;
   parent.children = parent.children.flatMap((child): HastNode[] => {
@@ -93,7 +101,9 @@ function keepImagesOnOwnOrigin(parent: HastNode, insideLink: boolean): void {
     // Dropping it leaves the picture's own `<img>`, which is checked below.
     if (child.tagName === "source") return [];
     if (child.tagName === "img") {
-      return [isOwnOrigin(child.properties?.src) ? child : imageAsLink(child, insideLink)];
+      const src = child.properties?.src;
+      const keep = src === INCOMPLETE_IMAGE_SRC || isOwnOrigin(src);
+      return [keep ? child : imageAsLink(child, insideLink)];
     }
     keepImagesOnOwnOrigin(child, insideLink || child.tagName === "a");
     return [child];

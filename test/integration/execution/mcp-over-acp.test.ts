@@ -7,7 +7,18 @@ import {
   MCP_MESSAGE,
   parseMcpMessage,
 } from "../../../src/execution/acp/mcp-over-acp.ts";
-import { openToolProjection } from "../../../src/execution/tool-projection.ts";
+import {
+  openToolProjection,
+  type ToolProjectionOptions,
+} from "../../../src/execution/tool-projection.ts";
+import { rejectionOf } from "../../helpers/acp/rejection.ts";
+
+/** A projection that serves every tool its router lists, as a run whose list is the whole router. */
+async function openProjection(
+  opts: Omit<ToolProjectionOptions, "tools"> & { tools?: ToolProjectionOptions["tools"] },
+) {
+  return openToolProjection({ ...opts, tools: opts.tools ?? (await opts.router.availableTools()) });
+}
 
 // MCP carried on the ACP connection: the client side routes each `mcp/message`
 // to the server it declared, and to nothing else.
@@ -30,7 +41,7 @@ async function projection(
     signals.push(signal);
     return { content: [{ type: "text", text: await handler(signal) }], isError: false };
   };
-  const opened = await openToolProjection({
+  const opened = await openProjection({
     runId: "r",
     router,
     events: { emit: (e) => events.push(e) },
@@ -95,13 +106,15 @@ describe("mcp/message routing", () => {
     const { agent, close } = await connected((servers) => {
       servers.declare("nimblebrain", opened.channel());
     });
-    await expect(
-      agent.request(MCP_MESSAGE, {
-        serverId: "nb_guessed",
-        requestId: "1",
-        method: "tools/list",
-      }),
-    ).rejects.toThrow(/unknown MCP server/);
+    expect(
+      await rejectionOf(
+        agent.request(MCP_MESSAGE, {
+          serverId: "nb_guessed",
+          requestId: "1",
+          method: "tools/list",
+        }),
+      ),
+    ).toMatchObject({ message: expect.stringMatching(/unknown MCP server/) });
     close();
     await opened.close();
   });

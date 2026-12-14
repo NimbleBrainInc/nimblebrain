@@ -11,6 +11,7 @@ import {
   removePersonalConnector,
   revokeConnector,
   signOutPersonalConnector,
+  updatePlugin,
 } from "../api/client";
 import { ConnectorHeader, statusLabel } from "../components/connectors/ConnectorHeader";
 import { ConnectorIcon } from "../components/connectors/ConnectorIcon";
@@ -37,6 +38,7 @@ import { useWorkspaceContext } from "../context/WorkspaceContext";
 import { useEvents } from "../hooks/useEvents";
 import { useCanWriteActiveWorkspace } from "../hooks/useScopedRole";
 import {
+  catalogLine,
   ownerLine,
   pluginAccount,
   pluginConnected,
@@ -135,17 +137,32 @@ function PluginDetail({ slug, pluginRef }: { slug: string; pluginRef: string }) 
     return <p className="text-sm">This plugin is not installed in this workspace.</p>;
   }
   return plugin.owner.kind === "workspace" ? (
-    <WorkspacePlugin plugin={plugin} slug={slug} wsId={wsId} />
+    <WorkspacePlugin plugin={plugin} slug={slug} wsId={wsId} onChanged={() => void refresh()} />
   ) : (
     <PersonalPlugin plugin={plugin} slug={slug} wsId={wsId} onChanged={() => void refresh()} />
   );
 }
 
 /** Whose account the plugin uses, and the apps it places, under its name. */
-function PluginMeta({ plugin, slug }: { plugin: Plugin; slug: string }) {
+function PluginMeta({
+  plugin,
+  slug,
+  update,
+}: {
+  plugin: Plugin;
+  slug: string;
+  /** Offered when the plugin has an update and the viewer may apply it. */
+  update?: { wsId: string; onUpdated: () => void };
+}) {
   return (
     <div className="mt-1 space-y-0.5 text-sm text-muted-foreground">
       <p data-testid="plugin-owner">{ownerLine(plugin)}</p>
+      {catalogLine(plugin) && (
+        <p data-testid="plugin-catalog">
+          {catalogLine(plugin)}
+          {update && <UpdatePluginButton plugin={plugin} {...update} />}
+        </p>
+      )}
       {plugin.apps.length > 0 && (
         <p data-testid="plugin-apps">
           {plugin.apps.length === 1 ? "App: " : "Apps: "}
@@ -170,23 +187,94 @@ function PluginMeta({ plugin, slug }: { plugin: Plugin; slug: string }) {
   );
 }
 
+/**
+ * Apply the plugin's catalog update (`update_plugin`), shown beside the line
+ * saying there is one. The connection is reconfigured from the new record, so
+ * the page re-reads the plugin once it lands.
+ */
+function UpdatePluginButton({
+  plugin,
+  wsId,
+  onUpdated,
+}: {
+  plugin: Plugin;
+  wsId: string;
+  onUpdated: () => void;
+}) {
+  const notify = useNotice();
+  const [busy, setBusy] = useState(false);
+  const address = plugin.address;
+  if (!plugin.updateAvailable || plugin.required || !address) return null;
+  const apply = async () => {
+    setBusy(true);
+    try {
+      await updatePlugin(address, plugin.owner.kind, wsId);
+      notify({ level: "success", title: `${plugin.displayName} is updated` });
+      onUpdated();
+    } catch (err) {
+      notify({
+        level: "error",
+        title: `Couldn't update ${plugin.displayName}`,
+        description: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Button
+      type="button"
+      variant="link"
+      size="sm"
+      className="ml-2 h-auto p-0"
+      disabled={busy}
+      data-testid="plugin-update"
+      onClick={() => void apply()}
+    >
+      {busy ? "Updating…" : "Update"}
+    </Button>
+  );
+}
+
 // ── A workspace's plugin ────────────────────────────────────────────
 
-function WorkspacePlugin({ plugin, slug, wsId }: { plugin: Plugin; slug: string; wsId: string }) {
+function WorkspacePlugin({
+  plugin,
+  slug,
+  wsId,
+  onChanged,
+}: {
+  plugin: Plugin;
+  slug: string;
+  wsId: string;
+  onChanged: () => void;
+}) {
   // Edit gates ride on workspace-admin *membership*, matching the server's
   // `canWriteWorkspaceScoped`.
   const canManage = useCanWriteActiveWorkspace();
+  // An update reconfigures the connection, so each connector reads itself again.
+  const [generation, setGeneration] = useState(0);
+  const update = canManage
+    ? {
+        wsId,
+        onUpdated: () => {
+          setGeneration((g) => g + 1);
+          onChanged();
+        },
+      }
+    : undefined;
   return (
     <div className="space-y-12">
       {plugin.servers.map((server, i) => (
         <WorkspaceConnector
-          key={server.serverName}
+          key={`${server.serverName}:${generation}`}
           serverName={server.serverName}
           canManage={canManage}
           wsId={wsId}
           listPath={`/w/${slug}/plugins`}
           hasSkills={plugin.skills.some((s) => s.serverName === server.serverName)}
-          meta={i === 0 ? <PluginMeta plugin={plugin} slug={slug} /> : undefined}
+          removable={plugin.required !== true}
+          meta={i === 0 ? <PluginMeta plugin={plugin} slug={slug} update={update} /> : undefined}
         />
       ))}
     </div>
@@ -208,6 +296,7 @@ function WorkspaceConnector({
   wsId,
   listPath,
   hasSkills,
+  removable,
   meta,
 }: {
   serverName: string;
@@ -215,6 +304,8 @@ function WorkspaceConnector({
   wsId: string;
   listPath: string;
   hasSkills: boolean;
+  /** False for a required plugin's connector, which no one removes here. */
+  removable: boolean;
   meta?: React.ReactNode;
 }) {
   const navigate = useNavigate();
@@ -280,6 +371,7 @@ function WorkspaceConnector({
         canManage={canManage}
         onChanged={refresh}
         onUninstall={() => setConfirmingUninstall(true)}
+        removable={removable}
         meta={meta}
       />
 
@@ -468,7 +560,17 @@ function PersonalPlugin({
               <h1 className="text-xl font-semibold tracking-tight">{name}</h1>
               <PersonalStatus plugin={plugin} />
             </div>
-            <PluginMeta plugin={plugin} slug={slug} />
+            <PluginMeta
+              plugin={plugin}
+              slug={slug}
+              update={{
+                wsId,
+                onUpdated: () => {
+                  void loadConnectors();
+                  onChanged();
+                },
+              }}
+            />
           </div>
         </div>
         {plugin.servers

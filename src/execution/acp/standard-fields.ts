@@ -27,7 +27,7 @@ type AgentCapabilities = acp.InitializeResponse["agentCapabilities"];
 
 /**
  * The protocol (ACP `apiType`) the gateway speaks at each provider's path: the
- * provider's own API, which for xAI, Nebius and GreenPT is OpenAI's.
+ * provider's own API, which for xAI, Nebius, GreenPT and Cloudflare is OpenAI's.
  */
 const GATEWAY_PROTOCOL: Record<(typeof MODEL_PROVIDERS)[number], acp.LlmProtocol> = {
   anthropic: "anthropic",
@@ -36,6 +36,7 @@ const GATEWAY_PROTOCOL: Record<(typeof MODEL_PROVIDERS)[number], acp.LlmProtocol
   xai: "openai",
   nebius: "openai",
   greenpt: "openai",
+  cloudflare: "openai",
 };
 
 /** The run's system prompt in ACP's field, when the agent takes it and there is one. */

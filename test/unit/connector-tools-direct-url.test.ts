@@ -18,7 +18,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { NoopEventSink } from "../../src/adapters/noop-events.ts";
-import { ConnectorCatalog } from "../../src/connectors/catalog/catalog.ts";
+import { noCatalogListings } from "../../src/catalogs/reader.ts";
 import type { CatalogListing } from "../../src/connectors/catalog/types.ts";
 import {
   _resetHostLoopbackForTest,
@@ -35,13 +35,16 @@ import {
 import type { ConnectorRef } from "../../src/connectors/runtime/types.ts";
 import type { HookReconcileDeps } from "../../src/hooks/reconcile.ts";
 import type { UserIdentity } from "../../src/identity/provider.ts";
+import type { UserStore } from "../../src/identity/user.ts";
 import type { LifecycleNotifyDeps } from "../../src/lifecycle/notify.ts";
+import { ADMIT_ALL } from "../../src/permissions/admin-tools.ts";
 import type { Runtime } from "../../src/runtime/runtime.ts";
 import { createManageConnectorsTool } from "../../src/tools/connector-tools.ts";
 import { ToolRegistry } from "../../src/tools/registry.ts";
 import type { ToolResult } from "../../src/tools/types.ts";
 import { WorkspaceStore } from "../../src/workspace/workspace-store.ts";
 import { CONNECTOR_FIXTURE_DIR } from "../helpers/connector-fixtures.ts";
+import { connectorListCatalog } from "../helpers/connector-list-catalog.ts";
 import { installTestCredentialStore } from "../helpers/credential-store.ts";
 import { fakeFetch } from "../helpers/fake-fetch.ts";
 import { stub } from "../helpers/stub.ts";
@@ -101,14 +104,19 @@ let originalFetch: typeof fetch;
 function buildHarness(hostLoopback: string | null): Harness {
   const workDir = mkdtempSync(join(tmpdir(), "nb-direct-url-"));
   const workspaceStore = new WorkspaceStore(workDir);
-  installTestCredentialStore(workDir);
+  const credStore = installTestCredentialStore(workDir);
   const lifecycle = new ConnectorLifecycleManager(new NoopEventSink());
   const registry = new ToolRegistry();
   const runtime = stub<Runtime>({
     getWorkDir: () => workDir,
     getWorkspaceStore: () => workspaceStore,
-    getConnectorCatalog: () => new ConnectorCatalog(CONNECTOR_FIXTURE_DIR),
+    getConnectorCatalog: () => connectorListCatalog(CONNECTOR_FIXTURE_DIR),
+    // No catalogs configured: an id only the connector list could hold.
+    getCatalogListings: () => noCatalogListings(),
     getLifecycle: () => lifecycle,
+    getCredentialStore: () => credStore,
+    getUserStore: () => stub<UserStore>({ get: async () => null }),
+    connectorAdmission: async () => ADMIT_ALL,
     getRegistryForWorkspace: () => registry,
     getEventSink: () => new NoopEventSink(),
     getConnectorMcpDeps: () => undefined,
@@ -296,6 +304,7 @@ describe("an install with a card", () => {
         description: "Forecasts, in development",
         iconUrl: "data:image/svg+xml;base64,PHN2Zy8+",
       },
+      addedBy: "owner",
     });
     const raw = JSON.stringify(row);
     for (const grant of ["hooks", "adminTools", "recordArguments", "notifications"]) {
@@ -368,6 +377,30 @@ describe("an install with no usable card", () => {
     const [row] = await storedRows();
     expect(row?.ui).toBeUndefined();
     expect(row?.display).toBeUndefined();
+  });
+});
+
+describe("an install whose server refuses the connection", () => {
+  test("test_installedConnector_startFailed_listsFailedWithTheReason", async () => {
+    // The seed records `running` for a connector that needs no sign-in; the
+    // start that follows fails, and the listing must say so rather than Connected.
+    const result = await install();
+    expect(typeof sc(result).warning).toBe("string");
+
+    const connection = h.lifecycle
+      .getInstance("io-github-dev-weather", WS)
+      ?.connections?.get("_workspace");
+    expect(connection?.state).toBe("dead");
+    expect(connection?.lastError).toContain("ECONNREFUSED");
+
+    const listed = await h.tool.handler({ action: "list_installed" });
+    const row = (
+      listed.structuredContent as {
+        installed: Array<{ serverName: string; status: string; statusReason?: string }>;
+      }
+    ).installed.find((e) => e.serverName === "io-github-dev-weather");
+    expect(row?.status).toBe("failed");
+    expect(row?.statusReason).toContain("ECONNREFUSED");
   });
 });
 

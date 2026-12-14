@@ -3,16 +3,19 @@ import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:f
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { NoopEventSink } from "../../src/adapters/noop-events.ts";
+import { createCatalogListings } from "../../src/catalogs/reader.ts";
 import { resolveFeatures } from "../../src/config/features.ts";
 import type { ConfirmationGate } from "../../src/config/privilege.ts";
 import { createPrivilegeHook, NoopConfirmationGate } from "../../src/config/privilege.ts";
-import { ConnectorCatalog } from "../../src/connectors/catalog/catalog.ts";
+import { managedConnectorRegistryOf } from "../../src/connectors/providers/registry.ts";
 import { extractText, textContent } from "../../src/engine/content-helpers.ts";
-import { NON_ADVANCING_META_KEY } from "../../src/engine/types.ts";
+import { NON_ADVANCING_META_KEY, TOOL_SCHEMA_READ_META_KEY } from "../../src/engine/types.ts";
 import { MAX_TOOL_RESULT_CHARS } from "../../src/limits.ts";
 import { runWithRequestContext } from "../../src/runtime/request-context.ts";
 import type { Runtime } from "../../src/runtime/runtime.ts";
 import { isToolEligibleForPromotion } from "../../src/runtime/tool-eligibility.ts";
+import { createFakeClock } from "../../src/scheduling/fake-clock.ts";
+import { createScheduler } from "../../src/scheduling/scheduler.ts";
 import type { Skill } from "../../src/skills/types.ts";
 import { ToolRegistry } from "../../src/tools/registry.ts";
 import type {
@@ -21,6 +24,8 @@ import type {
   ToolPromotionContext,
 } from "../../src/tools/system-tools.ts";
 import { createSystemTools } from "../../src/tools/system-tools.ts";
+import { listingBytes, listingEntry, pathCatalog } from "../helpers/ai-catalog.ts";
+import { connectorListCatalog, connectorListListings } from "../helpers/connector-list-catalog.ts";
 import { makeInProcessSource } from "../helpers/in-process-source.ts";
 import { stub } from "../helpers/stub.ts";
 
@@ -150,6 +155,30 @@ describe("System Tools", () => {
       name: "test__greet",
     });
     expect(getStructured<{ promoted?: string[] }>(result)?.promoted).toBeUndefined();
+  });
+
+  it("an exact-name search in a call-tool run answers with that tool's instructions", async () => {
+    const registry = await makeRegistry();
+    const systemTools = await createSystemTools(() => registry);
+    const result = await runWithRequestContext(
+      { identity: null, workspaceId: "ws_a", callsUnlistedTools: true },
+      () => systemTools.execute("search", { scope: "tools", query: "test__greet" }),
+    );
+    expect(extractText(result.content)).toContain("Input schema:");
+    expect(result._meta?.[TOOL_SCHEMA_READ_META_KEY]).toMatchObject({ name: "test__greet" });
+    // Any other run gets the plain list, with no read marker.
+    const plain = await runWithRequestContext({ identity: null, workspaceId: "ws_a" }, () =>
+      systemTools.execute("search", { scope: "tools", query: "test__greet" }),
+    );
+    expect(plain._meta?.[TOOL_SCHEMA_READ_META_KEY]).toBeUndefined();
+  });
+
+  it("the nb source never lists the call tool, so /mcp and native runs never see it", async () => {
+    const registry = await makeRegistry();
+    const systemTools = await createSystemTools(() => registry);
+    registry.addSource(systemTools);
+    const names = (await registry.availableTools()).map((t) => t.name);
+    expect(names).not.toContain("nb__call_tool");
   });
 
   it("search tells a caller with no promotion controls to call matches directly", async () => {
@@ -857,8 +886,12 @@ describe("search — scope: catalog", () => {
     const catalogDir = join(workDir, "catalog");
     mkdirSync(catalogDir);
     writeFileSync(join(catalogDir, "catalog.json"), JSON.stringify({ servers }));
+    // Browse reads listings: the servers as the path catalog an operator mounts.
+    const listings = connectorListListings(catalogDir, workDir);
     return stub<Runtime>({
-      getConnectorCatalog: () => new ConnectorCatalog(catalogDir),
+      getConnectorCatalog: () => connectorListCatalog(catalogDir),
+      getCatalogListings: () => listings,
+      getManagedConnectorRegistry: () => managedConnectorRegistryOf([]),
     });
   }
 
@@ -926,6 +959,41 @@ describe("search — scope: catalog", () => {
     expect(text).toContain("dev.acme/asana");
   });
 
+  it.each([
+    ["first", ["sky", "books"]],
+    ["second", ["books", "sky"]],
+  ])(
+    "finds a server two catalogs describe differently by the %s catalog's text",
+    async (_, order) => {
+      workDir = mkdtempSync(join(tmpdir(), "nb-search-catalog-"));
+      const catalogDir = join(workDir, "catalog");
+      mkdirSync(catalogDir);
+      writeFileSync(join(catalogDir, "catalog.json"), JSON.stringify({ servers: TWO_SERVERS }));
+      const text = { sky: "astronomy", books: "accounting" } as Record<string, string>;
+      const catalogs = (order as string[]).map((name) => {
+        const file = join(workDir as string, `${name}.json`);
+        const entry = listingEntry({
+          name: "ipinfo",
+          description: `${text[name]} tools`,
+          servers: { ipinfo: { name: "ai.nimblebrain/ipinfo", auth: "none" } },
+        });
+        writeFileSync(file, listingBytes([entry]));
+        return pathCatalog(name, file);
+      });
+      const listings = createCatalogListings({ catalogs, cacheDir: join(workDir, "cache") });
+      const runtime = stub<Runtime>({
+        getConnectorCatalog: () => connectorListCatalog(catalogDir),
+        getCatalogListings: () => listings,
+        getManagedConnectorRegistry: () => managedConnectorRegistryOf([]),
+      });
+      for (const query of ["astronomy", "accounting"]) {
+        const result = await search(runtime, query);
+        expect(extractText(result.content)).toContain("Found 1 result(s)");
+        expect(extractText(result.content)).toContain(query);
+      }
+    },
+  );
+
   it("returns no results when there is no runtime (no catalog to query)", async () => {
     const registry = await makeRegistry();
     const systemTools = await createSystemTools(() => registry);
@@ -935,15 +1003,21 @@ describe("search — scope: catalog", () => {
   });
 
   it("reports failure (not 'No servers found') when the catalog cannot be read", async () => {
-    // The read collects a file-level failure into errors instead of throwing;
-    // the handler must not mistake that for an empty result and tell the agent
-    // the server doesn't exist.
+    // The read collects a listing that cannot be read into errors instead of
+    // throwing; the handler must not mistake that for an empty result and tell
+    // the agent the server doesn't exist.
     workDir = mkdtempSync(join(tmpdir(), "nb-search-catalog-"));
     const unreadable = join(workDir, "unreadable");
     mkdirSync(unreadable);
     chmodSync(unreadable, 0o000);
+    const listings = createCatalogListings({
+      catalogs: [pathCatalog("local", unreadable)],
+      cacheDir: join(workDir, "cache"),
+    });
     const runtime = stub<Runtime>({
-      getConnectorCatalog: () => new ConnectorCatalog(unreadable),
+      getConnectorCatalog: () => connectorListCatalog(unreadable),
+      getCatalogListings: () => listings,
+      getManagedConnectorRegistry: () => managedConnectorRegistryOf([]),
     });
     try {
       const result = await search(runtime, "asana");
@@ -996,6 +1070,52 @@ describe("status tool — scope: config", () => {
     expect(result.isError).toBe(false);
     // Without runtime, returns "not available"
     expect(extractText(result.content)).toContain("not available");
+  });
+});
+
+describe("status tool — scope: jobs", () => {
+  async function jobsAs(orgRole: "admin" | "member" | null) {
+    const registry = await makeRegistry();
+    const clock = createFakeClock();
+    const scheduler = createScheduler({ clock });
+    scheduler.register({
+      name: "test.jobs",
+      every: 60_000,
+      deadlineMs: 1_000,
+      exclusive: true,
+      keys: async () => ["ws-a"],
+      run: async () => {},
+    });
+    scheduler.start();
+    await clock.advance(120_000);
+    const runtime = stub<Runtime>({
+      getCurrentIdentity: () =>
+        orgRole ? ({ id: "u1", orgRole } as ReturnType<Runtime["getCurrentIdentity"]>) : null,
+      getScheduler: () => scheduler,
+    });
+    const systemTools = await createSystemTools(() => registry, { runtime });
+    const result = await systemTools.execute("status", { scope: "jobs" });
+    await scheduler.stop(0);
+    return result;
+  }
+
+  it("lists every job slot to an org admin, with its key, exclusivity and last outcome", async () => {
+    const result = await jobsAs("admin");
+    expect(result.isError).toBe(false);
+    const jobs = getStructured<{ jobs: Array<Record<string, unknown>> }>(result)?.jobs;
+    expect(jobs).toEqual([
+      expect.objectContaining({ name: "test.jobs", key: "ws-a", exclusive: true, outcome: "ok" }),
+    ]);
+    expect(extractText(result.content)).toContain("test.jobs [ws-a]");
+  });
+
+  it("refuses a member and a call with no identity, naming no job", async () => {
+    for (const role of ["member", null] as const) {
+      const result = await jobsAs(role);
+      expect(result.isError).toBe(true);
+      expect(result.structuredContent).toBeUndefined();
+      expect(extractText(result.content)).not.toContain("test.jobs");
+    }
   });
 });
 

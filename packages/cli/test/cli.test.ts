@@ -11,6 +11,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { AGENTS } from "../src/args.ts";
 import { type Deps, type ExecResult, realDeps } from "../src/deps.ts";
 import { interrupted, run, VERSION } from "../src/main.ts";
 import { fail, GB, machine, missing, ok, record } from "./fake.ts";
@@ -38,6 +39,7 @@ describe("arguments", () => {
     const { body, code } = await json(["--agent", "vim"]);
     expect(code).toBe(1);
     expect(body.error).toBe("AGENT_UNSUPPORTED");
+    expect(body.fix).toBe(`Pass --agent ${AGENTS.slice(0, -1).join(", ")} or ${AGENTS.at(-1)}.`);
   });
 
   test("a port that is not a number is a usage error", async () => {
@@ -265,6 +267,24 @@ describe("doctor", () => {
       expect(body.ok).toBe(true);
       expect(body.checks.at(-1)).toMatchObject({ check: "port", detail: "27246 (this install)" });
     }
+  });
+
+  test("a record from before 0.8.0, with no phase, is this install's and ready", async () => {
+    const legacy = JSON.stringify({
+      version: "0.78.0-beta.1",
+      port: 27246,
+      project: "nimblebrain-local-0a1b2c",
+      agent: "claude-code",
+    });
+    const deps = fakeDeps({
+      execMap: running,
+      portFree: async () => false,
+      readText: async (p) =>
+        p.endsWith("install.json") ? legacy : p.endsWith(".env") ? "" : undefined,
+    });
+    const { body } = await json(["doctor"], deps);
+    expect(body.ok).toBe(true);
+    expect(body.checks.at(-1)).toMatchObject({ check: "port", detail: "27246 (this install)" });
   });
 
   test("a port held by something else is PORT_IN_USE, even with an install recorded", async () => {

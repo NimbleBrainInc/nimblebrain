@@ -1,0 +1,49 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.nimblebrain.ai/host-context/v1/host-context.schema.json",
+  "title": "NimbleBrain host context",
+  "description": "The authenticated context a NimbleBrain host stamps on every request it sends to a plugin server, at params._meta[\"ai.nimblebrain/context\"]: who is calling, the scope the call is walled to, the host's clock when it sent the call, and the version of the contract the host consumes. The host sets it and overwrites any value a caller supplied. A server believes it only from an authenticated host transport. A value that fails this schema is no context: the call names no principal, so it is not host, and has no scope. Normative rules: contracts/host-context/CONTEXT.md in the NimbleBrain repository.",
+  "type": "object",
+  "required": ["principal"],
+  "properties": {
+    "principal": {
+      "description": "Who is calling: host, the host's own code, or person, a user directly or through an agent or an app.",
+      "type": "string",
+      "enum": ["host", "person"]
+    },
+    "workspaceId": {
+      "description": "The workspace the call is walled to. Absent when the call is made outside any workspace.",
+      "type": "string",
+      "minLength": 1
+    },
+    "ownerId": {
+      "description": "The verified identity whose records the call reads and writes. Absent when no identity is in scope.",
+      "type": "string",
+      "minLength": 1
+    },
+    "conversationId": {
+      "description": "The conversation the call is made inside, when it is made during a chat turn. Absent outside a chat.",
+      "type": "string",
+      "minLength": 1
+    },
+    "runId": {
+      "description": "The unattended run the call is made inside, or that a host call is made for. Absent outside a run.",
+      "type": "string",
+      "minLength": 1
+    },
+    "now": {
+      "description": "The host's clock when it sent the request, as an RFC 3339 instant in UTC (Z, fractional seconds allowed). The host stamps it on every request. A decision a contract assigns to the call's now is taken on this instant, never on the server's own clock.",
+      "type": "string",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,9})?Z$"
+    },
+    "contractVersion": {
+      "description": "The version of the server's contract the host binds it under, major.minor: the version the host needs, stamped on every request to that server. The server answers nothing this version does not define, and refuses a call whose version it does not meet (another major, or a higher minor) before any tool runs. Absent: answered as at the server's major's first minor.",
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$"
+    },
+    "unattended": {
+      "description": "True when a person call is made inside an unattended run (a task run), with no person present. A server refuses a tool its contract marks unattended: refused. Never on a host call; absent or false otherwise.",
+      "type": "boolean"
+    }
+  }
+}
