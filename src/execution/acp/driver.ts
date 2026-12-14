@@ -131,8 +131,12 @@ export interface AcpDriver {
    * names only the address that did not answer.
    */
   readonly unreachableFix?: string;
-  /** What the agent said about itself at `initialize`, in its own terms (`_meta`). */
-  describe?(init: acp.InitializeResponse): { plan?: string; model?: string };
+  /**
+   * What the agent said about itself at `initialize`, in its own terms
+   * (`_meta`): the plan it bills, the model it runs on, the version of what
+   * this driver takes beyond ACP that it announces.
+   */
+  describe?(init: acp.InitializeResponse): { plan?: string; model?: string; contract?: string };
   /**
    * Why the agent that answered `initialize` cannot be driven (it speaks
    * another version of what this driver takes beyond ACP), or `undefined`

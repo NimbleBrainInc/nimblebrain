@@ -411,9 +411,11 @@ function isProjectedToolCall(toolCall: acp.ToolCallUpdate, projected: Set<string
 }
 
 /**
- * Ask the agent about itself on a connection of its own, with no run: what it
- * says at `initialize`, read by its driver. Rejects as `agent_unreachable`
- * when the worker does not answer.
+ * Ask the agent about itself on a connection of its own, with no run: the name
+ * and version it gives at `initialize` (ACP's `agentInfo`), what else it says
+ * there, read by its driver, and whether its driver admits it. Rejects as
+ * `agent_unreachable` when the worker does not answer; an agent its driver
+ * refuses answered, so the probe resolves with the refusal.
  */
 async function probeOverAcp(
   runtimeId: string,
@@ -434,8 +436,12 @@ async function probeOverAcp(
       .catch((err: unknown) => {
         throw unreachable(runtimeId, driver, err);
       });
-    refuseUnadmitted(runtimeId, driver, init);
-    return driver.describe?.(init) ?? {};
+    const described: RuntimeDescription = {
+      ...agentInfoOf(init),
+      ...(driver.describe?.(init) ?? {}),
+    };
+    const refusal = refusalOf(runtimeId, driver, init);
+    return refusal ? { ...described, refusal } : described;
   } catch (err) {
     throw err instanceof AgentRuntimeError ? err : unreachable(runtimeId, driver, err);
   } finally {
@@ -453,14 +459,42 @@ function refuseUnadmitted(
   driver: AcpDriver,
   init: acp.InitializeResponse,
 ): void {
-  const refusal = driver.admit?.(init);
+  const refusal = refusalOf(runtimeId, driver, init);
   if (!refusal) return;
+  log.warn("[execution] the agent cannot be driven", {
+    runtime: runtimeId,
+    refusal: refusal.reason,
+  });
+  throw new AgentRuntimeError("agent_contract_mismatch", refusal.message);
+}
+
+/** Why the driver will not drive the agent that answered, and how a run refused for it reads. */
+function refusalOf(
+  runtimeId: string,
+  driver: AcpDriver,
+  init: acp.InitializeResponse,
+): RuntimeDescription["refusal"] {
+  const reason = driver.admit?.(init);
+  if (!reason) return undefined;
   const name = driver.title ?? runtimeId;
-  log.warn("[execution] the agent cannot be driven", { runtime: runtimeId, refusal });
-  throw new AgentRuntimeError(
-    "agent_contract_mismatch",
-    `${name} can't run this turn: ${refusal}. Deploy the agent release this runtime was tested with.`,
-  );
+  return {
+    reason,
+    message: `${name} can't run this turn: ${reason}. Deploy the agent release this runtime was tested with.`,
+  };
+}
+
+/** Longest agent name or version a description carries: the agent's own text, shown to a person. */
+const MAX_AGENT_INFO_CHARS = 80;
+
+/** The agent as it names itself at `initialize`, ACP's `agentInfo`, when it gives both fields. */
+function agentInfoOf(init: acp.InitializeResponse): Pick<RuntimeDescription, "agent"> {
+  const text = (value: unknown) =>
+    typeof value === "string" && value.trim()
+      ? value.trim().slice(0, MAX_AGENT_INFO_CHARS)
+      : undefined;
+  const name = text(init.agentInfo?.name);
+  const version = text(init.agentInfo?.version);
+  return name && version ? { agent: { name, version } } : {};
 }
 
 /**

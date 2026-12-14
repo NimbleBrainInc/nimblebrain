@@ -188,7 +188,10 @@ describe("a subscription runtime's agent, described and failing", () => {
       }),
     );
     expect(described.title).toBe("Claude Code");
-    expect(await described.probe?.()).toEqual({ plan: "Claude Max" });
+    expect(await described.probe?.()).toEqual({
+      agent: { name: "scripted", version: "1" },
+      plan: "Claude Max",
+    });
   });
 
   test("a worker that does not answer is agent_unreachable, naming the fix", async () => {

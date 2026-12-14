@@ -104,7 +104,7 @@ import { CONNECTOR_SKILL_SYNTHETIC, SKILL_ACTIVATED_SYNTHETIC } from "../engine/
 import { AgentRuntimeError } from "../execution/agent-runtime-error.ts";
 import { NATIVE_RUNTIME_ID } from "../execution/native-runtime.ts";
 import { type AgentRuntimes, createAgentRuntimes } from "../execution/registry.ts";
-import type { AgentRuntime } from "../execution/types.ts";
+import type { AgentRuntime, RuntimeDescription } from "../execution/types.ts";
 import { FILES_CONTRACT, filesServerEnv } from "../files/contract.ts";
 import { createFilesHost, type FilesHost, type OwnerScope } from "../files/host.ts";
 import { sweepIntakeSpool } from "../files/multipart.ts";
@@ -112,7 +112,6 @@ import { type RehydrateFiles, rehydrateUserResources } from "../files/rehydrate.
 import { DEFAULT_FILE_CONFIG, type FileConfig, READ_TEXT_BOUND } from "../files/types.ts";
 import { fileIdToUri } from "../files/uri.ts";
 import { generateTitleWith } from "../history/auto-title.ts";
-
 import {
   compactConversationMessages,
   planCompaction,
@@ -218,6 +217,12 @@ import {
   type PermissionOwner,
   PermissionStore,
 } from "../permissions/permission-store.ts";
+import type {
+  AboutAgentRuntime,
+  AboutModelGateway,
+  AboutOutput,
+  AboutProbe,
+} from "../platform/schemas/about.ts";
 import { isTaskForbiddenSkillTool } from "../platform/skills/source.ts";
 import { type BoundServer, startBoundServers, stopBoundServers } from "../plugins/bound-servers.ts";
 import { checkConfiguredPlugins, type ResolvedPlugins } from "../plugins/index.ts";
@@ -6576,26 +6581,42 @@ export class Runtime {
     if (!runtime.capabilities.ownModel) return undefined;
     const base = { id: runtime.id, title: runtime.title ?? runtime.id };
     if (!runtime.probe) return { ...base, reachable: true };
-    try {
-      const described = await Promise.race([
-        runtime.probe(),
-        new Promise<never>((_, reject) =>
-          setTimeout(() => reject(new Error("probe timed out")), PROBE_TIMEOUT_MS),
-        ),
-      ]);
-      return {
-        ...base,
-        reachable: true,
-        ...(described.plan ? { plan: described.plan } : {}),
-        ...(described.model ? { model: described.model } : {}),
-      };
-    } catch (err) {
+    const probed = await probeWithin(runtime);
+    if (!probed.answered) {
       return {
         ...base,
         reachable: false,
-        ...(err instanceof AgentRuntimeError ? { problem: err.message } : {}),
+        ...(probed.error instanceof AgentRuntimeError ? { problem: probed.error.message } : {}),
       };
     }
+    const described = probed.described;
+    if (described.refusal) {
+      return { ...base, reachable: false, problem: described.refusal.message };
+    }
+    return {
+      ...base,
+      reachable: true,
+      ...(described.plan ? { plan: described.plan } : {}),
+      ...(described.model ? { model: described.model } : {}),
+    };
+  }
+
+  /**
+   * What runs this installation's turns, each asked of its owner now: the
+   * default runtime's agent over its probe, within `PROBE_TIMEOUT_MS`, and
+   * whether the model gateway enforces a run's grant, from its latest answer
+   * to `GET /providers`. A probe that fails or times out reads as not
+   * answering; it never fails the call. Nothing here names a URL or a host.
+   */
+  async describeExecution(): Promise<AboutOutput> {
+    const runtime = this.agentRuntimes.select(this.config.execution?.default);
+    const agentRuntime: AboutAgentRuntime = { title: runtime.title ?? runtime.id };
+    if (runtime.probe) agentRuntime.probe = aboutProbe(await probeWithin(runtime));
+    const gateway = this._gatewayProviders;
+    const modelGateway: AboutModelGateway = gateway
+      ? { configured: true, enforcesGrants: gateway.enforcesGrants() }
+      : { configured: false };
+    return { agentRuntime, modelGateway };
   }
 
   /**
@@ -7721,8 +7742,48 @@ function callEstablished(spec: RunSpec, ctx: RequestContext, runId: string): voi
   });
 }
 
-/** How long bootstrap waits for a runtime's agent to describe itself. */
+/** How long bootstrap and the About tab wait for a runtime's agent to describe itself. */
 const PROBE_TIMEOUT_MS = 1500;
+
+/** A runtime's probe, asked within `PROBE_TIMEOUT_MS`: what its agent said, or why it said nothing. */
+type Probed =
+  | { answered: true; described: RuntimeDescription }
+  | { answered: false; error: unknown };
+
+async function probeWithin(runtime: AgentRuntime): Promise<Probed> {
+  if (!runtime.probe) return { answered: false, error: new Error("the runtime has no probe") };
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const described = await Promise.race([
+      runtime.probe(),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error("probe timed out")), PROBE_TIMEOUT_MS);
+      }),
+    ]);
+    return { answered: true, described };
+  } catch (error) {
+    return { answered: false, error };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** A probe's answer, as the About tab shows it. */
+function aboutProbe(probed: Probed): AboutProbe {
+  if (!probed.answered) {
+    // Only the runtime's own wording names a fix; another error's text could name a host.
+    const message =
+      probed.error instanceof AgentRuntimeError && probed.error.code === "agent_unreachable"
+        ? probed.error.message
+        : undefined;
+    return { status: "not_answering", code: "agent_unreachable", ...(message ? { message } : {}) };
+  }
+  const { agent, contract, refusal } = probed.described;
+  const about = { ...(agent ? { agent } : {}), ...(contract ? { contract } : {}) };
+  return refusal
+    ? { status: "refused", code: "agent_contract_mismatch", reason: refusal.reason, ...about }
+    : { status: "admitted", ...about };
+}
 
 /** The runtime every turn runs on, as the composer names it (`BootstrapResponse.config.runsOn`). */
 export interface RunsOn {

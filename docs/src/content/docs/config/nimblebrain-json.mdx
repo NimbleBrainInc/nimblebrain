@@ -771,6 +771,8 @@ A worker runtime does not check a run's spend accounts or input-token cap before
 
 With the `claude-code` or `codex` driver, the worker runs that coding agent's own CLI on your machine, signed in to your Claude or ChatGPT subscription, so turns need no API key. Such a runtime brings its own model: its turns, the conversation's title and the summary that folds a long history all run on it, and the chat names the runtime instead of offering models. A run with a spend budget still runs on the native engine and needs a provider. `npx nimblebrain use` sets this up; see [Run on your subscription](/config/subscriptions/).
 
+To check what runs turns, open **About** in organization settings. When it opens, the page asks the default runtime's worker to describe itself: the agent's name and version, the contract version it announces, and whether this runtime admits it, refuses it for another contract major, or gets no answer within 1.5 seconds. Its Gateway row lists the providers the gateway serves and says whether the gateway enforces run limits (`"grants": true` in its `GET /providers` answer). The page never shows a URL or a host, because every signed-in person can open it.
+
 A worker holds a turn's connection in memory, so a worker that stops mid-turn (a rollout drains it, it restarts) cuts the turn, as a runtime restart cuts a native one. The run ends with the error `The agent restarted mid-turn, so this turn was cut off. Try again; tool calls made before the cut may already have run.` (type `AgentConnectionLostError`). It is not retried mid-turn, because the tools it called already ran; a task records it as a transient failure.
 
 ## plugins

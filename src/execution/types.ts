@@ -150,6 +150,19 @@ export interface RuntimeDescription {
   plan?: string;
   /** The model its turns run on, as a person names it (`Sonnet`), when it chooses its own. */
   model?: string;
+  /** The agent as it names itself at `initialize` (ACP's `agentInfo`), when it does. */
+  agent?: { name: string; version: string };
+  /**
+   * The version of what its driver takes beyond ACP that the agent announces
+   * (`MAJOR.MINOR`), for a driver whose agent announces one.
+   */
+  contract?: string;
+  /**
+   * Why this runtime will not drive the agent that answered, when it will not:
+   * the driver's `admit` reason, and the message a run refused for it ends
+   * with (`agent_contract_mismatch`).
+   */
+  refusal?: { reason: string; message: string };
 }
 
 export interface AgentRuntime {
@@ -161,7 +174,8 @@ export interface AgentRuntime {
   /**
    * Ask the runtime's agent to describe itself, for a runtime whose agent runs
    * elsewhere. Rejects when the agent does not answer, so the caller can say
-   * so before a run fails on it.
+   * so before a run fails on it. An agent that answers but cannot be driven
+   * resolves, with its `refusal`.
    */
   probe?(): Promise<RuntimeDescription>;
   /**

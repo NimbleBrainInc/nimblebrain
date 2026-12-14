@@ -17,6 +17,7 @@ export function createNativeRuntime(
 ): AgentRuntime {
   return {
     id: NATIVE_RUNTIME_ID,
+    title: "Native engine",
     capabilities: { spendGate: true, usage: "measured", promotesTools: true },
     execute(run, io) {
       const engine = new AgentEngine(
