@@ -355,6 +355,7 @@ import {
 } from "../tools/tool-pattern.ts";
 import type { ResourceData, Tool, ToolSource } from "../tools/types.ts";
 import { toToolSchema } from "../tools/types.ts";
+import { isUnattendedForbiddenTool } from "../tools/unattended-policy.ts";
 import { ledgerUsageByRun } from "../usage/aggregate.ts";
 import { callCostUsd, resolveRates } from "../usage/cost.ts";
 import { createProcessLedger, type UsageLedger } from "../usage/ledger.ts";
@@ -1421,7 +1422,12 @@ export class Runtime {
     };
     const isToolEligibleForCurrentRequest = (tool: ToolSchema): boolean => {
       const ctx = getRequestContext();
-      return isToolEligibleForPromotion(tool, ctx?.identity?.orgRole, features);
+      return (
+        (!ctx?.isToolAllowed || ctx.isToolAllowed(tool.name)) &&
+        (!ctx?.unattended ||
+          !isUnattendedForbiddenTool(tool.name, (name) => rt.isUnattendedRefused(name))) &&
+        isToolEligibleForPromotion(tool, ctx?.identity?.orgRole, features)
+      );
     };
     const toolEligibilityCtx = { isToolEligible: isToolEligibleForCurrentRequest };
 
