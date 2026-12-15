@@ -188,7 +188,7 @@ describe("check-core-skill-tool-refs — prompt validation", () => {
 });
 
 describe("check-core-skill-tool-refs — script self-invocation", () => {
-  test("the current core skills resolve against current static contracts", async () => {
+  test("the current core and builtin skills resolve against current static contracts", async () => {
     const proc = Bun.spawn({
       cmd: ["bun", "run", "--no-env-file", "scripts/check-core-skill-tool-refs.ts"],
       stdout: "pipe",
@@ -202,7 +202,7 @@ describe("check-core-skill-tool-refs — script self-invocation", () => {
     ]);
     expect(exitCode).toBe(0);
     expect(stdout).toMatch(
-      /^✓ \d+ distinct tool\/scope references validated across \d+ core skills\n$/,
+      /^✓ \d+ distinct tool\/scope references validated across \d+ shipped skills\n$/,
     );
     expect(stderr).toBe("");
   });
