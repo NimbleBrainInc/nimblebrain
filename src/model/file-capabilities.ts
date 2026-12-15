@@ -25,10 +25,9 @@ export interface FileInputPolicy {
 
 /**
  * Derive a provider-aware file-input policy for the resolved model from
- * the model catalog (`src/model/catalog-data.json`). PDF support is read
- * from `modalities.input` — one source of truth. Adding a new model or
- * provider via `bun run sync-models` automatically picks up here; no
- * second prefix list to keep in sync.
+ * the model catalog (`src/model/catalog.ts`). PDF support is read
+ * from `modalities.input` — one source of truth. A model or provider the
+ * catalog adds is picked up here; no second prefix list to keep in sync.
  */
 export function getFileInputPolicy(modelString: string): FileInputPolicy {
   const model = getModelByString(modelString);

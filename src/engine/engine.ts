@@ -411,8 +411,9 @@ function buildGreenptThinkingOptions(
  * nothing at all — no error, every call at the model's own default.
  *
  * No per-model table, unlike OpenAI and xAI. Nebius accepts all three tiers on
- * every catalog model (measured), and the catalog is curated + probe-verified by
- * `sync-nebius`, so there is no unmeasured id to fail closed against. Its floor
+ * every catalog model (measured), and the agent's catalog lists only the models
+ * the account serves, probe-verified, so there is no unmeasured id to fail
+ * closed against. Its floor
  * is `low`, so `off` has nothing to send.
  */
 function buildNebiusThinkingOptions(thinking: ResolvedThinking): SharedV4ProviderOptions {
@@ -567,8 +568,8 @@ function buildGoogleThinkingOptions(
       warnedUnmappedGoogle.add(model);
       log.warn(
         `[thinking] No published thinking support for "${model}", so no reasoning options are ` +
-          "sent and it runs at Google's default. Add a row to GOOGLE_THINKING in " +
-          "src/model/catalog.ts once its supported levels or budget range are documented. " +
+          "sent and it runs at Google's default. Its entry belongs in nimblebrain-agent's catalog " +
+          "(src/model/catalog-reasoning.json there) once its supported levels or budget range are documented. " +
           "Logged once per model.",
       );
     }
