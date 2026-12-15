@@ -141,6 +141,8 @@ interface ToolDoneEvent {
   output: string;
   resourceUri?: string;
   resourceLinks?: DisplayResourceLink[];
+  /** The result's structured payload, kept for a call with a UI resource. */
+  structuredContent?: unknown;
   /** The call did not run: it was held for its tool's guidance or instructions. */
   held?: true;
 }
@@ -451,7 +453,12 @@ function buildToolCall(tc: ContentPart, scan: RunScan): DisplayToolCall {
     ok,
     ms: num(done?.ms),
     input,
-    result: { content: text ? [{ type: "text", text }] : [], isError: !ok },
+    result: {
+      content: text ? [{ type: "text", text }] : [],
+      // An inline view reads its state from it, as it did from the live result.
+      ...(isRecord(done?.structuredContent) ? { structuredContent: done.structuredContent } : {}),
+      isError: !ok,
+    },
     ...(str(done?.resourceUri) ? { resourceUri: done?.resourceUri } : {}),
     ...(Array.isArray(done?.resourceLinks) && done.resourceLinks.length > 0
       ? { resourceLinks: done.resourceLinks }

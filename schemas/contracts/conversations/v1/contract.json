@@ -1674,6 +1674,13 @@
             }
           }
         },
+        "structuredContent": {
+          "description": "The result's structuredContent, for a call with a UI resource: the inline view reads its state from it, so a reopened conversation hands it back.",
+          "type": "object",
+          "patternProperties": {
+            "^(.*)$": {}
+          }
+        },
         "held": {
           "description": "The call did not run: it was held for its tool's guidance or instructions. Projections leave it out; its re-issue is the call shown.",
           "const": true,

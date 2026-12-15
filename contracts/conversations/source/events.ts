@@ -144,6 +144,12 @@ export const EVENT_VOCABULARY: Record<string, TSchema> = {
     output: Type.Optional(Type.String({ description: "Its text result." })),
     resourceUri: Type.Optional(Type.String({ description: "The UI resource it returned." })),
     resourceLinks: Type.Optional(Type.Array(ResourceLink)),
+    structuredContent: Type.Optional(
+      Type.Record(Type.String(), Type.Unknown(), {
+        description:
+          "The result's structuredContent, for a call with a UI resource: the inline view reads its state from it, so a reopened conversation hands it back.",
+      }),
+    ),
     held: Type.Optional(
       Type.Literal(true, {
         description:
