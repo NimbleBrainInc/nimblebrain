@@ -1,9 +1,8 @@
 import { describe, expect, it } from "bun:test";
-import { getModelByString } from "../../../src/model/catalog.ts";
-import nebiusData from "../../../src/model/catalog-nebius.json";
+import { getModelByString, listModels } from "../../../src/model/catalog.ts";
 import { costBreakdown, resolveRates } from "../../../src/usage/cost.ts";
 
-const ids = Object.keys(nebiusData.nebius.models);
+const ids = listModels("nebius").map((m) => m.id);
 
 describe("Nebius cached-token pricing", () => {
   it("loads every catalogued Nebius model with a price", () => {
