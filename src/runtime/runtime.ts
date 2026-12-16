@@ -6559,7 +6559,7 @@ export class Runtime {
     // With no provider a run can use, the model is let through, so the turn
     // fails as the resolver fails it: naming how to configure one.
     const providers = this.getProviderConfigs();
-    if (Object.keys(providers).length === 0) return true;
+    if (Object.keys(providers).length === 0 && !this._gatewayProviders) return true;
     return isModelAllowed(modelString, providers);
   }
 
