@@ -6779,7 +6779,9 @@ export class Runtime {
   getProviderConfigs(): Record<string, { models?: string[] }> {
     const agentProvider = this.agentRuntimes?.select(this.config.execution?.default).capabilities
       .modelProvider;
-    if (agentProvider) return { [agentProvider]: {} };
+    if (agentProvider) {
+      return { [agentProvider]: providerModelAllowlists(this.config)[agentProvider] ?? {} };
+    }
     if (this._gatewayProviders) {
       return Object.fromEntries(this.getConfiguredProviders().map((id) => [id, {}]));
     }

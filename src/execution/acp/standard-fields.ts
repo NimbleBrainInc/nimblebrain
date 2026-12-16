@@ -100,11 +100,13 @@ export function delivered(
 }
 
 /**
- * Run the session on the run's model through its `model` config option. An
- * agent that offers no such option runs its own model, and so does an internal
- * run. An agent that offers one is asked for the run's model, and the agent
- * decides: the run fails with `agent_model_unavailable` when it refuses or
- * keeps another model current.
+ * Run the session on the run's model through its `model` config option, for an
+ * agent whose driver declares the provider it runs (`modelProvider`): the value
+ * is the run's catalog id (`anthropic:claude-opus-5-5`), and the option's listed
+ * values are not consulted. The agent decides, and the run fails with
+ * `agent_model_unavailable` when it offers no such option (a worker older than
+ * its driver), refuses the model, or keeps another current. An internal run
+ * keeps the agent's own model.
  */
 export async function chooseModel(
   agent: Pick<acp.ClientContext, "request">,
@@ -119,7 +121,10 @@ export async function chooseModel(
       o.category === "model" && o.type === "select",
   );
   const model = run.config.model;
-  if (!option || option.currentValue === model) return;
+  if (!option) {
+    throw modelUnavailable(run, `${agentName} does not let a session choose its model; update it.`);
+  }
+  if (option.currentValue === model) return;
   let current: string | undefined;
   try {
     const response = await agent.request(acp.methods.agent.session.setConfigOption, {

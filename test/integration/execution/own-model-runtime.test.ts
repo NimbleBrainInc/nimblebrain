@@ -242,6 +242,8 @@ describe("a subscription runtime's agent, described and failing", () => {
       createSubscriptionCliDriver("claude-code"),
       scriptedConnection({
         script: () => [],
+        // A worker that takes the run's model, as Claude Code's does.
+        modelOption: ["default", "anthropic:claude-sonnet-4-6"],
         failTurn: () =>
           acp.RequestError.internalError(
             {

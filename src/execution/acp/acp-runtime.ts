@@ -346,7 +346,9 @@ async function openSession(
     acp.methods.agent.session.new,
     newSession,
   );
-  await chooseModel(agent, sessionId, configOptions, run, driver.title ?? runtimeId);
+  if (driver.capabilities?.modelProvider) {
+    await chooseModel(agent, sessionId, configOptions, run, driver.title ?? runtimeId);
+  }
   io.events.emit({
     type: "execution.bound",
     data: { runId: run.runId, runtime: runtimeId, runtimeSessionId: sessionId },

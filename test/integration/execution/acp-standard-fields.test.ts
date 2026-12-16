@@ -351,36 +351,49 @@ describe("an agent that speaks another major of nimblebrain-agent's contract", (
 describe("the run's model, through the session's model option", () => {
   const OPUS = "anthropic:claude-opus-5-5";
   const SONNET = "anthropic:claude-sonnet-5-5";
-  const ownModel = { ...scriptedDriver(), capabilities: { spendGate: false, ownModel: "w" } };
+  // A driver that declares the provider its agent runs; only for such an agent is the model chosen.
+  const choosing: AcpDriver = {
+    ...scriptedDriver(),
+    capabilities: { spendGate: false, modelProvider: "anthropic" },
+  };
 
-  test("is set when the agent lists it, and left alone when it is already current", async () => {
-    const set = await execute({ modelOption: [SONNET, OPUS] }, { run: runOn(OPUS) });
+  test("is set when the agent takes it, and left alone when it is already current", async () => {
+    const set = await execute(
+      { modelOption: [SONNET, OPUS] },
+      { driver: choosing, run: runOn(OPUS) },
+    );
     expect((await set.result).output).toBe("ok");
     expect(set.log.configCalls).toEqual([{ configId: "model", value: OPUS }]);
-    const current = await execute({ modelOption: [OPUS, SONNET] }, { run: runOn(OPUS) });
+    const current = await execute(
+      { modelOption: [OPUS, SONNET] },
+      { driver: choosing, run: runOn(OPUS) },
+    );
     await current.result;
     expect(current.log.configCalls).toEqual([]);
   });
 
-  test("is the agent's own when it offers no option, or for an internal run", async () => {
-    const none = await execute({}, { driver: ownModel, run: runOn(OPUS) });
-    expect((await none.result).output).toBe("ok");
+  test("is left to the agent when its driver declares no provider, or for an internal run", async () => {
+    const other = await execute({ modelOption: ["default", "opus"] }, { run: runOn(OPUS) });
+    expect((await other.result).output).toBe("ok");
+    expect(other.log.configCalls).toEqual([]);
     const internal = await execute(
       { modelOption: [SONNET, OPUS] },
-      { driver: ownModel, run: { ...runOn(OPUS), internal: true } },
+      { driver: choosing, run: { ...runOn(OPUS), internal: true } },
     );
     await internal.result;
     expect(internal.log.configCalls).toEqual([]);
   });
 
-  test("fails as agent_model_unavailable when the agent does not list it, refuses it, or keeps another", async () => {
+  test("fails as agent_model_unavailable when the agent offers no option, refuses it, or keeps another", async () => {
     const cases: Partial<ScriptedAgentOptions>[] = [
+      {},
       { modelOption: [SONNET] },
       { modelOption: [SONNET, OPUS], refuseConfigOption: () => RequestError.internalError() },
       { modelOption: [SONNET, OPUS], setConfigOptionCurrentValue: SONNET },
     ];
     for (const agent of cases) {
       const { result } = await execute(agent, {
+        driver: choosing,
         run: { ...runOn(OPUS), conversationId: "conv_1" },
       });
       const err = await rejectionOf(result);
