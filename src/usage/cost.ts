@@ -7,8 +7,8 @@
  * so the dashboard total can never silently diverge from the live
  * per-turn cost.
  *
- * Pricing data comes from the model catalog (src/model/catalog.ts),
- * which is vendored from models.dev. Run `bun run sync-models` to refresh.
+ * Pricing data comes from the model catalog (src/model/catalog.ts), which
+ * reads nimblebrain-agent's published catalog.
  */
 
 import { getModelByString, type ModelCostTier } from "../model/catalog.ts";

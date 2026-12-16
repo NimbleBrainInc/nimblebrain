@@ -404,9 +404,7 @@
         "src/**/*.ts",
         "!src/observability/log.ts",
         "!src/adapters/console-events.ts",
-        "!src/adapters/debug-events.ts",
-        "!src/model/sync-models.ts",
-        "!src/model/sync-nebius.ts"
+        "!src/adapters/debug-events.ts"
       ],
       "linter": {
         "rules": {
