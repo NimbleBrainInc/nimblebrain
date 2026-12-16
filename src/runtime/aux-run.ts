@@ -1,8 +1,9 @@
 /**
  * The door's own model work as a run on an agent runtime: a system prompt and
  * one user text, no tools, one iteration. Used where the runtime brings its
- * own model and access (`RuntimeCapabilities.ownModel`), so the work is
- * executed by the only thing that can spend that access.
+ * own access to models (`RuntimeCapabilities.ownModel`), so the work is
+ * executed by the only thing that can spend that access, on the model the
+ * agent picks for it (Claude Code: Haiku).
  *
  * The run belongs to no conversation and records nothing in one: its events
  * go to a sink that keeps only the model the agent reported, and the caller
