@@ -69,6 +69,15 @@ export interface RuntimeCapabilities {
    * model, and the door calls it too.
    */
   ownModel?: string;
+  /**
+   * The provider whose catalog models the agent runs, each run on the one the
+   * run names (ACP's `model` session config option, `chooseModel`), for an
+   * agent that brings its own access to them. Its provider is then the only
+   * one runs on it can use (`Runtime.getProviderConfigs`). Absent: the agent
+   * runs the model it was started on, or calls the run's model through the
+   * installation's providers.
+   */
+  modelProvider?: string;
 }
 
 /**

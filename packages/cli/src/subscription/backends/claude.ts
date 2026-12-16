@@ -45,10 +45,19 @@ export function createClaudeBackend(
     id: "claude-code",
     label: "Claude Code",
     ...(opts.model ? { modelLabel: modelLabel(opts.model) } : {}),
+    modelProvider: "anthropic",
     takesSystemPrompt: true,
     toolsAreNimbleBrainOnly: true,
     preflight: () => claudePreflight(bin),
-    run: (input) => runClaude(bin, opts.model, input, opts.log, opts.noteMs),
+    // A chosen catalog id goes to `--model` without its `anthropic:` prefix.
+    run: (input) =>
+      runClaude(
+        bin,
+        input.model?.slice(input.model.indexOf(":") + 1) ?? opts.model,
+        input,
+        opts.log,
+        opts.noteMs,
+      ),
   };
 }
 

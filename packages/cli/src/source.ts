@@ -271,14 +271,20 @@ export async function pickSource(deps: Deps, options: SourceOption[]): Promise<S
 }
 
 /** `use` with no source and no person to ask. */
-/** `--model` is a subscription's: refused before anything changes when `source` is not one. */
+/**
+ * `--model` is Codex's, whose turns run on the model it was started on:
+ * refused before anything changes for any other source. On Claude Code each
+ * conversation picks its model in the chat.
+ */
 export function refuseModelFor(model: string | undefined, source: Source | undefined): void {
-  if (model === undefined || (source !== undefined && isSubscription(source))) return;
+  if (model === undefined || source === "codex") return;
   throw new CliError(
     "USAGE",
     source === "local"
-      ? "--model is for claude and codex; a local model is named after use local, or with --local-model."
-      : `--model is for claude and codex${source ? `, not ${source}` : "; pass --use claude or --use codex with it"}.`,
+      ? "--model is for codex; a local model is named after use local, or with --local-model."
+      : source === "claude"
+        ? "--model is for codex; on Claude Code, pick the model in the chat, or set the default model in Settings."
+        : `--model is for codex${source ? `, not ${source}` : "; pass --use codex with it"}.`,
   );
 }
 

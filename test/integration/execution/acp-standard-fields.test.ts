@@ -347,3 +347,63 @@ describe("an agent that speaks another major of nimblebrain-agent's contract", (
     expect(closed).toBe(true);
   });
 });
+
+describe("the run's model, through the session's model option", () => {
+  const OPUS = "anthropic:claude-opus-5-5";
+  const SONNET = "anthropic:claude-sonnet-5-5";
+  // A driver that declares the provider its agent runs; only for such an agent is the model chosen.
+  const choosing: AcpDriver = {
+    ...scriptedDriver(),
+    capabilities: { spendGate: false, modelProvider: "anthropic" },
+  };
+
+  test("is set when the agent takes it, and left alone when it is already current", async () => {
+    const set = await execute(
+      { modelOption: [SONNET, OPUS] },
+      { driver: choosing, run: runOn(OPUS) },
+    );
+    expect((await set.result).output).toBe("ok");
+    expect(set.log.configCalls).toEqual([{ configId: "model", value: OPUS }]);
+    const current = await execute(
+      { modelOption: [OPUS, SONNET] },
+      { driver: choosing, run: runOn(OPUS) },
+    );
+    await current.result;
+    expect(current.log.configCalls).toEqual([]);
+  });
+
+  test("is left to the agent when its driver declares no provider, or for an internal run", async () => {
+    const other = await execute({ modelOption: ["default", "opus"] }, { run: runOn(OPUS) });
+    expect((await other.result).output).toBe("ok");
+    expect(other.log.configCalls).toEqual([]);
+    const internal = await execute(
+      { modelOption: [SONNET, OPUS] },
+      { driver: choosing, run: { ...runOn(OPUS), internal: true } },
+    );
+    await internal.result;
+    expect(internal.log.configCalls).toEqual([]);
+  });
+
+  test("fails as agent_model_unavailable when the agent offers no option, refuses it, or keeps another", async () => {
+    const cases: Partial<ScriptedAgentOptions>[] = [
+      {},
+      { modelOption: [SONNET] },
+      { modelOption: [SONNET, OPUS], refuseConfigOption: () => RequestError.internalError() },
+      { modelOption: [SONNET, OPUS], setConfigOptionCurrentValue: SONNET },
+    ];
+    for (const agent of cases) {
+      const { result } = await execute(agent, {
+        driver: choosing,
+        run: { ...runOn(OPUS), conversationId: "conv_1" },
+      });
+      const err = await rejectionOf(result);
+      expect(err).toBeInstanceOf(AgentRuntimeError);
+      expect(err).toMatchObject({ code: "agent_model_unavailable" });
+      expect((err as Error).message).toContain("Start a new conversation");
+    }
+  });
+});
+
+function runOn(model: string): Partial<ResolvedRun> {
+  return { config: { ...resolvedRun().config, model } };
+}

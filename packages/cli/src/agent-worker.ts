@@ -140,8 +140,8 @@ const WORKER_RELEASE_MS = 20_000;
 const POLL_MS = 250;
 
 /**
- * The agent runtime `.env` names, the worker port its URL dials, the worker's
- * turn model, and its login folder: present once `use` saved one, empty for the
+ * The agent runtime `.env` names, the worker port its URL dials, Codex's turn
+ * model, and the worker's login folder: present once `use` saved one, empty for the
  * vendor CLI's default folder, absent when the install predates saving it.
  */
 export function agentRuntimeOf(envText: string): {
@@ -154,7 +154,10 @@ export function agentRuntimeOf(envText: string): {
   if (name !== "claude-code" && name !== "codex") return { name: "native" };
   const url = envText.match(/^NB_AGENT_RUNTIME_URL=(\S*)\r?$/m)?.[1] ?? "";
   const port = Number(url.match(/^https?:\/\/[^/]+:(\d+)\//)?.[1]);
-  const model = envText.match(/^NB_AGENT_WORKER_MODEL=(\S+)\r?$/m)?.[1];
+  // Only Codex runs a model chosen at `use`. A Claude model left from an older
+  // `use claude --model` is ignored: each conversation picks its own.
+  const model =
+    name === "codex" ? envText.match(/^NB_AGENT_WORKER_MODEL=(\S+)\r?$/m)?.[1] : undefined;
   const configDir = envText.match(/^NB_AGENT_WORKER_CONFIG_DIR=(.*?)\r?$/m)?.[1];
   return {
     name,

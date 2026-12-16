@@ -15,6 +15,7 @@ import {
   type TurnInput,
 } from "./backends/types.ts";
 import type { Bridge } from "./bridge.ts";
+import { MODEL_ID } from "./command.ts";
 import { log } from "./log.ts";
 
 /** The response key the runtime's driver reads each model call from. */
@@ -35,6 +36,8 @@ interface Session {
   purpose: SessionPurpose;
   /** The session's bridge to its NimbleBrain tools; none for an internal session. */
   mcpUrl?: string;
+  /** The catalog model the session chose; absent, the CLI's own. */
+  model?: string;
   release(): void;
   turn?: AbortController;
 }
@@ -45,6 +48,24 @@ interface Session {
  */
 export function createWorkerAgent(backend: Backend, bridge: Bridge, plan?: string): acp.AgentApp {
   const sessions = new Map<string, Session>();
+  const provider = backend.modelProvider;
+  // ACP's model session config option: the session's model, or the CLI's own
+  // until the runtime chooses one of the provider's models by catalog id.
+  const modelOption = (session: Session): acp.SessionConfigOption[] => {
+    if (!provider || session.purpose !== "turn") return [];
+    const current = session.model ?? "default";
+    const name = session.model ?? `${backend.label}'s default`;
+    return [
+      {
+        id: "model",
+        name: "Model",
+        category: "model",
+        type: "select",
+        currentValue: current,
+        options: [{ value: current, name }],
+      },
+    ];
+  };
   const closeSession = (id: string) => {
     const session = sessions.get(id);
     sessions.delete(id);
@@ -90,8 +111,29 @@ export function createWorkerAgent(backend: Backend, bridge: Bridge, plan?: strin
         throw acp.RequestError.invalidParams(undefined, "the session names no acp MCP server");
       }
       const { url, release } = bridge.bind(ctx.client, server.serverId);
-      sessions.set(sessionId, { purpose, mcpUrl: url, release, ...extra });
-      return { sessionId };
+      const session: Session = { purpose, mcpUrl: url, release, ...extra };
+      sessions.set(sessionId, session);
+      const configOptions = modelOption(session);
+      return configOptions.length > 0 ? { sessionId, configOptions } : { sessionId };
+    })
+    .onRequest(acp.methods.agent.session.setConfigOption, (ctx) => {
+      const session = sessions.get(ctx.params.sessionId);
+      if (!session) throw acp.RequestError.invalidParams(undefined, "unknown session");
+      const value = "value" in ctx.params ? String(ctx.params.value) : "";
+      const id =
+        provider && value.startsWith(`${provider}:`) ? value.slice(provider.length + 1) : "";
+      if (
+        modelOption(session).length === 0 ||
+        ctx.params.configId !== "model" ||
+        !MODEL_ID.test(id)
+      ) {
+        throw acp.RequestError.invalidParams(
+          undefined,
+          `no session option ${ctx.params.configId} takes ${value}`,
+        );
+      }
+      session.model = value;
+      return { configOptions: modelOption(session) };
     })
     .onRequest(acp.methods.agent.session.prompt, async (ctx) => {
       const session = sessions.get(ctx.params.sessionId);
@@ -174,12 +216,15 @@ function turnFailure(err: unknown, label: string): { code: FailureCode; message:
 
 const RUN_NAMES: Record<SessionPurpose, string> = { turn: "turn", internal: "internal run" };
 
-/** What a session gives each of its turns: its purpose, system prompt and bridge, when it has them. */
-function sessionInput(session: Session): Pick<TurnInput, "purpose" | "system" | "mcpUrl"> {
+/** What a session gives each of its turns: its purpose, system prompt, bridge and model, when it has them. */
+function sessionInput(
+  session: Session,
+): Pick<TurnInput, "purpose" | "system" | "mcpUrl" | "model"> {
   return {
     purpose: session.purpose,
     ...(session.system ? { system: session.system } : {}),
     ...(session.mcpUrl ? { mcpUrl: session.mcpUrl } : {}),
+    ...(session.model ? { model: session.model } : {}),
   };
 }
 

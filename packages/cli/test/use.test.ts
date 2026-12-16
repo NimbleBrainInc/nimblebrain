@@ -61,8 +61,8 @@ describe("use claude", () => {
       ok: true,
       model_source: {
         source: "claude",
-        label: "your Claude Max subscription through Claude Code (Sonnet)",
-        model: "sonnet",
+        label: "your Claude Max subscription through Claude Code",
+        model: null,
       },
       agent_runtime: {
         name: "claude-code",
@@ -80,7 +80,7 @@ describe("use claude", () => {
     // launchd runs the home's copy of this CLI with this Node and the hidden worker command; its output to the log.
     expect(m.spawned).toEqual([
       {
-        line: `/usr/local/bin/node ${BIN} ${WORKER_COMMAND} claude --port 27290 --model sonnet --log ${LOG}`,
+        line: `/usr/local/bin/node ${BIN} ${WORKER_COMMAND} claude --port 27290 --log ${LOG}`,
         logPath: LOG,
       },
     ]);
@@ -95,7 +95,6 @@ describe("use claude", () => {
       agent: "claude-code",
       plan: "Claude Max",
       label: LABEL,
-      model: "sonnet",
     });
     expect(m.files.get(RECORD)?.mode).toBe(0o600);
     // `up -d` recreates the container, which is what makes it read `.env` again; after the worker answers.
@@ -473,8 +472,8 @@ describe("init and the source", () => {
     expect(m.spawned).toHaveLength(1);
     expect(body.model_source).toEqual({
       source: "claude",
-      label: "your Claude Max subscription through Claude Code (Sonnet)",
-      model: "sonnet",
+      label: "your Claude Max subscription through Claude Code",
+      model: null,
     });
     expect(body.agent_runtime.worker.running).toBe(true);
   });
@@ -510,7 +509,7 @@ describe("init and the source", () => {
     expect(m.asked[1]).toBe("Choose 1-4, or claude, codex, api, local [1]: ");
     expect(m.asked.some((q) => q.includes("API_KEY"))).toBe(false);
     expect(stdout).toContain(
-      "agents run on: your Claude Max subscription through Claude Code (Sonnet); agent worker 4242",
+      "agents run on: your Claude Max subscription through Claude Code; agent worker 4242",
     );
     expect(stdout).not.toContain("Next: choose");
   });
@@ -545,12 +544,12 @@ describe("status names the source", () => {
     await json(["use", "claude"], m);
     expect((await json(["status"], m)).body.model_source).toEqual({
       source: "claude",
-      label: "your Claude Max subscription through Claude Code (Sonnet)",
-      model: "sonnet",
+      label: "your Claude Max subscription through Claude Code",
+      model: null,
     });
     const { stdout } = await run(["status"], m.deps);
     expect(stdout).toContain(
-      "agents run on: your Claude Max subscription through Claude Code (Sonnet); agent worker 4242 at http://127.0.0.1:27290/acp",
+      "agents run on: your Claude Max subscription through Claude Code; agent worker 4242 at http://127.0.0.1:27290/acp",
     );
   });
 });
@@ -787,7 +786,7 @@ describe("the worker's login folder", () => {
 
   test("use saves the shell's CLAUDE_CONFIG_DIR, and up from a shell without it keeps that sign-in", async () => {
     const m = mac({ env: { CLAUDE_CONFIG_DIR: "/home/dana/.claude-work" } });
-    await json(["use", "claude", "--model", "opus"], m);
+    await json(["use", "claude"], m);
     expect(envOf(m)).toContain("NB_AGENT_WORKER_CONFIG_DIR=/home/dana/.claude-work\n");
     expect(plistOf(m)).toContain(plistVar("CLAUDE_CONFIG_DIR", "/home/dana/.claude-work"));
 
@@ -800,7 +799,7 @@ describe("the worker's login folder", () => {
 
     await json(["down"], m);
     await json(["up"], m);
-    expect(m.spawned.at(-1)?.line).toContain("--model opus");
+    expect(m.spawned.at(-1)?.line).toContain("__agent-worker claude");
     expect(plistOf(m)).toContain(plistVar("CLAUDE_CONFIG_DIR", "/home/dana/.claude-work"));
   });
 
@@ -946,26 +945,40 @@ describe("a worker that drains before it lets go of its port", () => {
 });
 
 describe("the turn model", () => {
-  test("claude runs on Sonnet by default; --model opus is recorded, passed to the worker and reported", async () => {
+  test("claude passes none: each conversation picks its model, so --model is refused", async () => {
     const m = mac();
-    const { body } = await json(["use", "claude", "--model", "opus"], m);
+    const { body } = await json(["use", "claude"], m);
     expect(body.model_source).toEqual({
       source: "claude",
-      label: "your Claude Max subscription through Claude Code (Opus)",
-      model: "opus",
+      label: "your Claude Max subscription through Claude Code",
+      model: null,
     });
-    expect(m.spawned[0]?.line).toContain("--port 27290 --model opus --log");
-    expect(envOf(m)).toContain("NB_AGENT_WORKER_MODEL=opus\n");
-    expect(JSON.parse(m.files.get(RECORD)?.text ?? "{}").model).toBe("opus");
+    expect(m.spawned[0]?.line).not.toContain("--model");
+    const named = mac();
+    const refused = await json(["use", "claude", "--model", "opus"], named);
+    expect(refused.code).toBe(2);
+    expect(refused.body.message).toContain("pick the model in the chat");
+    expect(named.spawned).toEqual([]);
   });
 
-  test("a full model id passes through as it is", async () => {
+  test("a Claude model left in .env by an older use claude --model is ignored", async () => {
     const m = mac();
-    const { body } = await json(["use", "claude", "--model", "claude-sonnet-4-5[1m]"], m);
-    expect(body.model_source.label).toBe(
-      "your Claude Max subscription through Claude Code (claude-sonnet-4-5[1m])",
-    );
-    expect(m.spawned[0]?.line).toContain("--model claude-sonnet-4-5[1m]");
+    await json(["use", "claude"], m);
+    const env = m.files.get(ENV);
+    if (!env) throw new Error("use wrote no .env");
+    expect(env.text).toContain("NB_AGENT_WORKER_MODEL=\n");
+    m.files.set(ENV, {
+      ...env,
+      text: env.text.replace("NB_AGENT_WORKER_MODEL=\n", "NB_AGENT_WORKER_MODEL=sonnet\n"),
+    });
+    await json(["down"], m);
+    await json(["up"], m);
+    expect(m.spawned.at(-1)?.line).not.toContain("--model");
+    const { body } = await json(["status"], m);
+    expect(body.model_source).toMatchObject({
+      label: "your Claude Max subscription through Claude Code",
+      model: null,
+    });
   });
 
   test("codex keeps Codex's own default unless one is named", async () => {
@@ -974,44 +987,48 @@ describe("the turn model", () => {
     expect(body.model_source).toMatchObject({ source: "codex", model: null });
     expect(m.spawned[0]?.line).not.toContain("--model");
     const named = mac();
-    await json(["use", "codex", "--model", "gpt-x"], named);
+    const { body: namedBody } = await json(["use", "codex", "--model", "gpt-x"], named);
     expect(named.spawned[0]?.line).toContain("--model gpt-x");
+    expect(envOf(named)).toContain("NB_AGENT_WORKER_MODEL=gpt-x\n");
+    expect(namedBody.model_source.model).toBe("gpt-x");
   });
 
   test("down then up starts the worker on the same model, from .env", async () => {
     const m = mac();
-    await json(["use", "claude", "--model", "haiku"], m);
+    await json(["use", "codex", "--model", "gpt-x"], m);
     await json(["down"], m);
     expect(m.files.has(RECORD)).toBe(false);
     await json(["up"], m);
-    expect(m.spawned.at(-1)?.line).toContain("--model haiku");
-    expect((await json(["status"], m)).body.model_source.model).toBe("haiku");
+    expect(m.spawned.at(-1)?.line).toContain("--model gpt-x");
+    expect((await json(["status"], m)).body.model_source.model).toBe("gpt-x");
   });
 
   test("use api or local empties it", async () => {
     const m = mac();
-    await json(["use", "claude", "--model", "opus"], m);
+    await json(["use", "codex", "--model", "gpt-x"], m);
     await json(["use", "api"], m);
     expect(envOf(m)).toContain("NB_AGENT_WORKER_MODEL=\n");
   });
 
-  test("init --use claude takes --model too", async () => {
+  test("init --use codex takes --model too", async () => {
     const m = mac({ files: { [`${HOME}/install.json`]: record({ phase: "starting" }) } });
     const { body } = await json(
-      ["--yes", "--use", "claude", "--model", "opus", "--agent", "none"],
+      ["--yes", "--use", "codex", "--model", "gpt-x", "--agent", "none"],
       m,
     );
-    expect(body.model_source.model).toBe("opus");
-    expect(m.spawned[0]?.line).toContain("--model opus");
+    expect(body.model_source.model).toBe("gpt-x");
+    expect(m.spawned[0]?.line).toContain("--model gpt-x");
   });
 
   test("--model with another source, or a name it cannot be, is a usage error before anything changes", async () => {
     for (const argv of [
       ["use", "api", "--model", "opus"],
       ["use", "local", "--model", "opus"],
-      ["use", "claude", "--model", "two words"],
+      ["use", "claude", "--model", "opus"],
+      ["use", "codex", "--model", "two words"],
       ["--yes", "--model", "opus"],
       ["--yes", "--use", "api", "--model", "opus"],
+      ["--yes", "--use", "claude", "--model", "opus"],
     ]) {
       const m = mac();
       const { body, code } = await json(argv, m);

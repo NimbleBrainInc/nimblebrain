@@ -146,6 +146,16 @@ describe("the Claude Code backend", () => {
     expect(args[args.indexOf("--allowedTools") + 1]).toBe("mcp__nimblebrain");
   });
 
+  test("a session's chosen model runs as claude --model, without the provider prefix", async () => {
+    const fake = fakeBin(CLAUDE_TURN);
+    await createClaudeBackend({ bin: fake.bin, model: "sonnet" }).run({
+      ...turn().input,
+      model: "anthropic:claude-opus-5-5",
+    });
+    const args = fake.args();
+    expect(args[args.indexOf("--model") + 1]).toBe("claude-opus-5-5");
+  });
+
   test("an internal run attaches no MCP server and runs on Haiku, whatever the turn model", async () => {
     const fake = fakeBin(CLAUDE_TURN);
     const { input } = turn();
@@ -573,6 +583,66 @@ describe("the worker's ACP agent", () => {
         connection.agent.request(acp.methods.agent.session.new, { cwd: "/", mcpServers: [] }),
       ),
     ).toBeDefined();
+    connection.close();
+  });
+
+  test("takes the provider's models by catalog id as the session's model option", async () => {
+    const seen: TurnInput[] = [];
+    const backend: Backend = {
+      ...fake(async (input) => {
+        seen.push(input);
+        return { stopReason: "end_turn", usage: { inputTokens: 0, outputTokens: 0 }, calls: [] };
+      }),
+      modelProvider: "anthropic",
+    };
+    const OPUS = "anthropic:claude-opus-5-5";
+    const { connection, sessionId: untouched } = await connect(backend);
+    const created = await connection.agent.request(acp.methods.agent.session.new, {
+      cwd: "/",
+      mcpServers: [{ type: "acp", serverId: "s2", name: "nimblebrain" } as acp.McpServer],
+    });
+    expect(created.configOptions?.[0]).toMatchObject({
+      id: "model",
+      category: "model",
+      type: "select",
+      currentValue: "default",
+    });
+    const set = await connection.agent.request(acp.methods.agent.session.setConfigOption, {
+      sessionId: created.sessionId,
+      configId: "model",
+      value: OPUS,
+    });
+    expect(set.configOptions[0]).toMatchObject({ currentValue: OPUS });
+    for (const id of [created.sessionId, untouched])
+      await connection.agent.request(acp.methods.agent.session.prompt, {
+        sessionId: id,
+        prompt: [{ type: "text", text: "hi" }],
+      });
+    expect(seen.map((t) => t.model)).toEqual([OPUS, undefined]);
+    for (const value of ["openai:gpt-5", "anthropic:", "anthropic:bad id"]) {
+      const refused = connection.agent.request(acp.methods.agent.session.setConfigOption, {
+        sessionId: created.sessionId,
+        configId: "model",
+        value,
+      });
+      expect(await rejectionOf(refused)).toBeDefined();
+    }
+    connection.close();
+  });
+
+  test("a backend with no provider gives its sessions no option", async () => {
+    const { connection } = await connect(
+      fake(async () => ({
+        stopReason: "end_turn",
+        usage: { inputTokens: 0, outputTokens: 0 },
+        calls: [],
+      })),
+    );
+    const created = await connection.agent.request(acp.methods.agent.session.new, {
+      cwd: "/",
+      mcpServers: [{ type: "acp", serverId: "s2", name: "nimblebrain" } as acp.McpServer],
+    });
+    expect(created.configOptions).toBeUndefined();
     connection.close();
   });
 

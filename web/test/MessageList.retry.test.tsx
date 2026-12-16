@@ -80,4 +80,26 @@ describe("MessageList retry affordance", () => {
     expect(container.getElementsByTagName("details")).toHaveLength(0);
     expect(retryButton(container)).toBeNull();
   });
+
+  it("offers no retry when the agent does not offer the conversation's model", () => {
+    const { container } = render(
+      <MessageList
+        messages={[
+          {
+            role: "assistant",
+            content: "",
+            error:
+              'Claude Code does not offer model "openai:gpt-5". Start a new conversation to pick a model it offers.',
+            errorCode: "agent_model_unavailable",
+          },
+        ]}
+        isStreaming={false}
+        streamingState={null}
+        displayDetail="balanced"
+        onRetry={() => {}}
+      />,
+    );
+    expect(container.textContent).toContain("Start a new conversation");
+    expect(retryButton(container)).toBeNull();
+  });
 });

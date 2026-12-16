@@ -35,7 +35,12 @@ export function createSubscriptionCliDriver(cli: "claude-code" | "codex"): AcpDr
     // The worker is the `nimblebrain` CLI's; `up` starts it again.
     unreachableFix:
       "Start it on this machine with `npx nimblebrain up`, then send your message again.",
-    capabilities: { spendGate: false, ownModel: `${cli}-subscription` },
+    // Claude Code runs the Anthropic model each run names; Codex runs its own.
+    capabilities: {
+      spendGate: false,
+      ownModel: `${cli}-subscription`,
+      ...(cli === "claude-code" ? { modelProvider: "anthropic" } : {}),
+    },
     toolSurface: cli === "claude-code" ? "projection" : "mixed",
     outcome: subscriptionOutcome,
     describe: subscriptionDescription,

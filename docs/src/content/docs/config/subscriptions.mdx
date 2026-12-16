@@ -11,10 +11,10 @@ A local NimbleBrain can run every turn on the coding agent you already pay for: 
 npx nimblebrain use claude    # or: use codex
 ```
 
-Claude Code's turns run on **Sonnet** unless you name another model, because a chat turn on Sonnet answers faster than on Opus. Choose another with `--model`: an alias (`sonnet`, `opus`, `haiku`) or a full model id, which the worker passes to `claude --model` as it is. Codex runs on its own default model unless you name one your plan offers.
+On Claude Code each conversation picks its model in the chat from the Anthropic models, under your organization's model policy, and keeps it for its whole life. A new conversation or task with none picked runs on the install's default model, which is a Claude model on Claude Code; change it in Settings. A default set to another provider's model, such as one chosen while on an API key, is refused when a conversation would use it, with that fix. Codex runs on its own default model unless you name one your plan offers:
 
 ```bash
-npx nimblebrain use claude --model opus
+npx nimblebrain use codex --model <model>
 ```
 
 `npx nimblebrain` offers it when it asks what runs NimbleBrain's agents, and marks it when Claude Code or Codex is already signed in. `use api` or `use local` moves back to an API key or a local model ([What runs the agents](/cli/nimblebrain/#what-runs-the-agents)). It needs macOS with Docker Desktop and NimbleBrain v0.87.0 or newer (v0.87.1 for quick titles and summaries on Haiku); `npx nimblebrain update` moves an install to the newest release.
@@ -50,7 +50,7 @@ Usage still counts against your plan's own limits, and NimbleBrain records each 
 | The conversation's title, and the summary that folds a long history | Yes: on the same agent, with no tools attached, and on Claude Code on Haiku, so each takes a couple of seconds | — |
 | A run with a spend budget (a budgeted task or batch) | — | Yes: it runs on NimbleBrain's own engine, which can hold it to the budget |
 
-The chat composer shows what every turn runs on in place of the model picker, such as **Claude Code (Sonnet) · Claude Max** or **Codex · ChatGPT**: the model is the one `use` chose, so a model chosen in the composer would not be used. Change it with `npx nimblebrain use claude --model <model>`. When the worker does not answer, it says **Claude Code isn't running**, with the fix on hover.
+The chat composer shows what turns run on, such as **Claude Code · Claude Max** or **Codex · ChatGPT**. On Claude Code it offers the model picker beside it; Codex offers no choice, so every turn runs on its own model, which the composer names. When the worker does not answer, it says **Claude Code isn't running**, with the fix on hover.
 
 ## When a turn fails
 
@@ -58,6 +58,7 @@ A turn on a worker that is not running fails with "Claude Code isn't answering. 
 
 | Chat error | Means | Fix |
 |---|---|---|
+| `agent_model_unavailable` | Claude Code refused the conversation's model, such as one from another provider in a conversation started on an API key. The chat offers no retry. | Start a new conversation and pick a Claude model. |
 | `agent_signed_out` | Claude Code's or Codex's sign-in expired or is gone. The chat offers no retry, since a retry fails the same way. | Run `claude /login`, or `codex login` and choose Sign in with ChatGPT, in a terminal, then send the message again. |
 | `agent_plan_limit` | Your plan's usage limit is reached. The message says when it resets when the CLI says so. | Send it again once it resets, or move to an API key with `npx nimblebrain use api`. |
 | `agent_api_key` | Claude Code reported an API key as its source, so the turn was stopped before it billed one. | Remove that key from the environment Claude Code reads, or run `claude /login`. |
