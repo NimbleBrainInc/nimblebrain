@@ -2,13 +2,22 @@
 
 ## [Unreleased]
 
+## [0.97.0] - 2026-12-16
+
+### Added
+
+- A worker pool spreads turns: when `runtimes.<id>.url` names a headless Service, the runtime sends each new ACP connection to the worker it holds the fewest connections to and keeps every request of that connection there, so more workers add capacity and a draining worker no longer cuts turns in flight ([docs](https://docs.nimblebrain.ai/config/nimblebrain-json/#execution), [#2459](https://github.com/NimbleBrainInc/nimblebrain/pull/2459)).
+
 ### Changed
 
-- **The Gemini key is `GEMINI_API_KEY`.** `GOOGLE_GENERATIVE_AI_API_KEY` still works while the new name is unset, and logs that it is deprecated.
-
-### Changed
-
+- A worker at its session cap (`nimblebrain-agent` v0.6.4, `NB_AGENT_MAX_SESSIONS`) is passed over for one with room; when every worker stays full for 15 seconds the run fails `agent_busy`, a transient failure before anything ran ([#2455](https://github.com/NimbleBrainInc/nimblebrain/pull/2455)).
 - The model catalog is `nimblebrain-agent`'s: the runtime reads a copy of the document the paired agent release publishes (`catalog/v1/catalog.json`) for prices, limits, reasoning support and the model list, and decides which models the picker offers.
+- **The Gemini key is `GEMINI_API_KEY`.** `GOOGLE_GENERATIVE_AI_API_KEY` still works while the new name is unset, and logs that it is deprecated.
+- Tool search in an unattended run returns only the tools that run can call ([#2306](https://github.com/NimbleBrainInc/nimblebrain/pull/2306)).
+
+### Fixed
+
+- A run whose worker connection is lost mid-turn is recorded as a transient failure again, so a task source may retry it.
 
 ## [0.96.0] - 2026-12-14
 
