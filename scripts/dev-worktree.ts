@@ -16,10 +16,10 @@
  *
  * Set `ANTHROPIC_API_KEY` (or other provider keys) in your shell to
  * unlock real LLM calls. As a convenience, `scripts/dev.ts` also loads
- * `<worktree>/.env` if present, otherwise the main repo's `.env`
- * (discovered via `git rev-parse --git-common-dir`). Shell-exported
- * values always win over the file. The origins (`NB_PUBLIC_ORIGIN`,
- * `ALLOWED_ORIGINS`, `NB_WEB_URL`) never come from the file: they are
+ * this checkout's own `.env` if present; it never reads another
+ * checkout's. Shell-exported values always win over the file. The
+ * origins (`NB_PUBLIC_ORIGIN`, `ALLOWED_ORIGINS`, `NB_WEB_URL`) never
+ * come from the file: they are
  * derived from this run's ports unless exported in the shell, so a `.env`
  * written for the default dev ports cannot send an OAuth callback to
  * another server. Both scripts run
