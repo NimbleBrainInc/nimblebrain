@@ -3556,10 +3556,12 @@ export class Runtime {
    */
   private resolveRequestModelString(requestModel: string | undefined): string {
     // Both of these resolve to operator config, already qualified by the slot
-    // reader, and are not the caller's to choose — so neither is gated.
-    if (requestModel === undefined) return this.getDefaultModel();
+    // reader, and are not the caller's to choose — so neither is gated, except
+    // where the default runtime's agent runs one provider's models: a slot
+    // naming another provider is refused before anything is bound to it.
+    if (requestModel === undefined) return this.runnableSlotModel("default");
     const slot = parseModelSlotRef(requestModel);
-    if (slot) return this.getModelSlot(slot);
+    if (slot) return this.runnableSlotModel(slot);
 
     // A concrete model named by the caller is the one untrusted value here,
     // and it is written to the conversation's immutable pin. An unchecked value
@@ -3572,6 +3574,22 @@ export class Runtime {
       throw new ModelNotAllowedError(requestModel, this.getConfiguredProviders());
     }
     return requestModel;
+  }
+
+  /**
+   * A slot's model, refused when the default runtime's agent runs one
+   * provider's models (`RuntimeCapabilities.modelProvider`) and the slot names
+   * another: every run on it would fail, so the operator's fix is named instead.
+   */
+  private runnableSlotModel(slot: ModelSlot): string {
+    const model = this.getModelSlot(slot);
+    const runtime = this.agentRuntimes.select(this.config.execution?.default);
+    if (!runtime.capabilities.modelProvider || this.isModelPermitted(model)) return model;
+    throw new ModelNotAllowedError(
+      model,
+      Object.keys(this.getProviderConfigs()),
+      `The ${slot} model "${model}" is not one ${runtime.title ?? runtime.id} runs. Change the ${slot} model in Settings to one of its models.`,
+    );
   }
 
   /**

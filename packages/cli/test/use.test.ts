@@ -961,6 +961,26 @@ describe("the turn model", () => {
     expect(named.spawned).toEqual([]);
   });
 
+  test("a Claude model left in .env by an older use claude --model is ignored", async () => {
+    const m = mac();
+    await json(["use", "claude"], m);
+    const env = m.files.get(ENV);
+    if (!env) throw new Error("use wrote no .env");
+    expect(env.text).toContain("NB_AGENT_WORKER_MODEL=\n");
+    m.files.set(ENV, {
+      ...env,
+      text: env.text.replace("NB_AGENT_WORKER_MODEL=\n", "NB_AGENT_WORKER_MODEL=sonnet\n"),
+    });
+    await json(["down"], m);
+    await json(["up"], m);
+    expect(m.spawned.at(-1)?.line).not.toContain("--model");
+    const { body } = await json(["status"], m);
+    expect(body.model_source).toMatchObject({
+      label: "your Claude Max subscription through Claude Code",
+      model: null,
+    });
+  });
+
   test("codex keeps Codex's own default unless one is named", async () => {
     const m = mac();
     const { body } = await json(["use", "codex"], m);

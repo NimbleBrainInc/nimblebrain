@@ -149,3 +149,57 @@ describe("a runtime whose agent runs Anthropic's models", () => {
     expect((err as AgentRuntimeError).code).toBe("agent_model_unavailable");
   });
 });
+
+describe("a default model the agent's provider does not cover", () => {
+  test("refuses a run that would use it, naming Settings, and binds nothing", async () => {
+    const dir = join(tmpdir(), `nimblebrain-own-model-default-${Date.now()}`);
+    mkdirSync(dir, { recursive: true });
+    const rt = await Runtime.start({
+      identityProvider: devProvider,
+      languageModel: createEchoModel(),
+      providers: { openai: { apiKey: "sk-test" } },
+      // Set while the install ran on an API key, before `use claude`.
+      models: { default: "openai:gpt-5", fast: "openai:gpt-5" },
+      logging: { disabled: true },
+      workDir: dir,
+      execution: { default: "claude-code" },
+      agentRuntimes: [
+        createAcpRuntime(
+          "claude-code",
+          createSubscriptionCliDriver("claude-code"),
+          scriptedConnection({ script: () => [{ text: "ok" }], modelOption: ["default", OPUS] }),
+        ),
+      ],
+    });
+    try {
+      await provisionTestWorkspace(rt);
+      await rt.getWorkspaceStore().addMember(TEST_WORKSPACE_ID, USER.id, "member");
+      const refused = rt.chat({
+        message: "hi",
+        workspaceId: TEST_WORKSPACE_ID,
+        identity: USER,
+        newConversationId: "conv_default_refused",
+      });
+      const err = await rejectionOf(refused);
+      expect(err).toBeInstanceOf(ModelNotAllowedError);
+      expect((err as Error).message).toContain("Change the default model in Settings");
+      const store = await rt.resolveConversationStore(
+        TEST_WORKSPACE_ID,
+        "conv_default_refused",
+        USER.id,
+      );
+      expect(await store?.load("conv_default_refused")).toBeFalsy();
+      // A picked model still runs.
+      const picked = await rt.chat({
+        message: "hi",
+        workspaceId: TEST_WORKSPACE_ID,
+        identity: USER,
+        model: OPUS,
+      });
+      expect(picked.conversationId).toBeTruthy();
+    } finally {
+      await rt.shutdown();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

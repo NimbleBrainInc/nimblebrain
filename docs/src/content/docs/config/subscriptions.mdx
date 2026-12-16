@@ -11,7 +11,7 @@ A local NimbleBrain can run every turn on the coding agent you already pay for: 
 npx nimblebrain use claude    # or: use codex
 ```
 
-On Claude Code each conversation picks its model in the chat from the Anthropic models, under your organization's model policy, and keeps it for its whole life. A new conversation or task with none picked runs on the install's default model, which is a Claude model on Claude Code; change it in Settings. Codex runs on its own default model unless you name one your plan offers:
+On Claude Code each conversation picks its model in the chat from the Anthropic models, under your organization's model policy, and keeps it for its whole life. A new conversation or task with none picked runs on the install's default model, which is a Claude model on Claude Code; change it in Settings. A default set to another provider's model, such as one chosen while on an API key, is refused when a conversation would use it, with that fix. Codex runs on its own default model unless you name one your plan offers:
 
 ```bash
 npx nimblebrain use codex --model <model>
