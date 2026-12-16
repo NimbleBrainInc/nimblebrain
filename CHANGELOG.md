@@ -5,10 +5,11 @@
 ### Changed
 
 - **The Gemini key is `GEMINI_API_KEY`.** `GOOGLE_GENERATIVE_AI_API_KEY` still works while the new name is unset, and logs that it is deprecated.
-
-### Changed
-
 - The model catalog is `nimblebrain-agent`'s: the runtime reads a copy of the document the paired agent release publishes (`catalog/v1/catalog.json`) for prices, limits, reasoning support and the model list, and decides which models the picker offers.
+
+### Fixed
+
+- **An inline app view reopens on what it showed live.** A tool call with a `ui://` view stores its result's `structuredContent` (up to 50K chars), so a reloaded conversation hands the view the same payload instead of text alone. Older conversations read as before.
 
 ## [0.96.0] - 2026-12-14
 

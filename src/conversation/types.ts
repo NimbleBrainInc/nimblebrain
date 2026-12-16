@@ -455,6 +455,14 @@ export interface ToolDoneEvent {
   resourceUri?: string;
   resourceLinks?: ResourceLinkInfo[];
   /**
+   * The result's `structuredContent`, for a call with an inline `ui://` view
+   * (`resourceUri`). The view is handed the tool result, not the call's input, and
+   * reads what to show from this field, so a reopened conversation needs it to render
+   * as it did live. Absent for a call without a view, a result without the field, and
+   * one over `MAX_STORED_STRUCTURED_CONTENT_CHARS` (`events.ts`).
+   */
+  structuredContent?: Record<string, unknown>;
+  /**
    * The call did not run: the engine held it until the guidance for its tool
    * reached the model, or its instructions did (`heldReason`). Its `output` is
    * what the model read in place of a result.

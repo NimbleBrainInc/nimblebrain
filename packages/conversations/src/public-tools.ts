@@ -184,6 +184,29 @@ export const DEFAULT_GET_CHAR_CAP = 30_000;
 /** The compact size of the messages `expand: "full"` returns, before older ones drop. */
 export const FULL_GET_CHAR_CAP = 1_000_000;
 
+/** A tool call with its result's `structuredContent` removed. */
+function withoutStructuredContent(tc: DisplayToolCall): DisplayToolCall {
+  if (tc.result.structuredContent === undefined) return tc;
+  const { structuredContent: _omitted, ...result } = tc.result;
+  return { ...tc, result };
+}
+
+/**
+ * A message as the bounded `get` returns it: without its tool results' `structuredContent`,
+ * which is kept for the inline views a full read renders. The bounded read is an agent's,
+ * and it reads the result text, so the payload would only crowd older messages out of the cap.
+ */
+function forBoundedRead(message: DisplayMessage): DisplayMessage {
+  if (!message.toolCalls) return message;
+  return {
+    ...message,
+    blocks: message.blocks.map((b) =>
+      b.type === "tool" ? { ...b, toolCalls: b.toolCalls.map(withoutStructuredContent) } : b,
+    ),
+    toolCalls: message.toolCalls.map(withoutStructuredContent),
+  };
+}
+
 /** Whether `err` says a conversation does not read: it answers as absent. */
 const isUnreadable = (err: unknown) => err instanceof CorruptConversationError;
 
@@ -239,7 +262,11 @@ export async function getTool(
   }
   const full = expand === "full";
   const limit = input.limit !== undefined && input.limit >= 0 ? input.limit : DEFAULT_GET_LIMIT;
-  const windowed = full ? conv.messages : limit === 0 ? [] : conv.messages.slice(-limit);
+  const windowed = full
+    ? conv.messages
+    : limit === 0
+      ? []
+      : conv.messages.slice(-limit).map(forBoundedRead);
   const cap = full ? FULL_GET_CHAR_CAP : DEFAULT_GET_CHAR_CAP;
   const { messages, droppedOlderMessages, truncated } = selectByCharCap(windowed, cap);
   // Small flags before the large `messages`, so a reader that slices from the end keeps them.

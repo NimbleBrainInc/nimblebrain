@@ -18,6 +18,8 @@ import type {
   ToolStartPayload,
 } from "../engine/schemas/events.ts";
 import type { EngineEvent } from "../engine/types.ts";
+import { log } from "../observability/log.ts";
+import { assertNoBinaryPayloads } from "./binary-guard.ts";
 import type {
   ConnectorSkillInjectedEvent,
   ContextAssembledEvent,
@@ -145,10 +147,52 @@ function mapToolDone(ts: string, d: ToolDonePayload): ToolDoneEvent {
     // fetched on view.
     ...(d.resourceUri !== undefined ? { resourceUri: d.resourceUri } : {}),
     ...(d.resourceLinks && d.resourceLinks.length > 0 ? { resourceLinks: d.resourceLinks } : {}),
+    ...storedStructuredContent(d),
     ...(d.held ? { held: d.held } : {}),
     ...(d.heldReason ? { heldReason: d.heldReason } : {}),
     ...(d.schemaRead ? { schemaRead: d.schemaRead } : {}),
   };
+}
+
+/**
+ * The most `structuredContent` one call stores, in serialized chars. A view's state is
+ * small; the bound keeps one payload far inside the budget the web's full `get` reads a
+ * conversation in, so a large one cannot crowd the rest of the history out on reload.
+ */
+export const MAX_STORED_STRUCTURED_CONTENT_CHARS = 50_000;
+
+/**
+ * The `structuredContent` a reopened conversation hands an inline view. The engine
+ * attaches `result` only for a call with a `ui://` view, and the view reads its state
+ * from this field, so only those calls store it. A plain JSON copy is stored. A value
+ * that holds binary, does not serialize, or is over the bound is left out and logged,
+ * so the `tool.done` is still written and the view falls back to `output`.
+ */
+function storedStructuredContent(d: ToolDonePayload): {
+  structuredContent?: Record<string, unknown>;
+} {
+  const structured = d.result?.structuredContent;
+  if (!d.resourceUri || !structured || typeof structured !== "object" || Array.isArray(structured))
+    return {};
+  let serialized: string;
+  try {
+    assertNoBinaryPayloads(structured, "structuredContent");
+    serialized = JSON.stringify(structured);
+  } catch (err) {
+    log.warn("[conversation] structured_content.not_stored", {
+      tool: d.name,
+      reason: err instanceof Error ? err.message : String(err),
+    });
+    return {};
+  }
+  if (serialized.length > MAX_STORED_STRUCTURED_CONTENT_CHARS) {
+    log.warn("[conversation] structured_content.not_stored", {
+      tool: d.name,
+      reason: `${serialized.length} chars exceeds ${MAX_STORED_STRUCTURED_CONTENT_CHARS}`,
+    });
+    return {};
+  }
+  return { structuredContent: JSON.parse(serialized) as Record<string, unknown> };
 }
 
 /** Map an engine `tool.progress` to a persisted `tool.progress` event. */

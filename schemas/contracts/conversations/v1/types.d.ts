@@ -505,6 +505,10 @@ export type EventToolDone = {
     description?: string;
     [key: string]: unknown;
   }[];
+  /** The result's structuredContent, for a call with a UI resource: the inline view reads its state from it, so a reopened conversation hands it back. */
+  structuredContent?: {
+    [key: string]: unknown;
+  };
   /** The call did not run: it was held for its tool's guidance or instructions. Projections leave it out; its re-issue is the call shown. */
   held?: true;
   [key: string]: unknown;
