@@ -120,7 +120,7 @@ An identified deployment also names what was used, by catalog name only. A conne
 
 | Event | Adds |
 |---|---|
-| `tool.called` (one per tool call) | `source` (`kernel`, `app` or `connector`), the app or the connector's catalog id, the tool, whether it succeeded, its duration, and the run's id (`run_id`) |
+| `tool.called` (one per tool call) | `source` (`kernel`, `app` or `connector`), the app or the connector's catalog id, the tool, whether it succeeded, its duration, and the run's id (`run_id`) for calls in a run. Direct calls to `/mcp/<wsId>` carry `via` (`app` for a shell view or `mcp` for an outside client) and, when supplied, the outside client's self-reported `client_name`. For a background task, success means the task was accepted. |
 | `agent.chat_started` | The run's id, the model, and what started the run (`trigger`: `chat` for a person in a chat; `schedule`, `manual` or `event` for a scheduled task's run, by what started it; `api` for a caller driving the runtime directly) |
 | `agent.chat_completed` | The run's id, the model, the trigger, the connectors used, the skills used (a catalog connector's skill as `<catalog id>:<skill>`; any other as `custom`), and `cost_usd`: what the run's model calls cost in USD, each priced at its model's rates from the model catalog. A run with any call at a model the catalog has no rates for has no `cost_usd`, since its cost is unknown, not zero |
 | `connector.installed` | The connector's catalog id |

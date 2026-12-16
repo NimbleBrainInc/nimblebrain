@@ -405,6 +405,62 @@ describe("PostHogEventSink on an identified deployment", () => {
     expect(mock.events.some((e) => e.event === "task.created")).toBe(false);
   });
 
+  it("keeps direct calls outside runs and redacts custom tools and shell client names", async () => {
+    const { mock, sink } = identifiedSetup();
+    sink.captureMcpTool("my_gmail__send", true, 8, false, "editor");
+    sink.captureMcpTool("linear__list_issues", false, 4, false);
+    sink.captureMcpTool("private__payroll", true, 2, false);
+    sink.captureMcpTool("crm__list_contacts", true, 3, true, "spoof");
+    await settle();
+    const calls = mock.events.filter((e) => e.event === "tool.called");
+    expect(calls).toHaveLength(4);
+    for (const call of calls) {
+      expect(call.distinctId).toBe("usr_1");
+      expect(call).toMatchObject({ groups: { workspace: "ws_1" } });
+      expect(call.properties).not.toHaveProperty("run_id");
+    }
+    const props = calls.map((e) => own(e.properties));
+    expect(props).toContainEqual({
+      source: "connector",
+      connector: "com.google/gmail",
+      tool: "send",
+      via: "mcp",
+      client_name: "editor",
+      ok: true,
+      duration_ms: 8,
+    });
+    expect(props).toContainEqual({
+      source: "connector",
+      connector: "app.linear/linear",
+      tool: "list_issues",
+      via: "mcp",
+      ok: false,
+      duration_ms: 4,
+    });
+    expect(props).toContainEqual({
+      source: "connector",
+      connector: "custom",
+      tool: "custom",
+      via: "mcp",
+      ok: true,
+      duration_ms: 2,
+    });
+    expect(props).toContainEqual({
+      source: "app",
+      app: "crm",
+      tool: "list_contacts",
+      via: "app",
+      ok: true,
+      duration_ms: 3,
+    });
+  });
+
+  it("does not report direct calls under anonymous consent", () => {
+    const { mock, sink } = createTestSetup();
+    sink.captureMcpTool("nb__search", true, 1, false, "editor");
+    expect(mock.events).toHaveLength(0);
+  });
+
   it("names each tool call by its kernel, app or catalog name, and never a custom connector's", async () => {
     const { mock, sink } = identifiedSetup();
     sink.emit(engineEvent("run.start", runStartPayload({ runId: "r1" })));

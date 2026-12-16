@@ -847,6 +847,7 @@ export class Runtime {
   private lifecycle: ConnectorLifecycleManager;
   private placementRegistry: PlacementRegistry;
   private telemetryManager: TelemetryManager;
+  private readonly telemetrySink: PostHogEventSink;
   /** This runtime's own ledger handle, so `shutdown` releases only its own. */
   private usageLedger?: UsageLedger;
   private _features: ResolvedFeatures;
@@ -1051,6 +1052,7 @@ export class Runtime {
     lifecycle: ConnectorLifecycleManager,
     placementRegistry: PlacementRegistry,
     telemetryManager: TelemetryManager,
+    telemetrySink: PostHogEventSink,
     features: ResolvedFeatures,
     instanceConfig: InstanceConfig | null,
     userStore: UserStore,
@@ -1070,6 +1072,7 @@ export class Runtime {
     this.lifecycle = lifecycle;
     this.placementRegistry = placementRegistry;
     this.telemetryManager = telemetryManager;
+    this.telemetrySink = telemetrySink;
     this._features = features;
     this._instanceConfig = instanceConfig;
     this._userStore = userStore;
@@ -1452,6 +1455,7 @@ export class Runtime {
       lifecycle,
       placementRegistry,
       telemetryManager,
+      telemetrySink,
       features,
       instanceConfig,
       userStore,
@@ -4061,6 +4065,17 @@ export class Runtime {
   /** Get the PlacementRegistry (for UI shell layout). */
   getPlacementRegistry(): PlacementRegistry {
     return this.placementRegistry;
+  }
+
+  /** Record a direct dispatch while the caller and workspace are still bound. */
+  captureMcpTool(
+    name: string,
+    ok: boolean,
+    ms: number,
+    appCall: boolean,
+    clientName?: string,
+  ): void {
+    this.telemetrySink.captureMcpTool(name, ok, ms, appCall, clientName);
   }
 
   /** Get the TelemetryManager instance. */
