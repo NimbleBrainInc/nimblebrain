@@ -6,7 +6,7 @@
  *
  * Classified from what the CLIs actually print. Claude Code's stream-json
  * marks an assistant message with `error` (`authentication_failed`,
- * `rate_limit`, `billing_error`, …) and ends with an `is_error` result whose
+ * `rate_limit`, `billing_error`, `model_not_found`, …) and ends with an `is_error` result whose
  * text is the reason ("Not logged in · Please run /login"). `codex exec
  * --json` ends a failed turn with `turn.failed` carrying the API's text
  * ("unexpected status 401 Unauthorized: …", or its usage-limit text).
@@ -15,7 +15,13 @@
 /** The `session/prompt` error data key the runtime reads. */
 export const FAILURE_META_KEY = "nimblebrain-subscription/failure";
 
-export type FailureCode = "signed_out" | "plan_limit" | "api_key" | "cli_missing" | "cli_failed";
+export type FailureCode =
+  | "signed_out"
+  | "plan_limit"
+  | "model_unavailable"
+  | "api_key"
+  | "cli_missing"
+  | "cli_failed";
 
 /** A turn that failed for a reason the person can act on. */
 export class TurnFailed extends Error {
@@ -65,6 +71,14 @@ export function classifyFailure(
     return new TurnFailed("signed_out", SIGNED_OUT[vendor]);
   if (apiError === "rate_limit" || apiError === "billing_error" || LIMIT_TEXT.test(text))
     return new TurnFailed("plan_limit", limitMessage(vendor, text));
+  // A model the CLI does not know, or the plan does not include. The runtime
+  // reports it as `agent_model_unavailable`, the code it gives a model the
+  // agent refused when the session chose it, so the chat offers no retry.
+  if (apiError === "model_not_found")
+    return new TurnFailed(
+      "model_unavailable",
+      `${LABELS[vendor]} cannot run this conversation's model: it may not exist, or your plan may not include it. Start a new conversation and pick another model.`,
+    );
   return new TurnFailed("cli_failed", failedMessage(vendor, text, opts));
 }
 
