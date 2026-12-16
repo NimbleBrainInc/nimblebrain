@@ -1,4 +1,9 @@
 import { afterEach, describe, expect, it, jest } from "bun:test";
+import { AgentConnectionLostError } from "../../../src/execution/acp/connection-lost.ts";
+import {
+  AGENT_BUSY_MESSAGE,
+  AgentRuntimeError,
+} from "../../../src/execution/agent-runtime-error.ts";
 import type {
   UnattendedDispatchOptions,
   UnattendedDispatchResult,
@@ -654,16 +659,19 @@ describe("run worker — run consent", () => {
         signal: AbortSignal,
       ) => Promise<RunConsent | null>;
       isMember?: () => Promise<boolean>;
+      /** What the door does with the run; default: complete it. */
+      execute?: (request: TaskRequest) => Promise<TaskResult>;
     } = {},
   ) {
     const doors: TaskRequest[] = [];
+    const { execute, ...rest } = opts;
     const h = harness(
       { begin_run: async () => answer },
       {
-        ...opts,
+        ...rest,
         execute: async (request) => {
           doors.push(request);
-          return taskResult(request.runId ?? "run");
+          return execute ? execute(request) : taskResult(request.runId ?? "run");
         },
       },
     );
@@ -785,6 +793,39 @@ describe("run worker — run consent", () => {
     expect(end?.outcome.stopReason).toBe("not_started");
     expect(end?.outcome.error?.code).toBe("membership_revoked");
     expect(doors).toEqual([]);
+  });
+
+  it("a run every agent worker refused at its cap ends not_started, a transient failure", async () => {
+    const { end } = await runAnswered(run(), {
+      execute: async () => {
+        throw new AgentRuntimeError("agent_busy", AGENT_BUSY_MESSAGE);
+      },
+    });
+    expect(end?.outcome.stopReason).toBe("not_started");
+    expect(end?.outcome.error).toEqual({
+      code: "internal",
+      transient: true,
+      message: AGENT_BUSY_MESSAGE,
+    });
+  });
+
+  it("a run whose agent worker went away mid-turn ends interrupted, a transient failure", async () => {
+    const { end } = await runAnswered(run(), {
+      execute: async () => {
+        throw new AgentConnectionLostError(new Error("socket closed"));
+      },
+    });
+    expect(end?.outcome.stopReason).toBe("error");
+    expect(end?.outcome.error).toMatchObject({ code: "interrupted", transient: true });
+  });
+
+  it("an unreachable agent worker stays a lasting failure", async () => {
+    const { end } = await runAnswered(run(), {
+      execute: async () => {
+        throw new AgentRuntimeError("agent_unreachable", "The agent isn't answering.");
+      },
+    });
+    expect(end?.outcome.error).toMatchObject({ code: "internal", transient: false });
   });
 
   it("work whose input is over its serialized bound ends not_started, work_invalid", async () => {

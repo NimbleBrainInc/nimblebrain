@@ -15,6 +15,13 @@
  *   connection's fetch watches for that and marks the connection lost
  *   (`lost()`), which ends the run as `AgentConnectionLostError`
  *   (`./connection-lost.ts`).
+ * - A worker at its session cap refuses a new connection before anything
+ *   starts (503, body `at capacity`, `Retry-After`). For a run, the connection
+ *   tries again with backoff for up to `AGENT_BUSY_BUDGET_MS`, each try a new
+ *   connection that may reach another worker, then marks itself busy
+ *   (`busy()`), which ends the run as `AgentRuntimeError` `agent_busy`.
+ *   Nothing ran on the worker, so this is the run's own first attempt, not a
+ *   retry of a refused run.
  */
 
 import { createHttpStream } from "@agentclientprotocol/sdk/experimental/http-client";
@@ -31,7 +38,38 @@ export interface HttpConnectionOptions {
   credential: (() => string) | null;
   /** The fetch the transport uses. Default: the global one. */
   fetch?: typeof fetch;
+  /** How a run waits for a worker at its cap. Default: `AGENT_BUSY_BACKOFF`. */
+  busyBackoff?: Partial<BusyBackoff>;
 }
+
+/** How a run's new connection waits out workers at their session cap. */
+export interface BusyBackoff {
+  /** The longest a run keeps trying, from its first refusal. */
+  budgetMs: number;
+  /** The first wait, doubled per try up to `maxDelayMs`. */
+  baseDelayMs: number;
+  maxDelayMs: number;
+  /** Waits `ms`, rejecting with the signal's reason when it aborts. */
+  sleep(ms: number, signal?: AbortSignal): Promise<void>;
+  now(): number;
+  /** In [0, 1): the jitter. */
+  random(): number;
+}
+
+/** The total a run waits for a worker with room before it fails as `agent_busy`. */
+export const AGENT_BUSY_BUDGET_MS = 15_000;
+
+export const AGENT_BUSY_BACKOFF: BusyBackoff = {
+  budgetMs: AGENT_BUSY_BUDGET_MS,
+  baseDelayMs: 250,
+  maxDelayMs: 4_000,
+  sleep: abortableSleep,
+  now: () => performance.now(),
+  random: Math.random,
+};
+
+/** The body a worker at its session cap refuses a new connection with. */
+const AT_CAPACITY_BODY = "at capacity";
 
 /** The header the transport names an established connection by, on every request after `initialize`. */
 const CONNECTION_ID_HEADER = "acp-connection-id";
@@ -41,20 +79,107 @@ const UNKNOWN_CONNECTION = new Set([404, 410]);
 
 export function createHttpConnection(opts: HttpConnectionOptions): AcpConnection {
   return {
-    async open() {
+    async open(run) {
       const headers: Record<string, string> = opts.credential
         ? { authorization: `Bearer ${opts.credential()}` }
         : {};
-      const watched = watchForLoss(opts.fetch ?? fetch);
+      // A probe asks once: it is bounded to well under the budget, and a busy
+      // worker still says nothing about the agent.
+      const backoff = run ? { ...AGENT_BUSY_BACKOFF, ...opts.busyBackoff } : undefined;
+      const admitted = waitForRoom(opts.fetch ?? fetch, backoff);
+      const watched = watchForLoss(admitted.fetch);
       // The worker keeps nothing on disk for a session, so its cwd names nothing.
       return {
         target: createHttpStream(opts.url, { headers, fetch: watched.fetch }),
         cwd: "/",
         lost: watched.lost,
+        busy: admitted.busy,
         close: async () => {},
       };
     },
   };
+}
+
+/**
+ * A fetch for one connection that waits out a worker at its session cap: a new
+ * connection's first request (it names no connection yet) refused 503
+ * `at capacity` is sent again, after a jittered exponential wait that is never
+ * shorter than the worker's `Retry-After`, until the budget runs out. Each try
+ * is a new request for a new connection; the worker closes the refused
+ * socket, so a Service may route the next to another worker. Once the budget
+ * is spent (or with no backoff, at once) the refusal reaches the transport as
+ * it came, and `busy()` says why. The request's own signal ends a wait at once:
+ * the transport aborts it when the run closes the connection. Any other answer
+ * passes through untouched, so a draining or older worker's 503 fails as it did.
+ */
+function waitForRoom(
+  base: typeof fetch,
+  backoff: BusyBackoff | undefined,
+): { fetch: typeof fetch; busy: () => boolean } {
+  let busy = false;
+  const waiting = async (
+    input: Parameters<typeof fetch>[0],
+    init?: RequestInit,
+  ): Promise<Response> => {
+    if (new Headers(init?.headers).has(CONNECTION_ID_HEADER)) return base(input, init);
+    const signal = init?.signal ?? undefined;
+    let started: number | undefined;
+    for (let attempt = 0; ; attempt++) {
+      const response = await base(input, init);
+      if (!(await atCapacity(response))) return response;
+      busy = true;
+      if (!backoff) return response;
+      started ??= backoff.now();
+      const delay = busyDelay(backoff, attempt, retryAfterMs(response));
+      if (backoff.now() - started + delay > backoff.budgetMs) return response;
+      await response.body?.cancel().catch(() => {});
+      await backoff.sleep(delay, signal);
+      busy = false;
+    }
+  };
+  return { fetch: waiting as typeof fetch, busy: () => busy };
+}
+
+/** Whether `response` is a worker's refusal at its session cap. Reads a clone, so the body stays. */
+async function atCapacity(response: Response): Promise<boolean> {
+  if (response.status !== 503) return false;
+  const text = await response
+    .clone()
+    .text()
+    .catch(() => "");
+  return text.trim() === AT_CAPACITY_BODY;
+}
+
+/** The worker's `Retry-After`, in ms: seconds only (a date names a clock the worker keeps). */
+function retryAfterMs(response: Response): number {
+  const seconds = Number(response.headers.get("retry-after"));
+  return Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : 0;
+}
+
+/**
+ * The wait before try `attempt + 1`: exponential from `baseDelayMs`, capped at
+ * `maxDelayMs`, never under the worker's `Retry-After`, plus up to half again
+ * at random, so runs refused together do not all return together.
+ */
+export function busyDelay(backoff: BusyBackoff, attempt: number, retryAfter: number): number {
+  const exponential = Math.min(backoff.maxDelayMs, backoff.baseDelayMs * 2 ** attempt);
+  const floor = Math.max(exponential, Math.min(retryAfter, backoff.maxDelayMs));
+  return Math.round(floor * (1 + backoff.random() / 2));
+}
+
+function abortableSleep(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) return reject(signal.reason);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal?.reason);
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
 }
 
 /**
