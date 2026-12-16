@@ -206,10 +206,13 @@ export class ModelNotAllowedError extends Error {
   constructor(
     public readonly model: string,
     public readonly configuredProviders: string[],
+    /** Why, and what to do, when the default reason does not say it. */
+    message?: string,
   ) {
     super(
-      `Model "${model}" is not permitted. Either its provider is not configured or it is not in the allowlist. ` +
-        `Configured providers: ${configuredProviders.join(", ") || "(none)"}`,
+      message ??
+        `Model "${model}" is not permitted. Either its provider is not configured or it is not in the allowlist. ` +
+          `Configured providers: ${configuredProviders.join(", ") || "(none)"}`,
     );
     this.name = "ModelNotAllowedError";
   }

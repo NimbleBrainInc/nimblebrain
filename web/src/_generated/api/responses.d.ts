@@ -219,6 +219,8 @@ export interface RunsOnInfo {
     plan?: string;
     /** The model its turns run on (`Sonnet`), when its agent said. */
     model?: string;
+    /** Whether each conversation chooses its model on it, from `availableModels`. */
+    choosesModel?: true;
     /** Whether its agent answered when the bootstrap asked. */
     reachable: boolean;
     /** When it did not: what is wrong and what to do. */

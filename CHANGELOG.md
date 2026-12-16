@@ -17,6 +17,7 @@
 
 ### Fixed
 
+- **An inline app view reopens on what it showed live.** A tool call with a `ui://` view stores its result's `structuredContent` (up to 50K chars), so a reloaded conversation hands the view the same payload instead of text alone. Older conversations read as before.
 - A run whose worker connection is lost mid-turn is recorded as a transient failure again, so a task source may retry it.
 
 ## [0.96.0] - 2026-12-14

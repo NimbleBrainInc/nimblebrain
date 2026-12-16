@@ -60,6 +60,7 @@ const { ChatPanel } = await import("../components/ChatPanel");
 const { chatStore } = await import("../hooks/chat-store");
 
 import type { WorkspaceInfo } from "../context/WorkspaceContext";
+import type { RunsOnInfo } from "../types";
 
 const WS_A: WorkspaceInfo = {
   id: "ws_00079598e311c160",
@@ -80,10 +81,7 @@ const AVAILABLE = {
 let container: HTMLDivElement;
 let root: ReturnType<typeof ReactDOMClient.createRoot>;
 
-async function mountPanel(
-  convId?: string,
-  runsOn?: { id: string; title: string; plan?: string; reachable: boolean; problem?: string },
-): Promise<void> {
+async function mountPanel(convId?: string, runsOn?: RunsOnInfo): Promise<void> {
   container = document.createElement("div");
   document.body.appendChild(container);
   root = ReactDOMClient.createRoot(container);
@@ -167,6 +165,28 @@ describe("ChatPanel model control on a runtime that brings its own model", () =>
 
     mockConversationModel = "anthropic:claude-sonnet-5";
     await mountPanel("conv_existing", CLAUDE);
+    expect(modelControl()).toBeNull();
+    expect(container.textContent).toContain("Claude Code · Claude Max");
+  });
+
+  const CHOOSING = { ...CLAUDE, model: "Opus", choosesModel: true as const };
+
+  test("offers the models a conversation may choose there, and states a binding to one", async () => {
+    await mountPanel(undefined, CHOOSING);
+    expect(modelControl()?.textContent).toContain("Sonnet 5");
+    expect(container.textContent).toContain("Claude Code · Claude Max");
+    expect(container.textContent).not.toContain("(Opus)");
+    act(() => root.unmount());
+    container.remove();
+
+    mockConversationModel = "anthropic:claude-haiku-4-5";
+    await mountPanel("conv_existing", CHOOSING);
+    expect(modelControl()?.textContent).toContain("Haiku 4.5");
+  });
+
+  test("offers nothing for a conversation bound to a model none of its choices names", async () => {
+    mockConversationModel = "openai:gpt-5";
+    await mountPanel("conv_existing", CHOOSING);
     expect(modelControl()).toBeNull();
     expect(container.textContent).toContain("Claude Code · Claude Max");
   });

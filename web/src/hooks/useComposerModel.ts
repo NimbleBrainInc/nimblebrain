@@ -27,12 +27,16 @@ export function useComposerModel() {
   // the runtime resolves its turns from current config instead — which means a
   // model named here would actually take effect on it, mid-conversation. There
   // is nothing true for the control to state and nothing safe for it to offer,
-  // so it shows nothing.
-  const bindingUnknown = Boolean(conversationId) && !boundModel;
+  // so it shows nothing. Nor, on a runtime that chooses a conversation's model,
+  // is a binding to a model none of its choices names, which it cannot run.
+  const bindingUnknown =
+    Boolean(conversationId) &&
+    (!boundModel || (runsOn?.choosesModel === true && !all.some((m) => m.id === boundModel)));
 
   return {
-    // A runtime that brings its own model uses none of these, so none is offered.
-    models: bindingUnknown || runsOn ? [] : all,
+    // A runtime that brings its own model offers a choice only when each
+    // conversation chooses its model on it; otherwise none is offered.
+    models: bindingUnknown || (runsOn && !runsOn.choosesModel) ? [] : all,
     runsOn,
     boundModel,
     defaultModel: newConversationModel,

@@ -3556,10 +3556,12 @@ export class Runtime {
    */
   private resolveRequestModelString(requestModel: string | undefined): string {
     // Both of these resolve to operator config, already qualified by the slot
-    // reader, and are not the caller's to choose — so neither is gated.
-    if (requestModel === undefined) return this.getDefaultModel();
+    // reader, and are not the caller's to choose — so neither is gated, except
+    // where the default runtime's agent runs one provider's models: a slot
+    // naming another provider is refused before anything is bound to it.
+    if (requestModel === undefined) return this.runnableSlotModel("default");
     const slot = parseModelSlotRef(requestModel);
-    if (slot) return this.getModelSlot(slot);
+    if (slot) return this.runnableSlotModel(slot);
 
     // A concrete model named by the caller is the one untrusted value here,
     // and it is written to the conversation's immutable pin. An unchecked value
@@ -3572,6 +3574,22 @@ export class Runtime {
       throw new ModelNotAllowedError(requestModel, this.getConfiguredProviders());
     }
     return requestModel;
+  }
+
+  /**
+   * A slot's model, refused when the default runtime's agent runs one
+   * provider's models (`RuntimeCapabilities.modelProvider`) and the slot names
+   * another: every run on it would fail, so the operator's fix is named instead.
+   */
+  private runnableSlotModel(slot: ModelSlot): string {
+    const model = this.getModelSlot(slot);
+    const runtime = this.agentRuntimes.select(this.config.execution?.default);
+    if (!runtime.capabilities.modelProvider || this.isModelPermitted(model)) return model;
+    throw new ModelNotAllowedError(
+      model,
+      Object.keys(this.getProviderConfigs()),
+      `The ${slot} model "${model}" is not one ${runtime.title ?? runtime.id} runs. Change the ${slot} model in Settings to one of its models.`,
+    );
   }
 
   /**
@@ -6479,8 +6497,9 @@ export class Runtime {
       if (value === null) delete models[slot];
       else if (value !== undefined) models[slot] = value;
     }
-    // A slot left unset gets the reachable providers' default model, so an
-    // install keyed for any one provider works without naming a model. Behind a
+    // A slot left unset gets the default model of the providers a run can use
+    // (`getProviderConfigs`), so an install keyed for any one provider, or on an
+    // agent that runs one provider's models, works without naming a model. Behind a
     // model gateway those are the providers it says it serves; until it has
     // answered, every provider counts as served and the slot is the fallback.
     const policy = this.config.modelPolicy?.allowed;
@@ -6488,7 +6507,7 @@ export class Runtime {
       ? this._gatewayProviders?.served()
         ? defaultModelFor(this.getProviderConfigs(), policy)
         : FALLBACK_DEFAULT_MODEL
-      : defaultModelFor(this.config.providers ?? {}, policy);
+      : defaultModelFor(this.getProviderConfigs(), policy);
     return {
       default: models.default ?? fallback,
       fast: models.fast ?? fallback,
@@ -6555,11 +6574,11 @@ export class Runtime {
     // allowlist is an explicit operator statement, so when one exists it binds
     // whether or not providers are configured.
     if (!isModelInPolicy(modelString, this.config.modelPolicy?.allowed)) return false;
-    // With no provider configured the model is let through, so the turn fails
-    // as the resolver fails it: naming how to configure one.
-    if (Object.keys(this.config.providers ?? {}).length === 0 && !this._gatewayProviders)
-      return true;
-    return isModelAllowed(modelString, this.getProviderConfigs());
+    // With no provider a run can use, the model is let through, so the turn
+    // fails as the resolver fails it: naming how to configure one.
+    const providers = this.getProviderConfigs();
+    if (Object.keys(providers).length === 0 && !this._gatewayProviders) return true;
+    return isModelAllowed(modelString, providers);
   }
 
   /** Which models this organization permits. Absent ⇒ permissive. */
@@ -6604,6 +6623,7 @@ export class Runtime {
       reachable: true,
       ...(described.plan ? { plan: described.plan } : {}),
       ...(described.model ? { model: described.model } : {}),
+      ...(runtime.capabilities.modelProvider ? { choosesModel: true } : {}),
     };
   }
 
@@ -6767,11 +6787,19 @@ export class Runtime {
   }
 
   /**
-   * The reachable providers with their model allowlists. Behind a gateway no
-   * provider has one (the boot refuses `providers.<id>.models`; `modelPolicy`
-   * narrows instead).
+   * The providers a run can use, with their model allowlists: the reachable
+   * ones, or, on a default runtime whose agent runs one provider's models
+   * itself (`RuntimeCapabilities.modelProvider`), that provider alone. They
+   * decide the default model, which models are offered, and which a caller may
+   * name. Behind a gateway no provider has an allowlist (the boot refuses
+   * `providers.<id>.models`; `modelPolicy` narrows instead).
    */
   getProviderConfigs(): Record<string, { models?: string[] }> {
+    const agentProvider = this.agentRuntimes?.select(this.config.execution?.default).capabilities
+      .modelProvider;
+    if (agentProvider) {
+      return { [agentProvider]: providerModelAllowlists(this.config)[agentProvider] ?? {} };
+    }
     if (this._gatewayProviders) {
       return Object.fromEntries(this.getConfiguredProviders().map((id) => [id, {}]));
     }
@@ -7800,6 +7828,8 @@ export interface RunsOn {
   plan?: string;
   /** The model its turns run on (`Sonnet`), when its agent said. */
   model?: string;
+  /** Whether each conversation chooses its model on it (`RuntimeCapabilities.modelProvider`). */
+  choosesModel?: true;
   /** Whether its agent answered just now. */
   reachable: boolean;
   /** When it did not: what is wrong and what to do, as the composer shows it. */

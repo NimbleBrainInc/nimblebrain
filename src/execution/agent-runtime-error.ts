@@ -10,8 +10,9 @@ export class AgentRuntimeError extends Error {
   constructor(
     /**
      * `agent_unreachable`, `agent_busy` (every worker stayed at its session
-     * cap), `agent_contract_mismatch`, or `agent_<code>` for a failure the
-     * agent classified.
+     * cap), `agent_contract_mismatch`, `agent_model_unavailable` (the agent
+     * refused the run's model), or `agent_<code>` for a failure the agent
+     * classified.
      */
     readonly code: string,
     message: string,

@@ -47,6 +47,8 @@ export interface TurnInput {
   purpose: SessionPurpose;
   /** The loopback MCP endpoint that serves this session's NimbleBrain tools; absent for `internal`. */
   mcpUrl?: string;
+  /** The catalog model the session chose (`anthropic:claude-opus-5-5`); absent, the CLI's own. */
+  model?: string;
   signal: AbortSignal;
   /** Stream one ACP session update to the runtime. */
   emit(update: acp.SessionUpdate): void;
@@ -67,6 +69,11 @@ export interface Backend {
   label: string;
   /** The model its turns run on, as a person reads it ("Sonnet"); absent when the CLI's own default. */
   modelLabel?: string;
+  /**
+   * The provider whose models a session may choose by catalog id
+   * (`anthropic`); absent when the CLI runs only the model it was started on.
+   */
+  modelProvider?: string;
   /** Whether the CLI takes a system prompt that replaces its own. */
   takesSystemPrompt: boolean;
   /**
