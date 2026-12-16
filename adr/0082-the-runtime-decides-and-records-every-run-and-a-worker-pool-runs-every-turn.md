@@ -30,6 +30,16 @@ therefore raises the runtime's ceiling without removing it. Removing it is the
 work that lets the runtime itself run as more than one process, which this ADR
 does not decide.
 
+An ACP connection over HTTP is many requests, each of which can travel on a TCP
+connection of its own, and only the worker that accepted the connection holds
+it: another worker answers its requests 404. A pool behind one Service address
+keeps them on that worker by client-IP affinity, which pins every connection
+from one client to one worker. An installation is one runtime process, so all of
+its turns land on one worker, and the rest of the pool takes connections only
+while that worker rolls. For the same reason a worker that leaves the Service,
+to drain or to shed load at its session cap, fails its own turns' next request
+on a new TCP connection.
+
 There are two engines. The native engine runs in the runtime, and
 nimblebrain-agent mirrors it (ADR-0057). A mirror is kept in step by hand and
 drifts: the two loops, their model layers and their model catalogs change on
@@ -87,6 +97,21 @@ before its usage does. The worker caps the sessions it holds. Until then, the
 door routes a run the worker cannot hold to the native runtime, as ADR-0062 has
 it.
 
+**The runtime routes each ACP connection to one worker it chooses.** The pool's
+address resolves to each ready worker (a headless Service on Kubernetes). For a
+new connection the runtime takes the worker it holds the fewest open connections
+to, and sends every request of that connection to that worker's address for the
+connection's whole life. A connection never moves. The runtime counts its own
+connections rather than polling each worker's readiness: it is the pool's only
+client, so its count is exact and costs no request. The worker decides whether
+it takes a connection: one draining or at its cap refuses the first request and
+the runtime tries the next, backing off and then failing the run `agent_busy`
+only when every worker is at capacity. A draining worker leaves the resolved
+set, while its connections keep reaching it by address until their turns end or
+its drain runs out. The Service needs no client-IP affinity, readiness reflects
+only draining, the worker contract gains nothing, and the per-connection
+credential is checked as before.
+
 **An agent's own report is the record only where there is no gateway.** On an
 installation with no gateway, the ledger and the latency of each call come from
 what the agent reports beside its usage.
@@ -124,9 +149,18 @@ title and the fold between turns, on its own model client.
 - A loop change, a model fix or a catalog change lands once, in the agent, and
   reaches the runtime as a paired release. The parity tests compare the runtime
   with the agent it ships.
-- A turn depends on two processes. A worker that drains, restarts or crashes ends
-  the turns it holds (`AgentConnectionLostError`, not retried), so a hosted pool
-  drains before it rolls and keeps a disruption budget.
+- A turn depends on two processes. A worker that restarts or crashes, or whose
+  drain runs out, ends the turns it holds (`AgentConnectionLostError`, not
+  retried), so a hosted pool drains before it rolls and keeps a disruption budget.
+- An installation's turns spread over its pool, so a worker adds turn capacity,
+  up to the same ceiling of one runtime process. A rollout or a drain no longer
+  cuts a turn that needs a new TCP connection.
+- The runtime resolves the pool's workers, by DNS on a headless Service, with no
+  API permission. A stale address is an unreachable worker before the session
+  exists, so the runtime tries another; after, it is a lost connection.
+- The count is exact only while the runtime is one process. Several processes
+  would choose from the count each worker's readiness reports, and the worker's
+  refusal still bounds a wrong choice.
 - Each turn adds an ACP connection, and each tool call a round trip on it. The
   history crosses that connection on every turn, so its cost grows with the
   conversation.
@@ -160,5 +194,14 @@ title and the fold between turns, on its own model client.
 - **Scale by running more runtime processes, with the engine in each**: rejected
   as the first step. It waits on the runtime's state work, and each process would
   still share its one thread between the loop and the control plane.
+- **Keep the Service's client-IP affinity**: rejected. One runtime process is one
+  client, so the pool never spreads an installation's turns.
+- **Route by connection id at a proxy in front of the pool**: rejected. A new
+  component and a hop on every request, learning what the runtime already knows.
+- **Move a connection's state out of the worker**: rejected. A worker holds its
+  sessions in memory, and an ACP connection belongs to the agent that accepted it.
+- **A WebSocket transport, one TCP connection per ACP connection**: rejected. It
+  keeps a connection on its worker through the Service, but the affinity still
+  pins the client, so nothing spreads.
 - **One worker pool for several installations**: rejected. It would hold several
   installations' sessions and model credentials in one process's memory.
