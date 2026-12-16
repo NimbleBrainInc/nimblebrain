@@ -387,6 +387,14 @@ scale. Distinct from a plugin, which is a capability agents and people use. The 
 is built (`src/providers/queue/`). File bytes are not a provider: the files implementation
 owns them.
 
+### Worker pool *(ADR-0082)*
+The tenant's nimblebrain-agent workers, which execute every hosted run over ACP.
+The runtime decides and records the run (the door, the conversation log, the tool
+router, the usage ledger); a worker executes it, holding the run's session and
+connection only, no provider key and no tool of its own. The runtime chooses the
+worker for each connection and keeps every request of it there; a worker draining
+or at its session cap refuses a new connection, and the runtime tries the next.
+
 ## Decisions
 
 The decision log is `adr/`. A proposed ADR is a draft and changes in place until
@@ -460,8 +468,9 @@ Orchestrate over remote MCP:
 - [0049](adr/0049-the-agent-reads-a-connectors-records-as-resources.md) — a connector's resource templates are named in its prompt entry, bounded; a non-skill `read_resource` returns up to the tool-result limit (amended by 0055)
 - [0050](adr/0050-a-servers-url-request-reaches-a-person-or-comes-back-as-a-link.md) — an inline `/mcp/<wsId>` call carries the outside client's capabilities to the connector and relays its input requests back, each elicitation naming the connector; the connector's `requestState` travels sealed to the caller, workspace, tool and arguments; tasks and the runtime's own turns claim nothing
 - [0052](adr/0052-a-view-opens-what-it-names-by-uri.md) — a view or the agent opens a place by URI (`ai.nimblebrain/open`) and the host finds who shows it: a kernel scheme, an app's `ui://` root, or the one app whose resource template matches; opening one's own connector settings is a separate parameterless request
-- [0056](adr/0056-an-agent-runtime-executes-what-the-door-decided.md) — the door decides a run and an agent runtime executes it, narrowing and never widening; which runtime is installation configuration; no agent runs as a child of the runtime; an external agent reaches tools only through a per-run projection of the router (amended by 0057)
-- [0057](adr/0057-an-external-agent-runs-out-of-process-on-credentials-only-the-runtime-mints.md) — an external agent runs out of process in a pool of long-lived workers, one session per turn, or as a durable job when a run must survive a restart; its tools travel on its ACP connection, through the run's projection, with no listener and no tool credential; the runtime mints each turn a model credential, and the installation's model gateway holds the keys and the meter
+- [0056](adr/0056-an-agent-runtime-executes-what-the-door-decided.md) — the door decides a run and an agent runtime executes it, narrowing and never widening; which runtime is installation configuration; no agent runs as a child of the runtime; an external agent reaches tools only through a per-run projection of the router (amended by 0057) (amended by 0082)
+- [0057](adr/0057-an-external-agent-runs-out-of-process-on-credentials-only-the-runtime-mints.md) — an external agent runs out of process in a pool of long-lived workers, one session per turn, or as a durable job when a run must survive a restart; its tools travel on its ACP connection, through the run's projection, with no listener and no tool credential; the runtime mints each turn a model credential, and the installation's model gateway holds the keys and the meter (amended by 0082)
 - [0078](adr/0078-the-kernel-ages-out-ended-runs-by-a-cutoff-it-passes-to-the-tasks-contract.md) — the operator owns how long ended runs are kept, the kernel passes the bound tasks implementation a cutoff, and it removes nothing by age on its own; conversations and files are kept until a call removes them
 - [0079](adr/0079-a-tool-set-to-ask-runs-only-as-the-request-a-person-approved.md) — an agent's call to a tool set to `ask` waits in its conversation; the person's decision is an event there, and an approval sends that call once (proposed)
 - [0080](adr/0080-an-agent-that-does-not-promote-tools-gets-a-fixed-list-and-calls-the-rest-through-the-call-tool.md) — a runtime that does not promote gets a fixed list (the kernel tools and `nb__call_tool`) and calls every other tool through `nb__call_tool`, which is unwrapped before any check; the first call to an unread tool is held and returns its schema; a read is a host fact on `tool.done`, replayed while the tool is unchanged
+- [0082](adr/0082-the-runtime-decides-and-records-every-run-and-a-worker-pool-runs-every-turn.md) — the runtime decides and records every run, and a worker pool runs every turn: nimblebrain-agent is the one engine, the runtime routes each ACP connection to one worker it chooses, and the in-process engine is removed once a worker holds every term it holds
