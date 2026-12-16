@@ -15,6 +15,7 @@ import {
   createSubscriptionCliDriver,
   SUBSCRIPTION_MODELS_META_KEY,
 } from "../../../src/execution/acp/drivers/subscription-cli.ts";
+import { AgentRuntimeError } from "../../../src/execution/agent-runtime-error.ts";
 import type { UserIdentity } from "../../../src/identity/provider.ts";
 import { getModelByString } from "../../../src/model/catalog.ts";
 import { ModelNotAllowedError } from "../../../src/runtime/errors.ts";
@@ -125,6 +126,35 @@ describe("choosing a model on a runtime whose agent brings its own", () => {
       model: SONNET,
     });
     expect(await rejectionOf(refused)).toBeInstanceOf(ModelNotAllowedError);
+  });
+
+  test("a task with none named runs on the first allowed model", async () => {
+    agentLog.configCalls.length = 0;
+    await runtime.executeTask({ prompt: "task", workspaceId: TEST_WORKSPACE_ID, identity: USER });
+    expect(agentLog.configCalls).toEqual([{ configId: "model", value: OPUS }]);
+  });
+
+  test("a task that names an offered model runs on it", async () => {
+    agentLog.configCalls.length = 0;
+    await runtime.executeTask({
+      prompt: "task",
+      workspaceId: TEST_WORKSPACE_ID,
+      identity: USER,
+      model: HAIKU,
+    });
+    expect(agentLog.configCalls).toEqual([{ configId: "model", value: HAIKU }]);
+  });
+
+  test("a task that names a model the agent does not offer is refused", async () => {
+    const refused = runtime.executeTask({
+      prompt: "task",
+      workspaceId: TEST_WORKSPACE_ID,
+      identity: USER,
+      model: "openai:gpt-5",
+    });
+    const err = await rejectionOf(refused);
+    expect(err).toBeInstanceOf(AgentRuntimeError);
+    expect((err as AgentRuntimeError).code).toBe("agent_model_unavailable");
   });
 });
 
