@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type * as acp from "@agentclientprotocol/sdk/unstable";
+import { StaticToolRouter } from "../../../src/adapters/static-router.ts";
 import { createAcpRuntime } from "../../../src/execution/acp/acp-runtime.ts";
 import type { AcpConnectionTarget } from "../../../src/execution/acp/driver.ts";
 import { createNimbleBrainAgentDriver } from "../../../src/execution/acp/drivers/nimblebrain-agent.ts";
@@ -291,16 +292,65 @@ describe("the worker pool", () => {
     expect(counts(pool)).toEqual({});
   });
 
-  test("keeps a draining worker's refusal, counted until the connection closes", async () => {
+  test("moves past a draining worker before the session exists, with no wait", async () => {
+    const addresses = ["10.0.0.1", "10.0.0.2"];
+    const served = workers(addresses);
+    served.answer("10.0.0.1", "draining");
+    const pool = createWorkerPool(URL_, { resolve: resolving(addresses) });
+    const clock = fakeClock();
+    const targets = await Promise.all([1, 2].map(() => connection(pool, served, clock).open(RUN)));
+    for (const target of targets) expect(await initialize(target)).toBe("ok");
+
+    expect(clock.waits).toEqual([]);
+    expect(counts(pool)).toEqual({ "10.0.0.2": 2 });
+    for (const target of targets) await target.close();
+    expect(counts(pool)).toEqual({});
+  });
+
+  test("fails a run unreachable, with no wait, when every worker is draining", async () => {
     const addresses = ["10.0.0.1", "10.0.0.2"];
     const served = workers(addresses);
     for (const a of addresses) served.answer(a, "draining");
     const pool = createWorkerPool(URL_, { resolve: resolving(addresses) });
-    const target = await connection(pool, served).open(RUN);
+    const clock = fakeClock();
+    const runtime = createAcpRuntime(
+      "pool",
+      createNimbleBrainAgentDriver(),
+      connection(pool, served, clock),
+    );
 
-    expect(await initialize(target)).toBe("failed");
-    expect(served.firsts()).toHaveLength(1);
-    expect(target.busy?.()).toBe(false);
+    const err = await rejectionOf(
+      runtime.execute(RUN, {
+        tools: new StaticToolRouter([], async () => ({ content: [], isError: false })),
+        events: { emit: () => {} },
+        billSummary: () => {},
+      }),
+    );
+
+    expect(err).toBeInstanceOf(AgentRuntimeError);
+    expect((err as AgentRuntimeError).code).toBe("agent_unreachable");
+    expect(served.firsts().sort()).toEqual(addresses);
+    expect(clock.waits).toEqual([]);
+    expect(counts(pool)).toEqual({});
+  });
+
+  test("backs off when the round mixes draining and capacity refusals", async () => {
+    const addresses = ["10.0.0.1", "10.0.0.2"];
+    const served = workers(addresses);
+    served.answer("10.0.0.1", "draining");
+    served.answer("10.0.0.2", "at capacity");
+    const pool = createWorkerPool(URL_, { resolve: resolving(addresses) });
+    const clock = fakeClock();
+    const sleep = clock.sleep;
+    clock.sleep = async (ms, signal) => {
+      served.answer("10.0.0.2", "accept");
+      return sleep(ms, signal);
+    };
+    const target = await connection(pool, served, clock).open(RUN);
+
+    expect(await initialize(target)).toBe("ok");
+    expect(clock.waits).toHaveLength(1);
+    expect(counts(pool)).toEqual({ "10.0.0.2": 1 });
     await target.close();
     await target.close();
     expect(counts(pool)).toEqual({});
@@ -405,6 +455,17 @@ describe("the probe over a pool", () => {
     const served = workers(addresses);
     const pool = createWorkerPool(URL_, { resolve: resolving(addresses) });
     await runtime(pool, served).probe?.();
+    expect(served.firsts()).toHaveLength(1);
+    expect(counts(pool)).toEqual({});
+  });
+
+  test("does not move on from a draining worker", async () => {
+    const addresses = ["10.0.0.1", "10.0.0.2"];
+    const served = workers(addresses);
+    for (const a of addresses) served.answer(a, "draining");
+    const pool = createWorkerPool(URL_, { resolve: resolving(addresses) });
+    const err = await rejectionOf(runtime(pool, served).probe?.() ?? Promise.resolve());
+    expect((err as AgentRuntimeError).code).toBe("agent_unreachable");
     expect(served.firsts()).toHaveLength(1);
     expect(counts(pool)).toEqual({});
   });

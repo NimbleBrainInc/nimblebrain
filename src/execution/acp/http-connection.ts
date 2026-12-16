@@ -23,7 +23,8 @@
  *   (`./connection-lost.ts`).
  * - A worker at its session cap refuses a new connection before anything
  *   starts (503, body `at capacity`, `Retry-After`). For a run, the connection
- *   moves to the next worker at once, and only when every worker has refused
+ *   moves to the next worker at once (as it does past a draining or
+ *   unreachable one), and only when every worker has refused
  *   waits with backoff and tries the pool again, for up to
  *   `AGENT_BUSY_BUDGET_MS`, then marks itself busy (`busy()`), which ends the
  *   run as `AgentRuntimeError` `agent_busy`. Nothing ran on the worker, so this
@@ -80,6 +81,9 @@ export const AGENT_BUSY_BACKOFF: BusyBackoff = {
 /** The body a worker at its session cap refuses a new connection with. */
 const AT_CAPACITY_BODY = "at capacity";
 
+/** The body a draining worker refuses a new connection with. */
+const DRAINING_BODY = "draining";
+
 /** The header the transport names an established connection by, on every request after `initialize`. */
 const CONNECTION_ID_HEADER = "acp-connection-id";
 
@@ -116,19 +120,20 @@ export function createHttpConnection(opts: HttpConnectionOptions): AcpConnection
  * the pool chooses; every later request goes to that same worker.
  *
  * For a run, a worker that refuses the first request at its session cap (503
- * `at capacity`), or that cannot be reached (a stale address: refused, reset),
- * is released and the next is tried at once, fewest connections first, never
- * one this round already tried. Only when every worker of the round has
- * refused or failed, and at least one refused for capacity, does the
- * connection wait (a jittered exponential wait never shorter than the last
- * `Retry-After`) and start a fresh round on a fresh resolution, until the
- * budget runs out. Then (or for a probe, at once) the refusal reaches the
- * transport as it came, and `busy()` says why. A round in which no worker
- * answered throws the last failure, as an unreachable worker does. The
- * request's own signal ends a try or a wait at once: the transport aborts it
- * when the run closes the connection. Any other answer passes through
- * untouched and keeps its worker, so a draining or older worker's 503 fails as
- * it did.
+ * `at capacity`) or because it drains (503 `draining`), or that cannot be
+ * reached (a stale address: refused, reset), is released and the next is
+ * tried at once, fewest connections first, never one this round already
+ * tried. Only when every worker of the round has refused or failed, and at
+ * least one refused for capacity, does the connection wait (a jittered
+ * exponential wait never shorter than the last `Retry-After`) and start a
+ * fresh round on a fresh resolution, until the budget runs out. Then (or for
+ * a probe, which asks the one worker it chose once) the refusal reaches the
+ * transport as it came, and `busy()` says why. A round with no capacity
+ * refusal ends as its last worker answered: a draining refusal passes
+ * through, a failure is thrown, both an unreachable worker. The request's own
+ * signal ends a try or a wait at once: the transport aborts it when the run
+ * closes the connection. Any other answer passes through untouched and keeps
+ * its worker.
  */
 function routeToWorker(
   base: typeof fetch,
@@ -148,32 +153,32 @@ function routeToWorker(
 
   /**
    * One round: each worker once, until one takes the request. Resolves with
-   * its answer (`taken`), or with the last capacity refusal when none did;
-   * throws the last failure when no worker answered at all.
+   * its answer (`final`), or, when none took it, with the last capacity
+   * refusal to wait out (`final` false). With no capacity refusal (every
+   * worker draining or unreachable) the round ends as the last worker
+   * answered: its draining refusal passes through, or its failure is thrown.
    */
   const round = async (
     input: Parameters<typeof fetch>[0],
     init: RequestInit | undefined,
     refresh: boolean,
-  ): Promise<{ response: Response; taken: boolean }> => {
+  ): Promise<{ response: Response; final: boolean }> => {
     const tried = new Set<string | undefined>();
-    let refused: Response | undefined;
-    let failure: unknown;
+    const refusals = roundRefusals();
     while (await take(tried, refresh && tried.size === 0)) {
       let response: Response;
       try {
         response = await send(input, init);
       } catch (err) {
         if (init?.signal?.aborted) throw err;
-        failure = err;
+        await refusals.failed(err);
         continue;
       }
-      if (!(await atCapacity(response))) return { response, taken: true };
-      await refused?.body?.cancel().catch(() => {});
-      refused = response;
+      const refusal = await refusalOf(response);
+      if (!refusal) return { response, final: true };
+      await refusals.refused(response, refusal);
     }
-    if (!refused) throw failure;
-    return { response: refused, taken: false };
+    return refusals.end();
   };
 
   const routed = async (
@@ -189,8 +194,8 @@ function routeToWorker(
     }
     let started: number | undefined;
     for (let attempt = 0; ; attempt++) {
-      const { response, taken } = await round(input, init, attempt > 0);
-      if (taken) return response;
+      const { response, final } = await round(input, init, attempt > 0);
+      if (final) return response;
       busy = true;
       started ??= backoff.now();
       const delay = busyDelay(backoff, attempt, retryAfterMs(response));
@@ -207,14 +212,66 @@ function routeToWorker(
   };
 }
 
+/**
+ * What a round's refusals and failures come to once every worker was tried:
+ * the last capacity refusal, to wait out (`final` false); else the last
+ * answer, a draining refusal passed through or a failure thrown. A refusal
+ * that is not the answer has its body cancelled, so its socket closes.
+ */
+function roundRefusals(): {
+  refused(response: Response, refusal: string): Promise<void>;
+  failed(err: unknown): Promise<void>;
+  end(): Promise<{ response: Response; final: boolean }>;
+} {
+  let capacity: Response | undefined;
+  let last: { response: Response } | { error: unknown } | undefined;
+  const drop = async (response: Response | undefined) => {
+    await response?.body?.cancel().catch(() => {});
+  };
+  const dropLast = () => drop(last && "response" in last ? last.response : undefined);
+  return {
+    async refused(response, refusal) {
+      await dropLast();
+      last = undefined;
+      if (refusal === AT_CAPACITY_BODY) {
+        await drop(capacity);
+        capacity = response;
+      } else {
+        last = { response };
+      }
+    },
+    async failed(error) {
+      await dropLast();
+      last = { error };
+    },
+    async end() {
+      if (capacity) {
+        await dropLast();
+        return { response: capacity, final: false };
+      }
+      if (last && "response" in last) return { response: last.response, final: true };
+      throw last?.error;
+    },
+  };
+}
+
 /** Whether `response` is a worker's refusal at its session cap. Reads a clone, so the body stays. */
 async function atCapacity(response: Response): Promise<boolean> {
-  if (response.status !== 503) return false;
+  return (await refusalOf(response)) === AT_CAPACITY_BODY;
+}
+
+/**
+ * A worker's refusal of a new connection that another worker may take: at its
+ * session cap, or draining. Reads a clone, so the body stays.
+ */
+async function refusalOf(response: Response): Promise<string | undefined> {
+  if (response.status !== 503) return undefined;
   const text = await response
     .clone()
     .text()
     .catch(() => "");
-  return text.trim() === AT_CAPACITY_BODY;
+  const body = text.trim();
+  return body === AT_CAPACITY_BODY || body === DRAINING_BODY ? body : undefined;
 }
 
 /** The worker's `Retry-After`, in ms: seconds only (a date names a clock the worker keeps). */
