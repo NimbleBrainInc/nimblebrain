@@ -380,9 +380,42 @@ describe("the worker pool", () => {
     expect(counts(pool)).toEqual({});
   });
 
-  test("uses the URL as given for one address, an IP literal, https, or a failed lookup", async () => {
+  test("pins a connection to the one worker resolved, when the pool grows after", async () => {
+    let addresses = ["10.0.0.1"];
+    let now = 0;
+    const served = workers(["10.0.0.1", "10.0.0.2"]);
+    const pool = createWorkerPool(URL_, {
+      resolve: async () => addresses.map((address) => ({ address, family: 4 })),
+      ttlMs: 1_000,
+      now: () => now,
+    });
+    const target = await connection(pool, served).open(RUN);
+    expect(await initialize(target)).toBe("ok");
+    expect(counts(pool)).toEqual({ "10.0.0.1": 1 });
+
+    // A second worker joins; the open connection stays on the first.
+    addresses = ["10.0.0.1", "10.0.0.2"];
+    now = 1_000;
+    const next = await connection(pool, served).open(RUN);
+    expect(await initialize(next)).toBe("ok");
+    await send(target, 1);
+    await Bun.sleep(5);
+
+    expect(served.firsts()).toEqual(["10.0.0.1", "10.0.0.2"]);
+    const later = served.sent.filter((s) => s.connectionId?.startsWith("10.0.0.1#"));
+    expect(later.length).toBeGreaterThan(0);
+    for (const request of later) {
+      expect(request.address).toBe("10.0.0.1");
+      expect(request.host).toBe(HOST);
+    }
+    expect(target.lost?.()).toBe(false);
+    await target.close();
+    await next.close();
+    expect(counts(pool)).toEqual({});
+  });
+
+  test("uses the URL as given for one address per family, an IP literal, https, or a failed lookup", async () => {
     const cases: { url: string; resolve: ResolveHost; host: string }[] = [
-      { url: URL_, resolve: resolving(["10.0.0.1"]), host: "agents.pool.test" },
       {
         url: URL_,
         resolve: async () => [

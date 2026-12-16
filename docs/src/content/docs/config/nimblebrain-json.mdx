@@ -759,7 +759,7 @@ Experimental. Runs a turn on an agent other than NimbleBrain's own engine: a [ni
 | `default` | The runtime every run executes on: `native`, or a name under `runtimes`. Default `native`. |
 | `modelGateway` | The installation's model gateway, by its root URL: each provider is at `<modelGateway>/<provider>`. The one model endpoint every external agent calls, with a per-turn credential, at each call's provider; and the native engine's for [every provider](#through-a-model-gateway). Required for external runtimes outside the `dev` identity provider. |
 | `runtimes.<name>.driver` | The agent the worker serves: `nimblebrain-agent`, or `claude-code` / `codex` for [your own subscription](/config/subscriptions/) (the `dev` identity provider only). |
-| `runtimes.<name>.url` | The worker's ACP endpoint. For a pool, an `http` URL whose host is a headless Service (no cluster IP), so it resolves to every ready worker: the runtime sends each turn to the worker it holds the fewest turns on, and every request of that turn to that worker. A host that resolves to one address, an IP address, or an `https` URL is dialed as given. The Service needs no session affinity. |
+| `runtimes.<name>.url` | The worker's ACP endpoint. For a pool, an `http` URL whose host is a headless Service (no cluster IP), so it resolves to every ready worker: the runtime sends each turn to the worker it holds the fewest turns on, and every request of that turn to that worker. A pool of one worker is pinned the same way. A host that resolves to one address in each family (`localhost`), an IP address, or an `https` URL is dialed as given. The Service needs no session affinity. |
 
 What stays with NimbleBrain, whichever runtime runs a turn:
 

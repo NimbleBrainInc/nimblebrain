@@ -13,8 +13,11 @@
  * (`./http-connection.ts` moves on when one refuses).
  *
  * The answer is cached for `ttlMs`, short, because a draining worker leaves
- * the answer and a new one joins it. A host that is an IP literal, resolves to
- * one address, or does not resolve is used as given, and so is an https URL,
+ * the answer and a new one joins it. A host that resolves to one worker is
+ * still a pool, of one: its connections are pinned to that address, so a
+ * worker that joins later never receives a request for a connection it did
+ * not accept. A host that is an IP literal, also answers in another family
+ * (`localhost`), or does not resolve is used as given, and so is an https URL,
  * whose certificate names the host and not an address.
  */
 
@@ -133,15 +136,17 @@ export function createWorkerPool(url: string, opts: WorkerPoolOptions = {}): Wor
 
 /**
  * The pool's addresses: those of the first answer's family only, so a
- * dual-stack worker (or `localhost`) counts once. One address, or none, or a
- * failed lookup, is no pool: the URL is used as given.
+ * dual-stack worker counts once. One address that the host also answers in
+ * another family (`localhost`), none, or a failed lookup, is no pool: the URL
+ * is used as given, so dialing the name still tries every family.
  */
 async function resolveWorkers(resolve: ResolveHost, host: string): Promise<string[]> {
   try {
     const answer = await resolve(host);
     const family = answer[0]?.family;
     const addresses = [...new Set(answer.filter((a) => a.family === family).map((a) => a.address))];
-    return addresses.length > 1 ? addresses : [];
+    if (addresses.length > 1) return addresses;
+    return answer.every((a) => a.family === family) ? addresses : [];
   } catch (err) {
     log.warn("[execution] could not resolve the agent runtime's workers; using its URL as given", {
       host,
