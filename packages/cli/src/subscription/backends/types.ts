@@ -47,17 +47,11 @@ export interface TurnInput {
   purpose: SessionPurpose;
   /** The loopback MCP endpoint that serves this session's NimbleBrain tools; absent for `internal`. */
   mcpUrl?: string;
-  /** The catalog model the session chose (`session/set_config_option`); absent, the worker's own. */
+  /** The catalog model the session chose (`anthropic:claude-opus-5-5`); absent, the CLI's own. */
   model?: string;
   signal: AbortSignal;
   /** Stream one ACP session update to the runtime. */
   emit(update: acp.SessionUpdate): void;
-}
-
-/** A model a backend offers: its catalog id (`anthropic:claude-opus-5-5`) and its name for a person. */
-export interface ModelChoice {
-  id: string;
-  name: string;
 }
 
 /** What a session is for, from `session/new`'s `_meta` (`SESSION_META_KEY`); absent is `turn`. */
@@ -75,8 +69,11 @@ export interface Backend {
   label: string;
   /** The model its turns run on, as a person reads it ("Sonnet"); absent when the CLI's own default. */
   modelLabel?: string;
-  /** The catalog models a session may choose, the worker's own first; absent when it offers no choice. */
-  models?: ModelChoice[];
+  /**
+   * The provider whose models a session may choose by catalog id
+   * (`anthropic`); absent when the CLI runs only the model it was started on.
+   */
+  modelProvider?: string;
   /** Whether the CLI takes a system prompt that replaces its own. */
   takesSystemPrompt: boolean;
   /**

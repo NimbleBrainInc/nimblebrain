@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { type PickerModel, toPickerModels } from "../components/ModelPicker";
+import { toPickerModels } from "../components/ModelPicker";
 import { useChatConfigContext, useChatContext } from "../context/ChatContext";
 
 /**
@@ -12,19 +12,6 @@ export function useComposerModel() {
   const { conversationId, conversationMeta } = useChatContext();
   const { availableModels, newConversationModel, runsOn } = useChatConfigContext();
   const all = useMemo(() => toPickerModels(availableModels), [availableModels]);
-  // A runtime that brings its own model offers the models its agent lists, if
-  // any, in place of the catalog's, which no turn on it would use.
-  const offered = useMemo<PickerModel[]>(
-    () =>
-      runsOn
-        ? (runsOn.models ?? []).map((m) => ({
-            id: m.id,
-            name: m.name,
-            provider: m.id.slice(0, m.id.indexOf(":")),
-          }))
-        : all,
-    [runsOn, all],
-  );
   const [pendingModel, setPendingModel] = useState<string | undefined>(undefined);
 
   // Cleared once a conversation exists, because the binding is then what the
@@ -40,19 +27,19 @@ export function useComposerModel() {
   // the runtime resolves its turns from current config instead — which means a
   // model named here would actually take effect on it, mid-conversation. There
   // is nothing true for the control to state and nothing safe for it to offer,
-  // so it shows nothing. Neither is a binding to a model the runtime's agent
-  // does not offer one of the control's choices.
+  // so it shows nothing. Nor, on a runtime that chooses a conversation's model,
+  // is a binding to a model none of its choices names, which it cannot run.
   const bindingUnknown =
     Boolean(conversationId) &&
-    (!boundModel || (runsOn !== undefined && !offered.some((m) => m.id === boundModel)));
+    (!boundModel || (runsOn?.choosesModel === true && !all.some((m) => m.id === boundModel)));
 
   return {
-    models: bindingUnknown ? [] : offered,
+    // A runtime that brings its own model offers a choice only when each
+    // conversation chooses its model on it; otherwise none is offered.
+    models: bindingUnknown || (runsOn && !runsOn.choosesModel) ? [] : all,
     runsOn,
     boundModel,
-    // With nothing picked, the runtime's agent runs a new conversation on the
-    // first model it offers (`Runtime.resolveRunModel`), so the control says so.
-    defaultModel: runsOn ? offered[0]?.id : newConversationModel,
+    defaultModel: newConversationModel,
     pendingModel,
     setPendingModel,
   };

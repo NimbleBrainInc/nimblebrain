@@ -348,10 +348,10 @@ describe("Runtime.executeTask — admission at the door", () => {
     const rt = Object.create(Runtime.prototype) as Runtime;
     const gates: Array<PromiseWithResolvers<void>> = [];
     const specs: RunSpec[] = [];
-    // biome-ignore-start lint/complexity/useLiteralKeys: config and resolveRunModel are private; bracket access is TypeScript's typed path to them
+    // biome-ignore-start lint/complexity/useLiteralKeys: config and resolveRequestModelString are private; bracket access is TypeScript's typed path to them
     rt["config"] = stub<RuntimeConfig>({ runs: { maxConcurrentRuns } });
-    rt["resolveRunModel"] = async () => "test:model";
-    // biome-ignore-end lint/complexity/useLiteralKeys: config and resolveRunModel are private; bracket access is TypeScript's typed path to them
+    rt["resolveRequestModelString"] = () => "test:model";
+    // biome-ignore-end lint/complexity/useLiteralKeys: config and resolveRequestModelString are private; bracket access is TypeScript's typed path to them
     rt.startRun = async (spec) => {
       specs.push(spec);
       const gate = Promise.withResolvers<void>();

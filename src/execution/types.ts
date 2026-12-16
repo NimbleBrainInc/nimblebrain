@@ -69,6 +69,15 @@ export interface RuntimeCapabilities {
    * model, and the door calls it too.
    */
   ownModel?: string;
+  /**
+   * The provider whose catalog models the agent runs, each run on the one the
+   * run names (ACP's `model` session config option, `chooseModel`), for an
+   * agent that brings its own access to them. Its provider is then the only
+   * one runs on it can use (`Runtime.getProviderConfigs`). Absent: the agent
+   * runs the model it was started on, or calls the run's model through the
+   * installation's providers.
+   */
+  modelProvider?: string;
 }
 
 /**
@@ -157,20 +166,12 @@ export interface RuntimeDescription {
    * (`MAJOR.MINOR`), for a driver whose agent announces one.
    */
   contract?: string;
-  /** The catalog models a run may choose on it, its own first, when its agent offers a choice. */
-  models?: RuntimeModel[];
   /**
    * Why this runtime will not drive the agent that answered, when it will not:
    * the driver's `admit` reason, and the message a run refused for it ends
    * with (`agent_contract_mismatch`).
    */
   refusal?: { reason: string; message: string };
-}
-
-/** A model a runtime's agent offers: its catalog id, and its name for a person. */
-export interface RuntimeModel {
-  id: string;
-  name: string;
 }
 
 export interface AgentRuntime {

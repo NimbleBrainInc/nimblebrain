@@ -13,7 +13,7 @@
 import type * as acp from "@agentclientprotocol/sdk/unstable";
 import type { StopReason } from "../../engine/types.ts";
 import type { TokenUsage } from "../../usage/types.ts";
-import type { ResolvedRun, RuntimeCapabilities, RuntimeDescription } from "../types.ts";
+import type { ResolvedRun, RuntimeCapabilities } from "../types.ts";
 
 /** An open connection to an agent, and how to end it and everything it started. */
 export interface AcpConnectionTarget {
@@ -134,12 +134,9 @@ export interface AcpDriver {
   /**
    * What the agent said about itself at `initialize`, in its own terms
    * (`_meta`): the plan it bills, the model it runs on, the version of what
-   * this driver takes beyond ACP that it announces, and the models a run may
-   * choose.
+   * this driver takes beyond ACP that it announces.
    */
-  describe?(
-    init: acp.InitializeResponse,
-  ): Pick<RuntimeDescription, "plan" | "model" | "contract" | "models">;
+  describe?(init: acp.InitializeResponse): { plan?: string; model?: string; contract?: string };
   /**
    * Why the agent that answered `initialize` cannot be driven (it speaks
    * another version of what this driver takes beyond ACP), or `undefined`

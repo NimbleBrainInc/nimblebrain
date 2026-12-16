@@ -22,9 +22,8 @@ function RunsOnLabel({ runsOn }: { runsOn: RunsOnInfo }) {
       </span>
     );
   }
-  // A runtime that offers a choice runs each conversation on its own binding,
-  // which the model control states, so its own model says nothing here.
-  const own = runsOn.models?.length ? undefined : runsOn.model;
+  // Where each conversation chooses its model, the model control states it.
+  const own = runsOn.choosesModel ? undefined : runsOn.model;
   const model = own ? ` (${own})` : "";
   const plan = runsOn.plan ? ` · ${runsOn.plan}` : "";
   return (

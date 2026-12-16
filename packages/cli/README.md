@@ -97,9 +97,8 @@ NimbleBrain (Docker) ──ACP──▶ agent worker (this machine) ──runs�
   name reaches the Docker bridge instead, so `use` refuses there for now.
 - **Usage is counted, not priced.** Turns are recorded with their tokens at $0.
 
-Claude Code's turns run on Sonnet, which answers a chat turn faster than Opus; pick
-another with `use claude --model opus` (or `haiku`, or a full model id). Codex runs on its
-own default unless `--model` names one. A conversation's title and history summary run
+On Claude Code each conversation picks its model in the chat, starting from the install's
+default model. Codex runs on its own default unless `use codex --model` names one. A conversation's title and history summary run
 with no tools, and on Claude Code on Haiku, so they take a couple of seconds.
 
 `status` shows which source is in use and whether its worker answers. The worker is a

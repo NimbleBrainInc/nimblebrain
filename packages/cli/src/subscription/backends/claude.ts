@@ -26,7 +26,6 @@ import {
   type Backend,
   BackendRefused,
   emptyUsage,
-  type ModelChoice,
   type ReportedCall,
   spawnFailure,
   subscriptionEnv,
@@ -42,41 +41,24 @@ export function createClaudeBackend(
   opts: { bin?: string; model?: string; log?: string; noteMs?: number } = {},
 ): Backend {
   const bin = opts.bin ?? "claude";
-  const models = opts.model ? claudeModels(opts.model) : undefined;
   return {
     id: "claude-code",
     label: "Claude Code",
     ...(opts.model ? { modelLabel: modelLabel(opts.model) } : {}),
-    ...(models ? { models } : {}),
+    modelProvider: "anthropic",
     takesSystemPrompt: true,
     toolsAreNimbleBrainOnly: true,
     preflight: () => claudePreflight(bin),
+    // A chosen catalog id goes to `--model` without its `anthropic:` prefix.
     run: (input) =>
-      runClaude(bin, input.model ? bareId(input.model) : opts.model, input, opts.log, opts.noteMs),
+      runClaude(
+        bin,
+        input.model?.slice(input.model.indexOf(":") + 1) ?? opts.model,
+        input,
+        opts.log,
+        opts.noteMs,
+      ),
   };
-}
-
-/** The Claude models a session may choose, by the alias `--model` also takes, as catalog ids. */
-export const CLAUDE_MODELS: readonly (ModelChoice & { alias: string })[] = [
-  { alias: "sonnet", id: "anthropic:claude-sonnet-5-5", name: "Claude Sonnet 5.5" },
-  { alias: "opus", id: "anthropic:claude-opus-5-5", name: "Claude Opus 5.5" },
-  { alias: "haiku", id: "anthropic:claude-haiku-5-5", name: "Claude Haiku 5.5" },
-];
-
-/** A catalog id as `claude --model` takes it, without the `anthropic:` prefix. */
-function bareId(id: string): string {
-  return id.slice(id.indexOf(":") + 1);
-}
-
-/**
- * The models a session may choose when the worker runs on `own`: that one
- * first, then the rest. None when `own` is not one of them, so the worker
- * keeps the model it was started on and offers no choice.
- */
-export function claudeModels(own: string): ModelChoice[] | undefined {
-  const first = CLAUDE_MODELS.find((m) => m.alias === own || bareId(m.id) === own);
-  if (!first) return undefined;
-  return [first, ...CLAUDE_MODELS.filter((m) => m !== first)].map(({ id, name }) => ({ id, name }));
 }
 
 interface AuthStatus {

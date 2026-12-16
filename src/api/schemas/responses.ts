@@ -263,11 +263,8 @@ export interface RunsOnInfo {
   plan?: string;
   /** The model its turns run on (`Sonnet`), when its agent said. */
   model?: string;
-  /**
-   * The catalog models a conversation may choose on it that the model policy
-   * allows, its own first (`anthropic:claude-opus-5-5`, "Claude Opus 5.5").
-   */
-  models?: { id: string; name: string }[];
+  /** Whether each conversation chooses its model on it, from `availableModels`. */
+  choosesModel?: true;
   /** Whether its agent answered when the bootstrap asked. */
   reachable: boolean;
   /** When it did not: what is wrong and what to do. */

@@ -80,7 +80,7 @@ export interface Flags {
   localModel?: string;
   /** `--use <source>`: what `init` runs NimbleBrain's agents on, without asking. */
   use?: Source;
-  /** `--model <id>`: the model a subscription's turns run on (`use claude|codex`, `init --use claude|codex`). */
+  /** `--model <id>`: the model Codex's turns run on (`use codex`, `init --use codex`). */
   model?: string;
   runtime?: string;
   /** `--telemetry on|off`: an answer a person already gave. */
@@ -160,7 +160,7 @@ export const FLAG_SPECS = {
     type: "string",
     takes: "id",
     description:
-      "The model your subscription's turns run on, for use claude|codex and init --use claude|codex: for claude sonnet (default), opus, haiku or a full model id; for codex a model your plan offers (default Codex's own)",
+      "The model Codex's turns run on, for use codex and init --use codex: a model your plan offers (default Codex's own). On Claude Code each conversation picks its model in the chat",
     commands: ["init", "use"],
   },
   "local-model": {

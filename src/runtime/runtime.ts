@@ -104,7 +104,7 @@ import { CONNECTOR_SKILL_SYNTHETIC, SKILL_ACTIVATED_SYNTHETIC } from "../engine/
 import { AgentRuntimeError } from "../execution/agent-runtime-error.ts";
 import { NATIVE_RUNTIME_ID } from "../execution/native-runtime.ts";
 import { type AgentRuntimes, createAgentRuntimes } from "../execution/registry.ts";
-import type { AgentRuntime, RuntimeDescription, RuntimeModel } from "../execution/types.ts";
+import type { AgentRuntime, RuntimeDescription } from "../execution/types.ts";
 import { FILES_CONTRACT, filesServerEnv } from "../files/contract.ts";
 import { createFilesHost, type FilesHost, type OwnerScope } from "../files/host.ts";
 import { sweepIntakeSpool } from "../files/multipart.ts";
@@ -2076,13 +2076,13 @@ export class Runtime {
     // model outside the allowlist, and on a resume its result is discarded in
     // favour of the pin. Evaluating eagerly would refuse a request over a value
     // the turn never uses.
-    const makeCreateOpts = async (): Promise<CreateConversationOptions> => ({
+    const makeCreateOpts = (): CreateConversationOptions => ({
       ownerId,
       workspaceId: wsId,
       // Bind here too: the detached-turn path creates the conversation before
       // delegating to `chat()`, so without this a detached conversation would
       // reach `_chatInner` already existing and unpinned.
-      model: await this.resolveRunModel(request.model),
+      model: this.resolveRequestModelString(request.model),
       ...(request.newConversationId ? { id: request.newConversationId } : {}),
     });
 
@@ -2127,9 +2127,8 @@ export class Runtime {
       conversationId = existing.id;
       signal = this.beginTurn(conversationKey(scope, conversationId), conversationId);
     } else {
-      conversationId = (
-        await runWithRequestContext(turnCtx, async () => store.create(await makeCreateOpts()))
-      ).id;
+      conversationId = (await runWithRequestContext(turnCtx, () => store.create(makeCreateOpts())))
+        .id;
       signal = this.beginTurn(conversationKey(scope, conversationId), conversationId);
     }
     const turnKey = conversationKey(scope, conversationId);
@@ -2266,7 +2265,7 @@ export class Runtime {
     // the allowlist, and a resume discards its result in favour of the pin.
     // Evaluated eagerly it would refuse a resume over a model that turn never
     // uses, so it runs only where a conversation is actually created.
-    const makeCreateOpts = async (): Promise<CreateConversationOptions> => ({
+    const makeCreateOpts = (): CreateConversationOptions => ({
       ownerId,
       // The conversation's workspace binding — the workspace it's born in.
       // Authoritative: the conversation is stored
@@ -2274,7 +2273,7 @@ export class Runtime {
       // fixed for its whole life (no mid-chat workspace switching).
       workspaceId: convWsId,
       // The conversation's model binding, fixed for its whole life.
-      model: await this.resolveRunModel(request.model),
+      model: this.resolveRequestModelString(request.model),
       ...(request.newConversationId ? { id: request.newConversationId } : {}),
     });
 
@@ -2422,16 +2421,6 @@ export class Runtime {
     requestSink: EventSink | undefined,
   ): Promise<TaskResult> {
     const ownerId = requestIdentity.id;
-    const budget: RunSpec["budget"] = {
-      ...(request.maxIterations !== undefined ? { maxIterations: request.maxIterations } : {}),
-      ...(request.maxRunInputTokens !== undefined
-        ? { maxRunInputTokens: request.maxRunInputTokens }
-        : {}),
-      ...(request.maxRunDurationMs !== undefined
-        ? { maxRunDurationMs: request.maxRunDurationMs }
-        : {}),
-      ...(request.spendAccounts ? { spendAccounts: request.spendAccounts } : {}),
-    };
     const handle = await this.startRun({
       // A task fires as `schedule` (a cron tick) or `manual` (Run now);
       // anything driving the runtime directly is `api`.
@@ -2446,8 +2435,17 @@ export class Runtime {
         ...(request.consentedTools ? { consentedTools: request.consentedTools } : {}),
         ...(request.skills?.length ? { skills: request.skills } : {}),
       },
-      budget,
-      model: await this.resolveRunModel(request.model, budget),
+      budget: {
+        ...(request.maxIterations !== undefined ? { maxIterations: request.maxIterations } : {}),
+        ...(request.maxRunInputTokens !== undefined
+          ? { maxRunInputTokens: request.maxRunInputTokens }
+          : {}),
+        ...(request.maxRunDurationMs !== undefined
+          ? { maxRunDurationMs: request.maxRunDurationMs }
+          : {}),
+        ...(request.spendAccounts ? { spendAccounts: request.spendAccounts } : {}),
+      },
+      model: this.resolveRequestModelString(request.model),
       ...(request.thinkingEffort ? { thinkingEffort: request.thinkingEffort } : {}),
       ...(request.signal ? { signal: request.signal } : {}),
       ...(request.runId ? { runId: request.runId } : {}),
@@ -2979,7 +2977,7 @@ export class Runtime {
 
   private agentRuntimeFor(spec: RunSpec, runId: string): AgentRuntime {
     const preferred = this.agentRuntimes.select(this.config.execution?.default);
-    const unheld = termTheRuntimeCannotHold(preferred, spec.budget, this.holdsByGrant(preferred));
+    const unheld = termTheRuntimeCannotHold(preferred, spec, this.holdsByGrant(preferred));
     if (!unheld) return preferred;
     const native = this.agentRuntimes.select(NATIVE_RUNTIME_ID);
     log.info("[runtime] run executes on the native runtime: the default cannot hold its terms", {
@@ -3577,39 +3575,6 @@ export class Runtime {
   }
 
   /**
-   * The model a new conversation or task runs on. One the caller names
-   * resolves as `resolveRequestModelString` says. With none named, for a run
-   * on a default runtime whose agent brings its own model and offers a choice,
-   * it is the first model the agent offers that the policy allows (its own
-   * first), so the binding names the model the runs use; otherwise the default
-   * slot. An agent that does not answer refuses the run before anything is bound.
-   */
-  private async resolveRunModel(
-    requestModel: string | undefined,
-    budget?: RunSpec["budget"],
-  ): Promise<string> {
-    const preferred = this.agentRuntimes.select(this.config.execution?.default);
-    // A run the default runtime cannot hold runs on the native engine, so its
-    // default is the slot's, as for any run there.
-    const runsOnPreferred =
-      !budget || !termTheRuntimeCannotHold(preferred, budget, this.holdsByGrant(preferred));
-    if (requestModel === undefined && runsOnPreferred) {
-      const runsOn = await this.describeRuntimeWithOwnModel();
-      // Refused before anything is bound: a binding guessed while the agent
-      // is away would outlive the outage.
-      if (runsOn && !runsOn.reachable) {
-        throw new AgentRuntimeError(
-          "agent_unreachable",
-          runsOn.problem ?? `${runsOn.title} isn't answering.`,
-        );
-      }
-      const offered = runsOn?.models?.[0];
-      if (offered) return offered.id;
-    }
-    return this.resolveRequestModelString(requestModel);
-  }
-
-  /**
    * Resolve (owning) or create the conversation for a chat turn.
    *
    * Enforces the ownerId privacy gate. The disambiguation between "doesn't exist" (→ create)
@@ -3623,7 +3588,7 @@ export class Runtime {
   private async loadOrCreateConversation(
     request: ChatRequest,
     store: ConversationEventStore,
-    makeCreateOpts: () => Promise<CreateConversationOptions>,
+    makeCreateOpts: () => CreateConversationOptions,
     ownerId: string,
     convWsId: string,
   ): Promise<{ conversation: Conversation; resumed: boolean }> {
@@ -3642,7 +3607,7 @@ export class Runtime {
       resumed = true;
       conversation = existing;
     } else {
-      conversation = await store.create(await makeCreateOpts());
+      conversation = await store.create(makeCreateOpts());
     }
     return { conversation, resumed };
   }
@@ -6514,8 +6479,9 @@ export class Runtime {
       if (value === null) delete models[slot];
       else if (value !== undefined) models[slot] = value;
     }
-    // A slot left unset gets the reachable providers' default model, so an
-    // install keyed for any one provider works without naming a model. Behind a
+    // A slot left unset gets the default model of the providers a run can use
+    // (`getProviderConfigs`), so an install keyed for any one provider, or on an
+    // agent that runs one provider's models, works without naming a model. Behind a
     // model gateway those are the providers it says it serves; until it has
     // answered, every provider counts as served and the slot is the fallback.
     const policy = this.config.modelPolicy?.allowed;
@@ -6523,7 +6489,7 @@ export class Runtime {
       ? this._gatewayProviders?.served()
         ? defaultModelFor(this.getProviderConfigs(), policy)
         : FALLBACK_DEFAULT_MODEL
-      : defaultModelFor(this.config.providers ?? {}, policy);
+      : defaultModelFor(this.getProviderConfigs(), policy);
     return {
       default: models.default ?? fallback,
       fast: models.fast ?? fallback,
@@ -6590,15 +6556,11 @@ export class Runtime {
     // allowlist is an explicit operator statement, so when one exists it binds
     // whether or not providers are configured.
     if (!isModelInPolicy(modelString, this.config.modelPolicy?.allowed)) return false;
-    // With no provider configured the model is let through, so the turn fails
-    // as the resolver fails it: naming how to configure one. On a default
-    // runtime whose agent brings its own model, the agent calls it, not a
-    // provider here, and refuses one it cannot run (`chooseModel`).
-    if (Object.keys(this.config.providers ?? {}).length === 0 && !this._gatewayProviders)
-      return true;
-    if (this.agentRuntimes?.select(this.config.execution?.default).capabilities.ownModel)
-      return true;
-    return isModelAllowed(modelString, this.getProviderConfigs());
+    // With no provider a run can use, the model is let through, so the turn
+    // fails as the resolver fails it: naming how to configure one.
+    const providers = this.getProviderConfigs();
+    if (Object.keys(providers).length === 0) return true;
+    return isModelAllowed(modelString, providers);
   }
 
   /** Which models this organization permits. Absent ⇒ permissive. */
@@ -6643,9 +6605,7 @@ export class Runtime {
       reachable: true,
       ...(described.plan ? { plan: described.plan } : {}),
       ...(described.model ? { model: described.model } : {}),
-      ...(described.models?.length
-        ? { models: described.models.filter((m) => this.isModelPermitted(m.id)) }
-        : {}),
+      ...(runtime.capabilities.modelProvider ? { choosesModel: true } : {}),
     };
   }
 
@@ -6809,11 +6769,17 @@ export class Runtime {
   }
 
   /**
-   * The reachable providers with their model allowlists. Behind a gateway no
-   * provider has one (the boot refuses `providers.<id>.models`; `modelPolicy`
-   * narrows instead).
+   * The providers a run can use, with their model allowlists: the reachable
+   * ones, or, on a default runtime whose agent runs one provider's models
+   * itself (`RuntimeCapabilities.modelProvider`), that provider alone. They
+   * decide the default model, which models are offered, and which a caller may
+   * name. Behind a gateway no provider has an allowlist (the boot refuses
+   * `providers.<id>.models`; `modelPolicy` narrows instead).
    */
   getProviderConfigs(): Record<string, { models?: string[] }> {
+    const agentProvider = this.agentRuntimes?.select(this.config.execution?.default).capabilities
+      .modelProvider;
+    if (agentProvider) return { [agentProvider]: {} };
     if (this._gatewayProviders) {
       return Object.fromEntries(this.getConfiguredProviders().map((id) => [id, {}]));
     }
@@ -7842,8 +7808,8 @@ export interface RunsOn {
   plan?: string;
   /** The model its turns run on (`Sonnet`), when its agent said. */
   model?: string;
-  /** The catalog models a run may choose on it that the model policy allows, its own first. */
-  models?: RuntimeModel[];
+  /** Whether each conversation chooses its model on it (`RuntimeCapabilities.modelProvider`). */
+  choosesModel?: true;
   /** Whether its agent answered just now. */
   reachable: boolean;
   /** When it did not: what is wrong and what to do, as the composer shows it. */
@@ -8736,11 +8702,11 @@ function syncCoreSkills(workDir: string): void {
  */
 function termTheRuntimeCannotHold(
   runtime: AgentRuntime,
-  budget: RunSpec["budget"],
+  spec: RunSpec,
   heldByGrant: boolean,
 ): "spend_accounts" | "max_run_input_tokens" | undefined {
   if (runtime.capabilities.spendGate || heldByGrant) return undefined;
-  if (budget.spendAccounts?.length) return "spend_accounts";
-  if (budget.maxRunInputTokens !== undefined) return "max_run_input_tokens";
+  if (spec.budget.spendAccounts?.length) return "spend_accounts";
+  if (spec.budget.maxRunInputTokens !== undefined) return "max_run_input_tokens";
   return undefined;
 }

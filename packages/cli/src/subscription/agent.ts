@@ -15,6 +15,7 @@ import {
   type TurnInput,
 } from "./backends/types.ts";
 import type { Bridge } from "./bridge.ts";
+import { MODEL_ID } from "./command.ts";
 import { log } from "./log.ts";
 
 /** The response key the runtime's driver reads each model call from. */
@@ -28,12 +29,6 @@ export const MODEL_META_KEY = "nimblebrain-subscription/model";
  * for the door's own model work (a title, a summary); absent is a normal turn.
  */
 export const SESSION_META_KEY = "nimblebrain-subscription/session";
-/**
- * The `initialize` key the runtime reads the models a session may choose from,
- * `[{id, name}]` with the worker's own first, so it can offer them before any
- * session exists. Each `id` is a value of the session's `model` option.
- */
-export const MODELS_META_KEY = "nimblebrain-subscription/models";
 export const AGENT_VERSION = "0.1.0";
 
 interface Session {
@@ -41,7 +36,7 @@ interface Session {
   purpose: SessionPurpose;
   /** The session's bridge to its NimbleBrain tools; none for an internal session. */
   mcpUrl?: string;
-  /** The catalog model the session chose; absent, the worker's own. */
+  /** The catalog model the session chose; absent, the CLI's own. */
   model?: string;
   release(): void;
   turn?: AbortController;
@@ -53,19 +48,21 @@ interface Session {
  */
 export function createWorkerAgent(backend: Backend, bridge: Bridge, plan?: string): acp.AgentApp {
   const sessions = new Map<string, Session>();
-  const models = backend.models ?? [];
-  // ACP's model session config option, at the model the session runs on.
+  const provider = backend.modelProvider;
+  // ACP's model session config option: the session's model, or the CLI's own
+  // until the runtime chooses one of the provider's models by catalog id.
   const modelOption = (session: Session): acp.SessionConfigOption[] => {
-    const current = models.find((m) => m.id === session.model) ?? models[0];
-    if (!current) return [];
+    if (!provider || session.purpose !== "turn") return [];
+    const current = session.model ?? "default";
+    const name = session.model ?? `${backend.label}'s default`;
     return [
       {
         id: "model",
         name: "Model",
         category: "model",
         type: "select",
-        currentValue: current.id,
-        options: models.map((m) => ({ value: m.id, name: m.name })),
+        currentValue: current,
+        options: [{ value: current, name }],
       },
     ];
   };
@@ -88,12 +85,11 @@ export function createWorkerAgent(backend: Backend, bridge: Bridge, plan?: strin
           : {}),
       },
       agentInfo: { name: `nimblebrain-subscription-${backend.id}`, version: AGENT_VERSION },
-      ...(plan || backend.modelLabel || models.length > 0
+      ...(plan || backend.modelLabel
         ? {
             _meta: {
               ...(plan ? { [PLAN_META_KEY]: plan } : {}),
               ...(backend.modelLabel ? { [MODEL_META_KEY]: backend.modelLabel } : {}),
-              ...(models.length > 0 ? { [MODELS_META_KEY]: models } : {}),
             },
           }
         : {}),
@@ -115,15 +111,7 @@ export function createWorkerAgent(backend: Backend, bridge: Bridge, plan?: strin
         throw acp.RequestError.invalidParams(undefined, "the session names no acp MCP server");
       }
       const { url, release } = bridge.bind(ctx.client, server.serverId);
-      // A turn runs on an exact model id, its own until the runtime sets another.
-      const own = models[0]?.id;
-      const session: Session = {
-        purpose,
-        mcpUrl: url,
-        release,
-        ...extra,
-        ...(own ? { model: own } : {}),
-      };
+      const session: Session = { purpose, mcpUrl: url, release, ...extra };
       sessions.set(sessionId, session);
       const configOptions = modelOption(session);
       return configOptions.length > 0 ? { sessionId, configOptions } : { sessionId };
@@ -131,18 +119,20 @@ export function createWorkerAgent(backend: Backend, bridge: Bridge, plan?: strin
     .onRequest(acp.methods.agent.session.setConfigOption, (ctx) => {
       const session = sessions.get(ctx.params.sessionId);
       if (!session) throw acp.RequestError.invalidParams(undefined, "unknown session");
-      const value = "value" in ctx.params ? ctx.params.value : undefined;
-      const chosen =
-        session.purpose === "turn" && ctx.params.configId === "model"
-          ? models.find((m) => m.id === value)
-          : undefined;
-      if (!chosen) {
+      const value = "value" in ctx.params ? String(ctx.params.value) : "";
+      const id =
+        provider && value.startsWith(`${provider}:`) ? value.slice(provider.length + 1) : "";
+      if (
+        modelOption(session).length === 0 ||
+        ctx.params.configId !== "model" ||
+        !MODEL_ID.test(id)
+      ) {
         throw acp.RequestError.invalidParams(
           undefined,
-          `no session option ${ctx.params.configId} takes ${String(value)}`,
+          `no session option ${ctx.params.configId} takes ${value}`,
         );
       }
-      session.model = chosen.id;
+      session.model = value;
       return { configOptions: modelOption(session) };
     })
     .onRequest(acp.methods.agent.session.prompt, async (ctx) => {

@@ -1,23 +1,19 @@
 /**
- * On a default runtime whose agent brings its own model and offers a choice
- * (Claude Code through the worker), a conversation's binding is the model it
- * runs on: one picked is set on the agent's session, and with none picked the
- * door binds the first model the agent offers that the model policy allows.
+ * On a default runtime whose agent runs one provider's models itself (Claude
+ * Code through the worker, `modelProvider: "anthropic"`), the runtime decides a
+ * run's model as on any runtime, from that provider's catalog models: the one
+ * picked, else the default slot. The agent runs it or refuses.
  */
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CLAUDE_MODELS } from "../../../packages/cli/src/subscription/backends/claude.ts";
 import { createAcpRuntime } from "../../../src/execution/acp/acp-runtime.ts";
-import {
-  createSubscriptionCliDriver,
-  SUBSCRIPTION_MODELS_META_KEY,
-} from "../../../src/execution/acp/drivers/subscription-cli.ts";
+import { createSubscriptionCliDriver } from "../../../src/execution/acp/drivers/subscription-cli.ts";
 import { AgentRuntimeError } from "../../../src/execution/agent-runtime-error.ts";
 import type { UserIdentity } from "../../../src/identity/provider.ts";
-import { getModelByString } from "../../../src/model/catalog.ts";
+import { getAvailableModels } from "../../../src/model/catalog.ts";
 import { ModelNotAllowedError } from "../../../src/runtime/errors.ts";
 import { Runtime } from "../../../src/runtime/runtime.ts";
 import { rejectionOf } from "../../helpers/acp/rejection.ts";
@@ -34,10 +30,10 @@ const USER: UserIdentity = makeIdentity({
   orgRole: "member",
 });
 
-const SONNET = "anthropic:claude-sonnet-5-5";
 const OPUS = "anthropic:claude-opus-5-5";
 const HAIKU = "anthropic:claude-haiku-5-5";
-const OFFERED = [SONNET, OPUS, HAIKU];
+/** Allowed by the policy, but not a model the scripted agent takes. */
+const REFUSED = "anthropic:claude-sonnet-4-6";
 
 const agentLog = emptyLog();
 const workDir = join(tmpdir(), `nimblebrain-own-model-choice-${Date.now()}`);
@@ -48,11 +44,10 @@ beforeAll(async () => {
   runtime = await Runtime.start({
     identityProvider: devProvider,
     languageModel: createEchoModel(),
-    // A key kept from an API setup: the agent, not this provider, calls the Claude models.
+    // A key kept from an API setup: the agent, not this provider, runs the models.
     providers: { openai: { apiKey: "sk-test" } },
-    models: { default: "openai:gpt-5", fast: "openai:gpt-5" },
-    // The agent's own model, Sonnet, is not allowed, so Opus comes first.
-    modelPolicy: { allowed: [OPUS, HAIKU, "openai:gpt-5"] },
+    // No default named, and Sonnet 5.5 not allowed, so the default is Opus.
+    modelPolicy: { allowed: [OPUS, HAIKU, REFUSED, "openai:gpt-5"] },
     logging: { disabled: true },
     workDir,
     execution: { default: "claude-code" },
@@ -63,10 +58,7 @@ beforeAll(async () => {
         scriptedConnection({
           script: () => [{ text: "ok" }],
           log: agentLog,
-          modelOption: OFFERED,
-          initMeta: {
-            [SUBSCRIPTION_MODELS_META_KEY]: OFFERED.map((id) => ({ id, name: id })),
-          },
+          modelOption: ["default", OPUS, HAIKU],
         }),
       ),
     ],
@@ -85,13 +77,16 @@ async function boundModel(conversationId: string): Promise<string | undefined> {
   return (await store?.load(conversationId))?.model;
 }
 
-describe("choosing a model on a runtime whose agent brings its own", () => {
-  test("bootstrap offers the agent's models that the policy allows, its own first", async () => {
-    const runsOn = await runtime.describeRuntimeWithOwnModel();
-    expect(runsOn?.models?.map((m) => m.id)).toEqual([OPUS, HAIKU]);
+describe("a runtime whose agent runs Anthropic's models", () => {
+  test("offers that provider's catalog models under the policy, and says each conversation chooses", async () => {
+    const offered = getAvailableModels(runtime.getProviderConfigs(), runtime.getModelPolicy());
+    expect(Object.keys(offered)).toEqual(["anthropic"]);
+    expect(offered.anthropic?.map((m) => `anthropic:${m.id}`)).toContain(OPUS);
+    expect(runtime.getDefaultModel()).toBe(OPUS);
+    expect((await runtime.describeRuntimeWithOwnModel())?.choosesModel).toBe(true);
   });
 
-  test("with none picked, a conversation binds the first allowed model and runs on it", async () => {
+  test("a conversation with none picked binds the default and runs on it", async () => {
     agentLog.configCalls.length = 0;
     const { conversationId } = await runtime.chat({
       message: "hi",
@@ -120,61 +115,37 @@ describe("choosing a model on a runtime whose agent brings its own", () => {
     expect(agentLog.configCalls.map((c) => c.value)).toEqual([HAIKU, HAIKU]);
   });
 
-  test("a pick the policy does not allow is refused", async () => {
+  test("a model of another provider is refused, even with its key configured", async () => {
     const refused = runtime.chat({
       message: "hi",
       workspaceId: TEST_WORKSPACE_ID,
       identity: USER,
-      model: SONNET,
+      model: "openai:gpt-5",
     });
     expect(await rejectionOf(refused)).toBeInstanceOf(ModelNotAllowedError);
   });
 
-  test("a task with none named runs on the first allowed model", async () => {
+  test("a task runs on the model it names, else the default", async () => {
     agentLog.configCalls.length = 0;
     await runtime.executeTask({ prompt: "task", workspaceId: TEST_WORKSPACE_ID, identity: USER });
-    expect(agentLog.configCalls).toEqual([{ configId: "model", value: OPUS }]);
-  });
-
-  test("a task the runtime cannot hold to its budget takes the slot's model, on the native engine", async () => {
-    agentLog.configCalls.length = 0;
-    agentLog.prompts.length = 0;
-    await runtime.executeTask({
-      prompt: "task",
-      workspaceId: TEST_WORKSPACE_ID,
-      identity: USER,
-      maxRunInputTokens: 100_000,
-    });
-    expect(agentLog.prompts).toEqual([]);
-    expect(agentLog.configCalls).toEqual([]);
-  });
-
-  test("a task that names an offered model runs on it", async () => {
-    agentLog.configCalls.length = 0;
     await runtime.executeTask({
       prompt: "task",
       workspaceId: TEST_WORKSPACE_ID,
       identity: USER,
       model: HAIKU,
     });
-    expect(agentLog.configCalls).toEqual([{ configId: "model", value: HAIKU }]);
+    expect(agentLog.configCalls.map((c) => c.value)).toEqual([OPUS, HAIKU]);
   });
 
-  test("a task that names a model the agent does not offer is refused", async () => {
+  test("a model the agent refuses fails the run as agent_model_unavailable", async () => {
     const refused = runtime.executeTask({
       prompt: "task",
       workspaceId: TEST_WORKSPACE_ID,
       identity: USER,
-      model: "openai:gpt-5",
+      model: REFUSED,
     });
     const err = await rejectionOf(refused);
     expect(err).toBeInstanceOf(AgentRuntimeError);
     expect((err as AgentRuntimeError).code).toBe("agent_model_unavailable");
   });
-});
-
-test("every model the Claude worker offers is in the catalog, with tool calling", () => {
-  for (const model of CLAUDE_MODELS) {
-    expect(getModelByString(model.id)?.capabilities.toolCall).toBe(true);
-  }
 });

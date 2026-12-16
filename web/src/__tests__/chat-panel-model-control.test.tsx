@@ -169,33 +169,26 @@ describe("ChatPanel model control on a runtime that brings its own model", () =>
     expect(container.textContent).toContain("Claude Code · Claude Max");
   });
 
-  const OFFERING = {
-    ...CLAUDE,
-    model: "Opus",
-    models: [
-      { id: "anthropic:claude-opus-5-5", name: "Claude Opus 5.5" },
-      { id: "anthropic:claude-sonnet-5-5", name: "Claude Sonnet 5.5" },
-    ],
-  };
+  const CHOOSING = { ...CLAUDE, model: "Opus", choosesModel: true as const };
 
-  test("offers the models its agent lists, starting at its own, and states a binding to one", async () => {
-    await mountPanel(undefined, OFFERING);
-    expect(modelControl()?.textContent).toContain("Opus 5.5");
+  test("offers the models a conversation may choose there, and states a binding to one", async () => {
+    await mountPanel(undefined, CHOOSING);
+    expect(modelControl()?.textContent).toContain("Sonnet 5");
+    expect(container.textContent).toContain("Claude Code · Claude Max");
     expect(container.textContent).not.toContain("(Opus)");
     act(() => root.unmount());
     container.remove();
 
-    mockConversationModel = "anthropic:claude-sonnet-5-5";
-    await mountPanel("conv_existing", OFFERING);
-    expect(modelControl()?.textContent).toContain("Sonnet 5.5");
+    mockConversationModel = "anthropic:claude-haiku-4-5";
+    await mountPanel("conv_existing", CHOOSING);
+    expect(modelControl()?.textContent).toContain("Haiku 4.5");
   });
 
-  test("offers nothing for a conversation bound to a model its agent does not list", async () => {
+  test("offers nothing for a conversation bound to a model none of its choices names", async () => {
     mockConversationModel = "openai:gpt-5";
-    await mountPanel("conv_existing", OFFERING);
+    await mountPanel("conv_existing", CHOOSING);
     expect(modelControl()).toBeNull();
     expect(container.textContent).toContain("Claude Code · Claude Max");
-    expect(container.textContent).not.toContain("Opus");
   });
 
   test("says the runtime is not running, with the fix on hover, when its agent did not answer", async () => {

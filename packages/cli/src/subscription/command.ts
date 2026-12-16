@@ -22,13 +22,13 @@ export const TOOL_SURFACE: Record<SubscriptionRuntime, string> = {
 };
 
 /**
- * The model each runtime's turns run on when `use` names none: Claude Code on
- * Sonnet, which answers a chat turn faster than Opus, so chat feels quick;
- * `--model opus` trades that for depth. Codex on its own default (none
- * passed), since the models it offers change with the person's plan.
+ * The model each runtime's turns run on when `use` names none: none passed.
+ * Claude Code runs the model each conversation picks (the install's default
+ * model until one is picked); Codex its own default, since the models it
+ * offers change with the person's plan.
  */
 export const DEFAULT_TURN_MODELS: Record<SubscriptionRuntime, string | undefined> = {
-  "claude-code": "sonnet",
+  "claude-code": undefined,
   codex: undefined,
 };
 
