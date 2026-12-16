@@ -243,9 +243,10 @@ export interface StreamErrorEvent {
    * called a model provider directly and its API key is missing or rejected
    * (retrying cannot succeed), `buffer_overflow` when the turn hit the per-run
    * event cap, `agent_unreachable` when the runtime's agent worker did not
-   * answer, `agent_model_unavailable` when the agent does not offer the
-   * conversation's model (retrying cannot fix it), `agent_<code>` for a
-   * failure the agent classified (such as
+   * answer, `agent_busy` when every agent worker stayed at its session cap
+   * (retrying in a moment can succeed), `agent_model_unavailable` when the
+   * agent refuses the conversation's model (retrying cannot fix it),
+   * `agent_<code>` for a failure the agent classified (such as
    * `agent_signed_out`, which retrying cannot fix), `engine_error` otherwise.
    */
   error: string;
