@@ -55,6 +55,8 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ValidateFunction } from "ajv/dist/2020";
 import type { EffectiveRunLimits } from "../config/runs.ts";
+import { AgentConnectionLostError } from "../execution/acp/connection-lost.ts";
+import { AgentRuntimeError } from "../execution/agent-runtime-error.ts";
 import type { UserIdentity } from "../identity/provider.ts";
 import { log } from "../observability/log.ts";
 import type {
@@ -520,6 +522,18 @@ function thrownOutcome(err: unknown, cause: StopCause | undefined, startedAt: Da
   }
   if (err instanceof WorkspaceMembershipRevokedError) {
     return notStarted("membership_revoked", false, err.message, startedAt);
+  }
+  // Every agent worker stayed at its session cap: nothing ran, and the next run may find room.
+  if (err instanceof AgentRuntimeError && err.code === "agent_busy") {
+    return notStarted("internal", true, err.message, startedAt);
+  }
+  // The agent's worker went away mid-turn, as a runtime restart cuts a native
+  // run: the next run reaches a worker that is up.
+  if (err instanceof AgentConnectionLostError) {
+    return {
+      ...notStarted("interrupted", true, err.message, startedAt),
+      stopReason: "error",
+    };
   }
   if (err instanceof DeclaredToolsUnavailableError) {
     return notStarted("tools_unavailable", false, err.message, startedAt);
