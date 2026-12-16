@@ -22,8 +22,7 @@ function RunsOnLabel({ runsOn, picking }: { runsOn: RunsOnInfo; picking: boolean
       </span>
     );
   }
-  // Beside a model control, the control states the model; the label naming
-  // the runtime's own as well would contradict a different pick.
+  // Beside a model control, the control states the model the turns run on.
   const own = picking ? undefined : runsOn.model;
   const model = own ? ` (${own})` : "";
   const plan = runsOn.plan ? ` · ${runsOn.plan}` : "";
@@ -71,12 +70,7 @@ function ComposerActions({
 }) {
   return (
     <div className="flex items-center gap-1">
-      {runsOn && (
-        <RunsOnLabel
-          runsOn={runsOn}
-          picking={Boolean(models?.length && (pendingModel ?? defaultModel ?? boundModel))}
-        />
-      )}
+      {runsOn && <RunsOnLabel runsOn={runsOn} picking={Boolean(models?.length)} />}
       {models && models.length > 0 && (
         <ModelPicker
           models={models}

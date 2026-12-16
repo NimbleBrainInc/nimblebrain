@@ -24,19 +24,16 @@ export const PLAN_META_KEY = "nimblebrain-subscription/plan";
 /** The `initialize` key the runtime reads the turn model from, as a person reads it: "Sonnet". */
 export const MODEL_META_KEY = "nimblebrain-subscription/model";
 /**
- * The `initialize` key the runtime reads the models a session may choose from,
- * `[{id, name}]` with the worker's own first, so the composer can list them
- * before any session exists. Each `id` is the value of the session's `model`
- * config option.
- */
-export const MODELS_META_KEY = "nimblebrain-subscription/models";
-/** The session config option that chooses a session's model (ACP `category: "model"`). */
-export const MODEL_OPTION = "model";
-/**
  * The `session/new` key that says what a session is for: `{purpose: "internal"}`
  * for the door's own model work (a title, a summary); absent is a normal turn.
  */
 export const SESSION_META_KEY = "nimblebrain-subscription/session";
+/**
+ * The `initialize` key the runtime reads the models a session may choose from,
+ * `[{id, name}]` with the worker's own first, so it can offer them before any
+ * session exists. Each `id` is a value of the session's `model` option.
+ */
+export const MODELS_META_KEY = "nimblebrain-subscription/models";
 export const AGENT_VERSION = "0.1.0";
 
 interface Session {
@@ -44,7 +41,7 @@ interface Session {
   purpose: SessionPurpose;
   /** The session's bridge to its NimbleBrain tools; none for an internal session. */
   mcpUrl?: string;
-  /** The model the session chose (catalog id); absent, the worker's own. */
+  /** The catalog model the session chose; absent, the worker's own. */
   model?: string;
   release(): void;
   turn?: AbortController;
@@ -56,15 +53,14 @@ interface Session {
  */
 export function createWorkerAgent(backend: Backend, bridge: Bridge, plan?: string): acp.AgentApp {
   const sessions = new Map<string, Session>();
-  // Each choice is a catalog model id (`anthropic:claude-opus-5-5`) and its display name.
   const models = backend.models ?? [];
-  /** The session's `model` option, at the model it runs on; none when the backend offers no choice. */
-  const configOptions = (session: Session): acp.SessionConfigOption[] => {
+  // ACP's model session config option, at the model the session runs on.
+  const modelOption = (session: Session): acp.SessionConfigOption[] => {
     const current = models.find((m) => m.id === session.model) ?? models[0];
     if (!current) return [];
     return [
       {
-        id: MODEL_OPTION,
+        id: "model",
         name: "Model",
         category: "model",
         type: "select",
@@ -97,9 +93,7 @@ export function createWorkerAgent(backend: Backend, bridge: Bridge, plan?: strin
             _meta: {
               ...(plan ? { [PLAN_META_KEY]: plan } : {}),
               ...(backend.modelLabel ? { [MODEL_META_KEY]: backend.modelLabel } : {}),
-              ...(models.length > 0
-                ? { [MODELS_META_KEY]: models.map((m) => ({ id: m.id, name: m.name })) }
-                : {}),
+              ...(models.length > 0 ? { [MODELS_META_KEY]: models } : {}),
             },
           }
         : {}),
@@ -123,25 +117,25 @@ export function createWorkerAgent(backend: Backend, bridge: Bridge, plan?: strin
       const { url, release } = bridge.bind(ctx.client, server.serverId);
       const session: Session = { purpose, mcpUrl: url, release, ...extra };
       sessions.set(sessionId, session);
-      const options = configOptions(session);
-      return options.length > 0 ? { sessionId, configOptions: options } : { sessionId };
+      const configOptions = modelOption(session);
+      return configOptions.length > 0 ? { sessionId, configOptions } : { sessionId };
     })
     .onRequest(acp.methods.agent.session.setConfigOption, (ctx) => {
       const session = sessions.get(ctx.params.sessionId);
       if (!session) throw acp.RequestError.invalidParams(undefined, "unknown session");
-      // An internal session runs on the fast model and offered no option.
+      const value = "value" in ctx.params ? ctx.params.value : undefined;
       const chosen =
-        session.purpose === "turn" && ctx.params.configId === MODEL_OPTION && "value" in ctx.params
-          ? models.find((m) => m.id === ctx.params.value)
+        session.purpose === "turn" && ctx.params.configId === "model"
+          ? models.find((m) => m.id === value)
           : undefined;
       if (!chosen) {
         throw acp.RequestError.invalidParams(
           undefined,
-          `no session option ${ctx.params.configId} takes ${String(ctx.params.value)}`,
+          `no session option ${ctx.params.configId} takes ${String(value)}`,
         );
       }
       session.model = chosen.id;
-      return { configOptions: configOptions(session) };
+      return { configOptions: modelOption(session) };
     })
     .onRequest(acp.methods.agent.session.prompt, async (ctx) => {
       const session = sessions.get(ctx.params.sessionId);

@@ -160,12 +160,6 @@ export interface LoadedConversationMeta {
    */
   model?: string;
   /**
-   * True when the conversation's model was picked rather than defaulted. On a
-   * runtime that brings its own model, an unpicked conversation's turns run on
-   * that runtime's model, not on `model`.
-   */
-  pinned?: boolean;
-  /**
    * The workspace this conversation lives in: the one its `conversations__get`
    * was read in, or the one its first turn was started in. Its event stream
    * and Stop name this workspace, because the server looks for a conversation
@@ -468,7 +462,6 @@ interface LoadedConversation {
     id: string;
     title?: string | null;
     model?: string;
-    pinned?: boolean;
   };
   messages: ChatMessage[];
 }
@@ -527,13 +520,6 @@ function parseConversationResult(res: ToolCallResponse): LoadedConversation {
     }
   }
   return raw as LoadedConversation;
-}
-
-/** A loaded conversation's model binding, as the composer reads it. */
-function bindingOf(
-  m: LoadedConversation["metadata"],
-): Pick<LoadedConversationMeta, "model" | "pinned"> {
-  return { ...(m.model ? { model: m.model } : {}), ...(m.pinned === true ? { pinned: true } : {}) };
 }
 
 /** Outcome of reconciling the first `subscribed` frame of a resume. */
@@ -1055,12 +1041,8 @@ export function createChatStore(): ChatStore {
     // The binding arrives with the id because a just-created conversation is
     // never loaded, so `loadConversation` would never supply it — and the
     // composer has to state the model the server pinned, not the one asked for.
-    const learnedModel =
-      slice.meta?.model !== evt.model || Boolean(slice.meta?.pinned) !== Boolean(evt.pinned);
-    if (learnedModel) {
-      const { pinned: _was, ...meta } = slice.meta ?? {};
-      slice.meta = { ...meta, model: evt.model, ...(evt.pinned ? { pinned: true } : {}) };
-    }
+    const learnedModel = slice.meta?.model !== evt.model;
+    if (learnedModel) slice.meta = { ...slice.meta, model: evt.model };
     if (evt.conversationId && slice.conversationId !== evt.conversationId) {
       slice.conversationId = evt.conversationId;
       aliasSlice(slice, evt.conversationId);
@@ -1452,7 +1434,7 @@ export function createChatStore(): ChatStore {
       aliasSlice(current, parsed.metadata.id);
       current.meta = {
         workspaceId: readIn,
-        ...bindingOf(parsed.metadata),
+        ...(parsed.metadata.model ? { model: parsed.metadata.model } : {}),
       };
       current.title = parsed.metadata.title ?? null;
       current.messages = (parsed.messages ?? []).map(fromStored);

@@ -352,18 +352,6 @@ describe("how a client learns the binding", () => {
     // default here would contradict the conversation on its first paint.
     expect(data?.model).toBe(MODEL_B);
     expect(data?.model).toBe(await pinOf(conversationId, PICKY));
-    // Not picked in the request: an own-model runtime runs it on its own model.
-    expect(data && "pinned" in data).toBe(false);
-  });
-
-  test("chat.start says the model was picked when the request named it", async () => {
-    const { sink, events } = recorder();
-    await runtime.chat(
-      { message: "one", workspaceId: TEST_WORKSPACE_ID, identity: USER, model: MODEL_B },
-      sink,
-    );
-    const data = events.find((e) => e.type === "chat.start")?.data as { pinned?: boolean };
-    expect(data.pinned).toBe(true);
   });
 
   test("a later turn announces the pin, not the current default", async () => {

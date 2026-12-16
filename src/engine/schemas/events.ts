@@ -294,8 +294,6 @@ export const ChatStartPayload = Type.Object({
   conversationId: Type.String(),
   /** The conversation's bound model. */
   model: Type.String(),
-  /** True when the caller picked that model; absent when it was defaulted. */
-  pinned: Type.Optional(Type.Literal(true)),
 });
 export type ChatStartPayload = Static<typeof ChatStartPayload>;
 

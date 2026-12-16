@@ -2076,14 +2076,13 @@ export class Runtime {
     // model outside the allowlist, and on a resume its result is discarded in
     // favour of the pin. Evaluating eagerly would refuse a request over a value
     // the turn never uses.
-    const makeCreateOpts = (): CreateConversationOptions => ({
+    const makeCreateOpts = async (): Promise<CreateConversationOptions> => ({
       ownerId,
       workspaceId: wsId,
       // Bind here too: the detached-turn path creates the conversation before
       // delegating to `chat()`, so without this a detached conversation would
       // reach `_chatInner` already existing and unpinned.
-      model: this.resolveRequestModelString(request.model),
-      ...(request.model !== undefined ? { pinned: true } : {}),
+      model: await this.resolveRunModel(request.model),
       ...(request.newConversationId ? { id: request.newConversationId } : {}),
     });
 
@@ -2128,8 +2127,9 @@ export class Runtime {
       conversationId = existing.id;
       signal = this.beginTurn(conversationKey(scope, conversationId), conversationId);
     } else {
-      conversationId = (await runWithRequestContext(turnCtx, () => store.create(makeCreateOpts())))
-        .id;
+      conversationId = (
+        await runWithRequestContext(turnCtx, async () => store.create(await makeCreateOpts()))
+      ).id;
       signal = this.beginTurn(conversationKey(scope, conversationId), conversationId);
     }
     const turnKey = conversationKey(scope, conversationId);
@@ -2266,7 +2266,7 @@ export class Runtime {
     // the allowlist, and a resume discards its result in favour of the pin.
     // Evaluated eagerly it would refuse a resume over a model that turn never
     // uses, so it runs only where a conversation is actually created.
-    const makeCreateOpts = (): CreateConversationOptions => ({
+    const makeCreateOpts = async (): Promise<CreateConversationOptions> => ({
       ownerId,
       // The conversation's workspace binding — the workspace it's born in.
       // Authoritative: the conversation is stored
@@ -2274,8 +2274,7 @@ export class Runtime {
       // fixed for its whole life (no mid-chat workspace switching).
       workspaceId: convWsId,
       // The conversation's model binding, fixed for its whole life.
-      model: this.resolveRequestModelString(request.model),
-      ...(request.model !== undefined ? { pinned: true } : {}),
+      model: await this.resolveRunModel(request.model),
       ...(request.newConversationId ? { id: request.newConversationId } : {}),
     });
 
@@ -2319,7 +2318,6 @@ export class Runtime {
         ...(request.maxIterations !== undefined ? { maxIterations: request.maxIterations } : {}),
       },
       model: resolvedModelString,
-      ...(conversation.pinned ? { pinned: true } : {}),
       ...(request.signal ? { signal: request.signal } : {}),
       ...(requestSink ? { sink: requestSink } : {}),
       // An aborted chat turn has already persisted everything it did to the
@@ -2448,8 +2446,7 @@ export class Runtime {
           : {}),
         ...(request.spendAccounts ? { spendAccounts: request.spendAccounts } : {}),
       },
-      model: this.resolveRequestModelString(request.model),
-      ...(request.model !== undefined ? { pinned: true } : {}),
+      model: await this.resolveRunModel(request.model),
       ...(request.thinkingEffort ? { thinkingEffort: request.thinkingEffort } : {}),
       ...(request.signal ? { signal: request.signal } : {}),
       ...(request.runId ? { runId: request.runId } : {}),
@@ -2584,7 +2581,6 @@ export class Runtime {
     // a handle for the run before it started names the id it minted.
     const runId = spec.runId ?? `run_${crypto.randomUUID().slice(0, 12)}`;
     const agentRuntime = this.agentRuntimeFor(spec, runId);
-    const useOwnModel = runUsesOwnModel(spec, agentRuntime);
 
     const { workWorkspace, activeWorkspace } = await this.resolveRunWorkspaces(spec);
     const briefingWsId = spec.briefingWorkspaceId;
@@ -2801,7 +2797,7 @@ export class Runtime {
     // Tell the client its conversation id (and the model it is bound to)
     // immediately, before the first token.
     if (binding) {
-      this.emitChatStart(spec.sink, binding.conversation);
+      this.emitChatStart(spec.sink, binding.conversation.id, binding.conversation.model);
     }
 
     const conversationId = binding?.conversation.id ?? null;
@@ -2830,7 +2826,6 @@ export class Runtime {
                 messages,
                 tools,
                 config: engineConfig,
-                ...(useOwnModel ? { useOwnModel: true } : {}),
                 ...(engineConfig.hooks?.rewriteHistory
                   ? { compaction: { model: this.getModelSlot("fast") } }
                   : {}),
@@ -3581,6 +3576,21 @@ export class Runtime {
   }
 
   /**
+   * The model a new conversation or task runs on. One the caller names
+   * resolves as `resolveRequestModelString` says. With none named, on a
+   * default runtime whose agent brings its own model and offers a choice, it
+   * is the first model the agent offers (its own, if the policy allows it), so
+   * the binding names the model the runs use; otherwise the default slot.
+   */
+  private async resolveRunModel(requestModel: string | undefined): Promise<string> {
+    if (requestModel === undefined) {
+      const offered = (await this.describeRuntimeWithOwnModel())?.models?.[0];
+      if (offered) return offered.id;
+    }
+    return this.resolveRequestModelString(requestModel);
+  }
+
+  /**
    * Resolve (owning) or create the conversation for a chat turn.
    *
    * Enforces the ownerId privacy gate. The disambiguation between "doesn't exist" (→ create)
@@ -3594,7 +3604,7 @@ export class Runtime {
   private async loadOrCreateConversation(
     request: ChatRequest,
     store: ConversationEventStore,
-    makeCreateOpts: () => CreateConversationOptions,
+    makeCreateOpts: () => Promise<CreateConversationOptions>,
     ownerId: string,
     convWsId: string,
   ): Promise<{ conversation: Conversation; resumed: boolean }> {
@@ -3613,7 +3623,7 @@ export class Runtime {
       resumed = true;
       conversation = existing;
     } else {
-      conversation = await store.create(makeCreateOpts());
+      conversation = await store.create(await makeCreateOpts());
     }
     return { conversation, resumed };
   }
@@ -3718,8 +3728,7 @@ export class Runtime {
 
   /**
    * Emit the initial `chat.start` on the per-request sink, so the client knows
-   * the conversation id and, when there is one, the model it is bound to and
-   * whether the caller picked it.
+   * the conversation id and, when there is one, the model it is bound to.
    *
    * The binding rides along because this is the only point at which a client
    * that just created a conversation can learn it: the pin is server state,
@@ -3734,17 +3743,11 @@ export class Runtime {
    */
   private emitChatStart(
     requestSink: EventSink | undefined,
-    conversation: { id: string; model: string; pinned?: boolean },
+    conversationId: string,
+    model: string,
   ): void {
     if (!requestSink) return;
-    requestSink.emit({
-      type: "chat.start",
-      data: {
-        conversationId: conversation.id,
-        model: conversation.model,
-        ...(conversation.pinned ? { pinned: true } : {}),
-      },
-    });
+    requestSink.emit({ type: "chat.start", data: { conversationId, model } });
   }
 
   /**
@@ -7816,10 +7819,7 @@ export interface RunsOn {
   plan?: string;
   /** The model its turns run on (`Sonnet`), when its agent said. */
   model?: string;
-  /**
-   * The catalog models a new conversation may pin to run on it, its own first,
-   * when its agent offers a choice.
-   */
+  /** The catalog models a run may choose on it that the model policy allows, its own first. */
   models?: RuntimeModel[];
   /** Whether its agent answered just now. */
   reachable: boolean;
@@ -8703,11 +8703,6 @@ function syncCoreSkills(workDir: string): void {
   if (existsSync(soulSrc)) {
     copyFileSync(soulSrc, join(destDir, "soul.md"));
   }
-}
-
-/** True when an unpinned run (chat or task) should keep an own-model runtime's start model. */
-function runUsesOwnModel(spec: RunSpec, runtime: AgentRuntime): boolean {
-  return !spec.pinned && runtime.capabilities.ownModel !== undefined;
 }
 
 /**

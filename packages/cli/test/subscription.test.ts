@@ -24,7 +24,6 @@ import { entryScript } from "../src/deps.ts";
 import {
   createWorkerAgent,
   MODEL_META_KEY,
-  MODEL_OPTION,
   MODELS_META_KEY,
   PLAN_META_KEY,
   SESSION_META_KEY,
@@ -144,11 +143,11 @@ describe("the Claude Code backend", () => {
     const fake = fakeBin(CLAUDE_TURN);
     await createClaudeBackend({ bin: fake.bin, model: "sonnet" }).run(turn().input);
     const args = fake.args();
-    expect(args[args.indexOf("--model") + 1]).toBe("claude-sonnet-5-5");
+    expect(args[args.indexOf("--model") + 1]).toBe("sonnet");
     expect(args[args.indexOf("--allowedTools") + 1]).toBe("mcp__nimblebrain");
   });
 
-  test("a session's chosen model wins over the worker's own, stripping the provider prefix for claude --model", async () => {
+  test("a session's chosen model runs as claude --model, without the provider prefix", async () => {
     const fake = fakeBin(CLAUDE_TURN);
     await createClaudeBackend({ bin: fake.bin, model: "sonnet" }).run({
       ...turn().input,
@@ -158,26 +157,14 @@ describe("the Claude Code backend", () => {
     expect(args[args.indexOf("--model") + 1]).toBe("claude-opus-5-5");
   });
 
-  test("offers the worker's own model first as a catalog id, then each standard Claude model it is not", () => {
-    expect(claudeModels("sonnet").map((m) => m.id)).toEqual([
-      "anthropic:claude-sonnet-5-5",
+  test("offers its own model first, then the others, and no choice on a model it does not list", () => {
+    expect(claudeModels("opus")?.map((m) => m.id)).toEqual([
       "anthropic:claude-opus-5-5",
+      "anthropic:claude-sonnet-5-5",
       "anthropic:claude-haiku-5-5",
     ]);
-    expect(claudeModels("claude-sonnet-4-5[1m]")).toEqual([
-      { id: "anthropic:claude-sonnet-4-5[1m]", name: "claude-sonnet-4-5[1m]" },
-      { id: "anthropic:claude-sonnet-5-5", name: "Claude Sonnet 5.5" },
-      { id: "anthropic:claude-opus-5-5", name: "Claude Opus 5.5" },
-      { id: "anthropic:claude-haiku-5-5", name: "Claude Haiku 5.5" },
-    ]);
-    expect(createClaudeBackend({ model: "opus" }).models?.[0]).toEqual({
-      id: "anthropic:claude-opus-5-5",
-      name: "Claude Opus 5.5",
-    });
-    expect(createClaudeBackend({ model: "anthropic:claude-opus-5-5" }).models?.[0]).toEqual({
-      id: "anthropic:claude-opus-5-5",
-      name: "Claude Opus 5.5",
-    });
+    expect(claudeModels("claude-sonnet-5-5")?.[0]?.id).toBe("anthropic:claude-sonnet-5-5");
+    expect(claudeModels("claude-sonnet-4-5[1m]")).toBeUndefined();
     expect(createClaudeBackend({}).models).toBeUndefined();
   });
 
@@ -618,40 +605,27 @@ describe("the worker's ACP agent", () => {
         seen.push(input);
         return { stopReason: "end_turn", usage: { inputTokens: 0, outputTokens: 0 }, calls: [] };
       }),
-      modelLabel: "Sonnet",
       models: claudeModels("sonnet"),
     };
     const { connection, init, sessionId: untouched } = await connect(backend);
     const SONNET = "anthropic:claude-sonnet-5-5";
     const OPUS = "anthropic:claude-opus-5-5";
-    const HAIKU = "anthropic:claude-haiku-5-5";
-    expect(init._meta?.[MODELS_META_KEY]).toEqual([
-      { id: SONNET, name: "Claude Sonnet 5.5" },
-      { id: OPUS, name: "Claude Opus 5.5" },
-      { id: HAIKU, name: "Claude Haiku 5.5" },
-    ]);
+    expect(init._meta?.[MODELS_META_KEY]).toEqual(claudeModels("sonnet"));
     const created = await connection.agent.request(acp.methods.agent.session.new, {
       cwd: "/",
       mcpServers: [{ type: "acp", serverId: "s2", name: "nimblebrain" } as acp.McpServer],
     });
-    expect(created.configOptions).toEqual([
-      {
-        id: MODEL_OPTION,
-        name: "Model",
-        category: "model",
-        type: "select",
-        currentValue: SONNET,
-        options: [
-          { value: SONNET, name: "Claude Sonnet 5.5" },
-          { value: OPUS, name: "Claude Opus 5.5" },
-          { value: HAIKU, name: "Claude Haiku 5.5" },
-        ],
-      },
-    ]);
-    const set: acp.SetSessionConfigOptionResponse = await connection.agent.request(
-      acp.methods.agent.session.setConfigOption,
-      { sessionId: created.sessionId, configId: MODEL_OPTION, value: OPUS },
-    );
+    expect(created.configOptions?.[0]).toMatchObject({
+      id: "model",
+      category: "model",
+      type: "select",
+      currentValue: SONNET,
+    });
+    const set = await connection.agent.request(acp.methods.agent.session.setConfigOption, {
+      sessionId: created.sessionId,
+      configId: "model",
+      value: OPUS,
+    });
     expect(set.configOptions[0]).toMatchObject({ currentValue: OPUS });
     for (const id of [created.sessionId, untouched])
       await connection.agent.request(acp.methods.agent.session.prompt, {
@@ -659,31 +633,12 @@ describe("the worker's ACP agent", () => {
         prompt: [{ type: "text", text: "hi" }],
       });
     expect(seen.map((t) => t.model)).toEqual([OPUS, undefined]);
-    // An internal session runs on the fast model and takes no choice.
-    const internal = await connection.agent.request(acp.methods.agent.session.new, {
-      cwd: "/",
-      mcpServers: [],
-      _meta: { [SESSION_META_KEY]: { purpose: "internal" } },
+    const unlisted = connection.agent.request(acp.methods.agent.session.setConfigOption, {
+      sessionId: created.sessionId,
+      configId: "model",
+      value: "anthropic:claude-opus-4-7",
     });
-    expect(internal.configOptions).toBeUndefined();
-    expect(
-      await rejectionOf(
-        connection.agent.request(acp.methods.agent.session.setConfigOption, {
-          sessionId: internal.sessionId,
-          configId: MODEL_OPTION,
-          value: OPUS,
-        }),
-      ),
-    ).toBeDefined();
-    expect(
-      await rejectionOf(
-        connection.agent.request(acp.methods.agent.session.setConfigOption, {
-          sessionId: created.sessionId,
-          configId: MODEL_OPTION,
-          value: "anthropic:claude-opus-4-7",
-        }),
-      ),
-    ).toBeDefined();
+    expect(await rejectionOf(unlisted)).toBeDefined();
     connection.close();
   });
 

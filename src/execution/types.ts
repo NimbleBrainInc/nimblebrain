@@ -121,12 +121,6 @@ export interface ResolvedRun {
    * runtime may run it on a cheaper path (a faster model, no tool connection).
    */
   internal?: boolean;
-  /**
-   * Run on the agent's own model without setting a model config option: set by
-   * the door for an unpinned run (a chat turn or a task) on a runtime that
-   * brings its own model (`ownModel`).
-   */
-  useOwnModel?: boolean;
 }
 
 /** How a runtime reaches the platform for the length of one run. */
@@ -163,20 +157,17 @@ export interface RuntimeDescription {
    * (`MAJOR.MINOR`), for a driver whose agent announces one.
    */
   contract?: string;
+  /** The catalog models a run may choose on it, its own first, when its agent offers a choice. */
+  models?: RuntimeModel[];
   /**
    * Why this runtime will not drive the agent that answered, when it will not:
    * the driver's `admit` reason, and the message a run refused for it ends
    * with (`agent_contract_mismatch`).
    */
   refusal?: { reason: string; message: string };
-  /**
-   * The catalog models a conversation may pin to run on it, its own first,
-   * when its agent offers a choice.
-   */
-  models?: RuntimeModel[];
 }
 
-/** A model a runtime's agent offers: its id, and its name for a person. */
+/** A model a runtime's agent offers: its catalog id, and its name for a person. */
 export interface RuntimeModel {
   id: string;
   name: string;

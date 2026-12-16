@@ -56,9 +56,7 @@ bound to `ai.nimblebrain.conversations` (ADR-0076): by default the built-in plug
   event, so no conversation exists without it:
   `ai.nimblebrain.model.bound` (`MODEL_BOUND`, the kernel's own type: reverse-DNS prefixed,
   since the contract's vocabulary only ever adds unprefixed `<noun>.<verb>` names, so every
-  projection ignores it; it carries `pinned: true` when the caller picks a model. Without the
-  flag, an own-model runtime keeps its own model while native runtimes use the binding). `load`
-  reads it back from `seq` 1 once. The adapter caches the
+  projection ignores it), and `load` reads it back from `seq` 1 once: the adapter caches the
   binding by `conversationKey`, sets it when it writes one, and drops it on a delete or a
   workspace purge, so a `load` or REST `get` adds no `events` call. A conversation without one
   runs on its `lastModel`, else the instance default (`fallbackModel`). The binding is
@@ -84,8 +82,7 @@ bound to `ai.nimblebrain.conversations` (ADR-0076): by default the built-in plug
 - **Host facts are added at the REST door, never relayed as the plugin's.** The contract's
   outputs name no owner, workspace, bound model or liveness. `handleToolCall` passes a
   conversations `list` or `get` through `Runtime.withRestHostFacts` (`withRestHostFacts` in
-  `contract-store.ts`): `active` on each row from the run bus; on `get`, `metadata.model`,
-  `metadata.pinned` when the model was picked, and,
+  `contract-store.ts`): `active` on each row from the run bus; on `get`, `metadata.model` and,
   on the open trailing run's message (the last message, an assistant one with no
   `stopReason`: every ended run's message carries one), `pending: true` while a turn runs or
   `stopReason: "interrupted"` when none does. Agents and the `/mcp` door read the contract's outputs as the server answered.

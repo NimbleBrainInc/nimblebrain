@@ -13,8 +13,8 @@
  *   whose agent requires a provider the gateway cannot serve is refused.
  *   Only with a gateway and a credential: without them the agent
  *   calls its providers as it is configured (a developer's machine).
- * - `session/set_config_option` on the session's `model` option, when the
- *   door asks the agent to run a pinned model (`chooseModel`).
+ * - the session's `model` config option (`category: "model"`): set to the
+ *   run's model with `session/set_config_option` (`chooseModel`).
  *
  * The credential travels only to the agent, as a header it presents to the
  * gateway; it is never logged.
@@ -91,108 +91,70 @@ export async function deliverModelAccess(
   return true;
 }
 
-export interface ChooseModelContext {
-  /** Human-readable agent name (`Claude Code`, or the runtime id). */
-  agentName: string;
-  /**
-   * True when the runtime brings its own model: an agent that advertises a
-   * `model` option must list the run's pinned model or fail loudly rather than
-   * silently running another model.
-   */
-  required: boolean;
-  /** Actionable fix sentence for a person when the pinned model is unavailable. */
-  fix?: (model: string, isConversation: boolean) => string;
-}
-
-/**
- * Run the session on the run's pinned model via ACP's `model` session config
- * option (`category: "model"`, a select). When `run.internal` or
- * `run.useOwnModel` is set, the agent keeps its own model and this is a no-op.
- * When `ctx.required` is false and the agent offers no `model` select option
- * or does not list the run's model, the agent keeps its own model and this
- * returns `false`. Otherwise the agent must offer a `model` select option
- * whose values include the pinned model and accept `session/set_config_option`,
- * or the run fails with `AgentRuntimeError` (`agent_model_unavailable`) rather
- * than silently running on another model. Resolves whether it changed the
- * option.
- */
-export async function chooseModel(
-  agent: Pick<acp.ClientContext, "request">,
-  sessionId: string,
-  configOptions: acp.SessionConfigOption[] | null | undefined,
-  run: ResolvedRun,
-  ctx: ChooseModelContext,
-): Promise<boolean> {
-  if (run.internal || run.useOwnModel) return false;
-  const option = configOptions?.find((o) => o.category === "model" && o.type === "select");
-  if (option?.type !== "select") {
-    if (!ctx.required) return false;
-    throw modelUnavailableError(
-      ctx,
-      run,
-      `${ctx.agentName} does not let a session choose its model.`,
-    );
-  }
-  if (option.currentValue === run.config.model) return false;
-  const values = option.options.flatMap((o) =>
-    "value" in o ? [o.value] : o.options.map((v) => v.value),
-  );
-  if (!values.includes(run.config.model)) {
-    if (!ctx.required) return false;
-    throw modelUnavailableError(
-      ctx,
-      run,
-      `${ctx.agentName} does not offer model "${run.config.model}".`,
-    );
-  }
-  let response: acp.SetSessionConfigOptionResponse;
-  try {
-    response = await agent.request(acp.methods.agent.session.setConfigOption, {
-      sessionId,
-      configId: option.id,
-      value: run.config.model,
-    });
-  } catch (err) {
-    if (run.config.signal?.aborted) throw err;
-    throw modelUnavailableError(
-      ctx,
-      run,
-      `${ctx.agentName} refused model "${run.config.model}".`,
-      err,
-    );
-  }
-  const updated = response.configOptions?.find(
-    (o): o is Extract<acp.SessionConfigOption, { type: "select" }> =>
-      o.id === option.id && o.type === "select",
-  );
-  if (updated?.currentValue !== run.config.model) {
-    throw modelUnavailableError(
-      ctx,
-      run,
-      `${ctx.agentName} kept model "${updated?.currentValue ?? option.currentValue}" instead of "${run.config.model}".`,
-    );
-  }
-  return true;
-}
-
-function modelUnavailableError(
-  ctx: ChooseModelContext,
-  run: ResolvedRun,
-  reason: string,
-  cause?: unknown,
-): AgentRuntimeError {
-  const fix = ctx.fix?.(run.config.model, run.conversationId !== null);
-  return new AgentRuntimeError(
-    "agent_model_unavailable",
-    fix ? `${reason} ${fix}` : reason,
-    cause !== undefined ? { cause } : undefined,
-  );
-}
-
 /** What went by ACP's own fields, for the driver to leave out of its `_meta`. */
 export function delivered(
   systemPrompt: acp.SystemPrompt | undefined,
   modelAccess: boolean,
 ): AcpStandardDelivery {
   return { systemPrompt: systemPrompt !== undefined, modelAccess };
+}
+
+/**
+ * Run the session on the run's model through its `model` config option. An
+ * agent that offers no such option runs its own model, and so does an internal
+ * run. An agent that offers one runs the run's model or the run fails with
+ * `agent_model_unavailable`: when it does not list that model (only an agent
+ * that brings its own model, `ownModel`; any other keeps its own, since its
+ * option names models the run's catalog does not), refuses it, or keeps
+ * another one current.
+ */
+export async function chooseModel(
+  agent: Pick<acp.ClientContext, "request">,
+  sessionId: string,
+  configOptions: acp.SessionConfigOption[] | null | undefined,
+  run: ResolvedRun,
+  agentName: string,
+  ownModel: boolean,
+): Promise<void> {
+  if (run.internal) return;
+  const option = configOptions?.find(
+    (o): o is Extract<acp.SessionConfigOption, { type: "select" }> =>
+      o.category === "model" && o.type === "select",
+  );
+  const model = run.config.model;
+  if (!option || option.currentValue === model) return;
+  const values = option.options.flatMap((o) =>
+    "value" in o ? [o.value] : o.options.map((v) => v.value),
+  );
+  if (!values.includes(model)) {
+    if (!ownModel) return;
+    throw modelUnavailable(run, `${agentName} does not offer model "${model}".`);
+  }
+  let current: string | undefined;
+  try {
+    const response = await agent.request(acp.methods.agent.session.setConfigOption, {
+      sessionId,
+      configId: option.id,
+      value: model,
+    });
+    const updated = response.configOptions?.find((o) => o.id === option.id);
+    current = updated?.type === "select" ? updated.currentValue : undefined;
+  } catch (err) {
+    if (run.config.signal?.aborted) throw err;
+    throw modelUnavailable(run, `${agentName} refused model "${model}".`, err);
+  }
+  if (current !== model) {
+    throw modelUnavailable(run, `${agentName} kept model "${current}" instead of "${model}".`);
+  }
+}
+
+function modelUnavailable(run: ResolvedRun, reason: string, cause?: unknown): AgentRuntimeError {
+  const fix = run.conversationId
+    ? "Start a new conversation to pick a model it offers."
+    : "Change the run's model to one it offers.";
+  return new AgentRuntimeError(
+    "agent_model_unavailable",
+    `${reason} ${fix}`,
+    cause === undefined ? undefined : { cause },
+  );
 }

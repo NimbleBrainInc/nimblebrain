@@ -132,17 +132,10 @@ export interface AcpDriver {
    */
   readonly unreachableFix?: string;
   /**
-   * What a person does when the agent cannot run a pinned model, as one
-   * sentence (`Run \`npx nimblebrain use claude --model claude-opus-5-5\`, or
-   * start a new conversation.`, or `Start a new conversation.` / `Update the
-   * run's model.` when no command can put that model in the worker's list).
-   */
-  readonly modelUnavailableFix?: (model: string, isConversation: boolean) => string;
-  /**
    * What the agent said about itself at `initialize`, in its own terms
    * (`_meta`): the plan it bills, the model it runs on, the version of what
-   * this driver takes beyond ACP that it announces, and the models a session
-   * may choose.
+   * this driver takes beyond ACP that it announces, and the models a run may
+   * choose.
    */
   describe?(
     init: acp.InitializeResponse,

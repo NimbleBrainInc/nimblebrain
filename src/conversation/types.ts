@@ -105,8 +105,6 @@ export interface CreateConversationOptions {
   /** The model to bind the conversation to. Must already be resolved and
    *  provider-qualified — see `Conversation.model`. */
   model: string;
-  /** True when the caller picked the model explicitly. */
-  pinned?: boolean;
   /** Create with a specific id instead of a generated one. Used by the
    *  detached-turn path so the conversation id is known to the caller before
    *  the engine run starts. */
@@ -207,12 +205,6 @@ export interface Conversation {
    * that one is the observation.
    */
   model: string;
-  /**
-   * True when a caller picked the model. With no flag, an own-model runtime
-   * keeps its start model, while native runtimes use the bound `model`.
-   * Immutable like `model`, persisted on `MODEL_BOUND`.
-   */
-  pinned?: boolean;
   lastModel: string | null;
   /** User who owns this conversation. The single authorization principal. */
   ownerId: string;
@@ -516,7 +508,6 @@ export interface ModelBoundEvent {
   ts: string;
   type: typeof MODEL_BOUND;
   model: string;
-  pinned?: boolean;
 }
 
 /**

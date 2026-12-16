@@ -12,15 +12,15 @@ export function useComposerModel() {
   const { conversationId, conversationMeta } = useChatContext();
   const { availableModels, newConversationModel, runsOn } = useChatConfigContext();
   const all = useMemo(() => toPickerModels(availableModels), [availableModels]);
-  // A runtime that brings its own model offers its agent's models, if any, in
-  // place of the catalog's, which no turn on it would use.
+  // A runtime that brings its own model offers the models its agent lists, if
+  // any, in place of the catalog's, which no turn on it would use.
   const offered = useMemo<PickerModel[]>(
     () =>
       runsOn
         ? (runsOn.models ?? []).map((m) => ({
             id: m.id,
             name: m.name,
-            provider: m.id.includes(":") ? m.id.slice(0, m.id.indexOf(":")) : runsOn.title,
+            provider: m.id.slice(0, m.id.indexOf(":")),
           }))
         : all,
     [runsOn, all],
@@ -36,28 +36,23 @@ export function useComposerModel() {
   }, [conversationId]);
 
   const boundModel = conversationId ? conversationMeta?.model : undefined;
-  const pinned = conversationMeta?.pinned === true;
   // A conversation created before the binding existed carries no model, and
   // the runtime resolves its turns from current config instead — which means a
   // model named here would actually take effect on it, mid-conversation. There
   // is nothing true for the control to state and nothing safe for it to offer,
-  // so it shows nothing. On a runtime with its own model, a conversation whose
-  // model was not picked runs on that runtime's model, not its binding, and one
-  // bound to a model its agent does not offer is not one of the picker's
-  // choices; the control shows nothing for either, and the label names the
-  // model the turns run on.
+  // so it shows nothing. Neither is a binding to a model the runtime's agent
+  // does not offer one of the control's choices.
   const bindingUnknown =
     Boolean(conversationId) &&
-    (!boundModel ||
-      (runsOn !== undefined && (!pinned || !offered.some((m) => m.id === boundModel))));
-
-  const defaultModel = runsOn ? offered[0]?.id : newConversationModel;
+    (!boundModel || (runsOn !== undefined && !offered.some((m) => m.id === boundModel)));
 
   return {
     models: bindingUnknown ? [] : offered,
     runsOn,
     boundModel,
-    defaultModel,
+    // With nothing picked, the runtime's agent runs a new conversation on the
+    // first model it offers (`Runtime.resolveRunModel`), so the control says so.
+    defaultModel: runsOn ? offered[0]?.id : newConversationModel,
     pendingModel,
     setPendingModel,
   };

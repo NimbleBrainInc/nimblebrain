@@ -46,66 +46,37 @@ export function createClaudeBackend(
   return {
     id: "claude-code",
     label: "Claude Code",
-    ...(opts.model && models ? { modelLabel: modelLabel(opts.model), models } : {}),
+    ...(opts.model ? { modelLabel: modelLabel(opts.model) } : {}),
+    ...(models ? { models } : {}),
     takesSystemPrompt: true,
     toolsAreNimbleBrainOnly: true,
     preflight: () => claudePreflight(bin),
     run: (input) =>
-      runClaude(
-        bin,
-        claudeCliModel(input.model ?? models?.[0]?.id ?? opts.model),
-        input,
-        opts.log,
-        opts.noteMs,
-      ),
+      runClaude(bin, input.model ? bareId(input.model) : opts.model, input, opts.log, opts.noteMs),
   };
 }
 
-/**
- * Claude Code's aliases mapped to the catalog model ids they resolve to, in
- * the order offered when `use` names none.
- */
-export const CLAUDE_CATALOG_MODELS: readonly {
-  readonly alias: string;
-  readonly id: string;
-  readonly name: string;
-}[] = [
+/** The Claude models a session may choose, by the alias `--model` also takes, as catalog ids. */
+export const CLAUDE_MODELS: readonly (ModelChoice & { alias: string })[] = [
   { alias: "sonnet", id: "anthropic:claude-sonnet-5-5", name: "Claude Sonnet 5.5" },
   { alias: "opus", id: "anthropic:claude-opus-5-5", name: "Claude Opus 5.5" },
   { alias: "haiku", id: "anthropic:claude-haiku-5-5", name: "Claude Haiku 5.5" },
 ];
 
-const ANTHROPIC_PREFIX = "anthropic:";
-
-/**
- * The model id as `claude -p --model` takes it: a catalog id's `anthropic:`
- * prefix stripped, or an alias / bare id as given.
- */
-export function claudeCliModel(model: string | undefined): string | undefined {
-  if (!model) return undefined;
-  return model.startsWith(ANTHROPIC_PREFIX) ? model.slice(ANTHROPIC_PREFIX.length) : model;
+/** A catalog id as `claude --model` takes it, without the `anthropic:` prefix. */
+function bareId(id: string): string {
+  return id.slice(id.indexOf(":") + 1);
 }
 
 /**
- * What a session may choose: the worker's own model first as a catalog id,
- * then each standard Claude model it is not. Only with a model of its own: on
- * the CLI's default, which no alias names, there is nothing to put first.
+ * The models a session may choose when the worker runs on `own`: that one
+ * first, then the rest. None when `own` is not one of them, so the worker
+ * keeps the model it was started on and offers no choice.
  */
-export function claudeModels(own: string): ModelChoice[] {
-  const bare = claudeCliModel(own) ?? own;
-  const known = CLAUDE_CATALOG_MODELS.find(
-    (m) => m.alias === own || m.id === own || claudeCliModel(m.id) === bare,
-  );
-  const first: ModelChoice = known
-    ? { id: known.id, name: known.name }
-    : {
-        id: own.startsWith(ANTHROPIC_PREFIX) ? own : `${ANTHROPIC_PREFIX}${own}`,
-        name: bare,
-      };
-  return [
-    first,
-    ...CLAUDE_CATALOG_MODELS.filter((m) => m.id !== first.id).map(({ id, name }) => ({ id, name })),
-  ];
+export function claudeModels(own: string): ModelChoice[] | undefined {
+  const first = CLAUDE_MODELS.find((m) => m.alias === own || bareId(m.id) === own);
+  if (!first) return undefined;
+  return [first, ...CLAUDE_MODELS.filter((m) => m !== first)].map(({ id, name }) => ({ id, name }));
 }
 
 interface AuthStatus {

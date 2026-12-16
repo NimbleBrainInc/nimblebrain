@@ -24,9 +24,9 @@ export const SUBSCRIPTION_PLAN_META_KEY = "nimblebrain-subscription/plan";
 /** The worker's `initialize` key: the model its turns run on, as a person names it (`Sonnet`). */
 export const SUBSCRIPTION_MODEL_META_KEY = "nimblebrain-subscription/model";
 /**
- * The worker's `initialize` key: the models a session may choose,
- * `[{id, name}]`, its own first. Each `id` is a value of the session's
- * `model` config option, which the runtime sets per run (`acp/standard-fields.ts`).
+ * The worker's `initialize` key: the catalog models a session may choose,
+ * `[{id, name}]`, its own first. Each `id` is a value of the session's `model`
+ * config option, which the runtime sets per run (`acp/standard-fields.ts`).
  */
 export const SUBSCRIPTION_MODELS_META_KEY = "nimblebrain-subscription/models";
 /** The `session/new` key that marks the door's own model work: `{ purpose: "internal" }`. */
@@ -34,29 +34,14 @@ export const SUBSCRIPTION_SESSION_META_KEY = "nimblebrain-subscription/session";
 /** The worker's `session/prompt` error key: why the turn failed, `{ code, message }`. */
 export const SUBSCRIPTION_FAILURE_META_KEY = "nimblebrain-subscription/failure";
 
-const SUBSCRIPTION_CLIS: Record<
-  "claude-code" | "codex",
-  { readonly title: string; readonly useCommand?: string }
-> = {
-  "claude-code": { title: "Claude Code", useCommand: "npx nimblebrain use claude" },
-  codex: { title: "Codex" },
-};
+const TITLES = { "claude-code": "Claude Code", codex: "Codex" } as const;
 
 export function createSubscriptionCliDriver(cli: "claude-code" | "codex"): AcpDriver {
-  const info = SUBSCRIPTION_CLIS[cli];
   return {
-    title: info.title,
+    title: TITLES[cli],
     // The worker is the `nimblebrain` CLI's; `up` starts it again.
     unreachableFix:
       "Start it on this machine with `npx nimblebrain up`, then send your message again.",
-    modelUnavailableFix: (model, isConversation) => {
-      if (info.useCommand && model.startsWith("anthropic:")) {
-        const id = model.slice("anthropic:".length);
-        const fallback = isConversation ? "start a new conversation" : "update the run's model";
-        return `Run \`${useModelCommand(info.useCommand, id)}\`, or ${fallback}.`;
-      }
-      return isConversation ? "Start a new conversation." : "Update the run's model.";
-    },
     capabilities: { spendGate: false, ownModel: `${cli}-subscription` },
     toolSurface: cli === "claude-code" ? "projection" : "mixed",
     outcome: subscriptionOutcome,
@@ -72,7 +57,7 @@ export function createSubscriptionCliDriver(cli: "claude-code" | "codex"): AcpDr
 /** The plan the worker says its CLI bills, its model, and the models it offers, from its `initialize` answer. */
 export function subscriptionDescription(init: {
   _meta?: Record<string, unknown> | null;
-}): RuntimeDescription {
+}): Pick<RuntimeDescription, "plan" | "model" | "models"> {
   const text = (key: string) => {
     const value = init._meta?.[key];
     return typeof value === "string" && value.trim() ? value.trim().slice(0, 60) : undefined;
@@ -88,12 +73,12 @@ export function subscriptionDescription(init: {
   };
 }
 
-/** A listed model the composer can show: a `provider:model` id and a short name. */
+/** A listed model the runtime can offer: a `provider:model` id and a short name. */
 function isRuntimeModel(value: unknown): value is RuntimeModel {
   const m = value as Partial<RuntimeModel> | null;
   return (
     typeof m?.id === "string" &&
-    /^[a-z0-9-]+:[A-Za-z0-9][A-Za-z0-9._:-]*(\[[A-Za-z0-9]+\])?$/.test(m.id) &&
+    /^[a-z0-9-]+:[A-Za-z0-9][A-Za-z0-9._:-]*$/.test(m.id) &&
     typeof m.name === "string" &&
     m.name.trim().length > 0 &&
     m.name.length <= 60
@@ -128,12 +113,4 @@ function isReportedCall(value: unknown): value is ReportedModelCall {
     typeof c.usage?.inputTokens === "number" &&
     typeof c.usage.outputTokens === "number"
   );
-}
-
-function useModelCommand(baseCommand: string, modelId: string): string {
-  return `${baseCommand} --model ${shellArg(modelId)}`;
-}
-
-function shellArg(arg: string): string {
-  return /^[A-Za-z0-9._:/@-]+$/.test(arg) ? arg : `'${arg.replaceAll("'", "'\\''")}'`;
 }

@@ -208,10 +208,6 @@ export interface RunSpec {
    */
   model: string;
   /**
-   * True when a caller picked the model for this conversation or one-shot run.
-   */
-  pinned?: boolean;
-  /**
    * Reasoning depth for this run, in place of the configured
    * `thinkingEffort`. It stands where that tier does in `resolveThinking`, so
    * an operator's `thinking` of `off` or `adaptive` still wins and a model

@@ -56,18 +56,6 @@ describe("the REST door's host facts", () => {
     expect(got.messages.at(-1)).toMatchObject({ pending: true });
   });
 
-  test("get carries pinned only when the model was picked", async () => {
-    const ended = { role: "assistant", content: "done", timestamp: START, stopReason: "complete" };
-    const metadataOf = async (f: Partial<ConversationHostFacts>) =>
-      (
-        (await withRestHostFacts("get", getResult(ended), facts(f))).structuredContent as {
-          metadata: Record<string, unknown>;
-        }
-      ).metadata;
-    expect((await metadataOf({ pinned: true })).pinned).toBe(true);
-    expect("pinned" in (await metadataOf({}))).toBe(false);
-  });
-
   test("an open run with no turn running reads as interrupted", async () => {
     const open = { role: "assistant", content: "partial", timestamp: START };
     const out = await withRestHostFacts("get", getResult(open), facts({ active: false }));

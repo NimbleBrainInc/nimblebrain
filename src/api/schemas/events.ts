@@ -243,9 +243,9 @@ export interface StreamErrorEvent {
    * called a model provider directly and its API key is missing or rejected
    * (retrying cannot succeed), `buffer_overflow` when the turn hit the per-run
    * event cap, `agent_unreachable` when the runtime's agent worker did not
-   * answer, `agent_model_unavailable` when a conversation's pinned model
-   * cannot run on the active agent (retrying cannot fix),
-   * `agent_<code>` for a failure the agent classified (such as
+   * answer, `agent_model_unavailable` when the agent does not offer the
+   * conversation's model (retrying cannot fix it), `agent_<code>` for a
+   * failure the agent classified (such as
    * `agent_signed_out`, which retrying cannot fix), `engine_error` otherwise.
    */
   error: string;
@@ -257,11 +257,6 @@ export interface ChatStartEvent {
   conversationId: string;
   /** The model the conversation is bound to. */
   model: string;
-  /**
-   * True when the caller picked that model. Absent, a runtime that brings its
-   * own model runs the conversation on that model instead.
-   */
-  pinned?: true;
 }
 
 /** Streamed model text (`text.delta`) or reasoning (`reasoning.delta`). */

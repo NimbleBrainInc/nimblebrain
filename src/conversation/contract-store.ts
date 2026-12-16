@@ -127,11 +127,6 @@ export type ContractCall = (
 export interface ConversationHostFacts {
   /** The model the kernel bound the conversation to. */
   model: string;
-  /**
-   * True when the caller picked that model. An unpicked conversation on a
-   * runtime that brings its own model runs on that runtime's model instead.
-   */
-  pinned?: boolean;
   /** Whether a turn is running for it now. */
   active: boolean;
 }
@@ -140,8 +135,7 @@ export interface ConversationHostFacts {
  * A relayed public `list` or `get` result with the host's facts added, for the
  * kernel's own REST door (the web shell and the apps it hosts). The contract's
  * outputs carry no host fact (CONTRACT.md §4), so the kernel adds them in its
- * own answer: each `list` row's `active`; and `get`'s `metadata.model`,
- * `metadata.pinned` when the model was picked, and,
+ * own answer: each `list` row's `active`; and `get`'s `metadata.model` and,
  * on the open trailing run's message, `pending` while a turn runs for it or
  * `stopReason: "interrupted"` when none does (its writer stopped). The open
  * run's message is the one assistant message with no `stopReason`: every ended
@@ -183,11 +177,7 @@ function withGetFacts(
   out: Record<string, unknown>,
   facts: ConversationHostFacts,
 ): Record<string, unknown> {
-  const metadata = {
-    ...(out.metadata as object),
-    model: facts.model,
-    ...(facts.pinned ? { pinned: true } : {}),
-  };
+  const metadata = { ...(out.metadata as object), model: facts.model };
   const messages = Array.isArray(out.messages) ? [...out.messages] : [];
   const last = messages[messages.length - 1] as Record<string, unknown> | undefined;
   if (last?.role === "assistant" && last.stopReason === undefined) {
@@ -248,11 +238,6 @@ function sameEvent(stored: unknown, written: unknown): boolean {
   );
 }
 
-interface ModelBinding {
-  model: string;
-  pinned?: boolean;
-}
-
 /**
  * The contract's `get` metadata (or `create`'s conversation) as the runtime's
  * {@link Conversation}: the call was walled to `scope`, so its owner and
@@ -262,7 +247,6 @@ function conversationOf(
   m: Record<string, unknown>,
   scope: ContractScope,
   model: string,
-  pinned?: boolean,
 ): Conversation {
   return {
     id: String(m.id),
@@ -270,7 +254,6 @@ function conversationOf(
     updatedAt: String(m.updatedAt),
     title: typeof m.title === "string" ? m.title : null,
     model,
-    ...(pinned ? { pinned: true } : {}),
     lastModel: typeof m.lastModel === "string" ? m.lastModel : null,
     ownerId: scope.ownerId,
     workspaceId: scope.workspaceId,
@@ -388,15 +371,12 @@ function lastRunIn(
 }
 
 /** The binding a conversation's first event records, or null when it records none. */
-function bindingOf(page: Record<string, unknown>): ModelBinding | null {
+function bindingOf(page: Record<string, unknown>): string | null {
   const first = (page.events as Array<{ seq: number; event: ConversationEvent }> | undefined)?.[0];
   return first?.seq === 1 &&
     first.event.type === MODEL_BOUND &&
     typeof first.event.model === "string"
-    ? {
-        model: first.event.model,
-        ...(first.event.pinned === true ? { pinned: true } : {}),
-      }
+    ? first.event.model
     : null;
 }
 
@@ -432,10 +412,10 @@ export function createContractConversations(
    * conversation or workspace is deleted; the oldest entry goes past
    * {@link BINDINGS_MAX}.
    */
-  const bindings = new Map<string, ModelBinding | null>();
-  function remember(key: string, binding: ModelBinding | null): void {
+  const bindings = new Map<string, string | null>();
+  function remember(key: string, model: string | null): void {
     bindings.delete(key);
-    bindings.set(key, binding);
+    bindings.set(key, model);
     if (bindings.size > BINDINGS_MAX) bindings.delete(bindings.keys().next().value as string);
   }
   /**
@@ -616,24 +596,23 @@ export function createContractConversations(
   }
 
   /**
-   * The model binding a conversation carries: its binding event, else the last
+   * The model a conversation is bound to: its binding event, else the last
    * model it ran on, else the instance's fallback. The binding is read from
    * `seq` 1 once, then from the cache.
    */
-  async function boundBinding(
+  async function boundModel(
     scope: ContractScope,
     id: string,
     lastModel: string | null,
     signal?: AbortSignal,
-  ): Promise<ModelBinding> {
+  ): Promise<string> {
     const key = conversationKey(scope, id);
     let binding = bindings.get(key);
     if (binding === undefined) {
       binding = bindingOf(await call("events", { id, limit: 1 }, scope, signal));
       remember(key, binding);
     }
-    if (binding) return binding;
-    return { model: lastModel ?? opts.fallbackModel?.() ?? "" };
+    return binding ?? lastModel ?? opts.fallbackModel?.() ?? "";
   }
 
   async function load(
@@ -646,9 +625,9 @@ export function createContractConversations(
       const out = await call("get", { id, expand: "metadata" }, scope, signal);
       const meta = out.metadata as Record<string, unknown>;
       const lastModel = typeof meta.lastModel === "string" ? meta.lastModel : null;
-      const binding = await boundBinding(scope, id, lastModel, signal);
+      const model = await boundModel(scope, id, lastModel, signal);
       reconciled(scope, id);
-      return conversationOf(meta, scope, binding.model, binding.pinned);
+      return conversationOf(meta, scope, model);
     } catch (err) {
       if (codeOf(err) !== "conversation_not_found") throw err;
       // The public `get` answers a corrupted conversation as absent; `events`
@@ -770,17 +749,12 @@ export function createContractConversations(
           ts: new Date().toISOString(),
           type: MODEL_BOUND,
           model: options.model,
-          ...(options.pinned ? { pinned: true } : {}),
-        };
-        const binding: ModelBinding = {
-          model: options.model,
-          ...(options.pinned ? { pinned: true } : {}),
         };
         const args = { ...(options.id ? { id: options.id } : {}), events: [bound] };
         const sent = call("create", args, scope).then((out) => {
           const created = out.conversation as Record<string, unknown>;
           const key = conversationKey(scope, String(created.id));
-          remember(key, binding);
+          remember(key, options.model);
           rememberSeq(key, Number(out.lastSeq));
           return created;
         });
@@ -788,7 +762,7 @@ export function createContractConversations(
         creating.add(entry);
         const created = await sent.finally(() => creating.delete(entry));
         onMutate?.();
-        return conversationOf(created, scope, options.model, options.pinned);
+        return conversationOf(created, scope, options.model);
       },
 
       async load(id: string, access?: ConversationAccessContext) {
@@ -872,11 +846,7 @@ export function createContractConversations(
     has: async (scope, id) => (await load(scope, id)) !== null,
     async hostFacts(scope, id) {
       const conversation = await load(scope, id);
-      if (!conversation) return null;
-      return {
-        model: conversation.model,
-        ...(conversation.pinned ? { pinned: true } : {}),
-      };
+      return conversation ? { model: conversation.model } : null;
     },
     async settle(workspaceId) {
       await Promise.all(
