@@ -373,16 +373,7 @@ describe("the run's model, through the session's model option", () => {
     expect(internal.log.configCalls).toEqual([]);
   });
 
-  test("an agent that does not bring its own model keeps its own when it does not list the run's", async () => {
-    const { result, log } = await execute(
-      { modelOption: ["default", "opus"] },
-      { run: runOn(OPUS) },
-    );
-    expect((await result).output).toBe("ok");
-    expect(log.configCalls).toEqual([]);
-  });
-
-  test("fails as agent_model_unavailable when an own-model agent does not list it, refuses it, or keeps another", async () => {
+  test("fails as agent_model_unavailable when the agent does not list it, refuses it, or keeps another", async () => {
     const cases: Partial<ScriptedAgentOptions>[] = [
       { modelOption: [SONNET] },
       { modelOption: [SONNET, OPUS], refuseConfigOption: () => RequestError.internalError() },
@@ -390,7 +381,6 @@ describe("the run's model, through the session's model option", () => {
     ];
     for (const agent of cases) {
       const { result } = await execute(agent, {
-        driver: ownModel,
         run: { ...runOn(OPUS), conversationId: "conv_1" },
       });
       const err = await rejectionOf(result);

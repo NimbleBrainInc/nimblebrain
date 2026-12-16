@@ -48,6 +48,8 @@ beforeAll(async () => {
   runtime = await Runtime.start({
     identityProvider: devProvider,
     languageModel: createEchoModel(),
+    // A key kept from an API setup: the agent, not this provider, calls the Claude models.
+    providers: { openai: { apiKey: "sk-test" } },
     models: { default: "openai:gpt-5", fast: "openai:gpt-5" },
     // The agent's own model, Sonnet, is not allowed, so Opus comes first.
     modelPolicy: { allowed: [OPUS, HAIKU, "openai:gpt-5"] },
@@ -132,6 +134,19 @@ describe("choosing a model on a runtime whose agent brings its own", () => {
     agentLog.configCalls.length = 0;
     await runtime.executeTask({ prompt: "task", workspaceId: TEST_WORKSPACE_ID, identity: USER });
     expect(agentLog.configCalls).toEqual([{ configId: "model", value: OPUS }]);
+  });
+
+  test("a task the runtime cannot hold to its budget takes the slot's model, on the native engine", async () => {
+    agentLog.configCalls.length = 0;
+    agentLog.prompts.length = 0;
+    await runtime.executeTask({
+      prompt: "task",
+      workspaceId: TEST_WORKSPACE_ID,
+      identity: USER,
+      maxRunInputTokens: 100_000,
+    });
+    expect(agentLog.prompts).toEqual([]);
+    expect(agentLog.configCalls).toEqual([]);
   });
 
   test("a task that names an offered model runs on it", async () => {

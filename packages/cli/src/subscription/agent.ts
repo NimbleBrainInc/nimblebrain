@@ -115,7 +115,15 @@ export function createWorkerAgent(backend: Backend, bridge: Bridge, plan?: strin
         throw acp.RequestError.invalidParams(undefined, "the session names no acp MCP server");
       }
       const { url, release } = bridge.bind(ctx.client, server.serverId);
-      const session: Session = { purpose, mcpUrl: url, release, ...extra };
+      // A turn runs on an exact model id, its own until the runtime sets another.
+      const own = models[0]?.id;
+      const session: Session = {
+        purpose,
+        mcpUrl: url,
+        release,
+        ...extra,
+        ...(own ? { model: own } : {}),
+      };
       sessions.set(sessionId, session);
       const configOptions = modelOption(session);
       return configOptions.length > 0 ? { sessionId, configOptions } : { sessionId };

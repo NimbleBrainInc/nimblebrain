@@ -632,7 +632,8 @@ describe("the worker's ACP agent", () => {
         sessionId: id,
         prompt: [{ type: "text", text: "hi" }],
       });
-    expect(seen.map((t) => t.model)).toEqual([OPUS, undefined]);
+    // A session the runtime leaves alone runs on the worker's own model, by its exact id.
+    expect(seen.map((t) => t.model)).toEqual([OPUS, SONNET]);
     const unlisted = connection.agent.request(acp.methods.agent.session.setConfigOption, {
       sessionId: created.sessionId,
       configId: "model",

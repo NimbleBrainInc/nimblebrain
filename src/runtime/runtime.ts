@@ -2422,6 +2422,16 @@ export class Runtime {
     requestSink: EventSink | undefined,
   ): Promise<TaskResult> {
     const ownerId = requestIdentity.id;
+    const budget: RunSpec["budget"] = {
+      ...(request.maxIterations !== undefined ? { maxIterations: request.maxIterations } : {}),
+      ...(request.maxRunInputTokens !== undefined
+        ? { maxRunInputTokens: request.maxRunInputTokens }
+        : {}),
+      ...(request.maxRunDurationMs !== undefined
+        ? { maxRunDurationMs: request.maxRunDurationMs }
+        : {}),
+      ...(request.spendAccounts ? { spendAccounts: request.spendAccounts } : {}),
+    };
     const handle = await this.startRun({
       // A task fires as `schedule` (a cron tick) or `manual` (Run now);
       // anything driving the runtime directly is `api`.
@@ -2436,17 +2446,8 @@ export class Runtime {
         ...(request.consentedTools ? { consentedTools: request.consentedTools } : {}),
         ...(request.skills?.length ? { skills: request.skills } : {}),
       },
-      budget: {
-        ...(request.maxIterations !== undefined ? { maxIterations: request.maxIterations } : {}),
-        ...(request.maxRunInputTokens !== undefined
-          ? { maxRunInputTokens: request.maxRunInputTokens }
-          : {}),
-        ...(request.maxRunDurationMs !== undefined
-          ? { maxRunDurationMs: request.maxRunDurationMs }
-          : {}),
-        ...(request.spendAccounts ? { spendAccounts: request.spendAccounts } : {}),
-      },
-      model: await this.resolveRunModel(request.model),
+      budget,
+      model: await this.resolveRunModel(request.model, budget),
       ...(request.thinkingEffort ? { thinkingEffort: request.thinkingEffort } : {}),
       ...(request.signal ? { signal: request.signal } : {}),
       ...(request.runId ? { runId: request.runId } : {}),
@@ -2978,7 +2979,7 @@ export class Runtime {
 
   private agentRuntimeFor(spec: RunSpec, runId: string): AgentRuntime {
     const preferred = this.agentRuntimes.select(this.config.execution?.default);
-    const unheld = termTheRuntimeCannotHold(preferred, spec, this.holdsByGrant(preferred));
+    const unheld = termTheRuntimeCannotHold(preferred, spec.budget, this.holdsByGrant(preferred));
     if (!unheld) return preferred;
     const native = this.agentRuntimes.select(NATIVE_RUNTIME_ID);
     log.info("[runtime] run executes on the native runtime: the default cannot hold its terms", {
@@ -3577,14 +3578,32 @@ export class Runtime {
 
   /**
    * The model a new conversation or task runs on. One the caller names
-   * resolves as `resolveRequestModelString` says. With none named, on a
-   * default runtime whose agent brings its own model and offers a choice, it
-   * is the first model the agent offers (its own, if the policy allows it), so
-   * the binding names the model the runs use; otherwise the default slot.
+   * resolves as `resolveRequestModelString` says. With none named, for a run
+   * on a default runtime whose agent brings its own model and offers a choice,
+   * it is the first model the agent offers that the policy allows (its own
+   * first), so the binding names the model the runs use; otherwise the default
+   * slot. An agent that does not answer refuses the run before anything is bound.
    */
-  private async resolveRunModel(requestModel: string | undefined): Promise<string> {
-    if (requestModel === undefined) {
-      const offered = (await this.describeRuntimeWithOwnModel())?.models?.[0];
+  private async resolveRunModel(
+    requestModel: string | undefined,
+    budget?: RunSpec["budget"],
+  ): Promise<string> {
+    const preferred = this.agentRuntimes.select(this.config.execution?.default);
+    // A run the default runtime cannot hold runs on the native engine, so its
+    // default is the slot's, as for any run there.
+    const runsOnPreferred =
+      !budget || !termTheRuntimeCannotHold(preferred, budget, this.holdsByGrant(preferred));
+    if (requestModel === undefined && runsOnPreferred) {
+      const runsOn = await this.describeRuntimeWithOwnModel();
+      // Refused before anything is bound: a binding guessed while the agent
+      // is away would outlive the outage.
+      if (runsOn && !runsOn.reachable) {
+        throw new AgentRuntimeError(
+          "agent_unreachable",
+          runsOn.problem ?? `${runsOn.title} isn't answering.`,
+        );
+      }
+      const offered = runsOn?.models?.[0];
       if (offered) return offered.id;
     }
     return this.resolveRequestModelString(requestModel);
@@ -6572,8 +6591,12 @@ export class Runtime {
     // whether or not providers are configured.
     if (!isModelInPolicy(modelString, this.config.modelPolicy?.allowed)) return false;
     // With no provider configured the model is let through, so the turn fails
-    // as the resolver fails it: naming how to configure one.
+    // as the resolver fails it: naming how to configure one. On a default
+    // runtime whose agent brings its own model, the agent calls it, not a
+    // provider here, and refuses one it cannot run (`chooseModel`).
     if (Object.keys(this.config.providers ?? {}).length === 0 && !this._gatewayProviders)
+      return true;
+    if (this.agentRuntimes?.select(this.config.execution?.default).capabilities.ownModel)
       return true;
     return isModelAllowed(modelString, this.getProviderConfigs());
   }
@@ -8713,11 +8736,11 @@ function syncCoreSkills(workDir: string): void {
  */
 function termTheRuntimeCannotHold(
   runtime: AgentRuntime,
-  spec: RunSpec,
+  budget: RunSpec["budget"],
   heldByGrant: boolean,
 ): "spend_accounts" | "max_run_input_tokens" | undefined {
   if (runtime.capabilities.spendGate || heldByGrant) return undefined;
-  if (spec.budget.spendAccounts?.length) return "spend_accounts";
-  if (spec.budget.maxRunInputTokens !== undefined) return "max_run_input_tokens";
+  if (budget.spendAccounts?.length) return "spend_accounts";
+  if (budget.maxRunInputTokens !== undefined) return "max_run_input_tokens";
   return undefined;
 }

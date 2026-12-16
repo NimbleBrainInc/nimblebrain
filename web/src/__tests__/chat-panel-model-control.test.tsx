@@ -190,11 +190,12 @@ describe("ChatPanel model control on a runtime that brings its own model", () =>
     expect(modelControl()?.textContent).toContain("Sonnet 5.5");
   });
 
-  test("offers nothing for a conversation bound to a model its agent does not list, and names its own", async () => {
+  test("offers nothing for a conversation bound to a model its agent does not list", async () => {
     mockConversationModel = "openai:gpt-5";
     await mountPanel("conv_existing", OFFERING);
     expect(modelControl()).toBeNull();
-    expect(container.textContent).toContain("Claude Code (Opus) · Claude Max");
+    expect(container.textContent).toContain("Claude Code · Claude Max");
+    expect(container.textContent).not.toContain("Opus");
   });
 
   test("says the runtime is not running, with the fix on hover, when its agent did not answer", async () => {

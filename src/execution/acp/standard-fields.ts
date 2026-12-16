@@ -102,11 +102,9 @@ export function delivered(
 /**
  * Run the session on the run's model through its `model` config option. An
  * agent that offers no such option runs its own model, and so does an internal
- * run. An agent that offers one runs the run's model or the run fails with
- * `agent_model_unavailable`: when it does not list that model (only an agent
- * that brings its own model, `ownModel`; any other keeps its own, since its
- * option names models the run's catalog does not), refuses it, or keeps
- * another one current.
+ * run. An agent that offers one runs the run's model, or the run fails with
+ * `agent_model_unavailable` when it does not list that model, refuses it, or
+ * keeps another one current.
  */
 export async function chooseModel(
   agent: Pick<acp.ClientContext, "request">,
@@ -114,7 +112,6 @@ export async function chooseModel(
   configOptions: acp.SessionConfigOption[] | null | undefined,
   run: ResolvedRun,
   agentName: string,
-  ownModel: boolean,
 ): Promise<void> {
   if (run.internal) return;
   const option = configOptions?.find(
@@ -127,7 +124,6 @@ export async function chooseModel(
     "value" in o ? [o.value] : o.options.map((v) => v.value),
   );
   if (!values.includes(model)) {
-    if (!ownModel) return;
     throw modelUnavailable(run, `${agentName} does not offer model "${model}".`);
   }
   let current: string | undefined;

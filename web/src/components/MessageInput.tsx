@@ -14,7 +14,7 @@ const MAX_TEXTAREA_HEIGHT = 200;
  * model control: its name and plan, or, when its agent did not answer, that it
  * is not running and what to do.
  */
-function RunsOnLabel({ runsOn, picking }: { runsOn: RunsOnInfo; picking: boolean }) {
+function RunsOnLabel({ runsOn }: { runsOn: RunsOnInfo }) {
   if (!runsOn.reachable) {
     return (
       <span className="px-2 text-xs text-destructive" title={runsOn.problem} role="status">
@@ -22,8 +22,9 @@ function RunsOnLabel({ runsOn, picking }: { runsOn: RunsOnInfo; picking: boolean
       </span>
     );
   }
-  // Beside a model control, the control states the model the turns run on.
-  const own = picking ? undefined : runsOn.model;
+  // A runtime that offers a choice runs each conversation on its own binding,
+  // which the model control states, so its own model says nothing here.
+  const own = runsOn.models?.length ? undefined : runsOn.model;
   const model = own ? ` (${own})` : "";
   const plan = runsOn.plan ? ` · ${runsOn.plan}` : "";
   return (
@@ -70,7 +71,7 @@ function ComposerActions({
 }) {
   return (
     <div className="flex items-center gap-1">
-      {runsOn && <RunsOnLabel runsOn={runsOn} picking={Boolean(models?.length)} />}
+      {runsOn && <RunsOnLabel runsOn={runsOn} />}
       {models && models.length > 0 && (
         <ModelPicker
           models={models}
