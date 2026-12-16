@@ -84,7 +84,8 @@ bound to `ai.nimblebrain.conversations` (ADR-0076): by default the built-in plug
 - **Host facts are added at the REST door, never relayed as the plugin's.** The contract's
   outputs name no owner, workspace, bound model or liveness. `handleToolCall` passes a
   conversations `list` or `get` through `Runtime.withRestHostFacts` (`withRestHostFacts` in
-  `contract-store.ts`): `active` on each row from the run bus; on `get`, `metadata.model` and,
+  `contract-store.ts`): `active` on each row from the run bus; on `get`, `metadata.model`,
+  `metadata.pinned` when the model was picked, and,
   on the open trailing run's message (the last message, an assistant one with no
   `stopReason`: every ended run's message carries one), `pending: true` while a turn runs or
   `stopReason: "interrupted"` when none does. Agents and the `/mcp` door read the contract's outputs as the server answered.

@@ -95,7 +95,7 @@ describe("the contract store keeps the model binding", () => {
     expect(calls).toEqual(["get", "events"]);
     calls.length = 0;
     expect((await store.load(id))?.model).toBe(MODEL);
-    expect((await conversations.hostFacts(scope, id))?.model).toBe(MODEL);
+    expect(await conversations.hostFacts(scope, id)).toEqual({ model: MODEL });
     expect(calls).toEqual(["get", "get"]);
 
     // A create writes the binding and remembers it: its loads add no events call.
@@ -103,6 +103,12 @@ describe("the contract store keeps the model binding", () => {
     const created = await store.create({ ownerId: OWNER, model: "anthropic:other" });
     expect((await store.load(created.id))?.model).toBe("anthropic:other");
     expect(calls).not.toContain("events");
+    // A picked model is a host fact too: it decides what an own-model runtime runs.
+    const picked = await store.create({ ownerId: OWNER, model: "anthropic:other", pinned: true });
+    expect(await conversations.hostFacts(scope, picked.id)).toEqual({
+      model: "anthropic:other",
+      pinned: true,
+    });
 
     // Deleted and made again under the same id elsewhere: the binding is read anew.
     await store.delete(id);

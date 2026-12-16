@@ -23,6 +23,8 @@ defineHappyDomErrorClasses();
 
 /** The pin `conversations__get` reports; `null` omits it from the mock. */
 let mockConversationModel: string | null = null;
+/** Whether `conversations__get` reports the model as picked (`metadata.pinned`). */
+let mockConversationPinned = false;
 
 mock.module("../api/client", () => ({
   ...realClient,
@@ -35,6 +37,7 @@ mock.module("../api/client", () => ({
             id: args?.id ?? "conv_existing",
             title: null,
             ...(mockConversationModel ? { model: mockConversationModel } : {}),
+            ...(mockConversationPinned ? { pinned: true } : {}),
           },
           messages: [],
         },
@@ -167,6 +170,7 @@ function modelControl(): HTMLElement | null {
 beforeEach(() => {
   chatStore.reset();
   mockConversationModel = null;
+  mockConversationPinned = false;
 });
 
 afterEach(() => {
@@ -221,8 +225,25 @@ describe("ChatPanel model control on a runtime that brings its own model", () =>
     container.remove();
 
     mockConversationModel = "anthropic:claude-opus-5-5";
+    mockConversationPinned = true;
     await mountPanel("conv_existing", OFFERING);
     expect(modelControl()?.textContent).toContain("Opus 5.5");
+  });
+
+  test("names the agent's own model for a conversation whose model was not picked", async () => {
+    // An unpicked conversation is bound to the slot default but runs on the
+    // worker's own model, so the control would state a model no turn uses.
+    mockConversationModel = "anthropic:claude-sonnet-5-5";
+    await mountPanel("conv_existing", {
+      ...CLAUDE,
+      model: "Opus",
+      models: [
+        { id: "anthropic:claude-opus-5-5", name: "Claude Opus 5.5" },
+        { id: "anthropic:claude-sonnet-5-5", name: "Claude Sonnet 5.5" },
+      ],
+    });
+    expect(modelControl()).toBeNull();
+    expect(container.textContent).toContain("Claude Code (Opus) · Claude Max");
   });
 
   test("defaults to the worker's catalog model when nothing is picked, and an explicit pick pins the chosen catalog id", async () => {
@@ -270,6 +291,7 @@ describe("ChatPanel model control on a runtime that brings its own model", () =>
     // That conversation's model is not in the worker's offered list, so the
     // control hides rather than showing a false choice.
     mockConversationModel = "openai:gpt-6.1-sol";
+    mockConversationPinned = true;
     await mountPanel("conv_existing", {
       ...CLAUDE,
       model: "Sonnet",

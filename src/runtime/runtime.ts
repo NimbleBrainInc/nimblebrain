@@ -2795,7 +2795,7 @@ export class Runtime {
     // Tell the client its conversation id (and the model it is bound to)
     // immediately, before the first token.
     if (binding) {
-      this.emitChatStart(spec.sink, binding.conversation.id, binding.conversation.model);
+      this.emitChatStart(spec.sink, binding.conversation);
     }
 
     const conversationId = binding?.conversation.id ?? null;
@@ -3712,7 +3712,8 @@ export class Runtime {
 
   /**
    * Emit the initial `chat.start` on the per-request sink, so the client knows
-   * the conversation id and, when there is one, the model it is bound to.
+   * the conversation id and, when there is one, the model it is bound to and
+   * whether the caller picked it.
    *
    * The binding rides along because this is the only point at which a client
    * that just created a conversation can learn it: the pin is server state,
@@ -3727,11 +3728,17 @@ export class Runtime {
    */
   private emitChatStart(
     requestSink: EventSink | undefined,
-    conversationId: string,
-    model: string,
+    conversation: { id: string; model: string; pinned?: boolean },
   ): void {
     if (!requestSink) return;
-    requestSink.emit({ type: "chat.start", data: { conversationId, model } });
+    requestSink.emit({
+      type: "chat.start",
+      data: {
+        conversationId: conversation.id,
+        model: conversation.model,
+        ...(conversation.pinned ? { pinned: true } : {}),
+      },
+    });
   }
 
   /**

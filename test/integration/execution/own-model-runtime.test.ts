@@ -250,6 +250,30 @@ describe("a default runtime that brings its own model", () => {
     expect(nativeCalls).toEqual([]);
   });
 
+  test("a task that names a model is pinned to it: set on the agent, or refused when unlisted", async () => {
+    const before = agentLog.configCalls.length;
+    const res = await runtime.executeTask({
+      prompt: "task on opus",
+      workspaceId: TEST_WORKSPACE_ID,
+      identity: USER,
+      model: OFFERED[1],
+    });
+    expect(res.output).toContain("reply");
+    expect(agentLog.configCalls.slice(before)).toEqual([{ configId: "model", value: OFFERED[1] }]);
+
+    const unlisted = await runtime
+      .executeTask({
+        prompt: "task on a missing model",
+        workspaceId: TEST_WORKSPACE_ID,
+        identity: USER,
+        model: "anthropic:claude-opus-4-5",
+      })
+      .catch((e: unknown) => e);
+    expect(unlisted).toBeInstanceOf(AgentRuntimeError);
+    expect((unlisted as AgentRuntimeError).code).toBe("agent_model_unavailable");
+    expect(nativeCalls).toEqual([]);
+  });
+
   test("resumes a flagless model binding on the agent's own model", async () => {
     const conversation = await runtime
       .workspaceConversationStore(TEST_WORKSPACE_ID, USER.id)

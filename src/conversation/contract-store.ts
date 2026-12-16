@@ -127,6 +127,11 @@ export type ContractCall = (
 export interface ConversationHostFacts {
   /** The model the kernel bound the conversation to. */
   model: string;
+  /**
+   * True when the caller picked that model. An unpicked conversation on a
+   * runtime that brings its own model runs on that runtime's model instead.
+   */
+  pinned?: boolean;
   /** Whether a turn is running for it now. */
   active: boolean;
 }
@@ -135,7 +140,8 @@ export interface ConversationHostFacts {
  * A relayed public `list` or `get` result with the host's facts added, for the
  * kernel's own REST door (the web shell and the apps it hosts). The contract's
  * outputs carry no host fact (CONTRACT.md §4), so the kernel adds them in its
- * own answer: each `list` row's `active`; and `get`'s `metadata.model` and,
+ * own answer: each `list` row's `active`; and `get`'s `metadata.model`,
+ * `metadata.pinned` when the model was picked, and,
  * on the open trailing run's message, `pending` while a turn runs for it or
  * `stopReason: "interrupted"` when none does (its writer stopped). The open
  * run's message is the one assistant message with no `stopReason`: every ended
@@ -177,7 +183,11 @@ function withGetFacts(
   out: Record<string, unknown>,
   facts: ConversationHostFacts,
 ): Record<string, unknown> {
-  const metadata = { ...(out.metadata as object), model: facts.model };
+  const metadata = {
+    ...(out.metadata as object),
+    model: facts.model,
+    ...(facts.pinned ? { pinned: true } : {}),
+  };
   const messages = Array.isArray(out.messages) ? [...out.messages] : [];
   const last = messages[messages.length - 1] as Record<string, unknown> | undefined;
   if (last?.role === "assistant" && last.stopReason === undefined) {
@@ -862,7 +872,11 @@ export function createContractConversations(
     has: async (scope, id) => (await load(scope, id)) !== null,
     async hostFacts(scope, id) {
       const conversation = await load(scope, id);
-      return conversation ? { model: conversation.model } : null;
+      if (!conversation) return null;
+      return {
+        model: conversation.model,
+        ...(conversation.pinned ? { pinned: true } : {}),
+      };
     },
     async settle(workspaceId) {
       await Promise.all(

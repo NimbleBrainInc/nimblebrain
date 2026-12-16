@@ -36,16 +36,20 @@ export function useComposerModel() {
   }, [conversationId]);
 
   const boundModel = conversationId ? conversationMeta?.model : undefined;
+  const pinned = conversationMeta?.pinned === true;
   // A conversation created before the binding existed carries no model, and
   // the runtime resolves its turns from current config instead — which means a
   // model named here would actually take effect on it, mid-conversation. There
   // is nothing true for the control to state and nothing safe for it to offer,
-  // so it shows nothing. On a runtime with its own model, a conversation bound
-  // to a model its agent does not offer is not one of the picker's choices, so
-  // the control shows nothing there either.
+  // so it shows nothing. On a runtime with its own model, a conversation whose
+  // model was not picked runs on that runtime's model, not its binding, and one
+  // bound to a model its agent does not offer is not one of the picker's
+  // choices; the control shows nothing for either, and the label names the
+  // model the turns run on.
   const bindingUnknown =
     Boolean(conversationId) &&
-    (!boundModel || (runsOn !== undefined && !offered.some((m) => m.id === boundModel)));
+    (!boundModel ||
+      (runsOn !== undefined && (!pinned || !offered.some((m) => m.id === boundModel))));
 
   const defaultModel = runsOn ? offered[0]?.id : newConversationModel;
 

@@ -257,6 +257,11 @@ export interface ChatStartEvent {
   conversationId: string;
   /** The model the conversation is bound to. */
   model: string;
+  /**
+   * True when the caller picked that model. Absent, a runtime that brings its
+   * own model runs the conversation on that model instead.
+   */
+  pinned?: true;
 }
 
 /** Streamed model text (`text.delta`) or reasoning (`reasoning.delta`). */
