@@ -59,9 +59,11 @@ bun run build:platform-apps      # Rebuild every src/platform/*/ui and packages/
 | API / Web ports | 27271 / 27270 (override via `NB_API_PORT` / `NB_WEB_PORT`) |
 | Auth | the `dev` adapter, written to `<workdir>/instance.json` when it has none |
 | Origins | `NB_PUBLIC_ORIGIN`, `ALLOWED_ORIGINS`, `NB_WEB_URL` = `http://localhost:<web port>`, unless exported in your shell |
-| LLM keys | `ANTHROPIC_API_KEY` (and friends) from your shell, else `<worktree>/.env`, else the main repo's `.env` |
+| LLM keys | `ANTHROPIC_API_KEY` (and friends) from your shell, else `<worktree>/.env`; never another checkout's `.env` |
 
 **A dev launcher owns the origins built from its ports.** `scripts/dev.ts` loads `.env` itself and sets the origins above for the ports it serves, replacing a value the `.env` supplied and keeping one exported in the shell; a `.env` written for the default ports would otherwise point an OAuth callback at another dev server. The launchers on other ports (`dev:worktree`, `dev:empty`, `dev:minimal`, `dev:docs-demo`, `dev:plugins-demo`) run under `bun --no-env-file`, because under Bun's own `.env` load every key reads as the shell's. `dev` and `dev:api` keep Bun's load, so a `.env` origin applies to them as written. Under `--no-web` the origins are the API port's and `NB_WEB_URL` is left alone.
+
+**Keys come from 1Password at launch, never from a key file on disk.** `op run --env-file=.env.op -- bun run dev:worktree` reads each reference in `.env.op` from the `dev-env` item in your own 1Password `Employee` vault and passes it as a shell variable, which the launcher keeps. A plaintext `.env` outlives the key in it and is copied between checkouts, so the launcher reads only its own checkout's; `.env.example` is for a contributor without 1Password.
 
 Reset with `rm -rf .nimblebrain-worktree && bun run dev:worktree`. Share state across worktrees with `NB_WORK_DIR=/abs/path bun run dev:worktree`. Suitable for Chrome DevTools-driven E2E tests against `/v1/*` (no login).
 
@@ -97,7 +99,7 @@ Nested `AGENTS.md` files (each with a `CLAUDE.md` symlink) hold the rules for on
 | [`src/hooks/AGENTS.md`](./src/hooks/AGENTS.md) | The inbound webhook door: never parse a body, uniform 404, delivery ids, rotation, provisioning |
 | [`src/lifecycle/AGENTS.md`](./src/lifecycle/AGENTS.md) | Connector `on_ready` / `on_removing` notifications |
 | [`src/connectors/runtime/AGENTS.md`](./src/connectors/runtime/AGENTS.md) | Connector teardown and the workspace purge; a failed workspace start stays registered for `HealthMonitor`; connection credential re-validation |
-| [`src/model/AGENTS.md`](./src/model/AGENTS.md) | Model provider workarounds: Gemini errors sent inside the stream, the message shapes Cloudflare's gpt-oss refuses |
+| [`src/model/AGENTS.md`](./src/model/AGENTS.md) | The model catalog: nimblebrain-agent's, read from a copy updated with the pin, its frozen reasoning lookups, the models the runtime does not offer; model provider workarounds: Gemini errors sent inside the stream, the message shapes Cloudflare's gpt-oss refuses |
 | [`src/observability/AGENTS.md`](./src/observability/AGENTS.md) | `NB_DEBUG` / `nb_debug` namespaces, structured logs, OTel spans, what may be stamped |
 | [`web/AGENTS.md`](./web/AGENTS.md) | Web shell: gating workspace writes, forms that save as they change and notices, shell rules, chat panel workspace scope, main-area views |
 | [`test/e2e/AGENTS.md`](./test/e2e/AGENTS.md) | End-to-end scenarios: public interfaces only, user journeys, running in-process, against a deployment and as smoke, the directive model, the cleanup guarantees on a deployment, adding a scenario and when to tag it smoke |

@@ -97,9 +97,7 @@
     "check:theme": "cd web && bun run check:theme",
     "lint": "bunx @biomejs/biome check contracts/ src/ instrument/ scripts/ web/src/ web/test/ test/ packages/cli/src/ packages/cli/test/ packages/server-sdk/ packages/conversations/ packages/tasks/ packages/files/",
     "format": "bunx @biomejs/biome format --write contracts/ src/ web/src/ web/test/ instrument/ scripts/ test/ packages/cli/src/ packages/cli/test/ packages/server-sdk/ packages/conversations/ packages/tasks/ packages/files/",
-    "format:check": "bunx @biomejs/biome format contracts/ src/ web/src/ web/test/ instrument/ scripts/ test/ packages/cli/src/ packages/cli/test/ packages/server-sdk/ packages/conversations/ packages/tasks/ packages/files/",
-    "sync-models": "bun run src/model/sync-models.ts && bunx @biomejs/biome format --write src/model/catalog-data.json",
-    "sync-nebius": "bun run src/model/sync-nebius.ts && bunx @biomejs/biome format --write src/model/catalog-nebius.json"
+    "format:check": "bunx @biomejs/biome format contracts/ src/ web/src/ web/test/ instrument/ scripts/ test/ packages/cli/src/ packages/cli/test/ packages/server-sdk/ packages/conversations/ packages/tasks/ packages/files/"
   },
   "devDependencies": {
     "@biomejs/biome": "^2.5.14",
@@ -107,7 +105,7 @@
     "@types/bun": "latest",
     "happy-dom": "^20.0.0",
     "mcp-sdk-v1": "npm:@modelcontextprotocol/sdk@1.32.2",
-    "nimblebrain-agent": "github:NimbleBrainInc/nimblebrain-agent#v0.6.1",
+    "nimblebrain-agent": "github:NimbleBrainInc/nimblebrain-agent#v0.6.3",
     "typescript": "^5.9.3"
   },
   "peerDependencies": {

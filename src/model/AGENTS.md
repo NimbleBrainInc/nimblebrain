@@ -1,4 +1,13 @@
 # Model providers
 
+## The model catalog (`catalog.ts`)
+
+- **The catalog is nimblebrain-agent's (ADR-0082).** `agent-catalog.v1.json` is a copy of `catalog/v1/catalog.json` from the pinned agent release: every model's limits, cost, capabilities, modalities, deprecation and `reasoning` entry. `test/unit/agent-catalog.test.ts` fails when the copy differs from the pinned release's document. Update the copy with the pin (`cp node_modules/nimblebrain-agent/catalog/v1/catalog.json src/model/agent-catalog.v1.json`), never by hand. A model or a fact about one (a limit, a price, the efforts or levels it takes, adaptive-only) changes in the agent's catalog, and reaches here with the next release.
+- **`catalog.ts` reads the document and holds no per-model facts.** Its reasoning lookups (`supportsEnabledThinking`, `googleThinkingSupport`, `*SupportedEfforts`) read each model's `reasoning` entry; how a requested effort becomes provider options stays in the engine. `test/unit/catalog-reasoning.test.ts` holds every lookup's answer to `test/fixtures/catalog-reasoning-lookups.json`: a pin that moves one changes the rows it moves in the same PR. The copy is refused at load if its major version is not the one `catalog.ts` reads.
+- **The runtime decides what an installation offers.** The agent's catalog lists every model that works. `NOT_OFFERED` in `catalog.ts` names the working models the picker (`getAvailableModels`) leaves out by default, each with its reason; a model named in a provider's `models` allowlist is offered. A filter here never removes a model from `getModel`/`listModels`, so a past turn on one still prices, and never refuses it at a slot.
+- **Models a deployment defines stay the runtime's:** a local server's models (`localCatalogModels`, `setConfiguredModels`) and the default model (`default-model.ts`).
+
+## Provider workarounds
+
 - **`@ai-sdk/google` drops an error Gemini sends inside the stream** (vercel/ai#24318), so a failed call would end as a silent success; `google-stream-error.ts`, wrapped on every `google:` model in `registry.ts`, raises it as a provider stream error until the provider does, and its canary test fails once the middleware can be deleted.
 - **Cloudflare Workers AI's gpt-oss models refuse two OpenAI-valid message shapes** that `@ai-sdk/openai-compatible` sends: a user message as an array of text parts, and a tool-calling assistant message with `content: null`. `cloudflare-request-body.ts`, the cloudflare provider's `transformRequestBody` in `registry.ts`, sends a string and `""` instead, for every Cloudflare model (the others take either form).

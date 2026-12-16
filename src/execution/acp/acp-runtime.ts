@@ -32,7 +32,7 @@ import {
   MODEL_GATEWAY_BUDGET_ACCOUNT,
 } from "../../model/gateway-refusal.ts";
 import { log } from "../../observability/log.ts";
-import { AgentRuntimeError } from "../agent-runtime-error.ts";
+import { AGENT_BUSY_MESSAGE, AgentRuntimeError } from "../agent-runtime-error.ts";
 import { collectToolCallIds, openToolProjection, type ToolProjection } from "../tool-projection.ts";
 import type { AgentRuntime, ResolvedRun, RunIO, RuntimeDescription } from "../types.ts";
 import { AgentConnectionLostError } from "./connection-lost.ts";
@@ -320,7 +320,7 @@ async function openSession(
   const agent = connection.agent;
 
   const init = await agent.request(acp.methods.agent.initialize, INITIALIZE).catch((err) => {
-    throw signal?.aborted ? err : unreachable(runtimeId, driver, err);
+    throw signal?.aborted ? err : unreachable(runtimeId, driver, err, opened.busy?.());
   });
   refuseUnadmitted(runtimeId, driver, init);
   const mcpServers = [
@@ -434,7 +434,7 @@ async function probeOverAcp(
     const init = await connection.agent
       .request(acp.methods.agent.initialize, INITIALIZE)
       .catch((err: unknown) => {
-        throw unreachable(runtimeId, driver, err);
+        throw unreachable(runtimeId, driver, err, opened?.busy?.());
       });
     const described: RuntimeDescription = {
       ...agentInfoOf(init),
@@ -443,7 +443,9 @@ async function probeOverAcp(
     const refusal = refusalOf(runtimeId, driver, init);
     return refusal ? { ...described, refusal } : described;
   } catch (err) {
-    throw err instanceof AgentRuntimeError ? err : unreachable(runtimeId, driver, err);
+    throw err instanceof AgentRuntimeError
+      ? err
+      : unreachable(runtimeId, driver, err, opened?.busy?.());
   } finally {
     connection?.close();
     await opened?.close().catch(() => {});
@@ -498,12 +500,17 @@ function agentInfoOf(init: acp.InitializeResponse): Pick<RuntimeDescription, "ag
 }
 
 /**
- * The run's failure when the worker never answered `initialize`: the network
- * refused it, or the connection broke before an answer. An agent that answered
- * with an error reached us, so that error stands as it is.
+ * The run's failure when the worker never answered `initialize`: every worker
+ * stayed at its session cap (`busy`), the network refused it, or the
+ * connection broke before an answer. An agent that answered with an error
+ * reached us, so that error stands as it is.
  */
-function unreachable(runtimeId: string, driver: AcpDriver, err: unknown): unknown {
+function unreachable(runtimeId: string, driver: AcpDriver, err: unknown, busy = false): unknown {
   if (err instanceof acp.RequestError) return err;
+  if (busy) {
+    log.warn("[execution] every agent worker stayed at its session cap", { runtime: runtimeId });
+    return new AgentRuntimeError("agent_busy", AGENT_BUSY_MESSAGE, { cause: err });
+  }
   const name = driver.title ?? runtimeId;
   return new AgentRuntimeError(
     "agent_unreachable",

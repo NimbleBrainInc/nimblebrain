@@ -96,16 +96,28 @@ export function takesAgentRuntime(composeText: string): boolean {
   return composeText.includes("NB_AGENT_RUNTIME_URL");
 }
 
+/**
+ * Key variables the runtime still reads under an old name while the current one is unset.
+ * A Compose file passes both, so an install whose `.env` holds the old name keeps its key;
+ * `key` offers only the current name. The runtime holds the same list
+ * (`MODEL_PROVIDER_KEY_ENV_DEPRECATED`).
+ */
+const DEPRECATED_KEY_VARS: Record<string, string> = {
+  GOOGLE_GENERATIVE_AI_API_KEY: "GEMINI_API_KEY",
+};
+
+/** The provider a key variable belongs to, as `key` names it. */
+function providerOf(variable: string): string {
+  const v = DEPRECATED_KEY_VARS[variable] ?? variable;
+  const name = v.replace(/_API_KEY$/, "").toLowerCase();
+  return name === "gemini" ? "google" : name;
+}
+
 /** The provider names `key` offers, each mapped to its variable. */
 export function providers(composeText: string): Record<string, string> {
+  const vars = keyVars(composeText);
   return Object.fromEntries(
-    keyVars(composeText).map((v) => [
-      v
-        .replace(/_API_KEY$/, "")
-        .replace(/_GENERATIVE_AI$/, "")
-        .toLowerCase(),
-      v,
-    ]),
+    vars.filter((v) => !vars.includes(DEPRECATED_KEY_VARS[v] ?? "")).map((v) => [providerOf(v), v]),
   );
 }
 
@@ -278,8 +290,8 @@ export function setEnvLines(text: string, values: Record<string, string>): strin
 
 /** The provider whose key `.env` sets, by the names `providers` gives; null when none is set. */
 export function keyProvider(envText: string, composeText: string): string | null {
-  const set = Object.entries(providers(composeText)).find(([, v]) => hasKey(envText, [v]));
-  return set ? set[0] : null;
+  const set = keyVars(composeText).find((v) => hasKey(envText, [v]));
+  return set ? providerOf(set) : null;
 }
 
 /** Whether `.env` sets a non-empty value for any model-key variable. Reads names, never prints values. */

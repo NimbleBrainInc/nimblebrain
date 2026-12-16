@@ -21,7 +21,7 @@
  * Requires env vars (skip if missing):
  *   ANTHROPIC_API_KEY
  *   OPENAI_API_KEY
- *   GOOGLE_GENERATIVE_AI_API_KEY
+ *   GEMINI_API_KEY
  *
  * Run: bun run eval
  */
@@ -59,7 +59,7 @@ const PROVIDERS: ProviderSpec[] = [
   },
   {
     name: "google",
-    envVar: "GOOGLE_GENERATIVE_AI_API_KEY",
+    envVar: "GEMINI_API_KEY",
     modelString: "google:gemini-2.5-flash-lite",
     cacheMode: "passthrough",
   },

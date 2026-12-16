@@ -5,13 +5,12 @@
 
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   findDotenvFile,
   loadDotenvIntoProcess,
-  mainRepoRootFor,
   parseDotenv,
   resolveDevOrigins,
 } from "../../../scripts/lib/dev-env.ts";
@@ -109,9 +108,7 @@ describe("findDotenvFile", () => {
     rmSync(root, { recursive: true, force: true });
   });
 
-  test("returns null when no .env exists in the worktree or main repo", () => {
-    // The worktree we create is not in a git checkout, so the
-    // main-repo discovery returns null too. findDotenvFile → null.
+  test("returns null when the checkout has no .env", () => {
     expect(findDotenvFile(root)).toBeNull();
   });
 
@@ -122,13 +119,9 @@ describe("findDotenvFile", () => {
   });
 });
 
-describe("findDotenvFile / mainRepoRootFor — git worktree discovery", () => {
-  // The PR's reason for existing: a linked worktree (e.g.
-  // .claude/worktrees/<name>/) needs to find the main repo's `.env`
-  // one path level up the shared `.git` dir. Verified empirically
-  // before, now pinned with a real `git init` + `git worktree add`
-  // so a future refactor of `mainRepoRootFor` can't silently break
-  // the only thing this script promises operators.
+describe("findDotenvFile in a linked worktree", () => {
+  // A real `git init` + `git worktree add`, so the main checkout's `.env` sits where a
+  // discovery through the shared `.git` dir would find it.
   let scratch: string;
   let mainRepo: string;
   let worktree: string;
@@ -159,34 +152,11 @@ describe("findDotenvFile / mainRepoRootFor — git worktree discovery", () => {
     rmSync(scratch, { recursive: true, force: true });
   });
 
-  test("mainRepoRootFor returns the main repo root from inside a linked worktree", () => {
-    const resolved = mainRepoRootFor(worktree);
-    // Resolve through realpath to neutralize /private/var vs /var
-    // and other macOS symlink quirks before comparing.
-    expect(resolved).not.toBeNull();
-    expect(existsSync(join(resolved!, "README.md"))).toBe(true);
-  });
-
-  test("findDotenvFile from a linked worktree resolves the main repo's .env", () => {
-    const mainEnv = join(mainRepo, ".env");
-    writeFileSync(mainEnv, "ANTHROPIC_API_KEY=sk-from-main-repo\n");
-    const found = findDotenvFile(worktree);
-    expect(found).not.toBeNull();
-    // Compare via existsSync rather than path equality — macOS
-    // tmpdir symlinks (/var → /private/var) make exact-string
-    // comparison fragile.
-    expect(found && existsSync(found)).toBe(true);
-    expect(found?.endsWith("/.env")).toBe(true);
-  });
-
-  test("worktree-local .env wins over main repo .env (discovery order)", () => {
-    writeFileSync(join(mainRepo, ".env"), "X=from-main\n");
+  test("a linked worktree reads only its own .env, never the main checkout's", () => {
+    writeFileSync(join(mainRepo, ".env"), "ANTHROPIC_API_KEY=sk-from-main-repo\n");
+    expect(findDotenvFile(worktree)).toBeNull();
     writeFileSync(join(worktree, ".env"), "X=from-worktree\n");
-    const found = findDotenvFile(worktree);
-    expect(found).not.toBeNull();
-    // Whatever path was returned, it must come from the worktree,
-    // not the main repo.
-    expect(found?.startsWith(worktree)).toBe(true);
+    expect(findDotenvFile(worktree)?.startsWith(worktree)).toBe(true);
   });
 });
 

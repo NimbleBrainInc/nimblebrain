@@ -196,7 +196,7 @@ describe("usage pipeline — cache writes + reasoning round-trip end-to-end", ()
     // Compute expected cost from the Sonnet 4-6 catalog rates manually so
     // a rate change won't silently mask a regression — we'll detect it as
     // a hard-coded number drifting.
-    // Per src/model/catalog-data.json (Anthropic Sonnet 4-6):
+    // Per the model catalog (Anthropic Sonnet 4-6):
     //   input $3/M, output $15/M, cacheRead $0.30/M.
     // Cache WRITES bill at the 1-hour TTL rate the engine uses: 2x base input
     // = $6/M (NOT the catalog's 1.25x 5-minute `cacheWrite` of $3.75/M).

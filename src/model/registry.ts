@@ -10,6 +10,7 @@ import {
   type Provider,
   wrapLanguageModel,
 } from "ai";
+import { log } from "../observability/log.ts";
 import { cloudflareRequestBody } from "./cloudflare-request-body.ts";
 import { wrapFetchWithLiveness } from "./fetch-liveness.ts";
 import { googleStreamErrorMiddleware } from "./google-stream-error.ts";
@@ -92,12 +93,44 @@ export const MODEL_PROVIDERS = [
 export const MODEL_PROVIDER_KEY_ENV: Record<(typeof MODEL_PROVIDERS)[number], string> = {
   anthropic: "ANTHROPIC_API_KEY",
   openai: "OPENAI_API_KEY",
-  google: "GOOGLE_GENERATIVE_AI_API_KEY",
+  google: "GEMINI_API_KEY",
   xai: "XAI_API_KEY",
   nebius: "NEBIUS_API_KEY",
   greenpt: "GREENPT_API_KEY",
   cloudflare: "CLOUDFLARE_API_KEY",
 };
+
+/**
+ * A key variable a provider was read from before its current name, still read when the
+ * current one is unset, so an install that set it keeps working. Each read logs once that
+ * the name is deprecated.
+ */
+export const MODEL_PROVIDER_KEY_ENV_DEPRECATED: Partial<
+  Record<(typeof MODEL_PROVIDERS)[number], string>
+> = {
+  google: "GOOGLE_GENERATIVE_AI_API_KEY",
+};
+
+const deprecationLogged = new Set<string>();
+
+/** A provider's key from the environment: its variable, else its deprecated one. */
+export function providerKeyFromEnv(
+  id: (typeof MODEL_PROVIDERS)[number],
+  env: Record<string, string | undefined>,
+): string | undefined {
+  const current = env[MODEL_PROVIDER_KEY_ENV[id]]?.trim();
+  if (current) return current;
+  const old = MODEL_PROVIDER_KEY_ENV_DEPRECATED[id];
+  const value = old ? env[old]?.trim() : undefined;
+  if (!value || !old) return undefined;
+  if (!deprecationLogged.has(old)) {
+    deprecationLogged.add(old);
+    log.warn(
+      `[model] ${old} is deprecated: set ${MODEL_PROVIDER_KEY_ENV[id]} instead. The ${id} provider reads ${old} only while ${MODEL_PROVIDER_KEY_ENV[id]} is unset.`,
+    );
+  }
+  return value;
+}
 
 /**
  * What else a provider needs from the environment before its key alone
@@ -287,8 +320,9 @@ function googleProvider(
   cfg: ProviderConfig<"google">,
   gateway: ModelGatewayAccess | undefined,
 ): ProviderV4 {
-  const { apiKey } = cfg;
   const via = gatewayClient("google", gateway);
+  // Passed explicitly: the AI SDK on its own reads only the deprecated name.
+  const apiKey = cfg.apiKey ?? providerKeyFromEnv("google", process.env);
   const google = createGoogleGenerativeAI(via ?? { apiKey });
   // An error Gemini sends inside the stream fails the call, direct or through
   // the gateway, which passes the stream through as sent (google-stream-error.ts).

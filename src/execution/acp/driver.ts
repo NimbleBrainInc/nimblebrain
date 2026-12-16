@@ -31,6 +31,12 @@ export interface AcpConnectionTarget {
    * fails on a lost connection ends as `AgentConnectionLostError`.
    */
   lost?(): boolean;
+  /**
+   * Whether the worker refused the new connection at its session cap, after
+   * whatever waiting the connection does. A run that fails to connect for it
+   * ends as `AgentRuntimeError` `agent_busy`.
+   */
+  busy?(): boolean;
   close(): Promise<void>;
 }
 

@@ -436,6 +436,61 @@ describe("anthropic request shape", () => {
   });
 });
 
+describe("google key", () => {
+  /** Call a google model with `env` as its key variables, and return the key the request carried. */
+  async function sentKey(
+    env: { GEMINI_API_KEY?: string; GOOGLE_GENERATIVE_AI_API_KEY?: string },
+    apiKey?: string,
+  ): Promise<string | null> {
+    const names = ["GEMINI_API_KEY", "GOOGLE_GENERATIVE_AI_API_KEY"] as const;
+    const prev = Object.fromEntries(names.map((n) => [n, process.env[n]]));
+    for (const n of names) {
+      if (env[n] === undefined) delete process.env[n];
+      else process.env[n] = env[n];
+    }
+    const realFetch = globalThis.fetch;
+    let key: string | null = null;
+    globalThis.fetch = fakeFetch(async (_url, init) => {
+      key = new Headers(init?.headers).get("x-goog-api-key");
+      return new Response("{}", { status: 500 });
+    });
+    try {
+      await buildModelResolver({ providers: { google: apiKey ? { apiKey } : {} } })(
+        "google:gemini-3-pro",
+      ).doStream({ prompt: [{ role: "user", content: [{ type: "text", text: "x" }] }] });
+    } catch {
+      // The stand-in answers 500; only the request it was sent matters here.
+    } finally {
+      globalThis.fetch = realFetch;
+      for (const n of names) {
+        if (prev[n] === undefined) delete process.env[n];
+        else process.env[n] = prev[n];
+      }
+    }
+    return key;
+  }
+
+  it("sends GEMINI_API_KEY", async () => {
+    expect(await sentKey({ GEMINI_API_KEY: "new" })).toBe("new");
+  });
+
+  it("sends the deprecated GOOGLE_GENERATIVE_AI_API_KEY while GEMINI_API_KEY is unset", async () => {
+    expect(await sentKey({ GOOGLE_GENERATIVE_AI_API_KEY: "old" })).toBe("old");
+  });
+
+  it("prefers GEMINI_API_KEY when both are set", async () => {
+    expect(await sentKey({ GEMINI_API_KEY: "new", GOOGLE_GENERATIVE_AI_API_KEY: "old" })).toBe(
+      "new",
+    );
+  });
+
+  it("prefers the configured key over either variable", async () => {
+    expect(
+      await sentKey({ GEMINI_API_KEY: "new", GOOGLE_GENERATIVE_AI_API_KEY: "old" }, "configured"),
+    ).toBe("configured");
+  });
+});
+
 describe("providers through the model gateway", () => {
   const GATEWAY = "http://model-gateway.test";
 
