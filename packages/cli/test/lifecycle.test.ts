@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { keyVars, newProject, providers } from "../src/compose.ts";
+import { hasKey, keyProvider, keyVars, newProject, providers } from "../src/compose.ts";
 import { run } from "../src/main.ts";
 import { compareVersions, MIN_RUNTIME, newestRelease, runtimeTag } from "../src/release.ts";
 import { VERSION } from "../src/version.ts";
@@ -24,7 +24,18 @@ describe("the release's Compose file", () => {
     expect(REPO_COMPOSE).toContain("127.0.0.1:${NIMBLEBRAIN_WEB_PORT:-27246}:8080");
     expect(keyVars(REPO_COMPOSE)).toContain("ANTHROPIC_API_KEY");
     expect(providers(REPO_COMPOSE).anthropic).toBe("ANTHROPIC_API_KEY");
-    expect(providers(REPO_COMPOSE).google).toBe("GOOGLE_GENERATIVE_AI_API_KEY");
+    expect(providers(REPO_COMPOSE).google).toBe("GEMINI_API_KEY");
+    expect(keyVars(REPO_COMPOSE)).toContain("GOOGLE_GENERATIVE_AI_API_KEY");
+  });
+
+  test("offers Gemini once, as google, and still counts a key set under its old name", () => {
+    expect(
+      Object.keys(providers(REPO_COMPOSE)).filter((p) => p === "google" || p === "gemini"),
+    ).toEqual(["google"]);
+    const oldName = "GOOGLE_GENERATIVE_AI_API_KEY=g\n";
+    expect(hasKey(oldName, keyVars(REPO_COMPOSE))).toBe(true);
+    expect(keyProvider(oldName, REPO_COMPOSE)).toBe("google");
+    expect(keyProvider("GEMINI_API_KEY=g\n", REPO_COMPOSE)).toBe("google");
   });
 
   test("is fetched from the chosen release's tag, before anything is written", async () => {

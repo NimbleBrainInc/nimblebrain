@@ -1,6 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import { localModelFromEnv } from "../../../src/config/local-model.ts";
 import { providersFromEnv } from "../../../src/config/model-providers.ts";
+import { providerKeyFromEnv } from "../../../src/model/registry.ts";
 
 describe("providersFromEnv", () => {
   it("configures no provider when the environment holds no key", () => {
@@ -9,9 +10,14 @@ describe("providersFromEnv", () => {
 
   it("configures each provider whose key the environment holds", () => {
     expect(providersFromEnv({}, { OPENAI_API_KEY: "sk-x" })).toEqual({ openai: {} });
-    expect(
-      providersFromEnv({}, { ANTHROPIC_API_KEY: "sk-ant-x", GOOGLE_GENERATIVE_AI_API_KEY: "g" }),
-    ).toEqual({ anthropic: {}, google: {} });
+    expect(providersFromEnv({}, { ANTHROPIC_API_KEY: "sk-ant-x", GEMINI_API_KEY: "g" })).toEqual({
+      anthropic: {},
+      google: {},
+    });
+  });
+
+  it("configures Gemini from its deprecated variable while GEMINI_API_KEY is unset", () => {
+    expect(providersFromEnv({}, { GOOGLE_GENERATIVE_AI_API_KEY: "g" })).toEqual({ google: {} });
   });
 
   it("configures Cloudflare only with its account id beside the key", () => {
@@ -60,5 +66,18 @@ describe("providersFromEnv", () => {
           {},
       ),
     ).toEqual(["local"]);
+  });
+});
+
+describe("providerKeyFromEnv", () => {
+  it("reads GEMINI_API_KEY first, and the deprecated name only when it is unset", () => {
+    expect(
+      providerKeyFromEnv("google", { GEMINI_API_KEY: "new", GOOGLE_GENERATIVE_AI_API_KEY: "old" }),
+    ).toBe("new");
+    expect(
+      providerKeyFromEnv("google", { GEMINI_API_KEY: " ", GOOGLE_GENERATIVE_AI_API_KEY: "old" }),
+    ).toBe("old");
+    expect(providerKeyFromEnv("google", {})).toBeUndefined();
+    expect(providerKeyFromEnv("anthropic", { ANTHROPIC_API_KEY: "a" })).toBe("a");
   });
 });
