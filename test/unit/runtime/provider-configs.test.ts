@@ -10,7 +10,9 @@ function runtimeWith(config: Partial<RuntimeConfig>, capabilities: Partial<Runti
   const rt = Object.create(Runtime.prototype) as Runtime;
   // biome-ignore-start lint/complexity/useLiteralKeys: config and agentRuntimes are private; bracket access is TypeScript's typed path to them
   rt["config"] = stub<RuntimeConfig>(config);
-  rt["agentRuntimes"] = stub<AgentRuntimes>({ select: () => ({ capabilities }) });
+  rt["agentRuntimes"] = stub<AgentRuntimes>({
+    select: () => ({ capabilities: stub<RuntimeCapabilities>(capabilities) }),
+  });
   // biome-ignore-end lint/complexity/useLiteralKeys: config and agentRuntimes are private; bracket access is TypeScript's typed path to them
   return rt;
 }
