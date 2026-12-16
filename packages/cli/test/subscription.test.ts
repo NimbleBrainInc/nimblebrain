@@ -427,6 +427,37 @@ describe("why a turn failed", () => {
     expect(f.message).toContain("`claude /login`");
   });
 
+  test("a model Claude Code does not know is model_unavailable, asking for another model", async () => {
+    // What `claude -p --output-format stream-json` (2.1) prints for an unknown `--model`
+    // (its "There's" spelled out, since the fake prints each line in single quotes).
+    const lines = [
+      { type: "system", subtype: "init", apiKeySource: "none", model: "claude-nonexistent-9-9" },
+      {
+        type: "assistant",
+        error: "model_not_found",
+        message: {
+          model: "<synthetic>",
+          content: [
+            {
+              type: "text",
+              text: "There is an issue with the selected model (claude-nonexistent-9-9). It may not exist or you may not have access to it. Run --model to pick a different model.",
+            },
+          ],
+        },
+      },
+      {
+        type: "result",
+        subtype: "success",
+        is_error: true,
+        result:
+          "There is an issue with the selected model (claude-nonexistent-9-9). It may not exist or you may not have access to it. Run --model to pick a different model.",
+      },
+    ];
+    const f = await failure(createClaudeBackend({ bin: fakeBin(lines, "exit 1").bin }));
+    expect(f.code).toBe("model_unavailable");
+    expect(f.message).toContain("Start a new conversation and pick another model");
+  });
+
   test("Claude Code at its plan's limit is plan_limit, with the reset time", async () => {
     const lines = [
       { type: "system", subtype: "init", apiKeySource: "none" },

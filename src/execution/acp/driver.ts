@@ -122,7 +122,7 @@ export interface AcpModelFailure {
 
 /** A failure the agent classified, in a person's words. */
 export interface AcpAgentFailure {
-  /** Short and stable: `signed_out`, `plan_limit`, `cli_missing`, `cli_failed`. */
+  /** Short and stable: `signed_out`, `plan_limit`, `model_unavailable`, `cli_missing`, `cli_failed`. */
   code: string;
   /** What happened and what to do, as the chat shows it. */
   message: string;

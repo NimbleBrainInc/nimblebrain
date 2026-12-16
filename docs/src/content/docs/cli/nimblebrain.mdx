@@ -240,6 +240,7 @@ In the chat composer, NimbleBrain names what every turn runs on, such as **Claud
 |---|---|---|
 | `agent_signed_out` | The CLI's sign-in expired or is gone. The chat offers no retry. | `claude /login`, or `codex login` and Sign in with ChatGPT, then send the message again. |
 | `agent_plan_limit` | Your plan's usage limit is reached; the message gives the reset time when the CLI does. | Send it again once the limit resets, or `npx nimblebrain use api`. |
+| `agent_model_unavailable` | Claude Code cannot run the conversation's model: it does not know it, or your plan does not include it. The chat offers no retry. | Start a new conversation and pick another model. |
 | `agent_api_key` | Claude Code was about to bill an API key instead of your subscription. | Remove that key, or `claude /login`. |
 | `agent_cli_missing` | The worker could not find the CLI. | Install it, sign in, then `npx nimblebrain use claude` (or `codex`). |
 | `agent_cli_failed` | The CLI stopped for another reason; the message gives its last line. | Read `agent-worker.log` in the install's folder, then send the message again. |
