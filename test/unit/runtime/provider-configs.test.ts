@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import type { AgentRuntimes } from "../../../src/execution/registry.ts";
-import type { RuntimeCapabilities } from "../../../src/execution/types.ts";
+import type { AgentRuntime, RuntimeCapabilities } from "../../../src/execution/types.ts";
 import { Runtime } from "../../../src/runtime/runtime.ts";
 import type { RuntimeConfig } from "../../../src/runtime/types.ts";
 import { stub } from "../../helpers/stub.ts";
@@ -11,7 +11,7 @@ function runtimeWith(config: Partial<RuntimeConfig>, capabilities: Partial<Runti
   // biome-ignore-start lint/complexity/useLiteralKeys: config and agentRuntimes are private; bracket access is TypeScript's typed path to them
   rt["config"] = stub<RuntimeConfig>(config);
   rt["agentRuntimes"] = stub<AgentRuntimes>({
-    select: () => ({ capabilities: stub<RuntimeCapabilities>(capabilities) }),
+    select: () => stub<AgentRuntime>({ capabilities: stub<RuntimeCapabilities>(capabilities) }),
   });
   // biome-ignore-end lint/complexity/useLiteralKeys: config and agentRuntimes are private; bracket access is TypeScript's typed path to them
   return rt;
