@@ -338,9 +338,9 @@ describe("/mcp/<wsId> for a member (walled to that workspace)", () => {
     const second = await createMcpClient(personalWsId());
     const calls: unknown[] = [];
     const original = runtime.captureMcpTool;
-    runtime.captureMcpTool = (name, ok, _ms, app, client) => {
+    runtime.captureMcpTool = ({ name, ok, via, clientName }) => {
       const ctx = getRequestContext();
-      calls.push([ctx?.identity?.id, ctx?.workspaceId, name, ok, app, client]);
+      calls.push([ctx?.identity?.id, ctx?.workspaceId, name, ok, via, clientName]);
       throw new Error("analytics unavailable");
     };
     try {
@@ -361,7 +361,7 @@ describe("/mcp/<wsId> for a member (walled to that workspace)", () => {
         SHARED_WS_ID,
         sharedToolName(),
         true,
-        false,
+        "mcp",
         "editor",
       ]);
       expect(calls).toContainEqual([
@@ -369,7 +369,7 @@ describe("/mcp/<wsId> for a member (walled to that workspace)", () => {
         personalWsId(),
         "conversations__list",
         true,
-        false,
+        "mcp",
         "mcp-identity-test",
       ]);
     } finally {

@@ -407,10 +407,22 @@ describe("PostHogEventSink on an identified deployment", () => {
 
   it("keeps direct calls outside runs and redacts custom tools and shell client names", async () => {
     const { mock, sink } = identifiedSetup();
-    sink.captureMcpTool("my_gmail__send", true, 8, false, "editor");
-    sink.captureMcpTool("linear__list_issues", false, 4, false);
-    sink.captureMcpTool("private__payroll", true, 2, false);
-    sink.captureMcpTool("crm__list_contacts", true, 3, true, "spoof");
+    sink.captureMcpTool({
+      name: "my_gmail__send",
+      ok: true,
+      ms: 8,
+      via: "mcp",
+      clientName: "editor",
+    });
+    sink.captureMcpTool({ name: "linear__list_issues", ok: false, ms: 4, via: "mcp" });
+    sink.captureMcpTool({ name: "private__payroll", ok: true, ms: 2, via: "mcp" });
+    sink.captureMcpTool({
+      name: "crm__list_contacts",
+      ok: true,
+      ms: 3,
+      via: "app",
+      clientName: "spoof",
+    });
     await settle();
     const calls = mock.events.filter((e) => e.event === "tool.called");
     expect(calls).toHaveLength(4);
@@ -457,7 +469,7 @@ describe("PostHogEventSink on an identified deployment", () => {
 
   it("does not report direct calls under anonymous consent", () => {
     const { mock, sink } = createTestSetup();
-    sink.captureMcpTool("nb__search", true, 1, false, "editor");
+    sink.captureMcpTool({ name: "nb__search", ok: true, ms: 1, via: "mcp", clientName: "editor" });
     expect(mock.events).toHaveLength(0);
   });
 

@@ -20,6 +20,15 @@ import { callCostUsd } from "../usage/cost.ts";
 import { splitInnerToolName } from "../util/tool-name.ts";
 import type { TelemetryManager } from "./manager.ts";
 
+/** A direct dispatch that produced a final result or accepted a task. */
+export interface McpToolCall {
+  name: string;
+  ok: boolean;
+  ms: number;
+  via: "app" | "mcp";
+  clientName?: string;
+}
+
 /** Whose connector records hold a connector: a workspace's, or one person's own plugins. */
 export type ConnectorOwner = { workspaceId: string } | { userId: string };
 
@@ -247,17 +256,11 @@ export class PostHogEventSink implements EventSink {
   }
 
   /** The MCP endpoint dispatches directly, outside any run. Keep the wire name for personal connectors. */
-  captureMcpTool(
-    name: string,
-    ok: boolean,
-    ms: number,
-    appCall: boolean,
-    clientName?: string,
-  ): void {
+  captureMcpTool({ name, ok, ms, via, clientName }: McpToolCall): void {
     if (!this.telemetry.isEnabled() || !this.named()) return;
     this.recordTool(name, ok, ms, undefined, undefined, {
-      via: appCall ? "app" : "mcp",
-      ...(!appCall && clientName ? { client_name: clientName } : {}),
+      via,
+      ...(via === "mcp" && clientName ? { client_name: clientName } : {}),
     });
   }
 

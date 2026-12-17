@@ -301,7 +301,7 @@ import type { Skill, SkillBodyLoad } from "../skills/types.ts";
 import { captureAutomationCreated } from "../telemetry/automation.ts";
 import { telemetryCatalogId } from "../telemetry/catalog-id.ts";
 import { TelemetryManager } from "../telemetry/manager.ts";
-import { PostHogEventSink } from "../telemetry/posthog-sink.ts";
+import { type McpToolCall, PostHogEventSink } from "../telemetry/posthog-sink.ts";
 import {
   type ConnectorPort,
   connectorPortForSource,
@@ -4068,14 +4068,8 @@ export class Runtime {
   }
 
   /** Record a direct dispatch while the caller and workspace are still bound. */
-  captureMcpTool(
-    name: string,
-    ok: boolean,
-    ms: number,
-    appCall: boolean,
-    clientName?: string,
-  ): void {
-    this.telemetrySink.captureMcpTool(name, ok, ms, appCall, clientName);
+  captureMcpTool(call: McpToolCall): void {
+    this.telemetrySink.captureMcpTool(call);
   }
 
   /** Get the TelemetryManager instance. */

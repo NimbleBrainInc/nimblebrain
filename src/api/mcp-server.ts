@@ -1033,26 +1033,33 @@ function toolDispatch(
   appCall: boolean,
   clientName?: string,
 ): Dispatch {
+  const via = appCall ? "app" : "mcp";
   // Only a dispatch counts. Role, permission and capability refusals run no tool.
   return (ctx, execute) =>
     runWithRequestContext(ctx, async () => {
       const start = performance.now();
-      let ok = false;
+      // A request for input is an intermediate answer. Count only the completed retry.
+      let ok: boolean | undefined = false;
       try {
         const result = await execute();
-        ok = !("isError" in result && result.isError);
+        ok =
+          "inputRequired" in result && result.inputRequired
+            ? undefined
+            : !("isError" in result && result.isError);
         return result;
       } finally {
-        try {
-          runtime.captureMcpTool(
-            name,
-            ok,
-            Math.round(performance.now() - start),
-            appCall,
-            clientName,
-          );
-        } catch {
-          // Telemetry must never change the tool's answer.
+        if (ok !== undefined) {
+          try {
+            runtime.captureMcpTool({
+              name,
+              ok,
+              ms: Math.round(performance.now() - start),
+              via,
+              clientName,
+            });
+          } catch {
+            // Telemetry must never change the tool's answer.
+          }
         }
       }
     });
