@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+## [0.98.0] - 2026-12-17
+
+### Added
+
+- Two counters for runs on an agent worker pool: `nb_agent_runtime_failures_total{code}` counts each run that failed because its agent runtime did (`agent_busy`, `agent_unreachable`, `agent_connection_lost`, and the rest), and `nb_native_fallback_total{term}` counts each run sent to the built-in engine because the worker cannot hold its terms ([docs](https://docs.nimblebrain.ai/deploy/observability/), [#2469](https://github.com/NimbleBrainInc/nimblebrain/pull/2469)).
+- A tool call an outside client makes at `/mcp/<wsId>` is recorded like one from the web app, naming the client, so the logs show which outside clients call which tools ([#2468](https://github.com/NimbleBrainInc/nimblebrain/pull/2468)).
+- The `usage/v1` schema, and a writer in both server SDKs, for a server to report what a tool call used (ADR-0084); the runtime does not read the report yet ([#2471](https://github.com/NimbleBrainInc/nimblebrain/pull/2471)).
+
 ## [0.97.0] - 2026-12-16
 
 ### Added
