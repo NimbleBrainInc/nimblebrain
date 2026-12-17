@@ -178,6 +178,19 @@ The runtime keeps chat, scheduled work and files in plugins it calls over MCP. E
 
 `degraded` counts runs that finished with a tool call that failed and was never retried to success: an email that was not sent, or a record that was not written. Alert on the ratio of `failure` to all runs. Leave `degraded` out of a paging alert and read it in the run list: most degraded runs are a task acting on something its user deleted, such as a draft or message that no longer exists, which the user fixes and on-call cannot. There is no task or workspace label: both are unbounded, and the run record names the task.
 
+### Agent runtime metrics
+
+For an installation whose [`execution.default`](/config/nimblebrain-json/#execution) is an agent runtime rather than the native engine:
+
+| Metric | Type | Labels | What it says |
+|---|---|---|---|
+| `nb_agent_runtime_failures_total` | counter | `code` | Runs (a chat turn or a task run) that ended because their agent runtime failed, once per run, by `code`: `agent_busy` (every worker stayed at its session cap for the whole wait), `agent_unreachable` (the worker never answered), `agent_contract_mismatch` (the runtime refused the agent's answer), `agent_model_unavailable` (the agent refused the run's model), `agent_connection_lost` (the worker went away mid-turn, as in a rollout or a crash), or `agent_other` (a failure the agent classified itself). |
+| `nb_native_fallback_total` | counter | `term` | Runs sent to the native runtime because the default cannot hold their terms, by the `term` it could not hold: `spend_accounts` or `max_run_input_tokens`. |
+
+Every label value of both counters is exported at 0 from boot, so `increase()` counts the first event. A run that was cancelled or reached its own deadline is not a failure and is not counted, nor is a run on the native engine. Alert on a sustained `agent_busy` rate: the worker pool is too small for the load.
+
+A run falls back only when the default has no spend gate and the model gateway does not hold the run to its grant. An installation whose default is the native runtime never counts a fallback, since nothing falls back. A count of 0 over a long window means no run needs the native path.
+
 ### Notification poll metrics
 
 An app can declare an [outbox](/config/nimblebrain-json/#notifications) — a resource the runtime reads on a schedule for facts the app recorded that nobody asked for. That poll is a standing background cost, so it is metered by what it costs rather than by what it carried:
