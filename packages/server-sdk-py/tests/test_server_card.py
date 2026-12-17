@@ -271,13 +271,11 @@ def test_a_server_serves_one_card() -> None:
         sdk.add_server_card(mcp, description="again")
 
 
-def test_a_placement_size_is_deprecated_and_left_out_of_the_card() -> None:
-    mcp = FastMCP("com.example/sized", version="1.0.0")
-    with pytest.warns(DeprecationWarning, match="size"):
-        card = sdk.add_server_card(
-            mcp,
+def test_a_placement_that_sets_size_is_refused() -> None:
+    placement: Any = {"slot": "main", "resourceUri": "ui://a/b", "size": "full"}
+    with pytest.raises(ValueError, match=r"a placement has no \['size'\]"):
+        sdk.add_server_card(
+            FastMCP("com.example/sized", version="1.0.0"),
             description="ok",
-            placements=[{"slot": "main", "resourceUri": "ui://a/b", "size": "full"}],
+            placements=[placement],
         )
-    placements = card["_meta"][sdk.HOST_META_KEY]["placements"]
-    assert placements == [{"slot": "main", "resourceUri": "ui://a/b"}]
