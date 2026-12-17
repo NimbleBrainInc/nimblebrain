@@ -41,7 +41,9 @@ const USAGE_REPORT_DESCRIPTION =
   'Defaults to `scope: "user"` — only your own spend. ' +
   '`scope: "org"` reports every user\'s usage and requires org admin; ' +
   'pair it with `groupBy: "user"` for a per-user breakdown. ' +
-  "`workspaceId`, `userId`, `model`, and `origin` narrow the calls counted.";
+  "`workspaceId`, `userId`, `model`, and `origin` narrow the calls counted. " +
+  "Tool usage comes back in `tools` by server, meter and unit, split further by " +
+  "`toolGroupBy` when set, and `servers` lists the servers that reported any.";
 
 /**
  * Resolve the owner filter and scope for a request, enforcing the org-admin
@@ -118,6 +120,7 @@ export function createUsageSource(runtime: Runtime, eventSink: EventSink): McpSo
             to: args.to,
             ownerFilter: resolved.ownerFilter,
             stackBy: args.stackBy,
+            toolGroupBy: args.toolGroupBy,
             filters: {
               workspaceId: args.workspaceId,
               userId: args.userId,

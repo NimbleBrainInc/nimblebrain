@@ -17,8 +17,16 @@ export declare const USAGE_GROUP_BYS: readonly ["day", "conversation", "model", 
  * tenant's whole history.
  */
 export declare const USAGE_STACK_BYS: readonly ["model", "user", "origin", "provider", "workspace"];
-/** Who a call was for. Mirrors `LlmCallOrigin` in `src/usage/types.ts`. */
-export declare const USAGE_ORIGINS: readonly ["chat", "task", "system"];
+/**
+ * Who a call was for. Mirrors `ToolCallOrigin` in `src/usage/types.ts`: a model
+ * call's origins (`LlmCallOrigin`), plus `direct`, which only a tool line carries.
+ */
+export declare const USAGE_ORIGINS: readonly ["chat", "task", "system", "direct"];
+/**
+ * The dimensions tool usage can be grouped by (`toolGroupBy`). `client` is the
+ * outside client's self-reported name, which only a call at `/mcp/<wsId>` carries.
+ */
+export declare const USAGE_TOOL_GROUP_BYS: readonly ["server", "meter", "workspace", "user", "client", "origin"];
 export declare const UsageReportInput: import("@sinclair/typebox").TObject<{
     scope: TOptional<import("@sinclair/typebox").TUnsafe<"org" | "user">>;
     period: TOptional<import("@sinclair/typebox").TUnsafe<"all" | "day" | "month" | "week">>;
@@ -29,12 +37,14 @@ export declare const UsageReportInput: import("@sinclair/typebox").TObject<{
     workspaceId: TOptional<import("@sinclair/typebox").TString>;
     userId: TOptional<import("@sinclair/typebox").TString>;
     model: TOptional<import("@sinclair/typebox").TString>;
-    origin: TOptional<import("@sinclair/typebox").TUnsafe<"chat" | "system" | "task">>;
+    origin: TOptional<import("@sinclair/typebox").TUnsafe<"chat" | "direct" | "system" | "task">>;
+    toolGroupBy: TOptional<import("@sinclair/typebox").TUnsafe<"client" | "meter" | "origin" | "server" | "user" | "workspace">>;
 }>;
 export type UsageReportInput = Static<typeof UsageReportInput>;
 export type UsageGroupBy = (typeof USAGE_GROUP_BYS)[number];
 export type UsageStackBy = (typeof USAGE_STACK_BYS)[number];
 export type UsageOrigin = (typeof USAGE_ORIGINS)[number];
+export type UsageToolGroupBy = (typeof USAGE_TOOL_GROUP_BYS)[number];
 export declare const UsageTokenBreakdown: import("@sinclair/typebox").TObject<{
     /** Non-cached input tokens. */
     input: import("@sinclair/typebox").TNumber;
@@ -98,6 +108,7 @@ export declare const UsageBreakdownEntry: import("@sinclair/typebox").TObject<{
 }>;
 export type UsageBreakdownEntry = Static<typeof UsageBreakdownEntry>;
 export declare const UsageToolEntry: import("@sinclair/typebox").TObject<{
+    key: TOptional<import("@sinclair/typebox").TUnion<[import("@sinclair/typebox").TString, import("@sinclair/typebox").TNull]>>;
     server: import("@sinclair/typebox").TString;
     meter: import("@sinclair/typebox").TString;
     unit: import("@sinclair/typebox").TString;
@@ -110,6 +121,11 @@ export declare const UsageToolEntry: import("@sinclair/typebox").TObject<{
     unpricedEntries: import("@sinclair/typebox").TInteger;
 }>;
 export type UsageToolEntry = Static<typeof UsageToolEntry>;
+export declare const UsageToolServer: import("@sinclair/typebox").TObject<{
+    server: import("@sinclair/typebox").TString;
+    entries: import("@sinclair/typebox").TInteger;
+}>;
+export type UsageToolServer = Static<typeof UsageToolServer>;
 export declare const UsageReportOutput: import("@sinclair/typebox").TObject<{
     scope: import("@sinclair/typebox").TUnsafe<"org" | "user">;
     period: import("@sinclair/typebox").TObject<{
@@ -139,6 +155,7 @@ export declare const UsageReportOutput: import("@sinclair/typebox").TObject<{
         cacheHitRate: TOptional<import("@sinclair/typebox").TNumber>;
     }>;
     tools: import("@sinclair/typebox").TArray<import("@sinclair/typebox").TObject<{
+        key: TOptional<import("@sinclair/typebox").TUnion<[import("@sinclair/typebox").TString, import("@sinclair/typebox").TNull]>>;
         server: import("@sinclair/typebox").TString;
         meter: import("@sinclair/typebox").TString;
         unit: import("@sinclair/typebox").TString;
@@ -149,6 +166,10 @@ export declare const UsageReportOutput: import("@sinclair/typebox").TObject<{
         }>>;
         entries: import("@sinclair/typebox").TInteger;
         unpricedEntries: import("@sinclair/typebox").TInteger;
+    }>>;
+    servers: import("@sinclair/typebox").TArray<import("@sinclair/typebox").TObject<{
+        server: import("@sinclair/typebox").TString;
+        entries: import("@sinclair/typebox").TInteger;
     }>>;
     models: import("@sinclair/typebox").TArray<import("@sinclair/typebox").TObject<{
         /** The model string with its provider prefix and date suffix stripped. */

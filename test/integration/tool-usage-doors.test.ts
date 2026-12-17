@@ -226,6 +226,7 @@ describe("/mcp/<wsId>", () => {
       quantity: "1",
       cost: { amount: "0.005", unit: "USD" },
       clientName: CLIENT,
+      origin: "direct",
     });
     expect(lines[0]?.userId).toBeTruthy();
     expect(lines[1]).toMatchObject({ meter: "search.result", status: "estimated" });
@@ -256,6 +257,7 @@ describe("/mcp/<wsId>", () => {
       tool: "research",
       workspaceId: TEST_WORKSPACE_ID,
       clientName: CLIENT,
+      origin: "direct",
     });
   });
 });
@@ -280,7 +282,7 @@ describe("REST door", () => {
     expect(lines[0]).toMatchObject({
       server: SOURCE,
       workspaceId: TEST_WORKSPACE_ID,
-      origin: "system",
+      origin: "direct",
     });
     expect(lines[0]?.userId).toBeTruthy();
     expect(lines[0]).not.toHaveProperty("clientName");

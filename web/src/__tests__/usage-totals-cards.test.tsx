@@ -29,12 +29,25 @@ defineHappyDomErrorClasses();
 const React = await import("react");
 const ReactDOMClient = await import("react-dom/client");
 const { act } = await import("react");
-const { UsageTotalsCards, StatCard, resolveRangePreset } = await import(
-  "../pages/settings/usage-shared"
-);
-const { OrgUsageBody, UsageFilterBar, reportArgs, rangeFor, labelFor, seriesFor } = await import(
-  "../pages/settings/OrgUsageTab"
-);
+const {
+  UsageTotalsCards,
+  StatCard,
+  resolveRangePreset,
+  ORIGIN_LABELS,
+  formatDecimal,
+  formatQuantity,
+  formatCurrencyAmount,
+  addDecimalStrings,
+} = await import("../pages/settings/usage-shared");
+const {
+  OrgUsageBody,
+  UsageFilterBar,
+  ToolUsageSection,
+  reportArgs,
+  rangeFor,
+  labelFor,
+  seriesFor,
+} = await import("../pages/settings/OrgUsageTab");
 const { OVERFLOW_COLOR } = await import("../components/charts/CostChart");
 type UsageFilterState = Parameters<typeof UsageFilterBar>[0]["filters"];
 const NO_LABELS = { users: new Map(), workspaces: new Map(), deletedWorkspaces: new Map() };
@@ -220,6 +233,7 @@ describe("the per-user breakdown row carries the same two signals", () => {
       period: { from: "2026-08-01", to: "2026-08-08" },
       totals: totals({ runs: 178 }),
       tools: [],
+      servers: [],
       models: [],
       // The body reads `breakdowns.user`, not `breakdown` — the per-dimension
       // map is what the org view groups by.
@@ -370,6 +384,7 @@ function filterState(over: Partial<UsageFilterState> = {}): UsageFilterState {
     range: "last7",
     custom: { from: "2026-03-01", to: "2026-03-10" },
     groupBy: "model",
+    toolGroupBy: "server",
     ...over,
   };
 }
@@ -383,6 +398,7 @@ describe("filters become report arguments", () => {
       to: "2026-03-10",
       groupBy: ["model", "day", "origin"],
       stackBy: "model",
+      toolGroupBy: "server",
     });
     const args = reportArgs(
       filterState({
@@ -495,5 +511,234 @@ describe("the filter bar", () => {
       select.dispatchEvent(new WindowEvent("change", { bubbles: true }));
     });
     expect((next as UsageFilterState | null)?.workspaceId).toBe("ws_003335b14591adb0");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Tool usage (ADR-0084): rows as the server summed them, quantities in their
+// own unit, cost only where a provider reported one, and no total that adds
+// quantities across meters.
+// ---------------------------------------------------------------------------
+
+type ToolSectionProps = Parameters<typeof ToolUsageSection>[0];
+
+const TOOL_ROWS: ToolSectionProps["tools"] = [
+  {
+    key: "editor",
+    server: "acme-search",
+    meter: "search.request",
+    unit: "request",
+    quantity: "1240",
+    cost: { amount: "6.2000", unit: "USD" },
+    entries: 1240,
+    unpricedEntries: 0,
+  },
+  {
+    key: null,
+    server: "acme-search",
+    meter: "search.request",
+    unit: "request",
+    quantity: "1",
+    cost: { amount: "0.0050", unit: "USD" },
+    entries: 3,
+    unpricedEntries: 2,
+  },
+  {
+    key: "editor",
+    server: "acme-fetch",
+    meter: "page.render",
+    unit: "page",
+    quantity: "12.5",
+    entries: 4,
+    unpricedEntries: 4,
+  },
+];
+const TOOL_SERVERS: ToolSectionProps["servers"] = [
+  { server: "acme-fetch", entries: 4 },
+  { server: "acme-search", entries: 1243 },
+];
+
+function toolSection(over: Partial<ToolSectionProps> = {}): HTMLDivElement {
+  return render(
+    React.createElement(ToolUsageSection, {
+      tools: TOOL_ROWS,
+      servers: TOOL_SERVERS,
+      labels: NO_LABELS,
+      groupBy: "client",
+      selected: "client",
+      onGroupByChange: () => {},
+      ...over,
+    }),
+  );
+}
+
+describe("tool usage decimals are formatted as strings", () => {
+  test("quantities group their digits and carry their unit", () => {
+    expect(formatQuantity("1240", "request")).toBe("1,240 requests");
+    expect(formatQuantity("1", "page")).toBe("1 page");
+    expect(formatQuantity("1.000", "page")).toBe("1 page");
+    expect(formatQuantity("1234567.250", "second")).toBe("1,234,567.25 seconds");
+  });
+
+  test("a cost keeps every digit, padded to the currency's usual places", () => {
+    expect(formatCurrencyAmount("0.0075", "USD")).toBe("$0.0075");
+    expect(formatCurrencyAmount("1240", "USD")).toBe("$1,240.00");
+    expect(formatCurrencyAmount("2.5", "EUR")).toBe("€2.50");
+    // A well-formed code Intl has no symbol for is shown by its code.
+    expect(formatCurrencyAmount("3", "XQQ")).toContain("XQQ");
+  });
+
+  test("digits beyond a float's precision survive", () => {
+    expect(formatDecimal("12345678901234567.000000001")).toBe("12,345,678,901,234,567.000000001");
+    expect(addDecimalStrings("0.1", "0.2")).toBe("0.3");
+    expect(addDecimalStrings("6.2000", "0.0050")).toBe("6.2050");
+    expect(addDecimalStrings("9", "1")).toBe("10");
+  });
+
+  test("origin labels include direct", () => {
+    expect(ORIGIN_LABELS).toEqual({
+      chat: "Chat",
+      task: "Task",
+      system: "System",
+      direct: "Direct",
+    });
+  });
+});
+
+describe("the tool usage section", () => {
+  test("renders one row per group, with quantity, cost and unpriced count", () => {
+    const el = toolSection();
+    const rows = [...el.querySelectorAll("tbody tr")].map((tr) =>
+      [...tr.querySelectorAll("td")].map((td) => td.textContent),
+    );
+    expect(rows).toEqual([
+      ["editor", "acme-search", "search.request", "1,240 requests", "$6.20", "0"],
+      ["Unattributed", "acme-search", "search.request", "1 request", "$0.005", "2"],
+      ["editor", "acme-fetch", "page.render", "12.5 pages", "—", "4"],
+    ]);
+    const heads = [...el.querySelectorAll("thead th")].map((th) => th.textContent);
+    expect(heads).toEqual(["Client", "Server", "Meter", "Quantity", "Cost", "Unpriced"]);
+  });
+
+  test("totals cost per currency only, and says how many entries had no price", () => {
+    const el = toolSection();
+    expect(el.textContent).toContain("Reported cost: $6.205.");
+    expect(el.textContent).toContain("6 entries could not be priced.");
+    // Quantities are never added across rows: 1,240 + 1 + 12.5 appears nowhere.
+    expect(el.textContent).not.toContain("1,253.5");
+  });
+
+  test("keeps currencies apart", () => {
+    const el = toolSection({
+      tools: [
+        { ...TOOL_ROWS[0]!, cost: { amount: "1", unit: "USD" } },
+        { ...TOOL_ROWS[1]!, cost: { amount: "2", unit: "EUR" }, unpricedEntries: 0 },
+      ],
+    });
+    expect(el.textContent).toContain("Reported cost: €2.00 · $1.00.");
+    expect(el.textContent).not.toContain("could not be priced");
+  });
+
+  test("lists the servers that reported", () => {
+    const el = toolSection();
+    expect(el.textContent).toContain(
+      "Servers reporting usage: acme-fetch (4 entries), acme-search (1,243 entries).",
+    );
+  });
+
+  test("an empty period says no server reported usage", () => {
+    const el = toolSection({ tools: [], servers: [] });
+    expect(el.textContent).toContain("No server reported usage in this period.");
+    expect(el.querySelector("table")).toBeNull();
+  });
+
+  test("grouped by server, the key is not shown twice", () => {
+    const el = toolSection({
+      tools: [TOOL_ROWS[0]!, TOOL_ROWS[2]!].map((r) => ({ ...r, key: r.server })),
+      groupBy: "server",
+      selected: "server",
+    });
+    const heads = [...el.querySelectorAll("thead th")].map((th) => th.textContent);
+    expect(heads).toEqual(["Server", "Meter", "Quantity", "Cost", "Unpriced"]);
+  });
+
+  test("workspace, user and origin keys resolve through the page's labels", () => {
+    const labels = {
+      users: new Map([["usr_a", { id: "usr_a", email: "a@example.com", displayName: "Ada" }]]),
+      workspaces: new Map(),
+      deletedWorkspaces: new Map(),
+    };
+    const el = toolSection({
+      tools: [{ ...TOOL_ROWS[0]!, key: "usr_a" }],
+      labels,
+      groupBy: "user",
+      selected: "user",
+    });
+    expect(el.querySelector("tbody td")?.textContent).toBe("Adaa@example.com");
+    mounted?.unmount();
+    mounted = null;
+    const byOrigin = toolSection({
+      tools: [{ ...TOOL_ROWS[0]!, key: "direct" }],
+      groupBy: "origin",
+      selected: "origin",
+    });
+    expect(byOrigin.querySelector("tbody td")?.textContent).toBe("Direct");
+  });
+
+  test("the picker offers every dimension and reports a change", () => {
+    let next: string | null = null;
+    const el = toolSection({
+      onGroupByChange: (d) => {
+        next = d;
+      },
+    });
+    const select = el.querySelector("#usage-tool-group") as HTMLSelectElement;
+    expect(el.querySelector('label[for="usage-tool-group"]')).not.toBeNull();
+    expect([...select.options].map((o) => o.textContent)).toEqual([
+      "Server",
+      "Meter",
+      "Workspace",
+      "User",
+      "Client",
+      "Origin",
+    ]);
+    const setValue = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")?.set;
+    const WindowEvent = window.Event;
+    act(() => {
+      setValue?.call(select, "meter");
+      select.dispatchEvent(new WindowEvent("change", { bubbles: true }));
+    });
+    expect(next as string | null).toBe("meter");
+  });
+
+  test("the picker's dimension is sent as toolGroupBy", () => {
+    const args = reportArgs(filterState({ toolGroupBy: "client" }), {
+      from: "2026-03-01",
+      to: "2026-03-10",
+    });
+    expect(args.toolGroupBy).toBe("client");
+  });
+
+  test("the page body renders the tool section with no model usage", () => {
+    const el = render(
+      React.createElement(OrgUsageBody, {
+        report: {
+          scope: "org",
+          period: { from: "2026-08-01", to: "2026-08-08" },
+          totals: totals({ llmCalls: 0 }),
+          tools: TOOL_ROWS,
+          servers: TOOL_SERVERS,
+          models: [],
+          breakdowns: {},
+          breakdown: [],
+        } as Parameters<typeof OrgUsageBody>[0]["report"],
+        labels: NO_LABELS,
+        groupBy: "model",
+        toolGroupBy: "client",
+      }),
+    );
+    expect(el.textContent).toContain("No usage data for this period.");
+    expect(el.textContent).toContain("Tool usage");
+    expect(el.textContent).toContain("1,240 requests");
   });
 });

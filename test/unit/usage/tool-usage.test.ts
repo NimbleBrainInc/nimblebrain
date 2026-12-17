@@ -278,7 +278,7 @@ describe("recordToolUsage", () => {
     expect(lines()[0]).not.toHaveProperty("conversationId");
   });
 
-  test("takes explicit attribution outside any request context", () => {
+  test("takes a door's explicit attribution outside any request context, as direct", () => {
     const { lines } = withLedger();
     recordToolUsage("srv-door__find", readUsageReport({ [USAGE_META_KEY]: REPORT }) ?? [], {
       userId: "usr_2",
@@ -288,12 +288,35 @@ describe("recordToolUsage", () => {
     expect(lines()).toHaveLength(2);
     expect(lines()[0]).toMatchObject({
       kind: "tool",
-      origin: "system",
+      origin: "direct",
       userId: "usr_2",
       workspaceId: WS,
       server: "srv-door",
       clientName: "editor",
     });
+  });
+
+  test("a door's attribution is direct even inside a request scope", () => {
+    const { lines } = withLedger();
+    runWithRequestContext({ identity: USER, workspaceId: WS }, () =>
+      recordToolUsage(
+        "srv-door-scoped__find",
+        readUsageReport({ [USAGE_META_KEY]: REPORT }) ?? [],
+        {
+          userId: "usr_1",
+          workspaceId: WS,
+        },
+      ),
+    );
+    expect(lines().map((l) => l.origin)).toEqual(["direct", "direct"]);
+  });
+
+  test("a call in a workspace outside any run, with no door attribution, stays system", () => {
+    const { lines } = withLedger();
+    runWithRequestContext({ identity: USER, workspaceId: WS }, () =>
+      recordToolUsage("srv-bg__find", readUsageReport({ [USAGE_META_KEY]: REPORT }) ?? []),
+    );
+    expect(lines()[0]).toMatchObject({ origin: "system" });
   });
 
   test("refuses a line with no user or no workspace, and still counts it", async () => {
@@ -369,7 +392,12 @@ describe("MetricsEventSink", () => {
       }),
     );
     expect(lines()).toHaveLength(4);
-    expect(lines()[0]).toMatchObject({ userId: "usr_3", workspaceId: WS, server: "search" });
+    expect(lines()[0]).toMatchObject({
+      userId: "usr_3",
+      workspaceId: WS,
+      server: "search",
+      origin: "direct",
+    });
     expect(lines()[0]).not.toHaveProperty("clientName");
     expect(lines()[2]).toMatchObject({ clientName: "editor" });
   });

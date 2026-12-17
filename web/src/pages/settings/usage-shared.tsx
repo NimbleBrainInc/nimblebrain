@@ -1,5 +1,5 @@
-// The org usage view's presentation pieces: date ranges, dimension labels, and
-// the totals cards.
+// The org usage view's presentation pieces: date ranges, dimension labels,
+// tool usage's decimal formatting, and the totals cards.
 //
 // Separate from OrgUsageTab because the pieces are about presenting a usage
 // report rather than about that page, and because the cards carry judgments
@@ -9,6 +9,7 @@
 import { useId, useState } from "react";
 import type {
   UsageBreakdownEntry,
+  UsageReportInput,
   UsageReportOutput,
   UsageTokenBreakdown,
 } from "../../_generated/platform-schemas/usage";
@@ -90,12 +91,89 @@ export const DIMENSION_OPTIONS: { value: UsageDimension; label: string }[] = [
   { value: "origin", label: "Origin" },
 ];
 
-/** Labels for the `origin` keys the ledger records. */
+/** Labels for the `origin` keys the ledger records. `direct` is on tool lines only. */
 export const ORIGIN_LABELS: Record<string, string> = {
   chat: "Chat",
   task: "Task",
   system: "System",
+  direct: "Direct",
 };
+
+/** The dimensions the tool usage table can be grouped by (`toolGroupBy`). */
+export type ToolDimension = NonNullable<UsageReportInput["toolGroupBy"]>;
+
+export const TOOL_DIMENSION_OPTIONS: { value: ToolDimension; label: string }[] = [
+  { value: "server", label: "Server" },
+  { value: "meter", label: "Meter" },
+  { value: "workspace", label: "Workspace" },
+  { value: "user", label: "User" },
+  { value: "client", label: "Client" },
+  { value: "origin", label: "Origin" },
+];
+
+// ── Tool usage decimals ────────────────────────────────────────────
+//
+// Tool quantities and costs arrive as exact decimal strings the server summed.
+// They are formatted as strings and added with integers, never parsed into
+// floats, so a sum of many small costs does not drift.
+
+/**
+ * A non-negative decimal string for display: integer digits grouped, trailing
+ * fraction zeros dropped past `minFraction`, padded up to it. `"1240.50"` →
+ * `"1,240.5"`; with `minFraction` 2, `"12"` → `"12.00"`.
+ */
+export function formatDecimal(value: string, minFraction = 0): string {
+  const [rawInt = "0", rawFrac = ""] = value.split(".");
+  const int = rawInt.replace(/^0+(?=\d)/, "") || "0";
+  const grouped = int.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+  let frac = rawFrac.replace(/0+$/, "");
+  if (frac.length < minFraction) frac = frac.padEnd(minFraction, "0");
+  return frac ? `${grouped}.${frac}` : grouped;
+}
+
+/** The exact sum of two non-negative decimal strings. */
+export function addDecimalStrings(a: string, b: string): string {
+  const [ai = "0", af = ""] = a.split(".");
+  const [bi = "0", bf = ""] = b.split(".");
+  const scale = Math.max(af.length, bf.length);
+  const sum = BigInt(ai + af.padEnd(scale, "0")) + BigInt(bi + bf.padEnd(scale, "0"));
+  if (scale === 0) return sum.toString();
+  const digits = sum.toString().padStart(scale + 1, "0");
+  return `${digits.slice(0, -scale)}.${digits.slice(-scale)}`;
+}
+
+/** A quantity with its unit, plural unless it is exactly one: `"1,240 requests"`. */
+export function formatQuantity(quantity: string, unit: string): string {
+  const one = /^0*1(\.0*)?$/.test(quantity);
+  return `${formatDecimal(quantity)} ${one ? unit : `${unit}s`}`;
+}
+
+/**
+ * A reported cost in its currency, every digit kept: `"0.0075"` USD →
+ * `"$0.0075"`, `"12"` USD → `"$12.00"`. The currency's symbol and its usual
+ * fraction digits come from `Intl`; the digits are the string's. An unknown
+ * code is shown after the amount.
+ */
+export function formatCurrencyAmount(amount: string, currency: string): string {
+  let format: Intl.NumberFormat;
+  try {
+    format = new Intl.NumberFormat("en-US", { style: "currency", currency });
+  } catch {
+    return `${formatDecimal(amount)} ${currency}`;
+  }
+  const digits = formatDecimal(amount, format.resolvedOptions().minimumFractionDigits ?? 2);
+  let out = "";
+  let placed = false;
+  for (const part of format.formatToParts(1)) {
+    if (["integer", "group", "decimal", "fraction"].includes(part.type)) {
+      if (!placed) out += digits;
+      placed = true;
+    } else {
+      out += part.value;
+    }
+  }
+  return out;
+}
 
 export function formatNumber(n: number): string {
   return n.toLocaleString();

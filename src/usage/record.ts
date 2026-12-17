@@ -34,6 +34,7 @@ import type {
   LlmCallOrigin,
   ModelUsageLedgerEntry,
   TokenUsage,
+  ToolCallOrigin,
   ToolUsageItem,
   ToolUsageLedgerEntry,
 } from "./types.ts";
@@ -166,9 +167,11 @@ export function recordLlmCall(args: {
 /**
  * Who a tool call was for, named by its door rather than read from the scope.
  *
- * Only for a door that records after the call's request context has ended (the
- * REST door emits its call record outside it). The values are the door's own
- * request identity and workspace, never anything the call or its result said.
+ * Only a door passes it: the REST doors and `/mcp/<wsId>` record after the
+ * call's request context has ended, and a task outcome polled at `/mcp` is
+ * recorded under the poll's. The values are the door's own request identity and
+ * workspace, never anything the call or its result said. A call through a door
+ * belongs to no run, so its lines are `direct`.
  */
 export interface ToolUsageAttribution {
   userId: string | null;
@@ -182,9 +185,11 @@ export interface ToolUsageAttribution {
  * `nb_tool_usage_reports_total` increment per entry.
  *
  * `name` is the tool as the door or run named it, `<source>__<tool>`: the
- * source is the line's `server`, the rest its `tool`. Attribution follows
- * `recordLlmCall`: origin, run and conversation come from the ambient request
- * context, and so do the user and workspace unless `attribution` names them. A
+ * source is the line's `server`, the rest its `tool`. A run's call is
+ * attributed as `recordLlmCall` attributes a model call: origin, user,
+ * workspace, run and conversation from the ambient request context. A door's
+ * call names its user and workspace in `attribution` and is `direct`, since it
+ * belongs to no chat or task run. A
  * report with no user or no workspace is logged and kept off the ledger, as a
  * model call is; the counter still counts it.
  */
@@ -210,10 +215,11 @@ export function recordToolUsage(
     });
     return;
   }
+  const origin: ToolCallOrigin = attribution ? "direct" : originOf();
   const base = {
     kind: "tool" as const,
     ts: new Date().toISOString(),
-    origin: originOf(),
+    origin,
     userId,
     workspaceId,
     // Each id under its own name, as on a model call's line.
