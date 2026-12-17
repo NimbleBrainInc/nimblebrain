@@ -112,7 +112,8 @@ not may put `_meta` where a model reads it.
 **A task-augmented call reports on the result it completes with** (ADR-0046), not
 on the task handle, because what a long call used is known only when it ends. The
 host reads it when it reads the outcome, and attributes it to the call that started
-the task.
+the task. A client may read a terminal outcome any number of times, so the host
+records a task's report once, keyed by its task id; every read still strips it.
 
 **Only what a call does is reported.** Work a server does on its own schedule has
 no call and no attribution, and a subscription, a plan fee, or a credit top-up is
@@ -224,7 +225,7 @@ keep their meter, unit, and quantity, so none rewrites past usage:
   run's grant, which ADR-0083 makes money.
 - **What a tenant is charged** for tool usage, if anything.
 - **A report that settles after the call**, a correction to one already recorded,
-  and a report delivered twice, which no path produces today.
+  and a server sending a second report for one call, which no path produces today.
 
 The identifier is ours; it changes only if a shared shape is standardized, which
 needs other implementations first.
