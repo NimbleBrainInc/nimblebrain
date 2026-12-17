@@ -15,6 +15,7 @@ import type { ConnectionState } from "../../connectors/runtime/connection.ts";
 import type { ConnectorUiMeta, PlacementDeclaration } from "../../connectors/runtime/types.ts";
 import type { ResourceLinkInfo } from "../../engine/content-helpers.ts";
 import type { EngineEventPayloads, SkillsLoadedEntry } from "../../engine/schemas/events.ts";
+import type { ToolUsageItem } from "../../usage/types.ts";
 import type * as Wire from "./events.ts";
 
 /** Every key across the members of a union. */
@@ -45,6 +46,7 @@ export type DriftConnectionState = AssertTrue<Restates<ConnectionState, Wire.Con
 export type DriftPlacement = AssertTrue<Restates<PlacementDeclaration, Wire.PlacementDeclaration>>;
 export type DriftConnectorUiMeta = AssertTrue<Restates<ConnectorUiMeta, Wire.ConnectorUiMeta>>;
 export type DriftResourceLink = AssertTrue<Restates<ResourceLinkInfo, Wire.ResourceLinkInfo>>;
+export type DriftToolUsageItem = AssertTrue<Restates<ToolUsageItem, Wire.ToolUsageItem>>;
 export type DriftSkillsLoadedEntry = AssertTrue<
   Restates<SkillsLoadedEntry, Wire.SkillsLoadedEntry>
 >;

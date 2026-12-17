@@ -313,8 +313,19 @@ export interface ToolDoneEvent {
   heldReason?: "tool_schema_pending";
   /** The tool whose instructions the result carries, and their hash. */
   schemaRead?: { name: string; hash: string };
+  /** What the call used, as the server reported it: one entry per meter. */
+  usage?: ToolUsageItem[];
   /** The workspace the call ran in. */
   workspaceId?: string;
+}
+
+/** One entry of a tool call's usage report. Every number is a decimal string. */
+export interface ToolUsageItem {
+  meter: string;
+  quantity: string;
+  unit: "request" | "result" | "page" | "token" | "check" | "second" | "byte";
+  status: "final" | "estimated";
+  cost?: { amount: string; unit: string };
 }
 
 /** A provider call completed. */

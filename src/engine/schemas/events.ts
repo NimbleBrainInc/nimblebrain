@@ -22,7 +22,7 @@ import type { ConnectorUiMeta, PlacementDeclaration } from "../../connectors/run
 import type { UnattendedDispatchClassification } from "../../orchestrator/unattended-dispatch.ts";
 import type { SealFailureReason } from "../../tools/credential-store.ts";
 import type { RelayedServerNotificationMethod } from "../../tools/server-notifications.ts";
-import type { TokenUsage } from "../../usage/types.ts";
+import type { TokenUsage, ToolUsageItem } from "../../usage/types.ts";
 import type { ResourceLinkInfo } from "../content-helpers.ts";
 import type { FinishReason, StopReason, ToolResult } from "../types.ts";
 
@@ -422,6 +422,11 @@ export const ToolDonePayload = Type.Object({
     }),
   ),
   schemaRead: Type.Optional(SchemaRead),
+  usage: Type.Optional(
+    opaque<ToolUsageItem[]>(
+      "What the call used, as the server reported it (ADR-0084): one entry per meter.",
+    ),
+  ),
   consecutiveRepeats: Type.Optional(Type.Number()),
   workspaceId: Type.Optional(
     Type.String({ description: "The workspace the call ran in, stamped by the runtime." }),
@@ -636,6 +641,11 @@ export const BridgeToolDonePayload = Type.Object({
   workspaceId: Type.Union([Type.String(), Type.Null()]),
   via: Type.Union([Type.Literal("shell"), Type.Literal("app"), Type.Literal("mcp")]),
   clientName: Type.Optional(Type.String()),
+  usage: Type.Optional(
+    opaque<ToolUsageItem[]>(
+      "What the call used, as the server reported it (ADR-0084): one entry per meter.",
+    ),
+  ),
 });
 export type BridgeToolDonePayload = Static<typeof BridgeToolDonePayload>;
 

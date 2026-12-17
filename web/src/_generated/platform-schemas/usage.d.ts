@@ -97,6 +97,19 @@ export declare const UsageBreakdownEntry: import("@sinclair/typebox").TObject<{
     stack: TOptional<import("@sinclair/typebox").TRecord<import("@sinclair/typebox").TString, import("@sinclair/typebox").TNumber>>;
 }>;
 export type UsageBreakdownEntry = Static<typeof UsageBreakdownEntry>;
+export declare const UsageToolEntry: import("@sinclair/typebox").TObject<{
+    server: import("@sinclair/typebox").TString;
+    meter: import("@sinclair/typebox").TString;
+    unit: import("@sinclair/typebox").TString;
+    quantity: import("@sinclair/typebox").TString;
+    cost: TOptional<import("@sinclair/typebox").TObject<{
+        amount: import("@sinclair/typebox").TString;
+        unit: import("@sinclair/typebox").TString;
+    }>>;
+    entries: import("@sinclair/typebox").TInteger;
+    unpricedEntries: import("@sinclair/typebox").TInteger;
+}>;
+export type UsageToolEntry = Static<typeof UsageToolEntry>;
 export declare const UsageReportOutput: import("@sinclair/typebox").TObject<{
     scope: import("@sinclair/typebox").TUnsafe<"org" | "user">;
     period: import("@sinclair/typebox").TObject<{
@@ -125,6 +138,18 @@ export declare const UsageReportOutput: import("@sinclair/typebox").TObject<{
         unpricedCalls: TOptional<import("@sinclair/typebox").TInteger>;
         cacheHitRate: TOptional<import("@sinclair/typebox").TNumber>;
     }>;
+    tools: import("@sinclair/typebox").TArray<import("@sinclair/typebox").TObject<{
+        server: import("@sinclair/typebox").TString;
+        meter: import("@sinclair/typebox").TString;
+        unit: import("@sinclair/typebox").TString;
+        quantity: import("@sinclair/typebox").TString;
+        cost: TOptional<import("@sinclair/typebox").TObject<{
+            amount: import("@sinclair/typebox").TString;
+            unit: import("@sinclair/typebox").TString;
+        }>>;
+        entries: import("@sinclair/typebox").TInteger;
+        unpricedEntries: import("@sinclair/typebox").TInteger;
+    }>>;
     models: import("@sinclair/typebox").TArray<import("@sinclair/typebox").TObject<{
         /** The model string with its provider prefix and date suffix stripped. */
         model: import("@sinclair/typebox").TString;

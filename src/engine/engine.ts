@@ -2752,6 +2752,7 @@ export class AgentEngine {
         name: gatedCall.name,
         id: gatedCall.id,
         finalResult,
+        reported: result,
         ms,
         resourceUri,
         outputText,

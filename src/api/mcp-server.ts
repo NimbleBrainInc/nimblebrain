@@ -94,6 +94,9 @@ import { IDENTITY_SOURCES, isPersonalConnectorName } from "../tools/identity-sou
 import { McpSource } from "../tools/mcp-source.ts";
 import type { ToolRegistry } from "../tools/registry.ts";
 import type { McpCaller, TaskOwnerContext, ToolSource } from "../tools/types.ts";
+import { recordToolUsage } from "../usage/record.ts";
+import { readUsageReport } from "../usage/tool-report.ts";
+import type { ToolUsageItem } from "../usage/types.ts";
 import { splitInnerToolName } from "../util/tool-name.ts";
 import { toWireJson } from "../util/wire-json.ts";
 import { listFileResources, readFileResource } from "./file-doors.ts";
@@ -108,6 +111,7 @@ import {
   TASKS_EXTENSION_ID,
   type TaskAwareSource,
   type TaskScope,
+  type TaskUsage,
 } from "./mcp-modern-tasks.ts";
 import { apiError } from "./types.ts";
 
@@ -172,6 +176,9 @@ export interface McpRequestContext {
  * (identity, workspace, grant). Constructed in `startServer`, threaded through
  * `AppContext`, used by `routes/mcp.ts`.
  */
+/** How many finished tasks' usage the door remembers recording. */
+const MAX_USAGE_RECORDED_TASKS = 10_000;
+
 export class McpServerHost {
   /** User-Agents already logged by `logRefusedClient`. */
   private readonly seenRefusedClients = new Set<string>();
@@ -182,6 +189,14 @@ export class McpServerHost {
    * get `-32602` and start the call again.
    */
   private readonly roundKey = randomBytes(32);
+  /**
+   * Tasks whose usage report is recorded already, so a terminal outcome polled
+   * any number of times is recorded once (ADR-0084). In process and bounded:
+   * the runtime runs one replica (see `src/api/AGENTS.md`, "Running more than
+   * one replica"), and the oldest ids leave first, long after their task's
+   * outcome has been read.
+   */
+  private readonly usageRecordedTasks = new Set<string>();
 
   /**
    * `runtime` serves `tools/list` (the caller's identity tools, via
@@ -191,6 +206,28 @@ export class McpServerHost {
    */
   constructor(runtime?: Runtime) {
     this.runtime = runtime ?? null;
+  }
+
+  /**
+   * Record a finished task's usage report once, attributed to the polling
+   * request's identity and workspace: the task's owner check makes them the
+   * ones that started it. No second `bridge.tool.done` goes out, since the
+   * task's acceptance was recorded as the call.
+   */
+  private recordTaskUsage(requestCtx: McpRequestContext, usage: TaskUsage): void {
+    const key = JSON.stringify([requestCtx.workspaceId, usage.source, usage.taskId]);
+    if (this.usageRecordedTasks.has(key)) return;
+    this.usageRecordedTasks.add(key);
+    if (this.usageRecordedTasks.size > MAX_USAGE_RECORDED_TASKS) {
+      const oldest = this.usageRecordedTasks.values().next().value;
+      if (oldest !== undefined) this.usageRecordedTasks.delete(oldest);
+    }
+    const clientName = usage.scoped ? undefined : clientNameOf(usage.meta);
+    recordToolUsage(`${usage.source}__${usage.toolName ?? "unknown"}`, usage.items, {
+      userId: requestCtx.identity?.id ?? null,
+      workspaceId: requestCtx.workspaceId,
+      ...(clientName ? { clientName } : {}),
+    });
   }
 
   /**
@@ -216,7 +253,9 @@ export class McpServerHost {
     } else {
       const taskReply = await answerModernTaskRequest(
         request,
-        modernTaskContext(this.runtime, requestCtx),
+        modernTaskContext(this.runtime, requestCtx, (usage) =>
+          this.recordTaskUsage(requestCtx, usage),
+        ),
         (meta) => taskScope(meta, requestCtx.workspaceId),
       );
       if (taskReply) return taskReply;
@@ -1045,14 +1084,24 @@ function toolDispatch(
     runWithRequestContext(ctx, async () => {
       const start = performance.now();
       let ok: boolean | undefined = false;
+      let usage: ToolUsageItem[] | null = null;
       try {
         const result = await execute();
         ok = callOutcome(result);
+        // A task's acceptance carries no report; its outcome does (`tasks/get`).
+        if ("_meta" in result) usage = readUsageReport(result._meta);
         return result;
       } finally {
         if (ok !== undefined) {
           const ms = Math.round(performance.now() - start);
-          recordDoorCall(runtime, ctx, { name, ok, ms, via, clientName });
+          recordDoorCall(runtime, ctx, {
+            name,
+            ok,
+            ms,
+            via,
+            ...(clientName ? { clientName } : {}),
+            ...(usage ? { usage } : {}),
+          });
         }
       }
     });
@@ -1068,7 +1117,14 @@ function callOutcome(result: object): boolean | undefined {
 function recordDoorCall(
   runtime: Runtime,
   ctx: RequestContext,
-  call: { name: string; ok: boolean; ms: number; via: "app" | "mcp"; clientName?: string },
+  call: {
+    name: string;
+    ok: boolean;
+    ms: number;
+    via: "app" | "mcp";
+    clientName?: string;
+    usage?: ToolUsageItem[];
+  },
 ): void {
   const { clientName, ...rest } = call;
   try {
@@ -1110,6 +1166,7 @@ function runsAsTask(
 function modernTaskContext(
   runtime: Runtime | null,
   requestCtx: McpRequestContext,
+  recordTaskUsage: (usage: TaskUsage) => void,
 ): ModernTaskContext | null {
   const identityId = requestCtx.identity?.id;
   if (!runtime || !identityId) return null;
@@ -1119,6 +1176,7 @@ function modernTaskContext(
     identityId,
     findSource: (name) =>
       runtime.getRegistryForWorkspace(wsId).findTaskAwareSource(name) as TaskAwareSource | null,
+    recordTaskUsage,
   };
 }
 

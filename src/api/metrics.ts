@@ -224,6 +224,19 @@ export const toolCallsTotal = new Counter({
 });
 
 /**
+ * Usage report entries received from tool calls (ADR-0084), one per entry, by
+ * the server that sent them and whether its figure is `final` or `estimated`.
+ * Never labeled by meter or unit: a meter is the server's own string, so as a
+ * label it would let any connected server mint series.
+ */
+export const toolUsageReportsTotal = new Counter({
+  name: "nb_tool_usage_reports_total",
+  help: "Tool usage report entries received, by server and status (final, estimated).",
+  labelNames: ["server", "status"] as const,
+  registers: [metricsRegistry],
+});
+
+/**
  * Tools promoted into the active set via nb__manage_tools (the model
  * activating a tool it intends to call), labeled by whether the promoted tool
  * was actually called later in the same run. `used="false"` is the
@@ -581,6 +594,16 @@ interface UsageForMetrics {
  * error rather than a silently-minted new series.
  */
 export type LlmUsageSource = "main" | "title" | "compaction";
+
+/**
+ * Count one entry of a tool call's usage report. Reached only from
+ * `src/usage/record.ts` (`recordToolUsage`), which also writes the ledger line,
+ * so the counter and the ledger cannot disagree about which entries arrived;
+ * `scripts/check-usage-record.ts` enforces it.
+ */
+export function recordToolUsageReport(server: string, status: "final" | "estimated"): void {
+  toolUsageReportsTotal.inc({ server, status });
+}
 
 /**
  * Record one LLM call's usage: a call increment plus token counts split into

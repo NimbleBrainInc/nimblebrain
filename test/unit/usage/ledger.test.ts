@@ -18,13 +18,13 @@ import {
   usageMonthsInRange,
   usageShardPath,
 } from "../../../src/usage/paths.ts";
-import type { UsageLedgerEntry } from "../../../src/usage/types.ts";
+import type { ModelUsageLedgerEntry } from "../../../src/usage/types.ts";
 
 function tmp(): string {
   return mkdtempSync(join(tmpdir(), "nb-ledger-unit-"));
 }
 
-function entry(over: Partial<UsageLedgerEntry> = {}): UsageLedgerEntry {
+function entry(over: Partial<ModelUsageLedgerEntry> = {}): ModelUsageLedgerEntry {
   return {
     ts: "2026-04-10T12:00:00Z",
     source: "main",
@@ -54,7 +54,7 @@ describe("UsageLedger.append", () => {
     const path = usageShardPath(dir, "2026-04", "inst-1");
     const lines = readFileSync(path, "utf-8").split("\n").filter(Boolean);
     expect(lines).toHaveLength(1);
-    expect((JSON.parse(lines[0] as string) as UsageLedgerEntry).model).toContain("sonnet");
+    expect((JSON.parse(lines[0] as string) as ModelUsageLedgerEntry).model).toContain("sonnet");
     rmSync(dir, { recursive: true, force: true });
   });
 
