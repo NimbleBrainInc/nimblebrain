@@ -69,3 +69,7 @@ version is one JSON document, emitted to the published tree at
 | `ai.nimblebrain.conversations` | `conversations/CONTRACT.md` | `schemas/contracts/conversations/v1/contract.json` | `conversations/runner/conformance.ts` |
 | `ai.nimblebrain.tasks` | `tasks/CONTRACT.md` | `schemas/contracts/tasks/v1/contract.json` | `tasks/runner/conformance.ts` |
 | `ai.nimblebrain.files` | `files/CONTRACT.md` | `schemas/contracts/files/v1/contract.json` | `files/runner/conformance.ts` |
+
+**A draft contract is its `CONTRACT.md` alone**, marked draft in its title: no sources, no
+document and no line in `SOURCES`, so nothing consumes it and it may change freely. Its
+document is published at 1.0 with its first implementation. `datasets/CONTRACT.md` is one.
