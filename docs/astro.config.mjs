@@ -222,6 +222,7 @@ export default defineConfig({
                     items: [
                       { label: 'Tools and annotations', slug: 'server-sdk/tools' },
                       { label: 'Host context', slug: 'server-sdk/host-context' },
+                      { label: 'Reporting usage', slug: 'server-sdk/usage' },
                       { label: 'Announcing changes', slug: 'server-sdk/announcing-changes' },
                       { label: 'Skills', slug: 'server-sdk/skills' },
                       { label: 'Facets', slug: 'server-sdk/facets' },

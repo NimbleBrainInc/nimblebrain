@@ -68,6 +68,15 @@ from nimblebrain_server_sdk.skills import (
     SkillsExtension,
     add_skills,
 )
+from nimblebrain_server_sdk.usage import (
+    USAGE_META_KEY,
+    USAGE_UNITS,
+    UsageMiddleware,
+    UsageStatus,
+    UsageUnit,
+    add_usage,
+    record_usage,
+)
 
 __all__ = [
     "ADDS",
@@ -91,6 +100,8 @@ __all__ = [
     "SERVER_CARD_MEDIA_TYPE",
     "SERVER_CARD_SCHEMA",
     "SKILLS_EXTENSION_ID",
+    "USAGE_META_KEY",
+    "USAGE_UNITS",
     "VERSION_UNSUPPORTED",
     "ErrorContractMiddleware",
     "FacetLevel",
@@ -105,11 +116,15 @@ __all__ = [
     "Principal",
     "SkillDefinition",
     "SkillsExtension",
+    "UsageMiddleware",
+    "UsageStatus",
+    "UsageUnit",
     "add_error_contract",
     "add_lifecycle_extension",
     "add_platform_extension",
     "add_server_card",
     "add_skills",
+    "add_usage",
     "announce_resource_list_changed",
     "contract_version_met",
     "facet_count",
@@ -123,6 +138,7 @@ __all__ = [
     "new_ulid",
     "preview_text",
     "read_host_context",
+    "record_usage",
     "record_view_meta",
 ]
 

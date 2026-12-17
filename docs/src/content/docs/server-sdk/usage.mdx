@@ -1,0 +1,65 @@
+---
+title: Reporting usage
+description: Report what each tool call used (requests, results, pages, checks, tokens) from a Python MCP server, so the host can show it beside model usage.
+---
+
+import { Aside, Code } from '@astrojs/starlight/components';
+import server from '@sdk-examples/search_usage.py?raw';
+import test from '@sdk-examples/test_search_usage.py?raw';
+
+A tool call can use things the host cannot see: a search request, a page render, an email check, a model's tokens. Only the server knows what a call used, and only the host knows who it was for. So the server reports what the call used on the call's own result, and the host attributes it to the person, workspace, run and client, records it, and shows it beside model usage.
+
+`record_usage(...)` records an entry where the spend happens. `add_usage(mcp)`, called once when the server is built, puts the call's report on its result.
+
+## A server that reports
+
+<Code code={server} lang="python" title="search_usage.py" />
+
+- **Record where the spend happens**, in the tool or in the provider code it calls. Outside a call, `record_usage` does nothing, so provider code calls it unconditionally.
+- **Name the work, never the provider.** A meter is a dotted lowercase name such as `search.request` or `email.validation`. Swapping the provider behind a tool keeps its meters, and the provider stays private.
+- **Pass a cost only when the provider returned one**, as `cost` with its `currency`. Never derive one from a rate. A credit is not a unit: report the thing the server asked for.
+- **Record what was used, even on failure.** A call that returns a tool error still carries its report.
+
+<Aside type="caution" title="Only to a host that asks">
+The host asks for a report by sending `_meta["ai.nimblebrain/usage"] = {}` on a `tools/call`. `add_usage` attaches a report only to a request that asked, because a client that did not ask may show a result's `_meta` to a model.
+</Aside>
+
+## The report
+
+A report is a list of entries, one per meter the call used, at `result._meta["ai.nimblebrain/usage"]`:
+
+```json
+{
+  "items": [
+    { "meter": "search.request", "quantity": "1", "unit": "request", "status": "final",
+      "cost": { "amount": "0.005", "unit": "USD" } },
+    { "meter": "search.result", "quantity": "3", "unit": "result", "status": "final" }
+  ]
+}
+```
+
+| Field | Rule |
+|---|---|
+| `meter` | A dotted lowercase name for what was used. [Recommended names](https://schemas.nimblebrain.ai/usage/v1/meters.json) are published; any name that fits the pattern is recorded. |
+| `quantity` | A non-negative decimal string. Entries of one meter, unit, status and cost unit are summed into one. |
+| `unit` | One of `request`, `result`, `page`, `token`, `check`, `second`, `byte` (`USAGE_UNITS`). |
+| `status` | `final` when the figure is what the provider said the call used; `estimated` when the server counted it itself. |
+| `cost` | Optional: what the provider said the entry cost, as a decimal `amount` and an ISO 4217 `unit`. It is the `{amount, unit}` shape MCP payment proposals use for a charge. |
+
+A report holds at most 16 entries. A call that records nothing gets no report, which the host reads as unknown, not zero. The shape is the published schema [`usage/v1`](https://schemas.nimblebrain.ai/usage/v1/usage.schema.json).
+
+`record_usage` raises `ValueError` for a meter, unit, status or currency outside these rules, since that is a programming error. A quantity or cost that is not a finite, non-negative number is logged and left out, so a provider figure gone wrong never fails the call.
+
+## Testing it
+
+Send the key a host sends, and read the report off the result:
+
+<Code code={test} lang="python" title="test_search_usage.py" />
+
+## Long-running tasks
+
+A task-augmented call reports on the result it completes with, not on the task handle, because what a long call used is known only when it ends. `add_usage` covers inline calls; a server whose task builds its result elsewhere puts the report on that result itself.
+
+## Servers in TypeScript
+
+`@nimblebrain/server-sdk` builds the same report from plain values: collect entries while the call runs, then return `withUsage(result, request.params._meta, entries)`.

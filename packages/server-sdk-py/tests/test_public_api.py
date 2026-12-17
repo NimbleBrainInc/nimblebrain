@@ -104,6 +104,7 @@ def test_all_is_unchanged() -> None:
         | SERVER_CARD
         | HOST_RESOURCES
         | HOST_CONTEXT
+        | USAGE
     )
 
 
@@ -117,6 +118,18 @@ HOST_CONTEXT = {
     "host_context",
     "is_host",
     "read_host_context",
+}
+
+
+#: Reporting what a tool call used, on its result.
+USAGE = {
+    "USAGE_META_KEY",
+    "USAGE_UNITS",
+    "UsageMiddleware",
+    "UsageStatus",
+    "UsageUnit",
+    "add_usage",
+    "record_usage",
 }
 
 
@@ -158,6 +171,8 @@ def test_wire_constants() -> None:
     )
     assert sdk.HOST_META_KEY == "ai.nimblebrain/host"
     assert sdk.HOST_CONTEXT_META_KEY == "ai.nimblebrain/context"
+    assert sdk.USAGE_META_KEY == "ai.nimblebrain/usage"
+    assert sdk.USAGE_UNITS == {"request", "result", "page", "token", "check", "second", "byte"}
     assert typing.get_args(sdk.Principal) == ("host", "person")
     assert sdk.PREVIEW_CHARS == 200
     assert rows.ELLIPSIS == "…"
@@ -369,3 +384,15 @@ def test_testing_names_its_public_helpers() -> None:
     assert typing.get_args(testing.Mode.__value__) == ("auto", "legacy")
     for check in (testing.served_skills, testing.served_facets):
         assert typing.get_type_hints(check)["mode"] is testing.Mode
+
+
+def test_usage_call_shapes() -> None:
+    assert params(sdk.record_usage) == [
+        ("meter", POS, E),
+        ("quantity", POS, E),
+        ("unit", POS, E),
+        ("status", KW, "final"),
+        ("cost", KW, None),
+        ("currency", KW, None),
+    ]
+    assert params(sdk.add_usage) == [("mcp", POS, E)]

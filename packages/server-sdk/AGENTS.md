@@ -5,7 +5,7 @@ Scope: `packages/server-sdk/`, `@nimblebrain/server-sdk`. The TypeScript counter
 needs to serve a contract (ADR-0076), and nothing more. It is private until the kernel stamps
 the host context on its calls.
 
-It covers four things:
+It covers:
 
 - **Reading the host context** (`readHostContext`): the object at
   `params._meta["ai.nimblebrain/context"]` (`contracts/host-context/CONTEXT.md`). The reader
@@ -28,6 +28,14 @@ It covers four things:
   the instance, reached structurally (no MCP import), and throws when they are gone;
   `test/unit/plugins/server-sdk-handshake.test.ts` guards an SDK upgrade that renames them.
   Every plugin server uses it rather than its own copy.
+- **Reporting usage** (`withUsage`, `usageReport`, `usageAsked`): the report a server puts on a
+  tool result at `_meta["ai.nimblebrain/usage"]` when the request asked (ADR-0084), built from
+  the entries the server collected while the call ran. Plain values, as everywhere here: the
+  server passes its result, the request's `_meta` and its entries. Entries are summed per meter,
+  unit, status and currency with exact decimal arithmetic. A wrong meter, unit, status or
+  currency throws; a bad provider figure is left out. Its tests hold it to
+  `schemas/usage/v1/usage.schema.json` with the fixtures the Python SDK's `test_usage.py` also
+  holds: add a fixture to both.
 - **`unattended` is read, never interpreted.** `readHostContext` exposes it as a boolean;
   refusing a tool on an unattended call is the server's, from the contract document's marking.
   Run consent never travels in the context or any tool: the host keeps it in its own store
