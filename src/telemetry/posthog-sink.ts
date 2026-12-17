@@ -1,5 +1,6 @@
 import { dispatchEngineEvent, type EngineEventHandlers } from "../engine/event-dispatch.ts";
 import type {
+  BridgeToolDonePayload,
   ConnectionStateChangedPayload,
   ConnectorInstalledPayload,
   LlmDonePayload,
@@ -123,6 +124,7 @@ export class PostHogEventSink implements EventSink {
   private readonly handlers: EngineEventHandlers = {
     "llm.done": (data) => this.accumulateLlm(data),
     "tool.done": (data) => this.accumulateTool(data),
+    "bridge.tool.done": (data) => this.captureDoorTool(data),
     "run.start": (data) => this.captureRunStart(data),
     "run.done": (data) => this.captureRunDone(data),
     "run.error": (data) => this.captureRunError(data),
@@ -239,12 +241,7 @@ export class PostHogEventSink implements EventSink {
 
     metrics.toolCalls++;
     metrics.toolMs += data.ms;
-    const { sourcePrefix, bareToolName, hasSeparator } = splitInnerToolName(data.name);
-    const isConnector =
-      hasSeparator && sourcePrefix.length > 0 && !this.builtinSources.has(sourcePrefix);
-    if (isConnector) metrics.connectorToolCalls++;
-    if (this.named())
-      this.captureToolCalled(data, metrics, isConnector, sourcePrefix, bareToolName);
+    this.recordTool(data.name, data.ok, data.ms, data.workspaceId, metrics, { run_id: data.runId });
     // The agent made an automation: a kernel tool, so naming it reveals nothing.
     // On an identified deployment, `automation.created` reports every create, from any door.
     if (data.ok && data.name === "tasks__create" && !this.named())
@@ -252,35 +249,53 @@ export class PostHogEventSink implements EventSink {
   }
 
   /**
-   * One tool call, named: the kernel's and platform apps' tools by their own
-   * names, a catalog connector's by its catalog id and tool, anything else as
-   * `custom`. Never arguments, results or error text.
+   * A call at `/mcp/<wsId>`, outside any run: an outside client's (`mcp`) or an
+   * app view's (`app`). The shell's own REST calls are the UI reading and saving
+   * its settings, not use, so they are not reported. Emitted inside the call's
+   * request scope, so the person and workspace are the request's.
    */
-  private captureToolCalled(
-    data: ToolDonePayload,
-    metrics: RunMetrics,
-    isConnector: boolean,
-    source: string,
-    tool: string,
+  private captureDoorTool(data: BridgeToolDonePayload): void {
+    if (data.via === "shell" || !this.named()) return;
+    this.recordTool(data.name, data.ok, data.ms, data.workspaceId ?? undefined, undefined, {
+      via: data.via,
+      ...(data.via === "mcp" && data.clientName ? { client_name: data.clientName } : {}),
+    });
+  }
+
+  /** Share naming and redaction across runs and direct calls. */
+  private recordTool(
+    name: string,
+    ok: boolean,
+    ms: number,
+    workspaceId: string | undefined,
+    metrics: RunMetrics | undefined,
+    origin: Record<string, string>,
   ): void {
-    // The run's id joins a call to its run (`agent.chat_*`, `automation.run_completed`).
-    const base = { ok: data.ok, duration_ms: data.ms, run_id: data.runId };
+    const { sourcePrefix: source, bareToolName: tool, hasSeparator } = splitInnerToolName(name);
+    const isConnector = hasSeparator && source.length > 0 && !this.builtinSources.has(source);
+    if (isConnector && metrics) metrics.connectorToolCalls++;
+    if (!this.named()) return;
+    const base = { ok, duration_ms: ms, ...origin };
     if (!isConnector) {
       const kind = source === "nb" || IDENTITY_SOURCES.has(source) ? "kernel" : "app";
       this.telemetry.capture("tool.called", { ...base, source: kind, app: source, tool });
       return;
     }
-    const { owner, serverName } = this.sourceOwner(source, data.workspaceId);
+    const { owner, serverName } = this.sourceOwner(source, workspaceId);
     const connector = this.connectorId(owner, serverName);
-    metrics.connectors.add(connector);
-    void connector.then((id) =>
-      this.telemetry.capture("tool.called", {
-        ...base,
-        source: "connector",
-        connector: id,
-        tool: id === CUSTOM ? CUSTOM : tool,
-      }),
-    );
+    metrics?.connectors.add(connector);
+    void connector
+      .then((id) =>
+        this.telemetry.capture("tool.called", {
+          ...base,
+          source: "connector",
+          connector: id,
+          tool: id === CUSTOM ? CUSTOM : tool,
+        }),
+      )
+      .catch(() => {
+        // A failed analytics client cannot fail a completed call.
+      });
   }
 
   /** Start a per-run metrics accumulator and capture the chat-started event. */

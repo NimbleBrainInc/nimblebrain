@@ -413,14 +413,17 @@ function createHandlers(
     }
 
     // ── Stage 3: every call that is not an app's is an agent's, held to "model"
-    if (!isAppCall(appSource, requestCtx)) {
+    const appCall = isAppCall(appSource, requestCtx);
+    if (!appCall) {
       await assertAgentMayCall(routed.source, routed.toolName, name);
     }
+
+    const clientName = outsideClientName(appCall, ask.clientName);
+    const dispatch = toolDispatch(runtime, name, appCall, clientName);
 
     // Identity request (bare `<source>__<tool>`): dispatch against the caller's
     // identity, no workspace. See `executeIdentityToolCall` for the rationale.
     if (routed.kind === "identity") {
-      const appCall = isAppCall(appSource, requestCtx);
       return executeIdentityToolCall(
         routed,
         name,
@@ -430,7 +433,8 @@ function createHandlers(
         requestCtx,
         runtime,
         appCall,
-        outsideClientName(appCall, request.params._meta),
+        dispatch,
+        clientName,
       );
     }
     return executeWorkspaceToolCall(
@@ -442,6 +446,7 @@ function createHandlers(
       runtime,
       features,
       requestCtx,
+      dispatch,
     );
   };
 
@@ -883,6 +888,7 @@ function createServer(
     };
     const result = await handlers.callTool(request, {
       optedIn: optsInToTasks(capabilities),
+      clientName: clientNameOf(envelope),
       caller,
     });
     if (isInputRequiredResult(result)) {
@@ -975,6 +981,7 @@ type TaskAwareSourceHandle = NonNullable<ReturnType<ToolRegistry["findTaskAwareS
  * to the tasks extension, so the door tasks a call to a tool that can run as one.
  */
 type TaskAsk = {
+  clientName?: string;
   optedIn: boolean;
   /** The client's side of the protocol, forwarded to a connector the call runs inline on. */
   caller?: McpCaller;
@@ -1016,6 +1023,68 @@ function roundFor(
     throw mcpError(ProtocolErrorCode.InvalidParams, "requestState belongs to another request");
   }
   return round;
+}
+
+type Dispatch = <T extends object>(ctx: RequestContext, execute: () => Promise<T>) => Promise<T>;
+
+/**
+ * Run one dispatched call in its request context and record it: one
+ * `bridge.tool.done`, the call record every door outside a run emits, which the
+ * workspace log, metrics and analytics read. Only a dispatch is recorded (role,
+ * permission and capability refusals run no tool), and a request for input is
+ * an intermediate answer: only the completed retry is recorded.
+ */
+function toolDispatch(
+  runtime: Runtime,
+  name: string,
+  appCall: boolean,
+  clientName?: string,
+): Dispatch {
+  const via = appCall ? "app" : "mcp";
+  return (ctx, execute) =>
+    runWithRequestContext(ctx, async () => {
+      const start = performance.now();
+      let ok: boolean | undefined = false;
+      try {
+        const result = await execute();
+        ok = callOutcome(result);
+        return result;
+      } finally {
+        if (ok !== undefined) {
+          const ms = Math.round(performance.now() - start);
+          recordDoorCall(runtime, ctx, { name, ok, ms, via, clientName });
+        }
+      }
+    });
+}
+
+/** Whether a dispatched call succeeded, or `undefined` for a request for input, which completes on its retry. */
+function callOutcome(result: object): boolean | undefined {
+  if ("inputRequired" in result && result.inputRequired) return undefined;
+  return !("isError" in result && result.isError);
+}
+
+/** Emit the call's `bridge.tool.done`. Recording a call never changes its answer. */
+function recordDoorCall(
+  runtime: Runtime,
+  ctx: RequestContext,
+  call: { name: string; ok: boolean; ms: number; via: "app" | "mcp"; clientName?: string },
+): void {
+  const { clientName, ...rest } = call;
+  try {
+    runtime.getEventSink().emit({
+      type: "bridge.tool.done",
+      data: {
+        ...rest,
+        id: `mcp_${crypto.randomUUID().slice(0, 8)}`,
+        userId: ctx.identity?.id ?? null,
+        workspaceId: ctx.workspaceId ?? null,
+        ...(clientName && call.via === "mcp" ? { clientName } : {}),
+      },
+    });
+  } catch {
+    // A failing sink must not turn a completed call into an error.
+  }
 }
 
 /**
@@ -1186,7 +1255,8 @@ async function executeIdentityToolCall(
   requestCtx: McpRequestContext,
   runtime: Runtime,
   /** Whether an app view in the first-party shell made the call (`isAppCall`). */
-  appCall = false,
+  appCall: boolean,
+  dispatch: Dispatch,
   /** The outside client's own name for itself, when it gave one (`clientNameOf`). */
   clientName?: string,
 ): Promise<ToolCallAnswer> {
@@ -1234,7 +1304,7 @@ async function executeIdentityToolCall(
     ...(clientName ? { clientName } : {}),
   };
 
-  const idResult = await runWithRequestContext(identityCtx, () =>
+  const idResult = await dispatch(identityCtx, () =>
     routed.source.execute(bare, (args ?? {}) as Record<string, unknown>, undefined, {
       ...(ask.caller ? { caller: ask.caller } : {}),
     }),
@@ -1264,6 +1334,7 @@ async function executeWorkspaceToolCall(
   runtime: Runtime,
   features: ResolvedFeatures,
   requestCtx: McpRequestContext,
+  dispatch: Dispatch,
 ): Promise<ToolCallAnswer> {
   const { context: workspaceContext, toolName: innerToolName, source } = routed;
 
@@ -1333,7 +1404,7 @@ async function executeWorkspaceToolCall(
   };
 
   if (asTask && sourceName && taskAwareSource) {
-    const created = await runWithRequestContext(reqCtx, () =>
+    const created = await dispatch(reqCtx, () =>
       taskAwareSource.startToolAsTask(localName, (args ?? {}) as Record<string, unknown>, {
         ownerContext: ownerContextFor(wsId, requestCtx, sourceName),
       }),
@@ -1349,7 +1420,7 @@ async function executeWorkspaceToolCall(
   // `structuredContent` — dropping it silently violated `CallToolResult must be
   // returned as-is`. `_meta` propagation is a no-op today because the engine's
   // ToolResult shape doesn't carry `_meta`.
-  const result = await runWithRequestContext(reqCtx, () =>
+  const result = await dispatch(reqCtx, () =>
     source.execute(localName, (args ?? {}) as Record<string, unknown>, undefined, {
       ...(ask.caller ? { caller: ask.caller } : {}),
     }),
@@ -1573,12 +1644,8 @@ export function clientNameOf(meta: Record<string, unknown> | undefined): string 
   return trimmed.length > 0 ? trimmed : undefined;
 }
 
-/** The outside client's name for a call that is not the shell's own; the shell's calls carry none. */
-function outsideClientName(
-  appCall: boolean,
-  meta: Record<string, unknown> | undefined,
-): string | undefined {
-  return appCall ? undefined : clientNameOf(meta);
+function outsideClientName(appCall: boolean, clientName?: string): string | undefined {
+  return appCall ? undefined : clientName;
 }
 
 function scopedSourceName(meta: Record<string, unknown> | undefined): string | undefined {

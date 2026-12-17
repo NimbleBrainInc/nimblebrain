@@ -368,6 +368,32 @@ describe("/mcp/<wsId> carries the caller's side of a connector call", () => {
     }
   });
 
+  it("counts a connector call only after the client answers its input request", async () => {
+    const c = await client({ elicitation: true });
+    const calls: string[] = [];
+    const sink = runtime.getEventSink();
+    const original = sink.emit;
+    sink.emit = (event) => {
+      if (event.type === "bridge.tool.done") calls.push((event.data as { name: string }).name);
+      return original.call(sink, event);
+    };
+    try {
+      const { requestState } = await firstRound(c);
+      expect(calls).toEqual([]);
+      const result = await retryTool(c, {
+        name: "fixture__confirm",
+        arguments: {},
+        inputResponses: { ok: ANSWER },
+        requestState,
+      });
+      expect(text(result)).toBe(`answered:${JSON.stringify(ANSWER)} state:${CONNECTOR_STATE}`);
+      expect(calls).toEqual(["fixture__confirm"]);
+    } finally {
+      sink.emit = original;
+      await c.close();
+    }
+  });
+
   it("relays the input request of a tool that declares an output schema, then its typed result", async () => {
     const c = await client({ elicitation: true });
     try {

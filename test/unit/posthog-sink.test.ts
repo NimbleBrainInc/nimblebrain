@@ -99,6 +99,22 @@ function toolDoneNamed(runId: string, name: string, ok = true) {
   return engineEvent("tool.done", toolDonePayload({ runId, name, ms: 1, ok }));
 }
 
+/** A call record from a door outside any run, in workspace `ws_1`. */
+function doorDone(call: {
+  name: string;
+  ok: boolean;
+  ms: number;
+  via: "shell" | "app" | "mcp";
+  clientName?: string;
+}) {
+  return engineEvent("bridge.tool.done", {
+    id: "mcp_1",
+    userId: "usr_1",
+    workspaceId: "ws_1",
+    ...call,
+  });
+}
+
 describe("PostHogEventSink", () => {
   const savedEnv: Record<string, string | undefined> = {};
 
@@ -403,6 +419,85 @@ describe("PostHogEventSink on an identified deployment", () => {
     sink.emit(engineEvent("run.start", runStartPayload({ runId: "r1" })));
     sink.emit(toolDoneIn("tasks__create"));
     expect(mock.events.some((e) => e.event === "task.created")).toBe(false);
+  });
+
+  it("keeps direct calls outside runs and redacts custom tools and shell client names", async () => {
+    const { mock, sink } = identifiedSetup();
+    sink.emit(
+      doorDone({
+        name: "my_gmail__send",
+        ok: true,
+        ms: 8,
+        via: "mcp",
+        clientName: "editor",
+      }),
+    );
+    sink.emit(doorDone({ name: "linear__list_issues", ok: false, ms: 4, via: "mcp" }));
+    sink.emit(doorDone({ name: "private__payroll", ok: true, ms: 2, via: "mcp" }));
+    sink.emit(
+      doorDone({
+        name: "crm__list_contacts",
+        ok: true,
+        ms: 3,
+        via: "app",
+        clientName: "spoof",
+      }),
+    );
+    await settle();
+    const calls = mock.events.filter((e) => e.event === "tool.called");
+    expect(calls).toHaveLength(4);
+    for (const call of calls) {
+      expect(call.distinctId).toBe("usr_1");
+      expect(call).toMatchObject({ groups: { workspace: "ws_1" } });
+      expect(call.properties).not.toHaveProperty("run_id");
+    }
+    const props = calls.map((e) => own(e.properties));
+    expect(props).toContainEqual({
+      source: "connector",
+      connector: "com.google/gmail",
+      tool: "send",
+      via: "mcp",
+      client_name: "editor",
+      ok: true,
+      duration_ms: 8,
+    });
+    expect(props).toContainEqual({
+      source: "connector",
+      connector: "app.linear/linear",
+      tool: "list_issues",
+      via: "mcp",
+      ok: false,
+      duration_ms: 4,
+    });
+    expect(props).toContainEqual({
+      source: "connector",
+      connector: "custom",
+      tool: "custom",
+      via: "mcp",
+      ok: true,
+      duration_ms: 2,
+    });
+    expect(props).toContainEqual({
+      source: "app",
+      app: "crm",
+      tool: "list_contacts",
+      via: "app",
+      ok: true,
+      duration_ms: 3,
+    });
+  });
+
+  it("does not report the shell's own REST calls", async () => {
+    const { mock, sink } = identifiedSetup();
+    sink.emit(doorDone({ name: "crm__list_contacts", ok: true, ms: 3, via: "shell" }));
+    await settle();
+    expect(mock.events.filter((e) => e.event === "tool.called")).toHaveLength(0);
+  });
+
+  it("does not report direct calls under anonymous consent", () => {
+    const { mock, sink } = createTestSetup();
+    sink.emit(doorDone({ name: "nb__search", ok: true, ms: 1, via: "mcp", clientName: "editor" }));
+    expect(mock.events).toHaveLength(0);
   });
 
   it("names each tool call by its kernel, app or catalog name, and never a custom connector's", async () => {

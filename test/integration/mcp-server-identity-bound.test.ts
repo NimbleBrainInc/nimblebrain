@@ -25,7 +25,9 @@ import { type Client, StreamableHTTPClientTransport } from "@modelcontextprotoco
 import { NoopEventSink } from "../../src/adapters/noop-events.ts";
 import { type ServerHandle, startServer } from "../../src/api/server.ts";
 import { textContent } from "../../src/engine/content-helpers.ts";
+import type { BridgeToolDonePayload } from "../../src/engine/schemas/events.ts";
 import { DEV_IDENTITY } from "../../src/identity/providers/dev.ts";
+import { getRequestContext } from "../../src/runtime/request-context.ts";
 import { Runtime } from "../../src/runtime/runtime.ts";
 import { defineInProcessApp, type InProcessTool } from "../../src/tools/in-process-app.ts";
 import type { McpSource } from "../../src/tools/mcp-source.ts";
@@ -329,6 +331,69 @@ describe("/mcp/<wsId> for a member (walled to that workspace)", () => {
       expect(result.structuredContent).toEqual({ count: 1, echo: "structured" });
     } finally {
       await client.close();
+    }
+  });
+
+  it("attributes only dispatched calls to the caller and URL, even across concurrent sessions", async () => {
+    const first = await createMcpClient(SHARED_WS_ID);
+    const second = await createMcpClient(personalWsId());
+    const calls: unknown[] = [];
+    const sink = runtime.getEventSink();
+    const original = sink.emit;
+    sink.emit = (event) => {
+      if (event.type !== "bridge.tool.done") return original.call(sink, event);
+      // The record is emitted inside the call's request scope, so analytics
+      // attributes it to the request's person and workspace.
+      const ctx = getRequestContext();
+      const d = event.data as BridgeToolDonePayload;
+      calls.push([
+        ctx?.identity?.id,
+        ctx?.workspaceId,
+        d.userId,
+        d.workspaceId,
+        d.name,
+        d.ok,
+        d.via,
+        d.clientName,
+      ]);
+      throw new Error("analytics unavailable");
+    };
+    try {
+      const [workspace, identity] = await Promise.all([
+        first.callTool({
+          name: sharedToolName(),
+          arguments: { echo: "private" },
+          _meta: { "io.modelcontextprotocol/clientInfo": { name: " editor ", version: "1" } },
+        }),
+        second.callTool({ name: "conversations__list", arguments: {} }),
+      ]);
+      expect(workspace.isError).toBeFalsy();
+      expect(identity.isError).toBeFalsy();
+      await callExpectingError(first, "missing__unknown");
+      expect(calls).toHaveLength(2);
+      expect(calls).toContainEqual([
+        DEV_IDENTITY.id,
+        SHARED_WS_ID,
+        DEV_IDENTITY.id,
+        SHARED_WS_ID,
+        sharedToolName(),
+        true,
+        "mcp",
+        "editor",
+      ]);
+      expect(calls).toContainEqual([
+        DEV_IDENTITY.id,
+        personalWsId(),
+        DEV_IDENTITY.id,
+        personalWsId(),
+        "conversations__list",
+        true,
+        "mcp",
+        "mcp-identity-test",
+      ]);
+    } finally {
+      sink.emit = original;
+      await Promise.all([first.close(), second.close()]);
     }
   });
 

@@ -12,6 +12,7 @@ import {
 } from "../api/metrics.ts";
 import { dispatchEngineEvent, type EngineEventHandlers } from "../engine/event-dispatch.ts";
 import type {
+  BridgeToolDonePayload,
   ConnectorHealthPayload,
   CredentialSealFailurePayload,
   CredentialStoreReconciledPayload,
@@ -60,6 +61,7 @@ export class MetricsEventSink implements EventSink {
     "llm.done": (data) => this.onLlmDone(data),
     "llm.error": (data) => this.onLlmError(data),
     "tool.done": (data) => this.onToolDone(data),
+    "bridge.tool.done": (data) => this.onDoorToolDone(data),
     "tool.promoted": (data) => this.onToolPromoted(data),
     "run.done": (data) => this.onRunDone(data),
     "run.error": (data) => this.onRunError(data),
@@ -127,8 +129,17 @@ export class MetricsEventSink implements EventSink {
 
   /** Count the tool call and note it as called for its run's promotion tracking. */
   private onToolDone(data: ToolDonePayload): void {
-    toolCallsTotal.inc({ ok: data.ok ? "true" : "false" });
+    toolCallsTotal.inc({ ok: data.ok ? "true" : "false", door: "run" });
     this.run(data.runId).called.add(data.name);
+  }
+
+  /**
+   * A call outside any run, at `/mcp/<wsId>` (`mcp`, `app`). The shell's own
+   * REST calls are its UI plumbing and are not counted as tool use.
+   */
+  private onDoorToolDone(data: BridgeToolDonePayload): void {
+    if (data.via === "shell") return;
+    toolCallsTotal.inc({ ok: data.ok ? "true" : "false", door: data.via });
   }
 
   /** Track a tool promotion so run end can label it used-or-not. */

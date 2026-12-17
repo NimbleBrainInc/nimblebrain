@@ -37,6 +37,7 @@ const WORKSPACE_EVENTS: EngineEvent[] = [
     ms: 1,
     userId: null,
     workspaceId: "ws_0076759dbbe19fcc",
+    via: "shell",
   }),
   engineEvent("http.error", {
     ts: "2026-01-01T00:00:00.000Z",
