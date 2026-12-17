@@ -5,6 +5,7 @@ import {
   llmInputTokensEstimatedTotal,
   llmRequestDurationSeconds,
   llmTtftSeconds,
+  recordAgentRuntimeFailure,
   recordConnectorCrash,
   recordCredentialSealFailure,
   toolCallsTotal,
@@ -152,8 +153,13 @@ export class MetricsEventSink implements EventSink {
     this.finalizeRun(data.runId);
   }
 
-  /** Flush the failed run's promotion samples. */
+  /**
+   * Flush the failed run's promotion samples, and count a run its agent
+   * runtime failed. Only an agent runtime's failure carries `code`; a run
+   * cancelled by its own signal emits no `run.error` at all.
+   */
   private onRunError(data: RunErrorPayload): void {
+    if (data.code !== undefined) recordAgentRuntimeFailure(data.code);
     this.finalizeRun(data.runId);
   }
 
