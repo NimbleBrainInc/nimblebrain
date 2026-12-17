@@ -1,5 +1,6 @@
 /**
- * The durable half of the spend chokepoint: one JSONL line per priced LLM call.
+ * The durable half of the spend chokepoint: one JSONL line per priced LLM call,
+ * and one per entry of a tool call's usage report (`kind: "tool"`, ADR-0084).
  *
  * Usage derived from a storage side effect — a conversation file happening to
  * exist, in a workspace still on disk — misses every call path that does not

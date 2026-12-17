@@ -113,7 +113,8 @@ export type UsageOrigin = (typeof USAGE_ORIGINS)[number];
 // lockstep or the call fails. Every field is derived by the aggregator rather
 // than copied from a ledger line, from the fields every line carries (`ts`,
 // `origin`, `model`, the two token totals, `llmMs`; see `UsageLedgerEntry`),
-// so the shape does not vary with the age of the lines it reads. A breakdown
+// so the shape does not vary with the age of the lines it reads. Tool usage
+// lines are summed apart into `tools` and touch no token or cost total. A breakdown
 // `key` is a free string: a day, a model, an id, or `"none"` / `"unknown"` for
 // an absent one.
 
@@ -193,6 +194,35 @@ function ByGroupBy<T extends TSchema>(value: T, options: { description?: string 
   );
 }
 
+/** Decimal strings, summed exactly; never a float. */
+const Decimal = (description: string) => Type.String({ description });
+
+export const UsageToolEntry = Type.Object({
+  server: Type.String({ description: "The connector the calls went to." }),
+  meter: Type.String({
+    description: "What was used, as the server named it. The server's string, shown as text.",
+  }),
+  unit: Type.String({ description: "What one of `quantity` is: request, result, page, ..." }),
+  quantity: Decimal("The exact sum of the reported quantities, as a decimal string."),
+  cost: Type.Optional(
+    Type.Object(
+      {
+        amount: Decimal("The exact sum of the reported costs, as a decimal string."),
+        unit: Type.String({ description: "An ISO 4217 currency code." }),
+      },
+      {
+        description:
+          "What the provider reported these entries cost. Absent when no entry reported one.",
+      },
+    ),
+  ),
+  entries: Count("Report entries summed into this row."),
+  unpricedEntries: Count(
+    "Of `entries`, those whose provider reported no cost: the cost covers the rest only.",
+  ),
+});
+export type UsageToolEntry = Static<typeof UsageToolEntry>;
+
 export const UsageReportOutput = Type.Object({
   scope: StringEnum(["user", "org"] as const, {
     description: "Echoes the resolved scope, so a consumer knows a self view from an org view.",
@@ -213,6 +243,13 @@ export const UsageReportOutput = Type.Object({
       ),
     ),
     cacheHitRate: Type.Optional(CacheHitRate),
+  }),
+  tools: Type.Array(UsageToolEntry, {
+    description:
+      "What tool calls reported using, by server, meter and unit, with the cost their " +
+      "providers reported (ADR-0084). Filtered as the model totals are; a `model` filter " +
+      "leaves every tool entry out. Empty when no tool in range reported usage; a server " +
+      "that reports nothing is unknown, not free.",
   }),
   models: Type.Array(UsageModelEntry),
   breakdown: Type.Array(UsageBreakdownEntry, {

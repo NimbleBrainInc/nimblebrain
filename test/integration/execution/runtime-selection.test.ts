@@ -17,7 +17,7 @@ import type { UserIdentity } from "../../../src/identity/provider.ts";
 import { Runtime } from "../../../src/runtime/runtime.ts";
 import type { RuntimeConfig, TaskRequest } from "../../../src/runtime/types.ts";
 import { usageMonthDir, usageMonthOf } from "../../../src/usage/paths.ts";
-import type { UsageLedgerEntry } from "../../../src/usage/types.ts";
+import type { ModelUsageLedgerEntry } from "../../../src/usage/types.ts";
 import { emptyLog, scriptedConnection, scriptedDriver } from "../../helpers/acp/scripted-agent.ts";
 import { devProvider } from "../../helpers/dev-provider.ts";
 import { createEchoModel } from "../../helpers/echo-model.ts";
@@ -104,12 +104,12 @@ function userTexts(prompt: LanguageModelV4Prompt | undefined): string[] {
 }
 
 /** The usage ledger's lines for one conversation. */
-function ledgerLines(conversationId: string): UsageLedgerEntry[] {
+function ledgerLines(conversationId: string): ModelUsageLedgerEntry[] {
   const dir = usageMonthDir(workDir, usageMonthOf(new Date()));
   return readdirSync(dir)
     .filter((f) => f.endsWith(".jsonl"))
     .flatMap((f) => readFileSync(join(dir, f), "utf-8").split("\n").filter(Boolean))
-    .map((l) => JSON.parse(l) as UsageLedgerEntry)
+    .map((l) => JSON.parse(l) as ModelUsageLedgerEntry)
     .filter((l) => l.conversationId === conversationId);
 }
 
@@ -226,7 +226,7 @@ describe("runtime selection", () => {
     });
 
     // The title call is forked after the turn returns.
-    let title: UsageLedgerEntry | undefined;
+    let title: ModelUsageLedgerEntry | undefined;
     for (let i = 0; i < 50 && !title; i++) {
       title = ledgerLines(external.conversationId).find((l) => l.source === "title");
       if (!title) await Bun.sleep(20);

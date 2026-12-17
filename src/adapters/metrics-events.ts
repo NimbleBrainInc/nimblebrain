@@ -27,7 +27,7 @@ import type {
 import { CUT_OFF_FINISH_RAW, type EngineEvent, type EventSink } from "../engine/types.ts";
 import { log } from "../observability/log.ts";
 import { isSealFailureReason } from "../tools/credential-store.ts";
-import { originOf, recordLlmCall } from "../usage/record.ts";
+import { originOf, recordLlmCall, recordToolUsage } from "../usage/record.ts";
 
 /**
  * Defensive cap on in-flight runs tracked for promoted-but-never-called. A run
@@ -128,17 +128,32 @@ export class MetricsEventSink implements EventSink {
     llmErrorsTotal.inc({ source: "main", model: data.model });
   }
 
-  /** Count the tool call and note it as called for its run's promotion tracking. */
+  /**
+   * Count the tool call and note it as called for its run's promotion tracking.
+   * A usage report the call carried is recorded in the run's own scope, which
+   * attributes it as a model call in the same run is.
+   */
   private onToolDone(data: ToolDonePayload): void {
+    if (data.usage) recordToolUsage(data.name, data.usage);
     toolCallsTotal.inc({ ok: data.ok ? "true" : "false", door: "run" });
     this.run(data.runId).called.add(data.name);
   }
 
   /**
    * A call outside any run, at `/mcp/<wsId>` (`mcp`, `app`). The shell's own
-   * REST calls are its UI plumbing and are not counted as tool use.
+   * REST calls are its UI plumbing and are not counted as tool use, but what
+   * any door's call reported using is recorded. The REST door emits after its
+   * request context has ended, so the attribution is the payload's, which the
+   * door filled from its own request.
    */
   private onDoorToolDone(data: BridgeToolDonePayload): void {
+    if (data.usage) {
+      recordToolUsage(data.name, data.usage, {
+        userId: data.userId,
+        workspaceId: data.workspaceId,
+        ...(data.clientName ? { clientName: data.clientName } : {}),
+      });
+    }
     if (data.via === "shell") return;
     toolCallsTotal.inc({ ok: data.ok ? "true" : "false", door: data.via });
   }

@@ -303,7 +303,7 @@
       "type": "string"
     },
     "usage": {
-      "description": "Durable usage ledger: one JSONL line per priced LLM call, under {workDir}/usage/<YYYY-MM>/. The single source for tenant-level spend reporting.",
+      "description": "Durable usage ledger: one JSONL line per priced LLM call and per entry of a tool call's usage report, under {workDir}/usage/<YYYY-MM>/. The single source for tenant-level spend reporting.",
       "type": "object",
       "additionalProperties": false,
       "properties": {

@@ -9,6 +9,7 @@
 import { log } from "../observability/log.ts";
 import { coerceInputForSchema } from "../tools/coerce-input.ts";
 import { validateToolInput } from "../tools/validate-input.ts";
+import { readUsageReport, USAGE_META_KEY, withoutUsageReport } from "../usage/tool-report.ts";
 import { estimateContentSize, type ResourceLinkInfo, textContent } from "./content-helpers.ts";
 import type { SchemaRead, ToolDonePayload } from "./schemas/events.ts";
 import type { SupervisorVerdict } from "./supervisor.ts";
@@ -101,12 +102,15 @@ export function enforceMaxToolResultSize(
   if (maxResultSize <= 0) return result;
   const resultSize = estimateContentSize(result.content);
   if (resultSize <= maxResultSize) return result;
+  // The call ran and used what it used, so its usage report outlives the result.
+  const report = result._meta?.[USAGE_META_KEY];
   return {
     content: textContent(
       `Tool result too large (${resultSize.toLocaleString()} chars, limit: ${maxResultSize.toLocaleString()}). ` +
         `Ask the user to constrain the query or use pagination.`,
     ),
     isError: true,
+    ...(report !== undefined ? { _meta: { [USAGE_META_KEY]: report } } : {}),
   };
 }
 
@@ -116,12 +120,19 @@ export function enforceMaxToolResultSize(
  * the text (so small results don't carry a duplicate field, and replay falls
  * back to bounding `output` for legacy events without it); the supervisor fields
  * only when the loop supervisor tripped.
+ *
+ * `usage` is the server's usage report (ADR-0084), read from `reported` (the
+ * result as the tool returned it) or else `finalResult`, so a supervisor's or
+ * hook's replacement does not lose what the call used. The report is taken off
+ * the `result` this carries, which reaches the browser and the app's view.
  */
 export function buildToolDoneData(params: {
   runId: string;
   name: string;
   id: string;
   finalResult: ToolResult;
+  /** The result as the tool returned it, when `finalResult` replaced it. */
+  reported?: ToolResult;
   ms: number;
   resourceUri: string | undefined;
   outputText: string;
@@ -149,6 +160,7 @@ export function buildToolDoneData(params: {
     heldReason,
     schemaRead,
   } = params;
+  const usage = readUsageReport((params.reported ?? finalResult)._meta);
   return {
     runId,
     name,
@@ -158,7 +170,8 @@ export function buildToolDoneData(params: {
     resourceUri,
     output: outputText,
     ...(bounded ? { modelOutput } : {}),
-    result: resourceUri ? finalResult : undefined,
+    result: resourceUri ? withoutUsage(finalResult) : undefined,
+    ...(usage ? { usage } : {}),
     ...(resourceLinks.length > 0 ? { resourceLinks } : {}),
     ...(held ? { held } : {}),
     ...(heldReason ? { heldReason } : {}),
@@ -171,4 +184,12 @@ export function buildToolDoneData(params: {
         }
       : {}),
   };
+}
+
+/** `result` without its usage report: the same object when it carries none. */
+function withoutUsage(result: ToolResult): ToolResult {
+  const meta = withoutUsageReport(result._meta);
+  if (meta === result._meta) return result;
+  const { _meta: _dropped, ...rest } = result;
+  return meta ? { ...rest, _meta: meta } : rest;
 }

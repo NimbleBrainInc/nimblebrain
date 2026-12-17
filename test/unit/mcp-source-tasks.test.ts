@@ -13,6 +13,7 @@ import {
   TaskNotFoundError,
   type TaskOwnerContext,
 } from "../../src/tools/types.ts";
+import { USAGE_META_KEY } from "../../src/usage/tool-report.ts";
 import { payloadsOf } from "../helpers/engine-events.ts";
 import { mcpSourceInternals, mockTryRestart } from "../helpers/mcp-source-internals.ts";
 import { stub } from "../helpers/stub.ts";
@@ -695,7 +696,9 @@ describe("McpSource on a 2025-era connection", () => {
 
     expect(result.isError).toBe(false);
     expect((result.content[0] as { text: string }).text).toBe("inline answer");
-    expect(sent).toEqual([{ name: "do_work", arguments: { q: 1 } }]);
+    expect(sent).toEqual([
+      { name: "do_work", arguments: { q: 1 }, _meta: { [USAGE_META_KEY]: {} } },
+    ]);
     expect(streamsOpened()).toBe(0);
   });
 

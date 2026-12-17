@@ -69,6 +69,7 @@ import {
   SkillsListResultSchema,
   skillsClientExtension,
 } from "../skills/skills-extension.ts";
+import { askingForUsage } from "../usage/tool-report.ts";
 import { appsClientExtension } from "./apps-extension.ts";
 import { coerceInputForSchema } from "./coerce-input.ts";
 import { RefusedBeforeSendError } from "./credential-provider.ts";
@@ -2663,15 +2664,19 @@ export class McpSource implements ToolSource {
     return { [RESOURCE_ARGUMENTS_EXTENSION_ID]: entries };
   }
 
-  /** A task call's resource-arguments `_meta`: the one its caller resolved, else resolved now. */
+  /**
+   * A task call's request `_meta`: the resource arguments its caller resolved,
+   * else resolved now, and the ask for a usage report (ADR-0084), which every
+   * task wire sends, the 2025-era inline one included.
+   */
   private async taskCallMeta(
     toolName: string,
     args: Record<string, unknown>,
     given: Record<string, unknown> | null | undefined,
     signal: AbortSignal,
-  ): Promise<Record<string, unknown> | undefined> {
-    if (given !== undefined) return given ?? undefined;
-    return this.resourceArgumentsMeta(this.findTool(toolName), args, signal);
+  ): Promise<Record<string, unknown>> {
+    if (given !== undefined) return askingForUsage(given ?? undefined);
+    return askingForUsage(await this.resourceArgumentsMeta(this.findTool(toolName), args, signal));
   }
 
   /**
@@ -3234,11 +3239,13 @@ export class McpSource implements ToolSource {
     caller?: McpCaller,
     meta?: Record<string, unknown>,
   ): Promise<ToolResult> {
+    // Every call asks the server for a usage report (ADR-0084).
+    const asked = askingForUsage(meta);
     const result = await this.inHostCallScope(async () =>
       caller
-        ? this.callToolForCaller(toolName, args, caller, signal, meta)
+        ? this.callToolForCaller(toolName, args, caller, signal, asked)
         : this.client?.callTool(
-            { name: toolName, arguments: args, ...(meta ? { _meta: meta } : {}) },
+            { name: toolName, arguments: args, _meta: asked },
             signal ? { signal } : undefined,
           ),
     );
@@ -3454,7 +3461,7 @@ export class McpSource implements ToolSource {
     if (!taskClient) throw new Error(`McpSource "${this.name}" has no task client`);
     const meta = await this.taskCallMeta(toolName, args, opts.meta, abortController.signal);
     const stream = taskClient.callToolStream(
-      { name: toolName, arguments: args, ...(meta ? { _meta: meta } : {}) },
+      { name: toolName, arguments: args, _meta: meta },
       { signal: abortController.signal, createTimeoutMs: TASK_CREATED_TIMEOUT_MS },
     );
 
@@ -3522,6 +3529,14 @@ export class McpSource implements ToolSource {
     // The SDK's stream hands us the parsed inner Task; callers read it from
     // `{ task }` (the `/mcp` door re-emits it as a flat 2026 task).
     return { task };
+  }
+
+  /**
+   * The tool a task was started for, under the same owner check as every other
+   * task read. The `/mcp` door names it on the usage a task's outcome reports.
+   */
+  taskToolName(taskId: string, opts: { ownerContext: TaskOwnerContext }): string {
+    return this.lookupHandle(taskId, opts.ownerContext).toolName;
   }
 
   /**

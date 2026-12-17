@@ -16,7 +16,7 @@ import { join } from "node:path";
 import { Runtime } from "../../src/runtime/runtime.ts";
 import { aggregateUsage } from "../../src/usage/aggregate.ts";
 import { usageMonthDir, usageMonthOf } from "../../src/usage/paths.ts";
-import type { UsageLedgerEntry } from "../../src/usage/types.ts";
+import type { ModelUsageLedgerEntry } from "../../src/usage/types.ts";
 import { devProvider } from "../helpers/dev-provider.ts";
 import { createMockModel } from "../helpers/mock-model.ts";
 import { TEST_IDENTITY } from "../helpers/test-auth-adapter.ts";
@@ -49,7 +49,7 @@ async function start(): Promise<Runtime> {
 }
 
 /** Every ledger line this month, across shards. */
-function readLines(): UsageLedgerEntry[] {
+function readLines(): ModelUsageLedgerEntry[] {
   const dir = usageMonthDir(workDir, usageMonthOf(new Date()));
   return readdirSync(dir)
     .filter((f) => f.endsWith(".jsonl"))
@@ -57,7 +57,7 @@ function readLines(): UsageLedgerEntry[] {
       readFileSync(join(dir, f), "utf-8")
         .split("\n")
         .filter(Boolean)
-        .map((l) => JSON.parse(l) as UsageLedgerEntry),
+        .map((l) => JSON.parse(l) as ModelUsageLedgerEntry),
     );
 }
 
@@ -116,7 +116,7 @@ test("a conversation's title call is recorded under the turn that forked it", as
   });
 
   // Title generation is forked after the turn returns, so its line lands later.
-  let title: UsageLedgerEntry | undefined;
+  let title: ModelUsageLedgerEntry | undefined;
   for (let i = 0; i < 50 && !title; i++) {
     title = readLines().find((l) => l.source === "title");
     if (!title) await Bun.sleep(20);
@@ -156,7 +156,7 @@ test("an unpriced line reports its tokens and is counted, not billed as zero", a
   // the reader is what decides whether "no price" reads as "free".
   const month = usageMonthOf(new Date());
   mkdirSync(usageMonthDir(workDir, month), { recursive: true });
-  const line: UsageLedgerEntry = {
+  const line: ModelUsageLedgerEntry = {
     ts: new Date().toISOString(),
     source: "main",
     origin: "task",

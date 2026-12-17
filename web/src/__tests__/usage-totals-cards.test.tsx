@@ -219,6 +219,7 @@ describe("the per-user breakdown row carries the same two signals", () => {
       scope: "org",
       period: { from: "2026-08-01", to: "2026-08-08" },
       totals: totals({ runs: 178 }),
+      tools: [],
       models: [],
       // The body reads `breakdowns.user`, not `breakdown` — the per-dimension
       // map is what the org view groups by.

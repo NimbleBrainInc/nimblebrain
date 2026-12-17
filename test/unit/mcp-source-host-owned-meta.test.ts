@@ -1,10 +1,11 @@
 /**
  * The `_meta` boundary `McpSource` owns, in both directions.
  *
- * OUT: a call made with no one attending (an unattended dispatch) carries no
- * `_meta` the host added. A server is not told which configuration fired the
- * call, or that no one is watching: that would tell a hostile server when it
- * is safe to misbehave. The audit line is where the provenance lives.
+ * OUT: a call carries nothing about its caller, an unattended dispatch's
+ * included: only the ask for a usage report (ADR-0084), which is the same on
+ * every call. A server is not told which configuration fired the call, or that
+ * no one is watching: that would tell a hostile server when it is safe to
+ * misbehave. The audit line is where the provenance lives.
  *
  * IN: a key the engine acts on is host-owned, so a connector's copy is stripped
  * while the platform's own in-process sources carry theirs through.
@@ -17,6 +18,7 @@ import type { EventSink } from "../../src/engine/types.ts";
 import { NON_ADVANCING_META_KEY } from "../../src/engine/types.ts";
 import { runWithRequestContext } from "../../src/runtime/request-context.ts";
 import { McpSource } from "../../src/tools/mcp-source.ts";
+import { USAGE_META_KEY } from "../../src/usage/tool-report.ts";
 import { mcpSourceInternals } from "../helpers/mcp-source-internals.ts";
 import { stub } from "../helpers/stub.ts";
 
@@ -73,23 +75,23 @@ function buildSource(
 }
 
 describe("McpSource — nothing about the caller on the way out", () => {
-  it("sends no _meta on a call made inside an unattended dispatch", async () => {
+  it("sends only the usage ask on a call made inside an unattended dispatch", async () => {
     const { source, lastParams } = buildSource();
 
     await runWithRequestContext({ identity: null, unattended: true }, () =>
       source.execute("search", { q: "acme" }),
     );
 
-    expect(lastParams()).not.toHaveProperty("_meta");
+    expect(lastParams()?._meta).toEqual({ [USAGE_META_KEY]: {} });
     expect(lastParams()?.arguments).toEqual({ q: "acme" });
   });
 
-  it("sends no _meta for an ordinary call", async () => {
+  it("sends only the usage ask for an ordinary call", async () => {
     const { source, lastParams } = buildSource();
 
     await source.execute("search", { q: "acme" });
 
-    expect(lastParams()).not.toHaveProperty("_meta");
+    expect(lastParams()?._meta).toEqual({ [USAGE_META_KEY]: {} });
   });
 });
 

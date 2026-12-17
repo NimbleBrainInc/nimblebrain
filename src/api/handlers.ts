@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { isToolEnabled, isToolVisibleToRole, type ResolvedFeatures } from "../config/features.ts";
 import { CONVERSATION_ID_RE } from "../conversation/types.ts";
-import type { EventSink } from "../engine/types.ts";
+import type { EventSink, ToolResult } from "../engine/types.ts";
 import { FILE_URI_SCHEME } from "../files/uri.ts";
 import {
   ArtifactNotFoundError,
@@ -44,6 +44,7 @@ import type { ToolRegistry } from "../tools/registry.ts";
 import type { ResourceData, ToolSource } from "../tools/types.ts";
 import { validateToolInput } from "../tools/validate-input.ts";
 import { isWorkspaceOptional } from "../tools/workspace-optional.ts";
+import { readUsageReport } from "../usage/tool-report.ts";
 import { bytesToBase64 } from "../util/base64.ts";
 import { splitInnerToolName } from "../util/tool-name.ts";
 import { ensureUserWorkspace } from "../workspace/provisioning.ts";
@@ -954,7 +955,11 @@ function emitBridgeToolCall(
   eventSink?.emit(event);
 }
 
-/** Emit bridge.tool.done (post-execution) to the durable event sink. */
+/**
+ * Emit bridge.tool.done (post-execution) to the durable event sink, with the
+ * usage report the result carried (ADR-0084). The answer never carries it: the
+ * REST door sends `content`, `structuredContent` and `isError` only.
+ */
 function emitBridgeToolDone(
   eventSink: EventSink | undefined,
   toolName: string,
@@ -963,7 +968,9 @@ function emitBridgeToolDone(
   ms: number,
   identity: UserIdentity | undefined,
   workspaceId: string | null,
+  result?: ToolResult,
 ): void {
+  const usage = result ? readUsageReport(result._meta) : null;
   const event = {
     type: "bridge.tool.done" as const,
     data: {
@@ -974,6 +981,7 @@ function emitBridgeToolDone(
       userId: identity?.id ?? null,
       workspaceId,
       via: "shell" as const,
+      ...(usage ? { usage } : {}),
     },
   };
   eventSink?.emit(event);
@@ -1089,7 +1097,16 @@ export async function handleToolCall(
 
   const ms = Math.round(performance.now() - t0);
   // Emit bridge.tool.done after execution (durable event sink)
-  emitBridgeToolDone(eventSink, toolName, callId, !result.isError, ms, identity, eventWorkspaceId);
+  emitBridgeToolDone(
+    eventSink,
+    toolName,
+    callId,
+    !result.isError,
+    ms,
+    identity,
+    eventWorkspaceId,
+    result,
+  );
 
   // The host's facts (whether a turn is running, a conversation's bound model)
   // are the kernel's to add in its own REST answer; the contract's outputs
@@ -1190,6 +1207,7 @@ export async function handleIdentityToolCall(
     Math.round(performance.now() - t0),
     identity,
     null,
+    result,
   );
 
   return json<ToolCallResponse>({
