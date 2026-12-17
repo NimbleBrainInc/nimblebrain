@@ -60,7 +60,9 @@ import {
 } from "../../engine/types.ts";
 import { log } from "../../observability/log.ts";
 import { addUsage, emptyUsage, type TokenUsage } from "../../usage/types.ts";
+import { AgentRuntimeError } from "../agent-runtime-error.ts";
 import type { ResolvedRun, RunIO } from "../types.ts";
+import { AgentConnectionLostError } from "./connection-lost.ts";
 import type { AcpOutcome, ReportedModelCall } from "./driver.ts";
 
 /**
@@ -447,10 +449,22 @@ export function createAcpRunRecorder(
           runId,
           error: err instanceof Error ? err.message : String(err),
           type: err instanceof Error ? err.constructor.name : typeof err,
+          ...agentFailureCode(err),
         },
       });
     },
   };
+}
+
+/**
+ * The code of a failure the agent runtime itself caused, for `run.error`'s
+ * `code`: what an operator alerts on (`nb_agent_runtime_failures_total`).
+ */
+function agentFailureCode(err: unknown): { code?: string } {
+  if (err instanceof AgentRuntimeError || err instanceof AgentConnectionLostError) {
+    return { code: err.code };
+  }
+  return {};
 }
 
 /** ACP's stop reason in the engine's terms, for an agent that reports none of its own. */

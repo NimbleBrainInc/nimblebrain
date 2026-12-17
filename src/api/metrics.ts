@@ -316,6 +316,89 @@ export const taskRunsTotal = new Counter({
   registers: [metricsRegistry],
 });
 
+// ---------------------------------------------------------------------------
+// Agent runtimes (`src/execution/`) — the runtime a run executes on, and how
+// one that is not the native engine fails. No runtime, workspace or model
+// label: one pod per tenant attributes the scrape, and `execution.default` is
+// one runtime per installation.
+// ---------------------------------------------------------------------------
+
+/**
+ * The `code` values `nb_agent_runtime_failures_total` keeps as they are. Every
+ * other code (an `agent_<code>` the agent classified, which its worker names)
+ * counts as `agent_other`, so a worker cannot mint a series.
+ */
+export const AGENT_RUNTIME_FAILURE_CODES = [
+  "agent_busy",
+  "agent_unreachable",
+  "agent_contract_mismatch",
+  "agent_model_unavailable",
+  "agent_connection_lost",
+  "agent_other",
+] as const;
+export type AgentRuntimeFailureCode = (typeof AGENT_RUNTIME_FAILURE_CODES)[number];
+
+/**
+ * Runs (a chat turn or a task run, from any door) that ended because their
+ * agent runtime failed, by `code`:
+ *
+ *   `agent_busy`              — every agent worker stayed at its session cap
+ *                               for the whole wait. The contention alert: a
+ *                               sustained rate means the worker pool is too
+ *                               small for the load.
+ *   `agent_unreachable`       — the worker never answered `initialize`.
+ *   `agent_contract_mismatch` — the agent answered, and its driver refused it
+ *                               (an agent release the runtime was not tested with).
+ *   `agent_model_unavailable` — the agent refused the run's model.
+ *   `agent_connection_lost`   — the worker went away mid-turn (a rollout, a crash).
+ *   `agent_other`             — a failure the agent classified itself
+ *                               (`agent_signed_out`, `agent_plan_limit`, ...).
+ *
+ * Counted once per run, from the run's `run.error`, which every door's run on
+ * an agent runtime emits when it fails. A run its own signal ended (a cancel,
+ * its deadline) records no failure, so it is not counted; nor is a run on the
+ * native engine, whose failures are `nb_llm_errors_total`'s. Every code starts
+ * at 0, so the first failure after boot moves `increase()`.
+ */
+export const agentRuntimeFailuresTotal = new Counter({
+  name: "nb_agent_runtime_failures_total",
+  help: "Runs that ended because their agent runtime failed, by code (agent_busy, agent_unreachable, agent_contract_mismatch, agent_model_unavailable, agent_connection_lost, agent_other).",
+  labelNames: ["code"] as const,
+  registers: [metricsRegistry],
+});
+for (const code of AGENT_RUNTIME_FAILURE_CODES) agentRuntimeFailuresTotal.inc({ code }, 0);
+
+/** Count one run its agent runtime failed, its `code` bounded to the closed set. */
+export function recordAgentRuntimeFailure(code: string): void {
+  const known = (AGENT_RUNTIME_FAILURE_CODES as readonly string[]).includes(code);
+  agentRuntimeFailuresTotal.inc({ code: known ? code : "agent_other" });
+}
+
+/** The run terms a default agent runtime may be unable to hold, for `nb_native_fallback_total`. */
+export const NATIVE_FALLBACK_TERMS = ["spend_accounts", "max_run_input_tokens"] as const;
+export type NativeFallbackTerm = (typeof NATIVE_FALLBACK_TERMS)[number];
+
+/**
+ * Runs the door sent to the native runtime because the installation's default
+ * (`execution.default`) cannot hold their terms, by the `term` it could not
+ * hold: `spend_accounts` (the run names spend accounts) or
+ * `max_run_input_tokens` (the run caps its input tokens). A runtime holds them
+ * with a spend gate, or when its model calls cross a gateway that holds the
+ * run to its grant.
+ *
+ * The retirement signal for the native path an agent-runtime installation keeps
+ * only for these runs: once it reads 0 over a long window, nothing needs it.
+ * An installation whose default is the native runtime never counts, since
+ * nothing falls back there. Every term starts at 0.
+ */
+export const nativeFallbackTotal = new Counter({
+  name: "nb_native_fallback_total",
+  help: "Runs sent to the native runtime because the default agent runtime cannot hold their terms, by term (spend_accounts, max_run_input_tokens).",
+  labelNames: ["term"] as const,
+  registers: [metricsRegistry],
+});
+for (const term of NATIVE_FALLBACK_TERMS) nativeFallbackTotal.inc({ term }, 0);
+
 /**
  * App-server notifications relayed to the server's own views, by outcome.
  * `outcome` is a closed set: `forwarded` counts deliveries sent to views;

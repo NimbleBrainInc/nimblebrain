@@ -6,7 +6,11 @@ import type { LanguageModelV4, LanguageModelV4Message } from "@ai-sdk/provider";
 import { MetricsEventSink } from "../adapters/metrics-events.ts";
 import { NoopEventSink } from "../adapters/noop-events.ts";
 import { WorkspaceLogSink } from "../adapters/workspace-log-sink.ts";
-import { registerJobNextRunGauge } from "../api/metrics.ts";
+import {
+  type NativeFallbackTerm,
+  nativeFallbackTotal,
+  registerJobNextRunGauge,
+} from "../api/metrics.ts";
 import type { ConversationStreamEvents, TurnFrame } from "../api/schemas/events.ts";
 import { loadBrand } from "../brand/index.ts";
 import { listedServerRecords } from "../catalogs/listed-records.ts";
@@ -2985,6 +2989,7 @@ export class Runtime {
       default: preferred.id,
       term: unheld,
     });
+    nativeFallbackTotal.inc({ term: unheld });
     return native;
   }
 
@@ -8724,7 +8729,7 @@ function termTheRuntimeCannotHold(
   runtime: AgentRuntime,
   spec: RunSpec,
   heldByGrant: boolean,
-): "spend_accounts" | "max_run_input_tokens" | undefined {
+): NativeFallbackTerm | undefined {
   if (runtime.capabilities.spendGate || heldByGrant) return undefined;
   if (spec.budget.spendAccounts?.length) return "spend_accounts";
   if (spec.budget.maxRunInputTokens !== undefined) return "max_run_input_tokens";

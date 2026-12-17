@@ -345,6 +345,12 @@ export const RunErrorPayload = Type.Object({
   runId: Type.String(),
   error: Type.String({ description: "The error's message." }),
   type: Type.String({ description: "The error's class name." }),
+  code: Type.Optional(
+    Type.String({
+      description:
+        "The agent runtime's failure code, when the run failed because its agent runtime did: an `AgentRuntimeError` code (`agent_busy`, `agent_unreachable`, ...) or `agent_connection_lost`. Absent for any other failure.",
+    }),
+  ),
 });
 export type RunErrorPayload = Static<typeof RunErrorPayload>;
 
