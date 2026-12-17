@@ -1,0 +1,694 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.nimblebrain.ai/contracts/datasets/v1/contract.json",
+  "title": "Datasets contract",
+  "description": "The ai.nimblebrain.datasets contract: its identity, version, cardinality, its tools with their visibility, unattended marking, annotations, loads marking and schemas, and the closed list of errors. Every tool error is a tools/call result with isError: true whose first text content is JSON {code, error}. A private tool's code is from errors.private; a public tool's code, and the answer to a tool name the server does not have, is from errors.public. code is the API; error is free text for people and models, never matched on. A tool's loads names, as JSON Pointers into its arguments (a * segment matches every element of an array), the files the host brings in before it sends the call. Normative rules: contracts/datasets/CONTRACT.md in the NimbleBrain repository.",
+  "contract": "ai.nimblebrain.datasets",
+  "version": "1.0",
+  "cardinality": "singleton",
+  "tools": {
+    "describe": {
+      "visibility": "public",
+      "unattended": "allowed",
+      "annotations": {
+        "readOnlyHint": true
+      },
+      "loads": [
+        "/file"
+      ],
+      "input": {
+        "$ref": "#/$defs/describe_input"
+      },
+      "output": {
+        "$ref": "#/$defs/describe_output"
+      }
+    },
+    "query": {
+      "visibility": "public",
+      "unattended": "allowed",
+      "annotations": {
+        "readOnlyHint": true
+      },
+      "loads": [
+        "/tables/*/file"
+      ],
+      "input": {
+        "$ref": "#/$defs/query_input"
+      },
+      "output": {
+        "$ref": "#/$defs/query_output"
+      }
+    },
+    "begin_load": {
+      "visibility": "private",
+      "input": {
+        "$ref": "#/$defs/begin_load_input"
+      },
+      "output": {
+        "$ref": "#/$defs/begin_load_output"
+      }
+    },
+    "complete_load": {
+      "visibility": "private",
+      "input": {
+        "$ref": "#/$defs/complete_load_input"
+      },
+      "output": {
+        "$ref": "#/$defs/complete_load_output"
+      }
+    },
+    "delete_workspace": {
+      "visibility": "private",
+      "input": {
+        "$ref": "#/$defs/delete_workspace_input"
+      },
+      "output": {
+        "$ref": "#/$defs/delete_workspace_output"
+      }
+    }
+  },
+  "errors": {
+    "public": [
+      {
+        "code": "file_not_found",
+        "meaning": "A URI names no file in the caller's scope. Answered by the host, which resolves every file before the call (CONTRACT.md §5); an implementation never answers it."
+      },
+      {
+        "code": "unsupported_type",
+        "meaning": "The file is not a type the implementation reads as a table (CONTRACT.md §3)."
+      },
+      {
+        "code": "too_large",
+        "meaning": "The file is larger than the implementation loads."
+      },
+      {
+        "code": "load_failed",
+        "meaning": "The file could not be brought in, or what it holds could not be read as a table."
+      },
+      {
+        "code": "sheet_not_found",
+        "meaning": "The file has no sheet by that name; a delimited file has none at all. The error names those it has."
+      },
+      {
+        "code": "query_refused",
+        "meaning": "The SQL is not exactly one SELECT, or it reaches past the tables the call names. Nothing ran."
+      },
+      {
+        "code": "query_failed",
+        "meaning": "The engine rejected the statement or failed running it, or one row of the result is over the answer's bound. The error says why, so the caller can correct it."
+      },
+      {
+        "code": "limit_exceeded",
+        "meaning": "The load or the query was stopped at the implementation's time or memory limit."
+      },
+      {
+        "code": "busy",
+        "meaning": "As many loads and queries are running as the implementation allows, and this one did not start in time. Nothing ran; the same call may succeed later."
+      },
+      {
+        "code": "not_loaded",
+        "meaning": "The implementation does not hold a file the call names, for this owner in this workspace. Answered to the host, which brings the file in and never passes this on (CONTRACT.md §5)."
+      },
+      {
+        "code": "scope_missing",
+        "meaning": "tools/call reached a public tool with no workspace, no authenticated identity or no now in its host context. Nothing was read."
+      },
+      {
+        "code": "invalid_input",
+        "meaning": "The arguments do not match the tool's input schema, or a rule the schema cannot state (two tables of one name, a headerRow past the last row)."
+      },
+      {
+        "code": "unknown_tool",
+        "meaning": "No tool by that name, public or private."
+      }
+    ],
+    "private": [
+      {
+        "code": "forbidden",
+        "meaning": "A private tool was called by a principal other than host. Checked before the input and the scope, so the answer reveals nothing about either."
+      },
+      {
+        "code": "invalid_input",
+        "meaning": "The arguments do not match the tool's input schema."
+      },
+      {
+        "code": "scope_missing",
+        "meaning": "The call reached the server with no workspace or no now in its host context, or begin_load or complete_load with no owner."
+      },
+      {
+        "code": "unsupported_type",
+        "meaning": "begin_load named a file that is not a type the implementation reads, judged from mimeType and filename. No load was opened."
+      },
+      {
+        "code": "too_large",
+        "meaning": "begin_load declared a size over the implementation's per-file limit. No load was opened."
+      },
+      {
+        "code": "load_not_found",
+        "meaning": "complete_load named no open load in the caller's scope: unknown, past its completion window, ended by the implementation (a restart), or another owner's or workspace's. The host begins the load once more."
+      },
+      {
+        "code": "load_incomplete",
+        "meaning": "complete_load found no body at the upload URL, or one whose length is not the declared size. Nothing is held."
+      },
+      {
+        "code": "internal_error",
+        "meaning": "Anything else. The error text is diagnostic only."
+      }
+    ]
+  },
+  "$defs": {
+    "describe_input": {
+      "type": "object",
+      "required": [
+        "file"
+      ],
+      "properties": {
+        "file": {
+          "pattern": "^files://[a-z0-9][a-z0-9_-]{0,63}$",
+          "description": "The file holding the table: files://<id>.",
+          "type": "string"
+        },
+        "sheet": {
+          "minLength": 1,
+          "maxLength": 255,
+          "description": "A workbook's sheet, by name. The first when absent.",
+          "type": "string"
+        },
+        "headerRow": {
+          "minimum": 0,
+          "description": "The file's row holding the column names, counted from 1; 0 when no row does. Found when absent: pass it only to correct the one describe answers.",
+          "type": "integer"
+        }
+      }
+    },
+    "describe_output": {
+      "type": "object",
+      "required": [
+        "file",
+        "sheet",
+        "sheets",
+        "headerRow",
+        "rows",
+        "columns",
+        "firstRows",
+        "lastRows",
+        "oddRows",
+        "oddRowCount",
+        "dialect"
+      ],
+      "properties": {
+        "file": {
+          "description": "The file read: files://<id>.",
+          "type": "string"
+        },
+        "sheet": {
+          "description": "The sheet read; null for a delimited file.",
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "sheets": {
+          "description": "Every sheet of a workbook, in its order; empty for a delimited file.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "name",
+              "rows"
+            ],
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "rows": {
+                "minimum": 0,
+                "description": "Its rows below the header row found for it.",
+                "type": "integer"
+              }
+            }
+          }
+        },
+        "headerRow": {
+          "minimum": 0,
+          "description": "The file's row the column names were read from, counted from 1; 0 when none was.",
+          "type": "integer"
+        },
+        "rows": {
+          "minimum": 0,
+          "description": "The table's rows, below the header row.",
+          "type": "integer"
+        },
+        "columns": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "name",
+              "looksLike",
+              "filled",
+              "distinct",
+              "examples"
+            ],
+            "properties": {
+              "name": {
+                "description": "The name a query uses, quoted as an identifier.",
+                "type": "string"
+              },
+              "looksLike": {
+                "description": "What most of its values look like. Advice, not a type: every cell is text. Known values: number, date, text, empty. Any other is unknown.",
+                "type": "string"
+              },
+              "formats": {
+                "description": "For a date, the strptime formats that read it best. More than one means the values do not say which is meant (day or month first).",
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "filled": {
+                "minimum": 0,
+                "description": "Rows with a value.",
+                "type": "integer"
+              },
+              "distinct": {
+                "minimum": 0,
+                "description": "Different values.",
+                "type": "integer"
+              },
+              "examples": {
+                "description": "Values from the column: for a number or a date, one of each way its values are written, the commonest first; otherwise the commonest values.",
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "columnsOmitted": {
+          "minimum": 1,
+          "description": "How many columns, from the last, this answer leaves out for its size.",
+          "type": "integer"
+        },
+        "firstRows": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "row",
+              "cells"
+            ],
+            "properties": {
+              "row": {
+                "minimum": 0,
+                "description": "The row's place in the table, from 0: what a query reads as rowid.",
+                "type": "integer"
+              },
+              "cells": {
+                "description": "The row's cells. One value per column, in the order of columns; a long one is cut, ending in \"…\".",
+                "type": "array",
+                "items": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "lastRows": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "row",
+              "cells"
+            ],
+            "properties": {
+              "row": {
+                "minimum": 0,
+                "description": "The row's place in the table, from 0: what a query reads as rowid.",
+                "type": "integer"
+              },
+              "cells": {
+                "description": "The row's cells. One value per column, in the order of columns; a long one is cut, ending in \"…\".",
+                "type": "array",
+                "items": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "oddRows": {
+          "description": "Rows that look like headings, subtotals or totals, not records: the first of them. They are in the table, so a sum counts them unless the query leaves them out.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "row",
+              "cells"
+            ],
+            "properties": {
+              "row": {
+                "minimum": 0,
+                "description": "The row's place in the table, from 0: what a query reads as rowid.",
+                "type": "integer"
+              },
+              "cells": {
+                "description": "The row's cells. One value per column, in the order of columns; a long one is cut, ending in \"…\".",
+                "type": "array",
+                "items": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "oddRowCount": {
+          "minimum": 0,
+          "description": "How many such rows there are.",
+          "type": "integer"
+        },
+        "dialect": {
+          "description": "The SQL dialect query accepts. Known values: duckdb. Any other is unknown.",
+          "type": "string"
+        }
+      }
+    },
+    "query_input": {
+      "type": "object",
+      "required": [
+        "tables",
+        "sql"
+      ],
+      "properties": {
+        "tables": {
+          "minItems": 1,
+          "maxItems": 5,
+          "description": "The tables the SQL reads.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "name",
+              "file"
+            ],
+            "properties": {
+              "name": {
+                "pattern": "^[a-z][a-z0-9_]{0,31}$",
+                "description": "The name the SQL reads this table by. Unique in the call.",
+                "type": "string"
+              },
+              "file": {
+                "pattern": "^files://[a-z0-9][a-z0-9_-]{0,63}$",
+                "description": "The file holding the table: files://<id>.",
+                "type": "string"
+              },
+              "sheet": {
+                "minLength": 1,
+                "maxLength": 255,
+                "description": "A workbook's sheet, by name. The first when absent.",
+                "type": "string"
+              },
+              "headerRow": {
+                "minimum": 0,
+                "description": "The file's row holding the column names, counted from 1; 0 when no row does. Found when absent: pass it only to correct the one describe answers.",
+                "type": "integer"
+              }
+            }
+          }
+        },
+        "sql": {
+          "minLength": 1,
+          "maxLength": 20000,
+          "description": "One SELECT over the named tables. Every column is text: cast what you compute with.",
+          "type": "string"
+        }
+      }
+    },
+    "query_output": {
+      "type": "object",
+      "required": [
+        "columns",
+        "rows",
+        "rowCount",
+        "truncated",
+        "tables"
+      ],
+      "properties": {
+        "columns": {
+          "description": "The result's column names, in order.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "rows": {
+          "maxItems": 200,
+          "description": "The result's rows: one value per column, as text.",
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          }
+        },
+        "rowCount": {
+          "minimum": 0,
+          "description": "The rows answered here.",
+          "type": "integer"
+        },
+        "truncated": {
+          "description": "Whether the result had more rows than these.",
+          "type": "boolean"
+        },
+        "tables": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "name",
+              "rows"
+            ],
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "rows": {
+                "minimum": 0,
+                "description": "The rows the table was read with.",
+                "type": "integer"
+              }
+            }
+          }
+        }
+      }
+    },
+    "begin_load_input": {
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "file"
+      ],
+      "properties": {
+        "file": {
+          "additionalProperties": false,
+          "type": "object",
+          "required": [
+            "id",
+            "filename",
+            "mimeType",
+            "size"
+          ],
+          "properties": {
+            "id": {
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+              "description": "The file's id, from its record.",
+              "type": "string"
+            },
+            "filename": {
+              "minLength": 1,
+              "maxLength": 255,
+              "type": "string"
+            },
+            "mimeType": {
+              "minLength": 1,
+              "maxLength": 255,
+              "type": "string"
+            },
+            "size": {
+              "minimum": 0,
+              "description": "The body's exact length in bytes. The host sends exactly this many.",
+              "type": "integer"
+            }
+          }
+        }
+      }
+    },
+    "begin_load_output": {
+      "type": "object",
+      "anyOf": [
+        {
+          "additionalProperties": false,
+          "type": "object",
+          "required": [
+            "held"
+          ],
+          "properties": {
+            "held": {
+              "const": true,
+              "type": "boolean"
+            }
+          }
+        },
+        {
+          "additionalProperties": false,
+          "type": "object",
+          "required": [
+            "held",
+            "loadId",
+            "url",
+            "method",
+            "headers",
+            "expiresAt"
+          ],
+          "properties": {
+            "held": {
+              "const": false,
+              "type": "boolean"
+            },
+            "loadId": {
+              "minLength": 1,
+              "maxLength": 512,
+              "description": "Names this load to complete_load.",
+              "type": "string"
+            },
+            "url": {
+              "minLength": 1,
+              "maxLength": 4096,
+              "pattern": "^https?://",
+              "description": "Where the host PUTs the body. An absolute http(s) URL and a bearer capability: it MUST NOT appear in a public output, an error or a log (files contract §7).",
+              "type": "string"
+            },
+            "method": {
+              "const": "PUT",
+              "type": "string"
+            },
+            "headers": {
+              "additionalProperties": false,
+              "propertyNames": {
+                "minLength": 1,
+                "maxLength": 128
+              },
+              "maxProperties": 16,
+              "description": "Headers the host sends with the PUT, verbatim (files contract §7).",
+              "type": "object",
+              "patternProperties": {
+                "^[!#$%&'*+.^_`|~0-9A-Za-z-]+$": {
+                  "maxLength": 1024,
+                  "pattern": "^[\\t\\x20-\\x7e\\x80-\\xff]*$",
+                  "type": "string"
+                }
+              }
+            },
+            "expiresAt": {
+              "format": "date-time",
+              "description": "When the URL stops accepting a request (RFC 3339), on the implementation's own clock: at most 900 seconds after it was issued.",
+              "type": "string"
+            }
+          }
+        }
+      ]
+    },
+    "complete_load_input": {
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "loadId"
+      ],
+      "properties": {
+        "loadId": {
+          "minLength": 1,
+          "maxLength": 512,
+          "description": "The loadId begin_load answered.",
+          "type": "string"
+        }
+      }
+    },
+    "complete_load_output": {
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "held"
+      ],
+      "properties": {
+        "held": {
+          "const": true,
+          "type": "boolean"
+        }
+      }
+    },
+    "delete_workspace_input": {
+      "additionalProperties": false,
+      "type": "object",
+      "properties": {}
+    },
+    "delete_workspace_output": {
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "removed"
+      ],
+      "properties": {
+        "removed": {
+          "additionalProperties": false,
+          "description": "The held bodies dropped, across every owner. Open loads and what was derived from a body go too and are not counted.",
+          "type": "object",
+          "required": [
+            "bodies"
+          ],
+          "properties": {
+            "bodies": {
+              "minimum": 0,
+              "type": "integer"
+            }
+          }
+        }
+      }
+    }
+  }
+}

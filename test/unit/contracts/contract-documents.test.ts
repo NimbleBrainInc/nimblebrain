@@ -17,6 +17,7 @@ interface ToolEntry {
   unattended?: string;
   consent?: { scope: string; subject: string; statedTools: string };
   annotations?: Record<string, boolean>;
+  loads?: string[];
   input: { $ref: string };
   output: { $ref: string };
 }
@@ -40,6 +41,7 @@ const DOCUMENTS = {
   conversations: read("schemas/contracts/conversations/v1/contract.json"),
   tasks: read("schemas/contracts/tasks/v1/contract.json"),
   files: read("schemas/contracts/files/v1/contract.json"),
+  datasets: read("schemas/contracts/datasets/v1/contract.json"),
 };
 
 const SHARED_DEFS = ["notice", "occurrence", "run_outcome", "work_spec"];
@@ -121,6 +123,20 @@ describe.each(Object.entries(DOCUMENTS))("the %s contract document", (_name, doc
     }
   });
 
+  test("a loads marking names every files:// URI a public tool takes, and only datasets has one", () => {
+    const marked = Object.entries(doc.tools).flatMap(([tool, { loads }]) =>
+      loads ? [[tool, loads]] : [],
+    );
+    expect(marked).toEqual(
+      doc.contract === "ai.nimblebrain.datasets"
+        ? [
+            ["describe", ["/file"]],
+            ["query", ["/tables/*/file"]],
+          ]
+        : [],
+    );
+  });
+
   test("every private input is closed at every level it defines, and carries no version", () => {
     const open = (node: unknown, at: string): string[] => {
       if (Array.isArray(node)) return node.flatMap((n, i) => open(n, `${at}/${i}`));
@@ -162,7 +178,9 @@ describe.each(Object.entries(DOCUMENTS))("the %s contract document", (_name, doc
     }
   });
 
-  test("lists quota_exceeded among its public and its private errors", () => {
+  test("lists quota_exceeded among its public and its private errors, when it keeps records", () => {
+    // What the datasets contract holds is a cache: it makes room instead of refusing.
+    if (doc.contract === "ai.nimblebrain.datasets") return;
     expect(doc.errors.public.map((e) => e.code)).toContain("quota_exceeded");
     expect(doc.errors.private.map((e) => e.code)).toContain("quota_exceeded");
   });
@@ -1186,6 +1204,32 @@ describe("the emitter", () => {
       /consent\.statedTools/,
     );
     expect(() => emit(withConsent({ ...CONSENT, scope: "" }))).toThrow(/names no scope/);
+  });
+
+  test("a loads marking sits on a public tool and points at files:// URIs in its input", () => {
+    const FileUri = Type.String({ pattern: "^files://[a-z]+$" });
+    const input = Type.Object({
+      file: FileUri,
+      tables: Type.Array(Type.Object({ file: FileUri, name: Type.String() })),
+    });
+    const READ = {
+      visibility: "public",
+      unattended: "allowed",
+      annotations: { readOnlyHint: true },
+    } as const;
+    const loading = (loads: string[]) =>
+      emit(source({ read: { ...READ, loads } }, { public: { read: tool(input) }, private: {} }));
+    const loads = ["/file", "/tables/*/file"];
+    expect(JSON.parse(loading(loads)).tools.read.loads).toEqual(loads);
+    for (const wrong of ["/missing", "/tables", "/tables/file", "/tables/*/name", "/file/*"]) {
+      expect(() => loading([wrong]), wrong).toThrow(/names no files:\/\/ URI/);
+    }
+    expect(() => loading([])).toThrow(/names nothing/);
+    const onPrivate = source(
+      { poll: { visibility: "private", loads } },
+      { public: {}, private: { poll: tool() } },
+    );
+    expect(() => emit(onPrivate)).toThrow(/carries a loads marking/);
   });
 
   test("refuses an unattended marking on a private tool, and a public tool without one", () => {

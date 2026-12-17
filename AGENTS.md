@@ -109,6 +109,7 @@ Nested `AGENTS.md` files (each with a `CLAUDE.md` symlink) hold the rules for on
 | [`packages/conversations/AGENTS.md`](./packages/conversations/AGENTS.md) | The built-in conversations plugin (bound by default): never imports the kernel, call order, context per transport, filesystem layout, `seq`, cursors, the screen and its build, its host metadata, its conformance tests |
 | [`packages/tasks/AGENTS.md`](./packages/tasks/AGENTS.md) | The built-in tasks plugin (bound by default): call order, the clock rule, occurrences, fencing, run consent is the host's, the change hint, the transactional filesystem layout, retention, the screen, its skill and instructions, behaviour worth knowing, its tests |
 | [`packages/files/AGENTS.md`](./packages/files/AGENTS.md) | The built-in files plugin (bound by default): call order and walls, the transactional filesystem layout, transfer URLs and the loopback listener, completion windows, extraction and its bounds, the screen and its cursor paging, its skill, its conformance tests |
+| [`packages/datasets/AGENTS.md`](./packages/datasets/AGENTS.md) | The datasets plugin (not bound by default): call order, the cache of held files, the worker process and its limits, reading CSV and XLSX into text, finding the header, the one-SELECT rule, its skill, its tests |
 | [`packages/cli/AGENTS.md`](./packages/cli/AGENTS.md) | The `nimblebrain` CLI (`npx nimblebrain`): setup and running, plus a thin client of the local instance's API (`mcp add`) and the agent worker `use` starts, one self-contained file on Node 20, the `{ok, error, fix}` JSON contract, the model key never in output, never touching an install it did not make |
 
 ## Conventions
@@ -194,6 +195,7 @@ packages/
 ├── conversations/ The built-in conversations plugin, bound by default: one MCP server implementing the contract on the local filesystem, and its screen (ui/) (see conversations/AGENTS.md)
 ├── tasks/         The built-in tasks plugin, bound by default: one MCP server implementing the tasks contract on the local filesystem, its screen (ui/) and its skill (skills/) (see tasks/AGENTS.md)
 ├── files/         The built-in files plugin, bound by default: one MCP server implementing the files contract on the local filesystem, its transfer listener, screen (ui/) and skill (skills/) (see files/AGENTS.md)
+├── datasets/      The datasets plugin, not bound by default: one MCP server answering SQL over spreadsheets and CSV files, and its skill (skills/) (see datasets/AGENTS.md)
 ├── cli/           The `nimblebrain` CLI (see cli/AGENTS.md)
 └── server-sdk-py/ The Python Server SDK
 ```
