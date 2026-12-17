@@ -66,20 +66,36 @@ interface Fixed {
   scale: number;
 }
 
-/** A finite, non-negative number or numeric string as a {@link Fixed}, or null. */
+/** A number's shortest decimal form, written out in full where JavaScript would use an exponent. */
+function plain(value: number): string {
+  const [mantissa = "", exponent] = String(value).split("e");
+  if (exponent === undefined) return mantissa;
+  const shift = Number(exponent);
+  // Past the schema's length either way; never build the string.
+  if (Math.abs(shift) > MAX_DECIMAL_CHARS) return "";
+  const [whole = "", fraction = ""] = mantissa.split(".");
+  const digits = `${whole}${fraction}`;
+  const point = whole.length + shift;
+  if (point <= 0) return `0.${"0".repeat(-point)}${digits}`;
+  if (point >= digits.length) return `${digits}${"0".repeat(point - digits.length)}`;
+  return `${digits.slice(0, point)}.${digits.slice(point)}`;
+}
+
+/**
+ * A finite, non-negative number or numeric string as a {@link Fixed}, or null.
+ * Null too when the figure, written out, is longer than the schema allows.
+ */
 function toFixed(value: number | string): Fixed | null {
   let text: string;
   if (typeof value === "number") {
     if (!Number.isFinite(value) || value < 0) return null;
-    // A number's shortest form, written out in full when JavaScript would use an exponent.
-    text = String(value);
-    if (/e/i.test(text)) text = value.toFixed(20);
-    if (text.includes(".")) text = text.replace(/0+$/, "").replace(/\.$/, "");
+    text = plain(value);
   } else {
     text = value.trim();
   }
+  if (text.includes(".")) text = text.replace(/0+$/, "").replace(/\.$/, "");
   const normalized = text.replace(/^0+(?=\d)/, "");
-  if (!DECIMAL.test(normalized)) return null;
+  if (normalized.length > MAX_DECIMAL_CHARS || !DECIMAL.test(normalized)) return null;
   const [whole, fraction = ""] = normalized.split(".");
   return { digits: BigInt(`${whole}${fraction}`), scale: fraction.length };
 }
@@ -164,8 +180,9 @@ function written({ item, quantity, cost, currency }: Total): UsageReportItem | n
  * Entries of one meter, unit, status and cost unit are summed; an entry with a
  * cost and one without are kept apart. A meter, unit, status or cost unit
  * outside the rules is a programming error and throws. A quantity or cost that
- * is not a finite, non-negative number is left out, so a bad provider figure never
- * fails the call. At most 16 items are kept.
+ * is not a finite, non-negative number, or is longer than the schema's 32
+ * characters written out, is left out, so a bad provider figure never fails the
+ * call. Sums are exact. At most 16 items are kept.
  */
 export function usageReport(entries: readonly UsageEntry[]): UsageReport | null {
   const totals = new Map<string, Total>();

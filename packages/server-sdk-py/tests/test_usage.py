@@ -221,3 +221,64 @@ async def test_more_than_sixteen_meters_keeps_sixteen() -> None:
     report = report_of(result)
     assert VALIDATOR.is_valid(report)
     assert len(report["items"]) == 16
+
+
+# Figures at the numeric boundaries, each with what the report writes, or None when the entry
+# is dropped. The TypeScript SDK's suite holds the same list.
+BOUNDARIES: list[tuple[int | float | str, str | None]] = [
+    ("12345678901234567890123456789", "12345678901234567890123456789"),
+    (1e-21, "0.000000000000000000001"),
+    (1e21, "1000000000000000000000"),
+    (1.2345678901234566e-7, "0.00000012345678901234566"),
+    ("0.000000000000000000000000000001", "0.000000000000000000000000000001"),
+    ("0.0000000000000000000000000000001", None),
+    ("123456789012345678901234567890123", None),
+    (1e40, None),
+    ("1e999999999", None),
+]
+
+
+def boundary_server() -> FastMCP:
+    mcp = FastMCP("boundaries")
+    add_error_contract(mcp)
+    add_usage(mcp)
+
+    @mcp.tool()
+    async def figures(quantities: list[int | float | str]) -> str:
+        record_usage("search.request", 1, "request")
+        for quantity in quantities:
+            record_usage("search.result", quantity, "result", cost=quantity, currency="USD")
+        return "ok"
+
+    return mcp
+
+
+@pytest.mark.parametrize(("figure", "written"), BOUNDARIES)
+async def test_a_boundary_figure_is_written_exactly_or_dropped(
+    figure: int | float | str, written: str | None
+) -> None:
+    async with Client(boundary_server()) as client:
+        result = await client.call_tool("figures", {"quantities": [figure]}, meta=ASK)
+    assert not result.is_error
+    report = report_of(result)
+    assert VALIDATOR.is_valid(report)
+    expected: list[dict[str, Any]] = [ITEM]
+    if written is not None:
+        expected.append(
+            {
+                "meter": "search.result",
+                "quantity": written,
+                "unit": "result",
+                "status": "final",
+                "cost": {"amount": written, "unit": "USD"},
+            }
+        )
+    assert report == {"items": expected}
+
+
+async def test_sums_are_exact_past_the_default_decimal_precision() -> None:
+    async with Client(boundary_server()) as client:
+        result = await client.call_tool(
+            "figures", {"quantities": ["12345678901234567890123456789", "2"]}, meta=ASK
+        )
+    assert report_of(result)["items"][1]["quantity"] == "12345678901234567890123456791"

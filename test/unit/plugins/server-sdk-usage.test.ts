@@ -6,6 +6,7 @@ import {
   USAGE_META_KEY,
   USAGE_UNITS,
   type UsageEntry,
+  type UsageReportItem,
   usageAsked,
   usageReport,
   withUsage,
@@ -60,6 +61,22 @@ const FIXTURES: [unknown, boolean][] = [
   [{ items: [{ meter: "search.request", quantity: "1", unit: "request" }] }, false],
   [null, false],
   [[ITEM], false],
+];
+
+/**
+ * Figures at the numeric boundaries, each with what the report writes, or null when the entry
+ * is dropped. The Python SDK's suite holds the same list.
+ */
+const BOUNDARIES: [number | string, string | null][] = [
+  ["12345678901234567890123456789", "12345678901234567890123456789"],
+  [1e-21, "0.000000000000000000001"],
+  [1e21, "1000000000000000000000"],
+  [1.2345678901234566e-7, "0.00000012345678901234566"],
+  ["0.000000000000000000000000000001", "0.000000000000000000000000000001"],
+  ["0.0000000000000000000000000000001", null],
+  ["123456789012345678901234567890123", null],
+  [1e40, null],
+  ["1e999999999", null],
 ];
 
 describe("the usage report schema", () => {
@@ -133,6 +150,38 @@ describe("usageReport", () => {
     ]);
     expect(report?.items.map((i) => i.quantity)).toEqual(["0.3", "100", "0.0000001"]);
     expect(validate(report)).toBe(true);
+  });
+
+  test.each(BOUNDARIES)("writes %p exactly, or leaves it out", (figure, written) => {
+    const report = usageReport([
+      { meter: "search.request", quantity: 1, unit: "request" },
+      {
+        meter: "search.result",
+        quantity: figure,
+        unit: "result",
+        cost: { amount: figure, unit: "USD" },
+      },
+    ]);
+    expect(validate(report)).toBe(true);
+    const items: UsageReportItem[] = [ITEM];
+    if (written !== null) {
+      items.push({
+        meter: "search.result",
+        quantity: written,
+        unit: "result",
+        status: "final",
+        cost: { amount: written, unit: "USD" },
+      });
+    }
+    expect(report).toEqual({ items });
+  });
+
+  test("sums exactly past the default decimal precision", () => {
+    const report = usageReport([
+      { meter: "search.result", quantity: "12345678901234567890123456789", unit: "result" },
+      { meter: "search.result", quantity: "2", unit: "result" },
+    ]);
+    expect(report?.items[0]?.quantity).toBe("12345678901234567890123456791");
   });
 
   test("leaves out a bad provider figure instead of throwing", () => {

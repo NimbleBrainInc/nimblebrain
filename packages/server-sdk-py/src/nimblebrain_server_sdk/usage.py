@@ -23,7 +23,7 @@ import re
 from collections.abc import Mapping
 from contextvars import ContextVar
 from dataclasses import dataclass
-from decimal import Decimal, InvalidOperation
+from decimal import MAX_EMAX, MAX_PREC, MIN_EMIN, Context, Decimal, InvalidOperation
 from typing import Any, Literal
 
 import mcp.types as mt
@@ -58,6 +58,8 @@ _MAX_ITEMS = 16
 _MAX_DECIMAL_CHARS = 32
 _METER = re.compile(r"[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)*")
 _CURRENCY = re.compile(r"[A-Z]{3}")
+# Exact arithmetic whatever the ambient context: figures are bounded before they reach it.
+_EXACT = Context(prec=MAX_PREC, Emax=MAX_EMAX, Emin=MIN_EMIN)
 
 
 @dataclass(frozen=True, slots=True)
@@ -75,12 +77,18 @@ _current: ContextVar[list[_Entry] | None] = ContextVar("nimblebrain_usage", defa
 
 
 def _decimal(value: object) -> Decimal | None:
-    """A finite, non-negative ``Decimal`` from a number or numeric string, else ``None``."""
+    """A finite, non-negative ``Decimal`` from a number or numeric string, else ``None``.
+
+    ``None`` too when the figure, written out, is longer than the schema allows, so no figure
+    that could not be reported reaches the arithmetic.
+    """
     if isinstance(value, bool):
         return None
     if isinstance(value, float) and not math.isfinite(value):
         return None
-    if isinstance(value, int | float):
+    if isinstance(value, int):
+        number = Decimal(value)
+    elif isinstance(value, float):
         number = Decimal(str(value))
     elif isinstance(value, Decimal):
         number = value
@@ -93,12 +101,16 @@ def _decimal(value: object) -> Decimal | None:
         return None
     if not number.is_finite() or number < 0:
         return None
-    return number
+    if not number:
+        return Decimal(0)
+    if not -_MAX_DECIMAL_CHARS < number.adjusted() < _MAX_DECIMAL_CHARS:
+        return None
+    return number if _wire(number) is not None else None
 
 
 def _wire(number: Decimal) -> str | None:
     """The schema's decimal string for ``number``, or ``None`` when it does not fit."""
-    text = format(number.normalize(), "f")
+    text = format(number, "f")
     if "." in text:
         text = text.rstrip("0").rstrip(".")
     return text if len(text) <= _MAX_DECIMAL_CHARS else None
@@ -125,8 +137,9 @@ def record_usage(
 
     Entries of one meter, unit, status and currency are summed into one report entry. A
     meter, unit, status or currency outside the rules is a programming error and raises
-    ``ValueError``. A quantity or cost that is not a finite, non-negative number (a provider
-    figure gone wrong) is logged and the entry dropped, so a bad figure never fails the call.
+    ``ValueError``. A quantity or cost that is not a finite, non-negative number, or is longer
+    than the schema's 32 characters written out (a provider figure gone wrong), is logged and
+    the entry dropped, so a bad figure never fails the call. Sums are exact.
     Outside a call that :func:`add_usage` is handling, nothing is recorded.
     """
     if not isinstance(meter, str) or len(meter) > 64 or _METER.fullmatch(meter) is None:
@@ -168,9 +181,9 @@ def _report(entries: list[_Entry]) -> dict[str, Any] | None:
         priced = entry.cost is not None
         key = (entry.meter, entry.unit, entry.status, entry.currency, priced)
         total = totals.setdefault(key, _Total(Decimal(0), Decimal(0) if priced else None))
-        total.quantity += entry.quantity
+        total.quantity = _EXACT.add(total.quantity, entry.quantity)
         if total.cost is not None and entry.cost is not None:
-            total.cost += entry.cost
+            total.cost = _EXACT.add(total.cost, entry.cost)
     items: list[dict[str, Any]] = []
     for (meter, unit, status, currency, _), total in totals.items():
         quantity = _wire(total.quantity)
