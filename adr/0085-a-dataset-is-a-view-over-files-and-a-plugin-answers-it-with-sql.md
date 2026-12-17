@@ -70,6 +70,10 @@ are. Each caller's tables are walled to its workspace and owner, as files are.
 gives is one the query accepts. **It calls out heading and total rows**, because a sum
 over a raw export silently counts them.
 
+**The guide to using them well is the plugin's skill**, bound by `tool-affinity: datasets__*`,
+so it reaches the agent before its first call (ADR-0053). It declares no `triggers`. The
+server serves the same body as its `instructions`, for MCP clients that load no skills.
+
 ### The host hands the bytes over
 
 **The contract marks which arguments name files. Before it sends a person's call to a
@@ -101,15 +105,17 @@ not called on most turns** (ADR-0066). None joins `DIRECT_KERNEL_TOOLS`, and hol
 attachment does not surface them.
 
 **So the text that shows a table says it can be queried.** When a datasets implementation
-is bound, a table too large to show whole reaches the model as a preview, with its row
-count and the advice to search for a tool that queries datasets:
+is bound, a table too large to show whole reaches the model as a preview, with the advice
+to search for a tool that queries datasets:
 
 - **In `files__read`**, the host passes the files server a preview bound for tables when
-  it starts it, as it passes the file size limit, and the files server writes the note in
-  its answer's `content`. The files contract already lets an implementation set its own
-  text bound, report `truncated` and word its `content`, so it does not change.
+  it starts it, as it passes the file size limit, and the files server writes the note, with
+  the table's row count, in its answer's `content`. The files contract already lets an
+  implementation set its own text bound, report `truncated` and word its `content`, so it
+  does not change.
 - **In an attachment**, the host asks `read` for no more than the preview, and the note
-  after it gives the same advice in place of pointing back at `files__read`.
+  after it gives the same advice in place of pointing back at `files__read`. It gives no row
+  count, because `read` answers the host none.
 
 The advice names the capability, not a tool or a plugin. With no datasets implementation
 bound, both behave as they do today.
@@ -131,7 +137,8 @@ bound, both behave as they do today.
 - An answer costs the size of its result, not of the file. A table over the tool-result
   bound becomes answerable.
 - The first question in a conversation costs extra round trips: a search and a promote,
-  then a describe.
+  then a describe. Small models do not reliably find a proxied tool with `nb__search`
+  (ADR-0066), so on one of them the preview's advice may go unused.
 - A wrong query gives a wrong answer that looks right. The answer carries the row count
   each table was read with, and the plugin's guide tells the agent to check a sum
   against the file's own total and to say what it filtered on. Neither proves an answer.
@@ -166,3 +173,6 @@ bound, both behave as they do today.
   install would have to run or reach it.
 - **Keep the tools direct, or surface them with an attachment.** Saves two round trips and
   puts two schemas in front of turns that have no table.
+- **Let skill triggers bring the tools**, as for files and tasks (ADR-0066). Words such as
+  "spreadsheet" or "total" also match turns that have no table to query. Search is the one way
+  in, and the preview points to it where a table is.

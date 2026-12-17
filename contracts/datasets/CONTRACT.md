@@ -39,6 +39,10 @@ Every call carries the host context
 fails `scope_missing` and does nothing. Private tools accept only `host`: any other
 principal fails `forbidden`, checked before the input and the scope.
 
+**This contract follows the host context's clock rule** (§2 there). The implementation's own
+clock decides two things: an upload URL's expiry, with everything judged against it (files
+contract §7), and the 24-hour drop (§6), measured from a last use recorded on that same clock.
+
 **Bytes loaded for one owner in one workspace are never read for another**, even under the
 same file id.
 
@@ -83,8 +87,27 @@ the SQL reads from:
 ```json
 { "tables": [ { "name": "ledger", "file": "files://fl_abc123" },
               { "name": "budget", "file": "files://fl_def456", "sheet": "FY26" } ],
-  "sql": "SELECT l.site, sum(try_cast(l.amount AS decimal(18,2))) AS spent, count(*) AS n FROM ledger l JOIN budget b ON b.site = l.site GROUP BY 1 ORDER BY 2 DESC" }
+  "sql": "…" }
 ```
+
+where `sql` is, for spend against budget by site:
+
+```sql
+WITH s AS (
+  SELECT site, sum(v) AS spent, count(nullif(amount, '')) - count(v) AS unread
+  FROM (SELECT site, amount, try_cast(replace(amount, ',', '') AS decimal(18,2)) AS v FROM ledger)
+  GROUP BY site
+), b AS (
+  SELECT site, sum(v) AS budget, count(nullif(amount, '')) - count(v) AS unread
+  FROM (SELECT site, amount, try_cast(replace(amount, ',', '') AS decimal(18,2)) AS v FROM budget)
+  GROUP BY site
+)
+SELECT s.site, s.spent, b.budget, s.unread + coalesce(b.unread, 0) AS unread
+FROM s LEFT JOIN b ON b.site = s.site ORDER BY s.spent DESC
+```
+
+Each table is summed before the join, so no row counts twice. `unread` counts the values the
+cast could not read (`(50.00)`, `$10.00`), which a sum leaves out without an error.
 
 It answers `columns` (names, in order), `rows` (arrays of strings or `null`, so a decimal
 keeps its digits), `rowCount` (the rows answered), `truncated` (whether the result had more),
@@ -103,10 +126,12 @@ and `tables` (each name with the `rows` it was read with).
   `limit_exceeded`, and the server keeps serving. The limits, and how many queries run at
   once, are the implementation's configuration. A call that cannot start soon fails `busy`.
 
-**The guide.** The server's `instructions` tell an agent to describe before querying, to
-leave heading and total rows out of a sum and check the sum against the file's own total,
-to cast money to a decimal and not a float, to say how many rows an answer rests on and
-what it filtered, and to query before explaining why a figure moved.
+**The guide** tells an agent to describe before querying, to leave heading and total rows out
+of a sum and check the sum against the file's own total, to cast money to a decimal and not a
+float, to count the values a cast did not read before trusting a sum, to aggregate each table
+before a join, to say how many rows an answer rests on and what it filtered, and to query
+before explaining why a figure moved. It ships as the plugin's skill, and the server serves
+the same body as its `instructions`.
 
 **Descriptions carry the words people use** (spreadsheet, CSV, Excel, export, rows, total),
 because an agent finds these tools by searching.
@@ -121,13 +146,22 @@ because an agent finds these tools by searching.
    owner, on every call. If any is absent the host answers `file_not_found` itself, naming
    the URI, and sends nothing.
 3. **Calls `begin_load({ file: { id, filename, mimeType, size } })`** for each. The answer is
-   `{ held: true }`, or `{ held: false, loadId, url, method: "PUT", headers, expiresAt }`.
+   `{ held: true }`, or `{ held: false, loadId, url, method: "PUT", headers, expiresAt }`. A
+   type the implementation does not read, judged from `mimeType` and `filename`, fails
+   `unsupported_type`, and a `size` over its limit `too_large`, before any byte moves.
 4. **Streams each body not held** from its files download URL to that upload URL, then calls
    `complete_load({ loadId })`, which answers `{ held: true }`. It never holds a whole body in
    memory, and loads a file once when calls for it arrive together.
-5. **Sends the call.** If it fails `not_loaded` (the implementation dropped the bytes in
-   between), the host repeats steps 2 to 5 once. A second `not_loaded` is answered as
-   `load_failed`.
+5. **Sends the call.**
+
+**The host answers a failed load itself**, naming the URI:
+
+- `unsupported_type` and `too_large` from `begin_load` are answered under the same code.
+- `load_not_found` from `complete_load` (the implementation ended the load), and `not_loaded`
+  from the call itself (it dropped the bytes in between), make the host repeat steps 2 to 5,
+  once for the whole call.
+- Every other failure to load is answered `load_failed` with no retry: a failed transfer,
+  `load_incomplete`, any other private code, and a second `load_not_found` or `not_loaded`.
 
 **The upload URL and the transfer follow the files contract's §7** for an upload URL, both
 sides: what the URL is, how soon it expires, where it may point, what the host sends, and
@@ -144,7 +178,10 @@ datasets call for a workspace being deleted, then calls `delete_workspace`.
 - **It is never stale.** A file's body never changes and its id is never reused (files
   contract §4), so `held: true` needs no check beyond the id, the workspace and the owner.
 - **Anything derived from a body** (a converted copy, a profile) is dropped with it.
-- **After `delete_workspace` answers, nothing of the workspace is held.**
+- **`delete_workspace({})`**, the workspace purge of the host-context spec (§10), answers
+  `{ removed: { bodies } }`: how many held bodies it dropped, across every owner. Open loads
+  and anything derived go too and are not counted. After it answers, nothing of the workspace
+  is held.
 
 ## 7. Errors
 
@@ -155,7 +192,8 @@ is free text.
 |---|---|
 | `file_not_found` | No such file for this caller. The host's answer (§5) |
 | `unsupported_type` | Not a type this implementation reads as a table |
-| `load_failed` | The file could not be read as a table |
+| `too_large` | The file is larger than this implementation loads |
+| `load_failed` | The file could not be brought in, or not read as a table |
 | `sheet_not_found` | The workbook has no such sheet; `error` lists those it has |
 | `query_refused` | Not exactly one `SELECT` |
 | `query_failed` | The engine rejected the statement; `error` carries its message, so the agent can correct it |
@@ -164,14 +202,19 @@ is free text.
 | `not_loaded` | The bytes are not held. Answered to the host, which never passes it on |
 | `scope_missing`, `invalid_input`, `unknown_tool` | As in the files contract |
 
-Private codes: `forbidden`, `invalid_input`, `scope_missing`, `too_large`, `load_not_found`,
-`load_incomplete`, `internal_error`. No error names a path or carries an upload URL.
+Private codes: `forbidden`, `invalid_input`, `scope_missing`, `unsupported_type`, `too_large`,
+`load_not_found`, `load_incomplete`, `internal_error`. No error names a path or carries an
+upload URL.
 
 ## 8. Versioning
 
 [`contracts/VERSIONING.md`](../VERSIONING.md) is the rule. The dialect is part of what a
 caller relies on: a new one is an added value of `dialect`, and an implementation keeps
 accepting the one it answered before.
+
+**Changing an existing tool's `loads` needs a new major**: a host that read the earlier document
+would send a call without its file. The list in `VERSIONING.md` §3 gains `loads` when this
+contract's document is published.
 
 Not in 1.0, and each able to arrive as a minor: saved datasets, a chart of a result, a
 result saved as a file, and sharing.
@@ -189,8 +232,8 @@ principal rules, the load sequence, the bounds and every error, and:
 - bytes loaded for one owner answer `not_loaded` to another.
 
 **The host's tests** check that a file deleted between two calls fails the second, that
-another owner's file answers as absent, that no URL reaches a log or an answer, and the one
-retry on `not_loaded`.
+another owner's file answers as absent, that no URL reaches a log or an answer, and each
+failure of §5 and the one repeat.
 
 **A live-model check** runs the real agent loop over generated files, three times a
 question, and passes when every run gives the right figures. It is run before a release that
