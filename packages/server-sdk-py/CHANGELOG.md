@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.10.0]
+
 ### Added
 
 - `record_usage(meter, quantity, unit, *, status, cost, currency)` records what a tool call used, and `add_usage(mcp)` puts the call's report on its result at `_meta["ai.nimblebrain/usage"]` when the request asked for one. Entries are summed per meter, unit, status and currency; units come from a closed list (`USAGE_UNITS`); a cost rides along as `cost: {amount, unit}` only when the provider returned one. Recording is a no-op outside a call, so provider code calls it unconditionally. The report matches the `usage/v1` schema. See [Reporting usage](https://docs.nimblebrain.ai/server-sdk/usage/).
@@ -16,6 +18,10 @@
 ### Deprecated
 
 - `security_context_from_edge_headers(user_header=...)`: it read `user_id` from a header the edge does not verify. Read `ctx.user`. Passing it warns, and it is removed in 0.11.
+
+### Removed
+
+- `Placement.size`, deprecated in 0.9.0: a placement that sets it is refused, as any unknown key is.
 
 ## [0.9.1]
 
