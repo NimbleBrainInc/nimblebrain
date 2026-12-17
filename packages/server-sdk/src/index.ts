@@ -24,3 +24,15 @@ export {
 } from "./contract.ts";
 export { ToolCallError, type ToolErrorBody, type ToolErrorResult, toolError } from "./errors.ts";
 export { declareHostMeta, HOST_META_KEY } from "./handshake.ts";
+export {
+  USAGE_META_KEY,
+  USAGE_UNITS,
+  type UsageEntry,
+  type UsageReport,
+  type UsageReportItem,
+  type UsageStatus,
+  type UsageUnit,
+  usageAsked,
+  usageReport,
+  withUsage,
+} from "./usage.ts";

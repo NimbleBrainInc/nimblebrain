@@ -72,7 +72,7 @@ per meter the call used.
     "items": [
       { "meter": "search.request", "quantity": "1", "unit": "request",
         "status": "final",
-        "amount": { "value": "0.0050", "currency": "USD" } },
+        "cost": { "amount": "0.0050", "unit": "USD" } },
       { "meter": "search.result", "quantity": "10", "unit": "result",
         "status": "final" },
       { "meter": "page.render", "quantity": "3", "unit": "page",
@@ -89,7 +89,7 @@ per meter the call used.
 | `items[].quantity` | A non-negative decimal string. `"0"` reports a call that used nothing on that meter, which differs from no report. |
 | `items[].unit` | What one of `quantity` is, from a closed list the schema holds: `request`, `result`, `page`, `token`, `check`, `second`, `byte`. A provider's credit is not a unit: credits differ between providers and name the provider, so the server reports the thing it asked for. A new unit is added to the list, never sent first. |
 | `items[].status` | `final` when the figure is what the provider said the call used; `estimated` when the server counted it itself, such as a request that may have been retried or that timed out after the provider started it. |
-| `items[].amount` | Optional: what the provider said the entry cost, as `value` (a non-negative decimal string) and `currency` (ISO 4217, no default). A server passes it on only when the provider returned it, and never derives it from a rate. |
+| `items[].cost` | Optional: what the provider said the entry cost, as `amount` (a non-negative decimal string) and `unit` (an ISO 4217 code, no default): the `{amount, unit}` shape MCP payment proposals use for a charge, so a host reads both with one parser. A server passes it on only when the provider returned it, and never derives it from a rate. |
 
 A report never carries a negative number, and carries no total: a call's usage is
 its entries, so a total cannot disagree with them. Quantities are summed only within
@@ -124,7 +124,7 @@ not usage of a call. Those stay in the provider's records.
 The server SDKs, Python and TypeScript, carry the reporting side, so a fleet server
 and a third-party one report the same way:
 
-- `record_usage(meter, quantity, unit, status=..., amount=...)` adds an entry to the
+- `record_usage(meter, quantity, unit, status=..., cost=...)` adds an entry to the
   current call. It is a no-op outside a call, so provider code calls it
   unconditionally where the spend happens.
 - One call when the server is built, `add_usage(server)`, installs the middleware
@@ -166,7 +166,7 @@ schema is the contract, and the SDKs are one implementation of it.
   at the ledger line.
 - **Analytics and metrics are copies.** The call's record carries its entries, so
   an identified deployment's `tool.called` event carries meter, quantity, unit, and
-  any amount beside the person, client, and workspace. Metrics count reports by
+  any cost beside the person, client, and workspace. Metrics count reports by
   server and status only: `meter` is the server's string, so it never becomes a
   metric label. Nothing reads usage back from a copy.
 - **No report is unknown, not zero.** The host records nothing for a call without
@@ -205,7 +205,7 @@ the same way:
 - **Meters are a dimension beside models.** The report groups tool lines by server
   and meter, and can group any line by a label key or by client.
 - **Cost is shown where a figure exists, and its absence is shown.** A tool entry
-  with an `amount` shows it, marked as reported by the provider; one without shows
+  with a `cost` shows it, marked as reported by the provider; one without shows
   its quantity and unit only. A total that includes tool cost says how many entries
   it could not price, as model cost already does for unpriced calls.
 - **Every place that shows a run's tokens shows its meters**: the usage page, per
@@ -221,7 +221,7 @@ keep their meter, unit, and quantity, so none rewrites past usage:
 - **Turning usage into money where the provider gives no figure**: an operator's
   rate per server and meter, or a credit the host defines with a factor per meter.
 - **Limits and budgets on tool usage.** Spend accounts (ADR-0045) budget model
-  calls only. When tool spend needs a ceiling, an entry with an `amount` debits the
+  calls only. When tool spend needs a ceiling, an entry with a `cost` debits the
   run's grant, which ADR-0083 makes money.
 - **What a tenant is charged** for tool usage, if anything.
 - **A report that settles after the call**, a correction to one already recorded,
