@@ -973,6 +973,7 @@ function emitBridgeToolDone(
       ms,
       userId: identity?.id ?? null,
       workspaceId,
+      via: "shell" as const,
     },
   };
   eventSink?.emit(event);

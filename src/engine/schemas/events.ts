@@ -620,7 +620,13 @@ export const BridgeToolCallPayload = Type.Object({
 });
 export type BridgeToolCallPayload = Static<typeof BridgeToolCallPayload>;
 
-/** A bridge tool call finished. */
+/**
+ * A tool call made outside any run finished: the record every door outside a
+ * run emits once per completed call (a run's calls are `tool.done`). `via` is
+ * the door: `shell` for the web shell's REST tool call, `app` for an app view
+ * and `mcp` for an outside client at `/mcp/<wsId>`. `clientName` is the outside
+ * client's self-reported name, only on `mcp`.
+ */
 export const BridgeToolDonePayload = Type.Object({
   name: Type.String(),
   id: Type.String(),
@@ -628,6 +634,8 @@ export const BridgeToolDonePayload = Type.Object({
   ms: Type.Number(),
   userId: Type.Union([Type.String(), Type.Null()]),
   workspaceId: Type.Union([Type.String(), Type.Null()]),
+  via: Type.Union([Type.Literal("shell"), Type.Literal("app"), Type.Literal("mcp")]),
+  clientName: Type.Optional(Type.String()),
 });
 export type BridgeToolDonePayload = Static<typeof BridgeToolDonePayload>;
 

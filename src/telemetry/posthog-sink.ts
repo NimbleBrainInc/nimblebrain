@@ -1,5 +1,6 @@
 import { dispatchEngineEvent, type EngineEventHandlers } from "../engine/event-dispatch.ts";
 import type {
+  BridgeToolDonePayload,
   ConnectionStateChangedPayload,
   ConnectorInstalledPayload,
   LlmDonePayload,
@@ -19,15 +20,6 @@ import {
 import { callCostUsd } from "../usage/cost.ts";
 import { splitInnerToolName } from "../util/tool-name.ts";
 import type { TelemetryManager } from "./manager.ts";
-
-/** A direct dispatch that produced a final result or accepted a task. */
-export interface McpToolCall {
-  name: string;
-  ok: boolean;
-  ms: number;
-  via: "app" | "mcp";
-  clientName?: string;
-}
 
 /** Whose connector records hold a connector: a workspace's, or one person's own plugins. */
 export type ConnectorOwner = { workspaceId: string } | { userId: string };
@@ -132,6 +124,7 @@ export class PostHogEventSink implements EventSink {
   private readonly handlers: EngineEventHandlers = {
     "llm.done": (data) => this.accumulateLlm(data),
     "tool.done": (data) => this.accumulateTool(data),
+    "bridge.tool.done": (data) => this.captureDoorTool(data),
     "run.start": (data) => this.captureRunStart(data),
     "run.done": (data) => this.captureRunDone(data),
     "run.error": (data) => this.captureRunError(data),
@@ -255,12 +248,17 @@ export class PostHogEventSink implements EventSink {
       this.telemetry.capture("task.created");
   }
 
-  /** The MCP endpoint dispatches directly, outside any run. Keep the wire name for personal connectors. */
-  captureMcpTool({ name, ok, ms, via, clientName }: McpToolCall): void {
-    if (!this.telemetry.isEnabled() || !this.named()) return;
-    this.recordTool(name, ok, ms, undefined, undefined, {
-      via,
-      ...(via === "mcp" && clientName ? { client_name: clientName } : {}),
+  /**
+   * A call at `/mcp/<wsId>`, outside any run: an outside client's (`mcp`) or an
+   * app view's (`app`). The shell's own REST calls are the UI reading and saving
+   * its settings, not use, so they are not reported. Emitted inside the call's
+   * request scope, so the person and workspace are the request's.
+   */
+  private captureDoorTool(data: BridgeToolDonePayload): void {
+    if (data.via === "shell" || !this.named()) return;
+    this.recordTool(data.name, data.ok, data.ms, data.workspaceId ?? undefined, undefined, {
+      via: data.via,
+      ...(data.via === "mcp" && data.clientName ? { client_name: data.clientName } : {}),
     });
   }
 

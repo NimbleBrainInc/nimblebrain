@@ -1027,6 +1027,13 @@ function roundFor(
 
 type Dispatch = <T extends object>(ctx: RequestContext, execute: () => Promise<T>) => Promise<T>;
 
+/**
+ * Run one dispatched call in its request context and record it: one
+ * `bridge.tool.done`, the call record every door outside a run emits, which the
+ * workspace log, metrics and analytics read. Only a dispatch is recorded (role,
+ * permission and capability refusals run no tool), and a request for input is
+ * an intermediate answer: only the completed retry is recorded.
+ */
 function toolDispatch(
   runtime: Runtime,
   name: string,
@@ -1034,35 +1041,50 @@ function toolDispatch(
   clientName?: string,
 ): Dispatch {
   const via = appCall ? "app" : "mcp";
-  // Only a dispatch counts. Role, permission and capability refusals run no tool.
   return (ctx, execute) =>
     runWithRequestContext(ctx, async () => {
       const start = performance.now();
-      // A request for input is an intermediate answer. Count only the completed retry.
       let ok: boolean | undefined = false;
       try {
         const result = await execute();
-        ok =
-          "inputRequired" in result && result.inputRequired
-            ? undefined
-            : !("isError" in result && result.isError);
+        ok = callOutcome(result);
         return result;
       } finally {
         if (ok !== undefined) {
-          try {
-            runtime.captureMcpTool({
-              name,
-              ok,
-              ms: Math.round(performance.now() - start),
-              via,
-              clientName,
-            });
-          } catch {
-            // Telemetry must never change the tool's answer.
-          }
+          const ms = Math.round(performance.now() - start);
+          recordDoorCall(runtime, ctx, { name, ok, ms, via, clientName });
         }
       }
     });
+}
+
+/** Whether a dispatched call succeeded, or `undefined` for a request for input, which completes on its retry. */
+function callOutcome(result: object): boolean | undefined {
+  if ("inputRequired" in result && result.inputRequired) return undefined;
+  return !("isError" in result && result.isError);
+}
+
+/** Emit the call's `bridge.tool.done`. Recording a call never changes its answer. */
+function recordDoorCall(
+  runtime: Runtime,
+  ctx: RequestContext,
+  call: { name: string; ok: boolean; ms: number; via: "app" | "mcp"; clientName?: string },
+): void {
+  const { clientName, ...rest } = call;
+  try {
+    runtime.getEventSink().emit({
+      type: "bridge.tool.done",
+      data: {
+        ...rest,
+        id: `mcp_${crypto.randomUUID().slice(0, 8)}`,
+        userId: ctx.identity?.id ?? null,
+        workspaceId: ctx.workspaceId ?? null,
+        ...(clientName && call.via === "mcp" ? { clientName } : {}),
+      },
+    });
+  } catch {
+    // A failing sink must not turn a completed call into an error.
+  }
 }
 
 /**

@@ -215,11 +215,11 @@ export const llmErrorsTotal = new Counter({
   registers: [metricsRegistry],
 });
 
-/** Tool executions, by outcome. */
+/** Tool executions, by outcome and door: `run` (an agent run), `mcp` (an outside client) or `app` (an app view). */
 export const toolCallsTotal = new Counter({
   name: "nb_tool_calls_total",
-  help: "Tool executions, by outcome.",
-  labelNames: ["ok"] as const,
+  help: "Tool executions, by outcome and door (run, mcp, app).",
+  labelNames: ["ok", "door"] as const,
   registers: [metricsRegistry],
 });
 

@@ -371,9 +371,11 @@ describe("/mcp/<wsId> carries the caller's side of a connector call", () => {
   it("counts a connector call only after the client answers its input request", async () => {
     const c = await client({ elicitation: true });
     const calls: string[] = [];
-    const original = runtime.captureMcpTool;
-    runtime.captureMcpTool = ({ name }) => {
-      calls.push(name);
+    const sink = runtime.getEventSink();
+    const original = sink.emit;
+    sink.emit = (event) => {
+      if (event.type === "bridge.tool.done") calls.push((event.data as { name: string }).name);
+      return original.call(sink, event);
     };
     try {
       const { requestState } = await firstRound(c);
@@ -387,7 +389,7 @@ describe("/mcp/<wsId> carries the caller's side of a connector call", () => {
       expect(text(result)).toBe(`answered:${JSON.stringify(ANSWER)} state:${CONNECTOR_STATE}`);
       expect(calls).toEqual(["fixture__confirm"]);
     } finally {
-      runtime.captureMcpTool = original;
+      sink.emit = original;
       await c.close();
     }
   });

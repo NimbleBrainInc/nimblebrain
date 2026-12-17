@@ -301,7 +301,7 @@ import type { Skill, SkillBodyLoad } from "../skills/types.ts";
 import { captureAutomationCreated } from "../telemetry/automation.ts";
 import { telemetryCatalogId } from "../telemetry/catalog-id.ts";
 import { TelemetryManager } from "../telemetry/manager.ts";
-import { type McpToolCall, PostHogEventSink } from "../telemetry/posthog-sink.ts";
+import { PostHogEventSink } from "../telemetry/posthog-sink.ts";
 import {
   type ConnectorPort,
   connectorPortForSource,
@@ -847,7 +847,6 @@ export class Runtime {
   private lifecycle: ConnectorLifecycleManager;
   private placementRegistry: PlacementRegistry;
   private telemetryManager: TelemetryManager;
-  private readonly telemetrySink: PostHogEventSink;
   /** This runtime's own ledger handle, so `shutdown` releases only its own. */
   private usageLedger?: UsageLedger;
   private _features: ResolvedFeatures;
@@ -1052,7 +1051,6 @@ export class Runtime {
     lifecycle: ConnectorLifecycleManager,
     placementRegistry: PlacementRegistry,
     telemetryManager: TelemetryManager,
-    telemetrySink: PostHogEventSink,
     features: ResolvedFeatures,
     instanceConfig: InstanceConfig | null,
     userStore: UserStore,
@@ -1072,7 +1070,6 @@ export class Runtime {
     this.lifecycle = lifecycle;
     this.placementRegistry = placementRegistry;
     this.telemetryManager = telemetryManager;
-    this.telemetrySink = telemetrySink;
     this._features = features;
     this._instanceConfig = instanceConfig;
     this._userStore = userStore;
@@ -1455,7 +1452,6 @@ export class Runtime {
       lifecycle,
       placementRegistry,
       telemetryManager,
-      telemetrySink,
       features,
       instanceConfig,
       userStore,
@@ -4065,11 +4061,6 @@ export class Runtime {
   /** Get the PlacementRegistry (for UI shell layout). */
   getPlacementRegistry(): PlacementRegistry {
     return this.placementRegistry;
-  }
-
-  /** Record a direct dispatch while the caller and workspace are still bound. */
-  captureMcpTool(call: McpToolCall): void {
-    this.telemetrySink.captureMcpTool(call);
   }
 
   /** Get the TelemetryManager instance. */

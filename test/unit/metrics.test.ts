@@ -120,8 +120,8 @@ describe("MetricsEventSink", () => {
 
     const before = {
       fresh: await read(llmTokensTotal, fresh),
-      okTrue: await read(toolCallsTotal, { ok: "true" }),
-      okFalse: await read(toolCallsTotal, { ok: "false" }),
+      okTrue: await read(toolCallsTotal, { ok: "true", door: "run" }),
+      okFalse: await read(toolCallsTotal, { ok: "false", door: "run" }),
     };
 
     sink.emit({
@@ -135,8 +135,34 @@ describe("MetricsEventSink", () => {
     sink.emit(engineEvent("tool.done", toolDonePayload({ runId: "r-sink", name: "b", ok: false })));
 
     expect((await read(llmTokensTotal, fresh)) - before.fresh).toBe(200);
-    expect((await read(toolCallsTotal, { ok: "true" })) - before.okTrue).toBe(1);
-    expect((await read(toolCallsTotal, { ok: "false" })) - before.okFalse).toBe(1);
+    expect((await read(toolCallsTotal, { ok: "true", door: "run" })) - before.okTrue).toBe(1);
+    expect((await read(toolCallsTotal, { ok: "false", door: "run" })) - before.okFalse).toBe(1);
+  });
+
+  it("counts a call outside a run by its door, and not the shell's own REST calls", async () => {
+    const sink = new MetricsEventSink();
+    const doors = ["mcp", "app", "shell"] as const;
+    const before = Object.fromEntries(
+      await Promise.all(
+        doors.map(async (d) => [d, await read(toolCallsTotal, { ok: "true", door: d })]),
+      ),
+    );
+    for (const via of doors) {
+      sink.emit(
+        engineEvent("bridge.tool.done", {
+          name: "x__y",
+          id: `id_${via}`,
+          ok: true,
+          ms: 1,
+          userId: "usr_1",
+          workspaceId: "ws_1",
+          via,
+        }),
+      );
+    }
+    expect((await read(toolCallsTotal, { ok: "true", door: "mcp" })) - before.mcp).toBe(1);
+    expect((await read(toolCallsTotal, { ok: "true", door: "app" })) - before.app).toBe(1);
+    expect((await read(toolCallsTotal, { ok: "true", door: "shell" })) - before.shell).toBe(0);
   });
 
   it("labels promotions used=true when the promoted tool is called, false otherwise", async () => {
