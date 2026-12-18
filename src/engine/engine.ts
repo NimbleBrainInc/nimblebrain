@@ -2479,6 +2479,7 @@ export class AgentEngine {
         modelOutput,
         resourceLinks: [],
         verdict: { type: "pass" },
+        refused: true,
       }),
     });
     return { ...refused, modelOutput };
@@ -2499,7 +2500,7 @@ export class AgentEngine {
    * is checked first (visibility, coerce, validate) so a person is asked to
    * approve only a call the engine would dispatch, and approves the coerced
    * input that is sent. An invalid call skips the gate and carries its error
-   * result. Whatever the hook returns is checked the same way again: a hook
+   * result, marked `invalid`: it is not dispatched. Whatever the hook returns is checked the same way again: a hook
    * may rewrite the call, and the engine dispatches only what it checked.
    * A valid call that repeats the exact call a tool was tripped on is refused
    * here too, before the gate (see `RunSupervisor.repeatRefusal`); every other
@@ -2513,13 +2514,15 @@ export class AgentEngine {
   ): Promise<
     | { refused: ToolExecResult }
     | { gatedCall: ToolCall; result: ToolResult; held: true }
-    | { gatedCall: ToolCall; result?: ToolResult; held?: undefined }
+    | { gatedCall: ToolCall; result?: ToolResult; held?: undefined; invalid?: true }
   > {
     const offeredRefusal = agentDoorRefusal(toolCall, offered, await listedTool(ctx, offered.name));
     if (offeredRefusal) return { refused: offeredRefusal };
     const checked = coerceAndValidateToolInput(offered.input, toolSchemaFor(ctx, offered.name));
     const validated: ToolCall = { ...offered, input: checked.input };
-    if (checked.errorResult) return { gatedCall: validated, result: checked.errorResult };
+    if (checked.errorResult) {
+      return { gatedCall: validated, result: checked.errorResult, invalid: true };
+    }
     const repeat = repeatOfTrip(toolCall, validated, ctx);
     if (repeat) return { refused: repeat };
     // Ahead of the hook, so no person approves a call that is then held.
@@ -2549,7 +2552,7 @@ export class AgentEngine {
     if (hookedRefusal) return { refused: hookedRefusal };
     const rechecked = coerceAndValidateToolInput(hooked.input, toolSchemaFor(ctx, hooked.name));
     const gatedCall: ToolCall = { ...hooked, input: rechecked.input };
-    if (rechecked.errorResult) return { gatedCall, result: rechecked.errorResult };
+    if (rechecked.errorResult) return { gatedCall, result: rechecked.errorResult, invalid: true };
     if (gatedCall.name !== validated.name) this.recordRenamedPastHold(gatedCall.name, ctx);
     const hookedRepeat = repeatOfTrip(toolCall, gatedCall, ctx);
     if (hookedRepeat) return { refused: hookedRepeat };
@@ -2760,6 +2763,7 @@ export class AgentEngine {
         modelOutput,
         resourceLinks,
         verdict,
+        refused: checked.invalid,
       }),
     });
 

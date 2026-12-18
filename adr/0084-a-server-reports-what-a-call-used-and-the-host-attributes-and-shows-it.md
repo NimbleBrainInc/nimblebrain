@@ -169,8 +169,37 @@ schema is the contract, and the SDKs are one implementation of it.
   any cost beside the person, client, and workspace. Metrics count reports by
   server and status only: `meter` is the server's string, so it never becomes a
   metric label. Nothing reads usage back from a copy.
-- **No report is unknown, not zero.** The host records nothing for a call without
-  one, and shows, per server, whether it reports at all.
+- **No report is unknown, not zero.** A call without a report adds no usage, and
+  the page shows each connector called in the period with its calls and whether
+  they reported, so a server that never reports reads as unknown, not free.
+
+### Every connector call is recorded
+
+Most connectors a workspace uses never report: a person's mail or CRM reached
+through OAuth, or any third-party server. The host always knows one fact about each
+of their calls: that it happened, for whom, through which door, and whether it
+succeeded. Recording that makes every connector visible; its usage stays unknown
+unless the server reports it.
+
+- **The host writes one call line per completed call to a connector**, whether or
+  not the server reports usage. It records the server, the tool, whether the call
+  succeeded, how long it took, whether it carried a report, and the attribution a
+  tool line carries: user, workspace, run, conversation, origin, and client.
+- **A call line is a fact the host observed, not a figure about usage.** A server
+  that never reports appears with its calls and "usage not reported", never as a
+  cost of zero. Nothing sums a call line into tokens, model cost, tool usage, or a
+  run's metering.
+- **What counts as a connector call.** A call to a source that is not the kernel's
+  (`nb`), an identity source, or a platform app. The host holds one set of its own
+  sources, and every sink that tells a connector's call from the kernel's reads it.
+  Not counted: the web shell's own REST calls, which are UI plumbing; a held call,
+  or one the host refused before dispatch (an unknown tool, invalid input, a policy
+  or permission denial), which ran nothing; and a request for input, which completes
+  only on its retry. A dispatched call the connector failed is counted, `ok: false`.
+- **A task started at the MCP endpoint is counted once, at its acceptance.** Its
+  outcome adds the report, not a second call, so the call line of a task-augmented
+  call carries no report even when its outcome does.
+- **Volume** is one line per connector call, the same order as model lines.
 
 ### Attribution: a run carries labels
 
@@ -208,10 +237,12 @@ the same way:
   with a `cost` shows it, marked as reported by the provider; one without shows
   its quantity and unit only. A total that includes tool cost says how many entries
   it could not price, as model cost already does for unpriced calls.
+- **Calls are shown per server beside what they reported.** The report counts each
+  connector's calls, failures, and calls that carried a report, grouped as tool
+  usage is, so the page lists every connector called in the period and whether its
+  usage is reported, all, partly, or not at all.
 - **Every place that shows a run's tokens shows its meters**: the usage page, per
-  workspace and for the org, a task run's result, and a batch. The page also lists
-  which connected servers report usage, so a server that reports nothing reads as
-  unknown rather than free.
+  workspace and for the org, a task run's result, and a batch.
 
 ### Not decided here
 
@@ -233,7 +264,8 @@ needs other implementations first.
 ## Consequences
 
 - A run, a batch, a workspace, a client, and the org show what their tool calls
-  used, not model usage alone, and a tenant can see which servers report nothing.
+  used, not model usage alone, and a tenant sees every connector it called, with
+  which of them report nothing.
 - A call an outside client makes through a workspace is counted like a run's call,
   with no analytics client in any server.
 - Usage per business object needs no kernel concept of the object. Whether it adds
@@ -242,8 +274,8 @@ needs other implementations first.
   has to say so.
 - Meters only compare across servers if servers share names, so the recommended
   names matter; a server that invents one is still recorded and shown under it.
-- The ledger grows by one line per reported entry. It stays a display surface, not
-  a billing record.
+- The ledger grows by one line per reported entry and one per connector call. It
+  stays a display surface, not a billing record.
 - Every report is the server's claim. A server that misreports is answered by
   disconnecting it; nothing in this design proves a figure.
 - A third-party server can report without reading our source, and a server that

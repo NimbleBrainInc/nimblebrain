@@ -255,6 +255,8 @@ export interface ToolDoneEvent {
     consecutiveRepeats?: number;
     /** The call did not run; it waits for guidance or instructions the model has not read yet. */
     held?: true;
+    /** The host refused the call before dispatching it; no tool ran. */
+    refused?: true;
     /** Why it was held; absent when it waits for skill guidance. */
     heldReason?: "tool_schema_pending";
     /** The tool whose instructions the result carries, and their hash. */

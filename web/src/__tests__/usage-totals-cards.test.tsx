@@ -43,6 +43,7 @@ const {
   OrgUsageBody,
   UsageFilterBar,
   ToolUsageSection,
+  usageReportedLabel,
   reportArgs,
   rangeFor,
   labelFor,
@@ -232,6 +233,7 @@ describe("the per-user breakdown row carries the same two signals", () => {
       scope: "org",
       period: { from: "2026-08-01", to: "2026-08-08" },
       totals: totals({ runs: 178 }),
+      calls: [],
       tools: [],
       servers: [],
       models: [],
@@ -558,9 +560,16 @@ const TOOL_SERVERS: ToolSectionProps["servers"] = [
   { server: "acme-search", entries: 1243 },
 ];
 
+const CALL_ROWS: ToolSectionProps["calls"] = [
+  { key: "editor", server: "acme-search", calls: 1240, failed: 3, reported: 1240 },
+  { key: null, server: "acme-search", calls: 5, failed: 0, reported: 3 },
+  { key: "editor", server: "acme-mail", calls: 42, failed: 1, reported: 0 },
+];
+
 function toolSection(over: Partial<ToolSectionProps> = {}): HTMLDivElement {
   return render(
     React.createElement(ToolUsageSection, {
+      calls: CALL_ROWS,
       tools: TOOL_ROWS,
       servers: TOOL_SERVERS,
       labels: NO_LABELS,
@@ -605,9 +614,66 @@ describe("tool usage decimals are formatted as strings", () => {
   });
 });
 
+/** The rows of the section's `index`th table, as cell texts. */
+function tableRows(el: HTMLElement, index: number): (string | null)[][] {
+  const table = el.querySelectorAll("table")[index];
+  return [...(table?.querySelectorAll("tbody tr") ?? [])].map((tr) =>
+    [...tr.querySelectorAll("td")].map((td) => td.textContent),
+  );
+}
+
+/** The headings of the section's `index`th table. */
+function tableHeads(el: HTMLElement, index: number): (string | null)[] {
+  const table = el.querySelectorAll("table")[index];
+  return [...(table?.querySelectorAll("thead th") ?? [])].map((th) => th.textContent);
+}
+
+describe("the calls table", () => {
+  test("comes first, one row per group, with calls, failures and whether usage was reported", () => {
+    const el = toolSection();
+    expect(el.querySelectorAll("table")).toHaveLength(2);
+    expect(tableHeads(el, 0)).toEqual(["Client", "Server", "Calls", "Failed", "Usage reported"]);
+    expect(tableRows(el, 0)).toEqual([
+      ["editor", "acme-search", "1,240", "3", "Yes"],
+      ["Unattributed", "acme-search", "5", "0", "Partly"],
+      ["editor", "acme-mail", "42", "1", "Not reported"],
+    ]);
+  });
+
+  test("usage reported reads Yes, Partly or Not reported", () => {
+    expect(usageReportedLabel({ calls: 4, reported: 4 })).toBe("Yes");
+    expect(usageReportedLabel({ calls: 4, reported: 1 })).toBe("Partly");
+    expect(usageReportedLabel({ calls: 4, reported: 0 })).toBe("Not reported");
+  });
+
+  test("grouped by server or meter, only the server column shows", () => {
+    const el = toolSection({
+      calls: [{ key: null, server: "acme-mail", calls: 2, failed: 0, reported: 0 }],
+      groupBy: "meter",
+      selected: "meter",
+    });
+    expect(tableHeads(el, 0)).toEqual(["Server", "Calls", "Failed", "Usage reported"]);
+    expect(tableRows(el, 0)).toEqual([["acme-mail", "2", "0", "Not reported"]]);
+  });
+
+  test("calls with no reports show the calls table and no usage table", () => {
+    const el = toolSection({ tools: [], servers: [] });
+    expect(el.querySelectorAll("table")).toHaveLength(1);
+    expect(tableHeads(el, 0)).toContain("Usage reported");
+    expect(el.textContent).not.toContain("Reported cost");
+    expect(el.textContent).not.toContain("No connector calls");
+  });
+
+  test("carries no description or footnote", () => {
+    const el = toolSection({ tools: [], servers: [] });
+    const section = el.querySelector("section") ?? el;
+    expect(section.querySelectorAll("p")).toHaveLength(0);
+  });
+});
+
 describe("the tool usage section", () => {
   test("renders one row per group, with quantity, cost and unpriced count", () => {
-    const el = toolSection();
+    const el = toolSection({ calls: [] });
     const rows = [...el.querySelectorAll("tbody tr")].map((tr) =>
       [...tr.querySelectorAll("td")].map((td) => td.textContent),
     );
@@ -642,14 +708,15 @@ describe("the tool usage section", () => {
     expect(el.textContent).not.toContain("Reported cost");
   });
 
-  test("an empty period says no server reported usage", () => {
-    const el = toolSection({ tools: [], servers: [] });
-    expect(el.textContent).toContain("No server reported usage in this period.");
+  test("an empty period says no connector was called", () => {
+    const el = toolSection({ calls: [], tools: [], servers: [] });
+    expect(el.textContent).toContain("No connector calls in this period.");
     expect(el.querySelector("table")).toBeNull();
   });
 
   test("grouped by server, the key is not shown twice", () => {
     const el = toolSection({
+      calls: [],
       tools: [TOOL_ROWS[0]!, TOOL_ROWS[2]!].map((r) => ({ ...r, key: r.server })),
       groupBy: "server",
       selected: "server",
@@ -665,6 +732,7 @@ describe("the tool usage section", () => {
       deletedWorkspaces: new Map(),
     };
     const el = toolSection({
+      calls: [],
       tools: [{ ...TOOL_ROWS[0]!, key: "usr_a" }],
       labels,
       groupBy: "user",
@@ -674,6 +742,7 @@ describe("the tool usage section", () => {
     mounted?.unmount();
     mounted = null;
     const byOrigin = toolSection({
+      calls: [],
       tools: [{ ...TOOL_ROWS[0]!, key: "direct" }],
       groupBy: "origin",
       selected: "origin",
@@ -722,6 +791,7 @@ describe("the tool usage section", () => {
           scope: "org",
           period: { from: "2026-08-01", to: "2026-08-08" },
           totals: totals({ llmCalls: 0 }),
+          calls: CALL_ROWS,
           tools: TOOL_ROWS,
           servers: TOOL_SERVERS,
           models: [],
@@ -736,5 +806,6 @@ describe("the tool usage section", () => {
     expect(el.textContent).toContain("No usage data for this period.");
     expect(el.textContent).toContain("Tool usage");
     expect(el.textContent).toContain("1,240 requests");
+    expect(el.textContent).toContain("Not reported");
   });
 });

@@ -14,14 +14,23 @@ import { join } from "node:path";
 import { USAGE_META_KEY as SDK_USAGE_META_KEY } from "../../../packages/server-sdk/src/index.ts";
 import usageSchema from "../../../schemas/usage/v1/usage.schema.json";
 import { MetricsEventSink } from "../../../src/adapters/metrics-events.ts";
+import { StaticToolRouter } from "../../../src/adapters/static-router.ts";
 import { toolUsageReportsTotal } from "../../../src/api/metrics.ts";
+import { textContent } from "../../../src/engine/content-helpers.ts";
+import { AgentEngine } from "../../../src/engine/engine.ts";
 import { buildToolDoneData, enforceMaxToolResultSize } from "../../../src/engine/tool-call.ts";
-import type { ToolResult } from "../../../src/engine/types.ts";
+import type { ToolResult, ToolSchema } from "../../../src/engine/types.ts";
 import type { UserIdentity } from "../../../src/identity/provider.ts";
 import { runWithRequestContext } from "../../../src/runtime/request-context.ts";
+import { createBuiltinSources } from "../../../src/tools/builtin-sources.ts";
 import { UsageLedger } from "../../../src/usage/ledger.ts";
 import { usageMonthOf, usageShardPath } from "../../../src/usage/paths.ts";
-import { clearUsageLedger, recordToolUsage, setUsageLedger } from "../../../src/usage/record.ts";
+import {
+  clearUsageLedger,
+  recordToolCall,
+  recordToolUsage,
+  setUsageLedger,
+} from "../../../src/usage/record.ts";
 import {
   addDecimal,
   readUsageReport,
@@ -30,6 +39,7 @@ import {
 } from "../../../src/usage/tool-report.ts";
 import { TOOL_USAGE_UNITS, type ToolUsageItem } from "../../../src/usage/types.ts";
 import { engineEvent } from "../../helpers/engine-events.ts";
+import { createMockModel } from "../../helpers/mock-model.ts";
 
 const USER: UserIdentity = {
   id: "usr_1",
@@ -56,22 +66,29 @@ const REPORT = {
 const dirs: string[] = [];
 let installed: UsageLedger | undefined;
 
-/** A fresh ledger installed as the process's, and a reader of its lines. */
-function withLedger(): { lines: () => Record<string, unknown>[] } {
+/** A fresh ledger installed as the process's, and readers of its lines: all, tool, call. */
+function withLedger(): {
+  lines: () => Record<string, unknown>[];
+  toolLines: () => Record<string, unknown>[];
+  callLines: () => Record<string, unknown>[];
+} {
   const dir = mkdtempSync(join(tmpdir(), "nb-tool-usage-"));
   dirs.push(dir);
   const ledger = new UsageLedger(dir, "inst", { retentionMonths: 0 });
   installed = ledger;
   setUsageLedger(ledger);
+  const lines = () => {
+    const path = usageShardPath(dir, usageMonthOf(new Date().toISOString()), "inst");
+    if (!existsSync(path)) return [];
+    return readFileSync(path, "utf-8")
+      .split("\n")
+      .filter(Boolean)
+      .map((l) => JSON.parse(l) as Record<string, unknown>);
+  };
   return {
-    lines: () => {
-      const path = usageShardPath(dir, usageMonthOf(new Date().toISOString()), "inst");
-      if (!existsSync(path)) return [];
-      return readFileSync(path, "utf-8")
-        .split("\n")
-        .filter(Boolean)
-        .map((l) => JSON.parse(l) as Record<string, unknown>);
-    },
+    lines,
+    toolLines: () => lines().filter((l) => l.kind === "tool"),
+    callLines: () => lines().filter((l) => l.kind === "call"),
   };
 }
 
@@ -334,7 +351,7 @@ describe("recordToolUsage", () => {
 
 describe("MetricsEventSink", () => {
   test("records a run's tool.done usage in the run's scope", () => {
-    const { lines } = withLedger();
+    const { toolLines: lines } = withLedger();
     const sink = new MetricsEventSink();
     const done = doneFor(resultWith({ [USAGE_META_KEY]: REPORT }));
     runWithRequestContext(
@@ -353,7 +370,7 @@ describe("MetricsEventSink", () => {
   });
 
   test("a malformed report writes nothing", () => {
-    const { lines } = withLedger();
+    const { toolLines: lines } = withLedger();
     const sink = new MetricsEventSink();
     const done = doneFor(resultWith({ [USAGE_META_KEY]: { items: [{ meter: "x" }] } }));
     runWithRequestContext({ identity: USER, workspaceId: WS }, () =>
@@ -363,7 +380,7 @@ describe("MetricsEventSink", () => {
   });
 
   test("records a door's usage with the payload's attribution, the shell's included", () => {
-    const { lines } = withLedger();
+    const { toolLines: lines } = withLedger();
     const sink = new MetricsEventSink();
     const usage = readUsageReport({ [USAGE_META_KEY]: REPORT }) ?? [];
     sink.emit(
@@ -400,5 +417,200 @@ describe("MetricsEventSink", () => {
     });
     expect(lines()[0]).not.toHaveProperty("clientName");
     expect(lines()[2]).toMatchObject({ clientName: "editor" });
+  });
+});
+
+describe("connector call lines", () => {
+  /** A sink whose built-in sources include one platform app, `usage`. */
+  function sinkWithPlatformApp(): MetricsEventSink {
+    const builtins = createBuiltinSources();
+    builtins.add(["usage"]);
+    return new MetricsEventSink(builtins);
+  }
+
+  function doorCall(over: Record<string, unknown> = {}) {
+    return engineEvent("bridge.tool.done", {
+      name: "acme-mail__send",
+      id: "mcp_1",
+      ok: true,
+      ms: 12,
+      userId: "usr_3",
+      workspaceId: WS,
+      via: "mcp" as const,
+      ...over,
+    });
+  }
+
+  test("a run's connector call writes a call line, reported when usage came with it", () => {
+    const { callLines } = withLedger();
+    const sink = sinkWithPlatformApp();
+    const ctx = {
+      identity: USER,
+      workspaceId: WS,
+      conversationId: "conv_1",
+      credentialSubject: "run_1",
+    };
+    runWithRequestContext(ctx, () => {
+      sink.emit(engineEvent("tool.done", doneFor(resultWith({ [USAGE_META_KEY]: REPORT }))));
+      sink.emit(
+        engineEvent("tool.done", {
+          ...doneFor(resultWith(undefined)),
+          name: "acme-mail__send",
+          ok: false,
+          ms: 7,
+        }),
+      );
+    });
+    expect(callLines()).toEqual([
+      {
+        kind: "call",
+        ts: expect.any(String),
+        origin: "chat",
+        userId: "usr_1",
+        workspaceId: WS,
+        conversationId: "conv_1",
+        runId: "run_1",
+        server: "search",
+        tool: "find",
+        ok: true,
+        ms: 3,
+        reported: true,
+      },
+      expect.objectContaining({
+        server: "acme-mail",
+        tool: "send",
+        ok: false,
+        ms: 7,
+        reported: false,
+      }),
+    ]);
+  });
+
+  test("a kernel, identity or platform source call writes none", () => {
+    const { callLines } = withLedger();
+    const sink = sinkWithPlatformApp();
+    runWithRequestContext({ identity: USER, workspaceId: WS, credentialSubject: "run_1" }, () => {
+      for (const name of ["nb__search", "tasks__run", "conversations__get", "usage__report"]) {
+        sink.emit(engineEvent("tool.done", { ...doneFor(resultWith(undefined)), name }));
+      }
+    });
+    sink.emit(doorCall({ name: "usage__report" }));
+    expect(callLines()).toEqual([]);
+  });
+
+  test("a held call writes none", () => {
+    const { callLines } = withLedger();
+    const sink = sinkWithPlatformApp();
+    runWithRequestContext({ identity: USER, workspaceId: WS, credentialSubject: "run_1" }, () =>
+      sink.emit(
+        engineEvent("tool.done", {
+          ...doneFor(resultWith(undefined)),
+          name: "acme-mail__send",
+          held: true as const,
+        }),
+      ),
+    );
+    expect(callLines()).toEqual([]);
+  });
+
+  test("a run's call the host refused before dispatch writes none; a connector's failure writes one", async () => {
+    const { callLines } = withLedger();
+    const schema = (name: string): ToolSchema => ({
+      name,
+      description: name,
+      inputSchema: {
+        type: "object",
+        properties: { to: { type: "string" } },
+        required: ["to"],
+      },
+    });
+    const calls: Array<[string, Record<string, unknown>]> = [
+      ["nonexistent-connector__send", { to: "a" }],
+      ["acme-mail__send", {}],
+      ["acme-mail__archive", { to: "a" }],
+      ["acme-mail__draft", { to: "a" }],
+    ];
+    let n = 0;
+    const model = createMockModel(() =>
+      ++n === 1
+        ? {
+            content: calls.map(([toolName, input], i) => ({
+              type: "tool-call" as const,
+              toolCallId: `c${i}`,
+              toolName,
+              input: JSON.stringify(input),
+            })),
+          }
+        : { content: [{ type: "text", text: "done" }] },
+    );
+    const dispatched: string[] = [];
+    const engine = new AgentEngine(
+      model,
+      new StaticToolRouter(
+        [schema("acme-mail__send"), schema("acme-mail__archive"), schema("acme-mail__draft")],
+        (call) => {
+          dispatched.push(call.name);
+          return { content: textContent("upstream down"), isError: true };
+        },
+      ),
+      sinkWithPlatformApp(),
+    );
+    const ctx = { identity: USER, workspaceId: WS, credentialSubject: "run_1" };
+    await runWithRequestContext(ctx, () =>
+      engine.run(
+        {
+          model: "test-model",
+          maxIterations: 3,
+          maxInputTokens: 100_000,
+          maxOutputTokens: 1_000,
+          hooks: {
+            beforeToolCall: async (call) => (call.name === "acme-mail__archive" ? null : call),
+          },
+        },
+        "",
+        [{ role: "user", content: [{ type: "text", text: "go" }] }],
+        [],
+      ),
+    );
+    // Unknown tool, invalid input and a policy denial ran nothing.
+    expect(dispatched).toEqual(["acme-mail__draft"]);
+    expect(callLines()).toEqual([
+      expect.objectContaining({ server: "acme-mail", tool: "draft", ok: false }),
+    ]);
+  });
+
+  test("a door's mcp or app call writes a direct call line; the shell's writes none", () => {
+    const { callLines } = withLedger();
+    const sink = sinkWithPlatformApp();
+    sink.emit(doorCall({ clientName: "editor" }));
+    sink.emit(doorCall({ via: "app", usage: readUsageReport({ [USAGE_META_KEY]: REPORT }) ?? [] }));
+    sink.emit(doorCall({ via: "shell" }));
+    expect(callLines()).toEqual([
+      {
+        kind: "call",
+        ts: expect.any(String),
+        origin: "direct",
+        userId: "usr_3",
+        workspaceId: WS,
+        server: "acme-mail",
+        tool: "send",
+        ok: true,
+        ms: 12,
+        reported: false,
+        clientName: "editor",
+      },
+      expect.objectContaining({ origin: "direct", reported: true }),
+    ]);
+    expect(callLines()[1]).not.toHaveProperty("clientName");
+  });
+
+  test("refuses a call with no user or no workspace", () => {
+    const { lines } = withLedger();
+    const outcome = { ok: true, ms: 1, reported: false };
+    recordToolCall("acme-mail__send", outcome);
+    recordToolCall("acme-mail__send", outcome, { userId: null, workspaceId: WS });
+    recordToolCall("acme-mail__send", outcome, { userId: "usr_1", workspaceId: null });
+    runWithRequestContext({ identity: USER }, () => recordToolCall("acme-mail__send", outcome));
+    expect(lines()).toEqual([]);
   });
 });
