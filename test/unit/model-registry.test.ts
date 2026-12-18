@@ -6,6 +6,7 @@ import {
   buildModelResolver,
   buildRegistry,
   type ProvidersConfig,
+  providerEndpoints,
 } from "../../src/model/registry.ts";
 import { fakeFetch } from "../helpers/fake-fetch.ts";
 
@@ -754,5 +755,53 @@ describe("local provider", () => {
         { url: "https://gateway.example.com", fetch: globalThis.fetch },
       ),
     ).toThrow(/reaches hosted providers only/);
+  });
+});
+
+describe("providerEndpoints", () => {
+  it("gives each configured provider its own endpoint with the installation's key in its API's header", () => {
+    const endpoints = providerEndpoints(
+      {
+        providers: {
+          anthropic: {},
+          google: { apiKey: "g-key" },
+          xai: { apiKey: "x-key", baseURL: "https://xai-proxy.example/v1" },
+          openai: { apiKey: "o-key", organization: "org-a" },
+          cloudflare: { apiKey: "cf-key", accountId: "acct" },
+        },
+      },
+      { ANTHROPIC_API_KEY: "a-key" },
+    );
+    expect(endpoints).toEqual({
+      anthropic: { baseURL: "https://api.anthropic.com/v1", headers: { "x-api-key": "a-key" } },
+      google: {
+        baseURL: "https://generativelanguage.googleapis.com/v1beta",
+        headers: { "x-goog-api-key": "g-key" },
+      },
+      xai: { baseURL: "https://xai-proxy.example/v1", headers: { Authorization: "Bearer x-key" } },
+      openai: {
+        baseURL: "https://api.openai.com/v1",
+        headers: { Authorization: "Bearer o-key", "OpenAI-Organization": "org-a" },
+      },
+      cloudflare: {
+        baseURL: "https://api.cloudflare.com/client/v4/accounts/acct/ai/v1",
+        headers: { Authorization: "Bearer cf-key" },
+      },
+    });
+  });
+
+  it("gives no endpoint to a provider it is not configured for or has no key for", () => {
+    expect(providerEndpoints({ providers: { nebius: {} } }, { OPENAI_API_KEY: "o" })).toEqual({});
+    expect(providerEndpoints({}, { ANTHROPIC_API_KEY: "a" })).toEqual({});
+  });
+
+  it("gives a local server its base URL, with a bearer header only when it has a key", () => {
+    expect(
+      providerEndpoints({ providers: { local: { baseURL: "http://m:11434/v1" } } }, {}),
+    ).toEqual({ local: { baseURL: "http://m:11434/v1", headers: {} } });
+    expect(
+      providerEndpoints({ providers: { local: { baseURL: "http://m/v1", apiKey: "l" } } }, {}).local
+        ?.headers,
+    ).toEqual({ Authorization: "Bearer l" });
   });
 });
