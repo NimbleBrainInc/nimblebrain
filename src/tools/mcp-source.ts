@@ -399,7 +399,22 @@ export type McpTransportMode =
        * at dispatch, with the call's request context in scope.
        */
       refuseCall?: (toolName: string) => string | null;
+      /**
+       * The host's part of a call to one of these tools, around its send: what
+       * the tool's contract has the host do before the server sees the call and
+       * on its answer (bringing in the files its arguments name). Each takes the
+       * arguments as they are sent and `send`, which dispatches the call once
+       * per invocation. Bare names. Such a tool never runs as a task.
+       */
+      conductors?: ReadonlyMap<string, CallConductor>;
     };
+
+/** The host's part of one call to a plugin server's tool, around its send. */
+export type CallConductor = (
+  args: Record<string, unknown>,
+  send: () => Promise<ToolResult>,
+  signal?: AbortSignal,
+) => Promise<ToolResult>;
 
 /**
  * Internal bookkeeping for an in-flight or recently-terminal task.
@@ -2470,14 +2485,38 @@ export class McpSource implements ToolSource {
     signal?: AbortSignal,
     options?: ToolExecuteOptions,
   ): Promise<ToolResult> {
-    const result = await this.dispatch(toolName, input, signal, options);
-    if (this.mode.type !== "plugin") return result;
+    if (this.mode.type !== "plugin") return this.dispatch(toolName, input, signal, options);
+    const result = await this.conducted(toolName, input, signal, options);
     const owner = getRequestContext()?.identity?.id;
     if (!result.isError && owner && this.mode.announceAfter?.has(toolName)) {
       announceResourceListChangedFor(owner, this);
     }
     const overlay = this.mode.resultOverlay;
     return overlay ? overlay(toolName, result) : result;
+  }
+
+  /**
+   * One call to a plugin server's tool, through the tool's conductor when it has
+   * one. A call this source refuses is refused before its conductor runs, and the
+   * conductor reads the arguments as they are sent (`prepareDispatchArgs`).
+   */
+  private async conducted(
+    toolName: string,
+    input: Record<string, unknown>,
+    signal?: AbortSignal,
+    options?: ToolExecuteOptions,
+  ): Promise<ToolResult> {
+    const conductor = this.conductorOf(toolName);
+    if (!conductor || this.hiddenToolRefusal(toolName)) {
+      return this.dispatch(toolName, input, signal, options);
+    }
+    const args = this.prepareDispatchArgs(this.findTool(toolName), input, toolName);
+    return conductor(args, () => this.dispatch(toolName, args, signal, options), signal);
+  }
+
+  /** The conductor of a plugin server's tool, when its contract gives the host a part in its calls. */
+  private conductorOf(toolName: string): CallConductor | undefined {
+    return this.mode.type === "plugin" ? this.mode.conductors?.get(toolName) : undefined;
   }
 
   /** One tool call, as the server answered it. */
@@ -3440,6 +3479,10 @@ export class McpSource implements ToolSource {
   ): Promise<CreateTaskResult> {
     const hidden = this.hiddenToolRefusal(toolName);
     if (hidden) throw new Error(hidden);
+    // A task is started here and answered later, past the host's part of the call.
+    if (this.conductorOf(toolName)) {
+      throw new Error(`Tool "${toolName}" on ${this.name} does not run as a task`);
+    }
     const client = this.client;
     if (!client || this.dead) {
       throw new Error(`McpSource "${this.name}" not started`);

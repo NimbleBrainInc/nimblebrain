@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- **Questions about spreadsheets and CSV files.** The built-in `datasets` plugin, on by default, gives agents `datasets__describe` and `datasets__query`: one read-only SQL `SELECT` over CSV, TSV and Excel files in Files, so a total is computed from every row and only the result reaches the model. It needs up to 2 GiB of memory free beside the runtime; `"plugins": { "datasets": false }` turns it off ([docs](https://docs.nimblebrain.ai/using/spreadsheets/), [config](https://docs.nimblebrain.ai/config/nimblebrain-json/#datasets)).
+
 ## [0.98.0] - 2026-12-17
 
 ### Added

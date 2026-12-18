@@ -69,6 +69,14 @@ describe("files off", () => {
     expect(placements.some((p) => p.serverName === "files")).toBe(false);
   });
 
+  it("starts no datasets server either: its tools name files", async () => {
+    expect(runtime.getIdentitySource("datasets")).toBeUndefined();
+    expect(existsSync(join(testDir, "plugin-data", "datasets"))).toBe(false);
+    const names = (await runtime.listToolsForWorkspace(WS, DEV_IDENTITY.id)).map((t) => t.name);
+    expect(names.some((n) => n.startsWith("datasets__"))).toBe(false);
+    expect(runtime.getMatchableSkills().some((s) => s.manifest.name === "datasets")).toBe(false);
+  });
+
   it("refuses an attachment, and every file route answers files_disabled", async () => {
     const chat = new FormData();
     chat.append("message", "with a file");

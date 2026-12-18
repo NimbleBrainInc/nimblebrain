@@ -74,13 +74,15 @@ export const PLUGIN_SERVER_CONFIG_KEYS = Object.keys({
  * The plugins an instance runs when its configuration names none, each a
  * system plugin (ADR-0076, "Defaults ship in the box"): the built-in
  * conversations plugin, which turns chat on, the built-in tasks plugin, which
- * turns scheduled and unattended work on, and the built-in files plugin, which
- * turns files and attachments on.
+ * turns scheduled and unattended work on, the built-in files plugin, which
+ * turns files and attachments on, and the built-in datasets plugin, which
+ * answers questions about the tables those files hold.
  */
 export const DEFAULT_PLUGINS: Readonly<Record<string, PluginConfig>> = {
   conversations: { source: BUILTIN_PLUGIN_SOURCE, system: true },
   tasks: { source: BUILTIN_PLUGIN_SOURCE, system: true },
   files: { source: BUILTIN_PLUGIN_SOURCE, system: true },
+  datasets: { source: BUILTIN_PLUGIN_SOURCE, system: true },
 };
 
 /**

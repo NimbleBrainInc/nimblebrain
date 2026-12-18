@@ -1,4 +1,5 @@
 import { CONVERSATIONS_CONTRACT } from "../conversation/contract-store.ts";
+import { DATASETS_CONTRACT } from "../datasets/contract.ts";
 import { FILES_CONTRACT } from "../files/contract.ts";
 import { TASKS_CONTRACT } from "../runtime/run-worker.ts";
 
@@ -17,11 +18,16 @@ import { TASKS_CONTRACT } from "../runtime/run-worker.ts";
  * read it. The web tier keeps a hand-mirror in `web/src/lib/identity-apps.ts`
  * (it can't import from `src/`); keep the two in lockstep.
  *
- * Set: `conversations`, `files`, `tasks` — each identity-owned and reached
- * through the identity door. Each is the server bound to its contract
+ * Set: `conversations`, `files`, `tasks`, `datasets` — each identity-owned and
+ * reached through the identity door. Each is the server bound to its contract
  * ({@link CONTRACT_SOURCE_NAMES}), present only while a plugin implements it.
  */
-export const IDENTITY_SOURCES: ReadonlySet<string> = new Set(["conversations", "files", "tasks"]);
+export const IDENTITY_SOURCES: ReadonlySet<string> = new Set([
+  "conversations",
+  "files",
+  "tasks",
+  "datasets",
+]);
 
 /**
  * The kernel's own source name for each contract it serves as an identity
@@ -34,6 +40,7 @@ export const CONTRACT_SOURCE_NAMES: ReadonlyMap<string, string> = new Map([
   [CONVERSATIONS_CONTRACT, "conversations"],
   [TASKS_CONTRACT, "tasks"],
   [FILES_CONTRACT, "files"],
+  [DATASETS_CONTRACT, "datasets"],
 ]);
 
 /** Whether a source (by name) is a kernel identity source. */

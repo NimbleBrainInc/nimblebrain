@@ -71,7 +71,7 @@ Each JSON line is auto-enriched with:
 
 Identity comes only from the verified request context, never the wire, and never includes the human display name. Logs stay on stderr, so Kubernetes captures them alongside stdout and stdout stays clean for JSON-RPC and piped output.
 
-The runtime reads what each plugin it starts (the built-in conversations, tasks and files plugins, and any system plugin you configure) writes to its stderr, and logs each line at `info` with a `source` field naming the plugin's tools (`conversations`, `tasks`, `files`). A line longer than 4096 characters is cut.
+The runtime reads what each plugin it starts (the built-in conversations, tasks, files and datasets plugins, and any system plugin you configure) writes to its stderr, and logs each line at `info` with a `source` field naming the plugin's tools (`conversations`, `tasks`, `files`). A line longer than 4096 characters is cut.
 
 ## Model provider retries
 

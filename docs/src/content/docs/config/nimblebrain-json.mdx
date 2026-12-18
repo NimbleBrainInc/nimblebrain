@@ -788,7 +788,8 @@ With no `plugins` block the runtime runs its default plugins, exactly as if the 
   "plugins": {
     "conversations": { "source": "builtin", "system": true },
     "tasks": { "source": "builtin", "system": true },
-    "files": { "source": "builtin", "system": true }
+    "files": { "source": "builtin", "system": true },
+    "datasets": { "source": "builtin", "system": true }
   }
 }
 ```
@@ -807,7 +808,7 @@ An entry of a default's name replaces it, and `false` turns it off. Other entrie
 }
 ```
 
-That block runs the built-in conversations and files plugins, a `reports` plugin reached at its URL, and no tasks.
+That block runs the built-in conversations, files and datasets plugins, a `reports` plugin reached at its URL, and no tasks.
 
 | Field | Meaning |
 |---|---|
@@ -854,6 +855,15 @@ Files are on exactly when an enabled plugin implements the files contract (`ai.n
 - **If the plugin ends an upload** before it completes (a restart drops the uploads it holds open), the runtime takes that file in once more from its spool, so a person's upload survives a plugin restart.
 - **Turn files off** with `"plugins": { "files": false }`. No `files__*` tools or Files page appear, an attachment or upload is refused, and every file route answers `404` with `"error": "files_disabled"`. Chat, tasks, apps and the `/mcp` endpoint work as before.
 - **Files stored by a runtime before this plugin kept them** sit under `<workDir>/workspaces/<wsId>/files/` and are not read; a link to one shows as unavailable. To keep a file, upload it again in its workspace.
+
+### Datasets
+
+Questions about spreadsheets and CSV files are answered by whatever enabled plugin implements the datasets contract (`ai.nimblebrain.datasets`). By default that is the built-in `datasets` plugin: the runtime starts its server at boot, with its data directory at `<workDir>/plugin-data/datasets`. Its public tools are `datasets__describe` and `datasets__query` ([Spreadsheets and CSV files](/using/spreadsheets/)); it has no page, and its private tools are never listed or callable by agents, MCP clients or apps.
+
+- **The plugin owns no file.** Before a call reaches it, the runtime resolves each file the call names through the files plugin, as the caller, and streams the body in by a short-lived URL on loopback. A file its owner deleted, or another person's, is refused whatever the plugin still holds.
+- **What it holds is a cache**: emptied when it starts, dropped after 24 hours unused or to make room (1 GiB in all), and removed with a deleted workspace's data. A file is brought in again when next asked about.
+- **Each file read and each query runs in a process of its own**, stopped at a time and a memory limit: a file read has 30 seconds and 1 GiB, one at a time; a query has 10 seconds and 512 MiB, two at once. Leave 2 GiB of memory free beside the runtime for the worst case.
+- **Turn it off** with `"plugins": { "datasets": false }`. No `datasets__*` tool appears; everything else works as before. It is also off whenever files are off, since its tools name files.
 
 ## catalogs
 
