@@ -422,6 +422,12 @@ export const ToolDonePayload = Type.Object({
         "The call did not run; it waits for guidance or instructions the model has not read yet.",
     }),
   ),
+  refused: Type.Optional(
+    Type.Literal(true, {
+      description:
+        "The host refused the call before dispatching it (an unknown tool, invalid input, a policy denial); no tool ran.",
+    }),
+  ),
   heldReason: Type.Optional(
     Type.Literal("tool_schema_pending", {
       description: "Why it was held; absent when it waits for skill guidance.",

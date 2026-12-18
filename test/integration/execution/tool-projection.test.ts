@@ -379,6 +379,53 @@ describe("tool projection", () => {
   });
 });
 
+describe("a call the host refuses before dispatch", () => {
+  test("is marked refused on tool.done; a call the router answered is not", async () => {
+    const events: EngineEvent[] = [];
+    const sendRouter = new StaticToolRouter(
+      [
+        {
+          name: "mail__send",
+          description: "Send",
+          inputSchema: {
+            type: "object",
+            properties: { to: { type: "string" } },
+            required: ["to"],
+          },
+        },
+      ],
+      () => ({ content: [{ type: "text", text: "upstream down" }], isError: true }),
+    );
+    const projection = await openProjection({
+      runId: "r",
+      router: sendRouter,
+      events: { emit: (e) => events.push(e) },
+      hooks: { beforeToolCall: async (call) => (call.input.to === "denied" ? null : call) },
+    });
+    const client = new Client(
+      { name: "agent", version: "1" },
+      { capabilities: {}, versionNegotiation: { mode: "auto" } },
+    );
+    await client.connect(channelMcpServer("nimblebrain", projection.channel()).transport());
+    try {
+      await client.callTool({ name: "mail__unknown", arguments: {} });
+      await client.callTool({ name: "mail__send", arguments: {} });
+      await client.callTool({ name: "mail__send", arguments: { to: "denied" } });
+      await client.callTool({ name: "mail__send", arguments: { to: "a" } });
+      const done = events.flatMap((e) => (e.type === "tool.done" ? [e.data] : []));
+      expect(done.map((d) => [d.ok, d.refused])).toEqual([
+        [false, true],
+        [false, true],
+        [false, true],
+        [false, undefined],
+      ]);
+    } finally {
+      await client.close();
+      await projection.close();
+    }
+  });
+});
+
 describe("the id a call is recorded under", () => {
   /** A projection over one tool, and an agent that sends each call's `_meta` as given. */
   async function offering(historyCallIds: string[] = []) {

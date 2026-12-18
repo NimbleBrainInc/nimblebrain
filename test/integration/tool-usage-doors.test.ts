@@ -297,6 +297,20 @@ describe("/mcp/<wsId>", () => {
     expect(toolLines().filter((l) => l.server === QUIET)).toEqual([]);
   });
 
+  it("writes no call line for a call refused before dispatch", async () => {
+    const owner = { scope: "workspace" as const, wsId: TEST_WORKSPACE_ID };
+    const before = ledgerLines().filter((l) => l.kind === "call").length;
+    await mcpPost("tools/call", { name: "nonexistent-connector__send", arguments: {} });
+    await runtime.getPermissionStore().setConnector(owner, QUIET, { send: "disallow" });
+    try {
+      const { body } = await mcpPost("tools/call", { name: `${QUIET}__send`, arguments: {} });
+      expect(body.result?.isError).toBe(true);
+    } finally {
+      await runtime.getPermissionStore().setConnector(owner, QUIET, { send: "allow" });
+    }
+    expect(ledgerLines().filter((l) => l.kind === "call")).toHaveLength(before);
+  });
+
   it("never returns a task's report from tasks/get, and records it once however often it is polled", async () => {
     const created = await mcpPost(
       "tools/call",

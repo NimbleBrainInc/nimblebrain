@@ -141,6 +141,8 @@ export function buildToolDoneData(params: {
   resourceLinks: ResourceLinkInfo[];
   verdict: SupervisorVerdict;
   held?: true;
+  /** The host refused the call before dispatching it. */
+  refused?: true;
   heldReason?: ToolDonePayload["heldReason"];
   schemaRead?: SchemaRead;
 }): ToolDonePayload {
@@ -157,6 +159,7 @@ export function buildToolDoneData(params: {
     resourceLinks,
     verdict,
     held,
+    refused,
     heldReason,
     schemaRead,
   } = params;
@@ -174,6 +177,7 @@ export function buildToolDoneData(params: {
     ...(usage ? { usage } : {}),
     ...(resourceLinks.length > 0 ? { resourceLinks } : {}),
     ...(held ? { held } : {}),
+    ...(refused ? { refused } : {}),
     ...(heldReason ? { heldReason } : {}),
     ...(schemaRead ? { schemaRead } : {}),
     ...(verdict.type === "synth"

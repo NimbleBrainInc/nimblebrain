@@ -139,11 +139,12 @@ export class MetricsEventSink implements EventSink {
    * Count the tool call and note it as called for its run's promotion tracking.
    * A usage report the call carried, and a connector call's line, are recorded
    * in the run's own scope, which attributes them as a model call in the same
-   * run is. A held call ran nothing, so it writes no call line.
+   * run is. A held call, and one the host refused before dispatch, ran nothing,
+   * so neither writes a call line.
    */
   private onToolDone(data: ToolDonePayload): void {
     if (data.usage) recordToolUsage(data.name, data.usage);
-    if (!data.held && this.builtinSources.isConnectorCall(data.name)) {
+    if (!data.held && !data.refused && this.builtinSources.isConnectorCall(data.name)) {
       recordToolCall(data.name, { ok: data.ok, ms: data.ms, reported: Boolean(data.usage) });
     }
     toolCallsTotal.inc({ ok: data.ok ? "true" : "false", door: "run" });
