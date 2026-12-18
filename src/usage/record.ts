@@ -1,6 +1,7 @@
 /**
- * The single site that records one priced LLM call, and one tool call's usage
- * report (`recordToolUsage`, ADR-0084).
+ * The single site that records one priced LLM call, one tool call's usage
+ * report (`recordToolUsage`, ADR-0084), and one completed connector call
+ * (`recordToolCall`).
  *
  * Every call path that spends tokens goes through here. A new one that does not
  * is invisible to cost accounting by construction — which is the defect this
@@ -31,6 +32,7 @@ import { splitInnerToolName } from "../util/tool-name.ts";
 import { resolveRates } from "./cost.ts";
 import type { UsageLedger } from "./ledger.ts";
 import type {
+  CallLedgerEntry,
   LlmCallOrigin,
   ModelUsageLedgerEntry,
   TokenUsage,
@@ -202,22 +204,73 @@ export function recordToolUsage(
   const { sourcePrefix: server, bareToolName: tool } = splitInnerToolName(name);
   for (const item of items) recordToolUsageReport(server, item.status);
   if (!ledger) return;
+  const base = toolCallBase(server, tool, attribution, "tool usage report");
+  if (!base) return;
+  const clientName = attribution?.clientName;
+  for (const item of items) ledger.append(toolLine({ kind: "tool", ...base }, item, clientName));
+}
 
+/** What the host observed of one completed connector call. */
+export interface ToolCallOutcome {
+  ok: boolean;
+  ms: number;
+  /** Whether the call's result carried a usage report. */
+  reported: boolean;
+}
+
+/**
+ * Record one completed connector call: one `call` ledger line, whether or not
+ * the server reported usage (ADR-0084). The caller decides what is a connector
+ * call; this attributes it exactly as `recordToolUsage` attributes a report: a
+ * run's call from the ambient request context, a door's from `attribution`, as
+ * `direct`. A call with no user or no workspace is logged and kept off the
+ * ledger.
+ */
+export function recordToolCall(
+  name: string,
+  outcome: ToolCallOutcome,
+  attribution?: ToolUsageAttribution,
+): void {
+  if (!ledger) return;
+  const { sourcePrefix: server, bareToolName: tool } = splitInnerToolName(name);
+  const base = toolCallBase(server, tool, attribution, "connector call");
+  if (!base) return;
+  const clientName = attribution?.clientName;
+  const entry: CallLedgerEntry = {
+    kind: "call",
+    ...base,
+    ok: outcome.ok,
+    ms: Math.max(0, Math.round(outcome.ms)),
+    reported: outcome.reported,
+    ...(clientName ? { clientName } : {}),
+  };
+  ledger.append(entry);
+}
+
+/**
+ * The attribution a tool call's lines share, or null when the call has no user
+ * or no workspace, which is logged: such a line would need an owner made up.
+ */
+function toolCallBase(
+  server: string,
+  tool: string,
+  attribution: ToolUsageAttribution | undefined,
+  what: string,
+): Omit<CallLedgerEntry, "kind" | "ok" | "ms" | "reported" | "clientName"> | null {
   const ctx = getRequestContext();
   const userId = attribution ? attribution.userId : ctx?.identity?.id;
   const workspaceId = attribution ? attribution.workspaceId : ctx?.workspaceId;
   if (!userId || !workspaceId) {
-    log.error("[usage] tool usage report outside a workspace and user scope; not recorded", {
+    log.error(`[usage] ${what} outside a workspace and user scope; not recorded`, {
       server,
       tool,
       hasUser: Boolean(userId),
       hasWorkspace: Boolean(workspaceId),
     });
-    return;
+    return null;
   }
   const origin: ToolCallOrigin = attribution ? "direct" : originOf();
-  const base = {
-    kind: "tool" as const,
+  return {
     ts: new Date().toISOString(),
     origin,
     userId,
@@ -228,8 +281,6 @@ export function recordToolUsage(
     server,
     tool,
   };
-  const clientName = attribution?.clientName;
-  for (const item of items) ledger.append(toolLine(base, item, clientName));
 }
 
 /** One report entry as a ledger line, on the call's attribution. */

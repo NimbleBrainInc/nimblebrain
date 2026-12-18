@@ -26,7 +26,7 @@ import type { use } from "./use.ts";
  */
 
 const MODEL_SOURCE =
-  "{source, label, model}: what runs NimbleBrain's agents, as use names it (claude, codex, api or local; null when nothing does yet); that as a person reads it, such as your Claude Max subscription through Claude Code (Sonnet); and the model a subscription's turns run on as --model named it (sonnet by default for claude; null for Codex's own default, and for api and local). A subscription is in use whenever .env names its worker; a saved key or local model then serves only runs with a spend budget";
+  "{source, label, model}: what runs NimbleBrain's agents, as use names it (claude, codex, api or local; null when nothing does yet); that as a person reads it, such as your Claude Max subscription through Claude Code (Sonnet); and the model a subscription's turns run on as --model named it (sonnet by default for claude; null for Codex's own default, and for api and local). A subscription is in use whenever .env names its worker; a saved key or local model is then kept for switching back";
 
 const AGENT_RUNTIME =
   "{name, worker}: the runtime NimbleBrain's agents run on (native, claude-code or codex), and the agent worker that serves it as {running, pid, url, log, login_item} (null for native): whether it answers /healthz, its process id while it runs, its ACP URL on 127.0.0.1, its log file, and the macOS LaunchAgent that starts it at login and again after a crash (null when none is installed, as after down)";

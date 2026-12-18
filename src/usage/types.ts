@@ -81,17 +81,28 @@ export interface UsageRateTier {
 }
 
 /**
- * One line of the durable usage ledger: a priced model call, or one entry of a
- * tool call's usage report (ADR-0084). A line with no `kind` is a model call,
- * which is how every line written before tool lines existed still reads.
+ * One line of the durable usage ledger: a priced model call, one entry of a
+ * tool call's usage report, or one completed connector call (ADR-0084). A line
+ * with no `kind` is a model call, which is how every line written before the
+ * other kinds existed still reads.
  *
  * Written only by `src/usage/record.ts`; read only by `src/usage/aggregate.ts`.
  */
-export type UsageLedgerEntry = ModelUsageLedgerEntry | ToolUsageLedgerEntry;
+export type UsageLedgerEntry = ModelUsageLedgerEntry | ToolUsageLedgerEntry | CallLedgerEntry;
 
-/** Whether a ledger line is a tool report's entry rather than a model call. */
+/** Whether a ledger line is a tool report's entry. */
 export function isToolLedgerLine(entry: UsageLedgerEntry): entry is ToolUsageLedgerEntry {
   return entry.kind === "tool";
+}
+
+/** Whether a ledger line is a connector call. */
+export function isCallLedgerLine(entry: UsageLedgerEntry): entry is CallLedgerEntry {
+  return entry.kind === "call";
+}
+
+/** Whether a ledger line is a model call: the only kind that carries tokens and model cost. */
+export function isModelLedgerLine(entry: UsageLedgerEntry): entry is ModelUsageLedgerEntry {
+  return entry.kind === undefined || entry.kind === "model";
 }
 
 /**
@@ -200,6 +211,35 @@ export interface ToolUsageLedgerEntry {
   unit: ToolUsageUnit;
   status: ToolUsageStatus;
   cost?: { amount: string; unit: string };
+  /** The outside client's self-reported name, for a call made at the MCP endpoint. */
+  clientName?: string;
+}
+
+/**
+ * One completed call to a connector, as the host observed it, whether or not
+ * the server reported usage (ADR-0084). A fact about the call, not a figure
+ * about usage: a server that never reports shows its calls and no usage, never
+ * a cost of zero. Its attribution is a tool line's.
+ */
+export interface CallLedgerEntry {
+  kind: "call";
+  /** ISO-8601, when the call completed. */
+  ts: string;
+  origin: ToolCallOrigin;
+  userId: string;
+  workspaceId: string;
+  conversationId?: string;
+  runId?: string;
+  /** The tool source the call went to: the connector's server name. */
+  server: string;
+  /** The tool's bare name on that server. */
+  tool: string;
+  /** Whether the call succeeded: false for an `isError` result or a thrown call. */
+  ok: boolean;
+  /** How long the call took, in milliseconds. */
+  ms: number;
+  /** Whether the call's result carried a valid usage report. */
+  reported: boolean;
   /** The outside client's self-reported name, for a call made at the MCP endpoint. */
   clientName?: string;
 }

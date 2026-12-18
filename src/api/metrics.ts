@@ -397,7 +397,9 @@ export type NativeFallbackTerm = (typeof NATIVE_FALLBACK_TERMS)[number];
  * hold: `spend_accounts` (the run names spend accounts) or
  * `max_run_input_tokens` (the run caps its input tokens). A runtime holds them
  * with a spend gate, or when its model calls cross a gateway that holds the
- * run to its grant.
+ * run to its grant. Only an installation with a gateway that does not hold it
+ * falls back; without a gateway the door refuses the run
+ * (`budget_needs_gateway`), which is not counted here.
  *
  * The retirement signal for the native path an agent-runtime installation keeps
  * only for these runs: once it reads 0 over a long window, nothing needs it.

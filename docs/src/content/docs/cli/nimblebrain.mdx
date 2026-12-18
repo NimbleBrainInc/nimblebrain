@@ -226,7 +226,7 @@ With `--yes`, `--json` or no terminal, nothing is chosen for you: `init` returns
 
 - `use api` uses the key in `.env`, or asks for one at the hidden prompt; with neither, it answers `MODEL_KEY_MISSING` and changes nothing. It stops the subscription worker and drops a saved local model.
 - `use local` prepares the model as `local-model` does and stops the subscription worker. A saved key stays.
-- `use claude` and `use codex` keep a saved key or local model: a run with a spend budget runs on NimbleBrain's own engine, on that.
+- `use claude` and `use codex` keep a saved key or local model, so `use api` or `use local` can switch back to it. A run with a spend budget is refused on a subscription, since no model gateway holds it to the budget.
 
 ### On your subscription
 

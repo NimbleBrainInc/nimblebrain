@@ -49,6 +49,7 @@ import {
   chooseModel,
   delivered,
   deliverModelAccess,
+  type ModelAccessSource,
   standardSystemPrompt,
 } from "./standard-fields.ts";
 import { historyPrompt, transcriptPrompt } from "./transcript.ts";
@@ -64,10 +65,11 @@ export const PROJECTION_SERVER_NAME = "nimblebrain";
  */
 export const CANCEL_GRACE_MS = 5_000;
 
-export interface AcpRuntimeOptions {
-  /** The installation's model gateway (`execution.modelGateway`), where an agent's calls go. */
-  modelGateway?: string;
-}
+/**
+ * Where an agent's model calls go (`deliverModelAccess`): the installation's
+ * model gateway (`execution.modelGateway`), else its own providers' endpoints.
+ */
+export type AcpRuntimeOptions = ModelAccessSource;
 
 /** The client's `initialize`: no filesystem and no terminal, whichever agent it reaches. */
 const INITIALIZE: acp.InitializeRequest = {
@@ -148,7 +150,7 @@ async function executeOverAcp(
         prompt: turnPrompt(driver, run, turn.delivered),
       })
       .catch((err: unknown) => {
-        const spent = signal?.aborted ? undefined : budgetRefusal(driver, turn.delivered, err);
+        const spent = signal?.aborted ? undefined : budgetRefusal(driver, turn.viaGateway, err);
         if (!spent) throw err;
         log.warn(
           "[execution] the model gateway refused the agent's call: the run's budget is spent",
@@ -246,10 +248,10 @@ function turnPrompt(
  */
 function budgetRefusal(
   driver: AcpDriver,
-  delivered: AcpStandardDelivery,
+  viaGateway: boolean,
   err: unknown,
 ): AcpModelFailure | undefined {
-  if (!delivered.modelAccess) return undefined;
+  if (!viaGateway) return undefined;
   const failure = driver.modelFailure?.(err);
   return failure && isGatewayBudgetRefusal(failure.status, failure.reason) ? failure : undefined;
 }
@@ -279,6 +281,8 @@ async function openSession(
   sessionId: string;
   projection: ToolProjection;
   delivered: AcpStandardDelivery;
+  /** Whether the run's model access went to the installation's gateway. */
+  viaGateway: boolean;
   /** Close the connection, rejecting what is in flight with `reason`. */
   close(reason?: unknown): void;
   /** Stop closing the connection on an abort: the session exists, so an abort cancels its turn. */
@@ -333,7 +337,7 @@ async function openSession(
   ];
   const capabilities = init.agentCapabilities;
   const systemPrompt = standardSystemPrompt(capabilities, run);
-  const modelAccess = await deliverModelAccess(agent, capabilities, run, opts.modelGateway);
+  const modelAccess = await deliverModelAccess(agent, capabilities, run, opts);
   const sent = delivered(systemPrompt, modelAccess);
   const sessionMeta = driver.sessionMeta?.(run, { mcpServers, delivered: sent });
   const newSession: acp.NewSessionRequest = {
@@ -363,6 +367,7 @@ async function openSession(
     sessionId,
     projection,
     delivered: sent,
+    viaGateway: modelAccess === "gateway",
     close: (reason) => connection.close(reason),
     releaseSetupAbort,
   };

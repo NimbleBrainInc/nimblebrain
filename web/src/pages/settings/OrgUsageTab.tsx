@@ -1,5 +1,9 @@
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
-import type { UsageBreakdownEntry, UsageToolEntry } from "../../_generated/platform-schemas/usage";
+import type {
+  UsageBreakdownEntry,
+  UsageToolCalls,
+  UsageToolEntry,
+} from "../../_generated/platform-schemas/usage";
 import { callToolWithoutWorkspace } from "../../api/client";
 import { parseToolResult } from "../../api/tool-result";
 import {
@@ -543,6 +547,7 @@ export function OrgUsageBody({
       </Section>
 
       <ToolUsageSection
+        calls={report.calls}
         tools={report.tools}
         servers={report.servers}
         labels={labels}
@@ -556,9 +561,16 @@ export function OrgUsageBody({
 
 // ── Tool usage (ADR-0084) ────────────────────────────────────────────
 //
-// What tool calls reported using, as the servers reported it. Quantities are in
-// each meter's own unit, so nothing here adds quantities across rows: only
-// reported costs are totalled, per currency, beside how many entries had none.
+// Every connector call, whether or not its server reports usage, then what the
+// calls reported using, as the servers reported it. Quantities are in each
+// meter's own unit, so nothing here adds quantities across rows: only reported
+// costs are totalled, per currency, beside how many entries had none.
+
+/** Whether a calls row's usage is known: every call reported, some did, or none did. */
+export function usageReportedLabel(row: Pick<UsageToolCalls, "calls" | "reported">): string {
+  if (row.reported === 0) return "Not reported";
+  return row.reported >= row.calls ? "Yes" : "Partly";
+}
 
 /** A tool row's group key as a person reads it. */
 export function toolKeyLabel(
@@ -602,6 +614,7 @@ export function toolCostTotals(tools: UsageToolEntry[]): {
 
 /** Exported for the render test in web/src/__tests__/usage-totals-cards.test.tsx. */
 export function ToolUsageSection({
+  calls,
   tools,
   servers,
   labels,
@@ -609,6 +622,7 @@ export function ToolUsageSection({
   selected,
   onGroupByChange,
 }: {
+  calls: UsageToolCalls[];
   tools: UsageToolEntry[];
   servers: UsageReport["servers"];
   labels: UsageLabels;
@@ -647,10 +661,19 @@ export function ToolUsageSection({
         </div>
       }
     >
-      {servers.length === 0 ? (
-        <p className="text-sm text-muted-foreground">No server reported usage in this period.</p>
-      ) : (
-        <>
+      {calls.length === 0 && servers.length === 0 ? (
+        <p className="text-sm text-muted-foreground">No connector calls in this period.</p>
+      ) : null}
+      {calls.length > 0 ? (
+        <ToolCallsTable
+          calls={calls}
+          labels={labels}
+          groupBy={groupBy}
+          dimensionLabel={keyColumn ? dimensionLabel : null}
+        />
+      ) : null}
+      {servers.length === 0 ? null : (
+        <div className={calls.length > 0 ? "mt-6" : undefined}>
           <Table>
             <TableHeader>
               <TableRow>
@@ -679,9 +702,60 @@ export function ToolUsageSection({
             </TableBody>
           </Table>
           <ToolUsageCost tools={tools} />
-        </>
+        </div>
       )}
     </Section>
+  );
+}
+
+/** Calls per server: how many, how many failed, and whether they reported usage. */
+function ToolCallsTable({
+  calls,
+  labels,
+  groupBy,
+  dimensionLabel,
+}: {
+  calls: UsageToolCalls[];
+  labels: UsageLabels;
+  groupBy: ToolDimension;
+  /** The group key's column heading, or null when the key has no column. */
+  dimensionLabel: string | null;
+}) {
+  return (
+    <Table>
+      <TableHeader>
+        <TableRow>
+          {dimensionLabel ? <TableHead>{dimensionLabel}</TableHead> : null}
+          <TableHead>Server</TableHead>
+          <TableHead className="text-right">Calls</TableHead>
+          <TableHead className="text-right">Failed</TableHead>
+          <TableHead className="text-right">Usage reported</TableHead>
+        </TableRow>
+      </TableHeader>
+      <TableBody>
+        {calls.map((row) => {
+          const label = dimensionLabel ? toolKeyLabel(groupBy, row.key, labels) : null;
+          return (
+            <TableRow key={JSON.stringify([row.key ?? null, row.server])}>
+              {label ? (
+                <TableCell>
+                  <div className={row.key == null ? "text-muted-foreground" : "font-medium"}>
+                    {label.name}
+                  </div>
+                  {label.detail ? (
+                    <div className="text-xs text-muted-foreground">{label.detail}</div>
+                  ) : null}
+                </TableCell>
+              ) : null}
+              <TableCell className="font-mono text-xs">{row.server}</TableCell>
+              <TableCell className="text-right tabular-nums">{formatNumber(row.calls)}</TableCell>
+              <TableCell className="text-right tabular-nums">{formatNumber(row.failed)}</TableCell>
+              <TableCell className="text-right">{usageReportedLabel(row)}</TableCell>
+            </TableRow>
+          );
+        })}
+      </TableBody>
+    </Table>
   );
 }
 

@@ -247,7 +247,9 @@ export interface StreamErrorEvent {
    * (retrying in a moment can succeed), `agent_model_unavailable` when the
    * agent refuses the conversation's model (retrying cannot fix it),
    * `agent_<code>` for a failure the agent classified (such as
-   * `agent_signed_out`, which retrying cannot fix), `engine_error` otherwise.
+   * `agent_signed_out`, which retrying cannot fix), `budget_needs_gateway`
+   * when the run has a spend budget and the installation has no model gateway
+   * to hold it (retrying cannot fix it), `engine_error` otherwise.
    */
   error: string;
   message: string;
@@ -309,6 +311,8 @@ export interface ToolDoneEvent {
   consecutiveRepeats?: number;
   /** The call did not run; it waits for guidance or instructions the model has not read yet. */
   held?: true;
+  /** The host refused the call before dispatching it; no tool ran. */
+  refused?: true;
   /** Why it was held; absent when it waits for skill guidance. */
   heldReason?: "tool_schema_pending";
   /** The tool whose instructions the result carries, and their hash. */

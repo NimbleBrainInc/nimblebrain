@@ -141,8 +141,8 @@ export type UsageToolGroupBy = (typeof USAGE_TOOL_GROUP_BYS)[number];
 // than copied from a ledger line, from the fields every line carries (`ts`,
 // `origin`, `model`, the two token totals, `llmMs`; see `UsageLedgerEntry`),
 // so the shape does not vary with the age of the lines it reads. Tool usage
-// lines are summed apart into `tools` and touch no token or cost total. A breakdown
-// `key` is a free string: a day, a model, an id, or `"none"` / `"unknown"` for
+// lines are summed apart into `tools`, and connector call lines into `calls`;
+// neither touches a token or cost total. A breakdown `key` is a free string: a day, a model, an id, or `"none"` / `"unknown"` for
 // an absent one.
 
 const Count = (description?: string) =>
@@ -263,6 +263,25 @@ export const UsageToolServer = Type.Object({
 });
 export type UsageToolServer = Static<typeof UsageToolServer>;
 
+export const UsageToolCalls = Type.Object({
+  key: Type.Optional(
+    Type.Union([Type.String(), Type.Null()], {
+      description:
+        "The row's value of the requested `toolGroupBy` dimension. Present only when " +
+        "`toolGroupBy` was set; null for a `client` row of calls that named no client, " +
+        "and for every row under `meter`, since a call names no meter.",
+    }),
+  ),
+  server: Type.String({ description: "The connector the calls went to." }),
+  calls: Count("Completed calls to the connector."),
+  failed: Count("Of `calls`, those that failed."),
+  reported: Count(
+    "Of `calls`, those whose result carried a usage report. Fewer than `calls` means the " +
+      "rest are unknown, not free.",
+  ),
+});
+export type UsageToolCalls = Static<typeof UsageToolCalls>;
+
 export const UsageReportOutput = Type.Object({
   scope: StringEnum(["user", "org"] as const, {
     description: "Echoes the resolved scope, so a consumer knows a self view from an org view.",
@@ -295,6 +314,13 @@ export const UsageReportOutput = Type.Object({
     description:
       "Each server that reported tool usage in the period, by name, with its entry count. " +
       "A connected server absent here reported nothing, which is unknown, not free.",
+  }),
+  calls: Type.Array(UsageToolCalls, {
+    description:
+      "Every connector call in the period, by server (and by `toolGroupBy` when set), " +
+      "whether or not it reported usage: how many, how many failed, and how many carried " +
+      "a report. Calls to the kernel and its platform apps are not counted. Filtered as " +
+      "`tools` is.",
   }),
   models: Type.Array(UsageModelEntry),
   breakdown: Type.Array(UsageBreakdownEntry, {

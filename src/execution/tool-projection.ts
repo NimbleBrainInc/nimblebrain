@@ -570,6 +570,8 @@ async function dispatch(
     ms,
     resourceUri,
     held,
+    // A refusal in place of the router's answer that is not a hold: never dispatched.
+    refused: checked.refusal && !held ? true : undefined,
     heldReason,
     schemaRead,
   });
@@ -629,6 +631,7 @@ function refuse(
     ms: 0,
     resourceUri: undefined,
     held: undefined,
+    refused: true,
     heldReason: undefined,
     schemaRead: undefined,
   });
@@ -645,12 +648,14 @@ function recordDone(
     ms: number;
     resourceUri: string | undefined;
     held: true | undefined;
+    /** The call was refused before it was dispatched. */
+    refused: true | undefined;
     heldReason: typeof TOOL_SCHEMA_PENDING | undefined;
     schemaRead: SchemaRead | undefined;
   },
 ): { modelOutput: string; bounded: boolean } {
   const { opts, records, skills } = run;
-  const { id, call, result, ms, resourceUri, held, heldReason, schemaRead } = done;
+  const { id, call, result, ms, resourceUri, held, refused, heldReason, schemaRead } = done;
   const { name } = call;
   const outputText = extractTextForModel(result.content);
   const modelOutput = held
@@ -678,6 +683,7 @@ function recordDone(
       resourceLinks,
       verdict: { type: "pass" },
       ...heldFields,
+      ...(refused ? { refused } : {}),
       ...(schemaRead ? { schemaRead } : {}),
     }),
   });

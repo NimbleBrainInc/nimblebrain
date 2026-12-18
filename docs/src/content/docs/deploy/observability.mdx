@@ -185,7 +185,7 @@ For an installation whose [`execution.default`](/config/nimblebrain-json/#execut
 | Metric | Type | Labels | What it says |
 |---|---|---|---|
 | `nb_agent_runtime_failures_total` | counter | `code` | Runs (a chat turn or a task run) that ended because their agent runtime failed, once per run, by `code`: `agent_busy` (every worker stayed at its session cap for the whole wait), `agent_unreachable` (the worker never answered), `agent_contract_mismatch` (the runtime refused the agent's answer), `agent_model_unavailable` (the agent refused the run's model), `agent_connection_lost` (the worker went away mid-turn, as in a rollout or a crash), or `agent_other` (a failure the agent classified itself). |
-| `nb_native_fallback_total` | counter | `term` | Runs sent to the native runtime because the default cannot hold their terms, by the `term` it could not hold: `spend_accounts` or `max_run_input_tokens`. |
+| `nb_native_fallback_total` | counter | `term` | Runs sent to the native runtime because the default cannot hold their terms, by the `term` it could not hold: `spend_accounts` or `max_run_input_tokens`. Only an installation with a model gateway that does not enforce grants falls back; without a gateway such a run is refused (`budget_needs_gateway`) and not counted. |
 
 Every label value of both counters is exported at 0 from boot, so `increase()` counts the first event. A run that was cancelled or reached its own deadline is not a failure and is not counted, nor is a run on the native engine. Alert on a sustained `agent_busy` rate: the worker pool is too small for the load.
 

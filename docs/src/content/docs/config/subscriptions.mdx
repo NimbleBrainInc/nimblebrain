@@ -48,7 +48,7 @@ Usage still counts against your plan's own limits, and NimbleBrain records each 
 |---|---|---|
 | Chat turns, and scheduled tasks without a spend budget | Yes | — |
 | The conversation's title, and the summary that folds a long history | Yes: on the same agent, with no tools attached, and on Claude Code on Haiku, so each takes a couple of seconds | — |
-| A run with a spend budget (a budgeted task or batch) | — | Yes: it runs on NimbleBrain's own engine, which can hold it to the budget |
+| A run with a spend budget (a budgeted task or batch) | — | Refused: only a [model gateway](/config/nimblebrain-json/#execution) can hold a worker's run to a budget, and a subscription install has none |
 
 The chat composer shows what turns run on, such as **Claude Code · Claude Max** or **Codex · ChatGPT**. On Claude Code it offers the model picker beside it; Codex offers no choice, so every turn runs on its own model, which the composer names. When the worker does not answer, it says **Claude Code isn't running**, with the fix on hover.
 

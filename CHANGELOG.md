@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Breaking
+
+- On an agent worker default with no `execution.modelGateway`, a run with spend accounts or an input-token cap is refused before it starts (`budget_needs_gateway`) instead of running on the built-in engine, and `runs.maxRunInputTokens` fails the boot (ADR-0086, [docs](https://docs.nimblebrain.ai/config/nimblebrain-json/#execution)).
+
 ### Added
 
 - **Questions about spreadsheets and CSV files.** The built-in `datasets` plugin, on by default, gives agents `datasets__describe` and `datasets__query`: one read-only SQL `SELECT` over CSV, TSV and Excel files in Files, so a total is computed from every row and only the result reaches the model. It needs up to 2 GiB of memory free beside the runtime; `"plugins": { "datasets": false }` turns it off ([docs](https://docs.nimblebrain.ai/using/spreadsheets/), [config](https://docs.nimblebrain.ai/config/nimblebrain-json/#datasets)).

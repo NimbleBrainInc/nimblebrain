@@ -48,9 +48,63 @@ describe("agentRuntimeFromEnv", () => {
     expect(() =>
       agentRuntimeFromEnv(undefined, { NB_AGENT_RUNTIME_URL: env.NB_AGENT_RUNTIME_URL }),
     ).toThrow(/NB_AGENT_RUNTIME is not/);
-    expect(() =>
-      agentRuntimeFromEnv(undefined, { ...env, NB_AGENT_RUNTIME: "nimblebrain-agent" }),
-    ).toThrow(/must be claude-code or codex/);
+    expect(() => agentRuntimeFromEnv(undefined, { ...env, NB_AGENT_RUNTIME: "gemini" })).toThrow(
+      /must be nimblebrain-agent, claude-code, codex or native, got "gemini"/,
+    );
+  });
+});
+
+describe("agentRuntimeFromEnv with nimblebrain-agent", () => {
+  const agentEnv = {
+    NB_AGENT_RUNTIME: "nimblebrain-agent",
+    NB_AGENT_RUNTIME_URL: "http://agent:8080/acp",
+  };
+
+  it("adds the worker as the default runtime", () => {
+    expect(agentRuntimeFromEnv(undefined, agentEnv)).toEqual({
+      execution: {
+        default: "nimblebrain-agent",
+        runtimes: {
+          "nimblebrain-agent": { driver: "nimblebrain-agent", url: "http://agent:8080/acp" },
+        },
+      },
+    });
+  });
+
+  it("fails the boot without the worker's URL, naming the variable", () => {
+    expect(() => agentRuntimeFromEnv(undefined, { NB_AGENT_RUNTIME: "nimblebrain-agent" })).toThrow(
+      /NB_AGENT_RUNTIME is set but NB_AGENT_RUNTIME_URL is not; name the worker's ACP URL/,
+    );
+  });
+
+  it("leaves an execution block the file sets alone", () => {
+    const file = {
+      default: "pool",
+      runtimes: { pool: { driver: "nimblebrain-agent" as const, url: "http://pool/acp" } },
+    };
+    const result = agentRuntimeFromEnv(file, agentEnv);
+    expect(result.execution).toBeUndefined();
+    expect(result.ignored).toContain("nimblebrain.json sets execution");
+  });
+
+  it("changes nothing for native, which keeps the in-process engine", () => {
+    expect(agentRuntimeFromEnv(undefined, { ...agentEnv, NB_AGENT_RUNTIME: "native" })).toEqual({});
+  });
+
+  it("boots without a model gateway, under the dev identity provider or with a run key", () => {
+    const execution = agentRuntimeFromEnv(undefined, agentEnv).execution;
+    const deps = (dev: boolean, runKey: boolean) => ({
+      resolveModel: () => createEchoModel(),
+      connectionCredential: runKey ? () => "connection-jwt" : null,
+      dev,
+    });
+    expect(
+      createAgentRuntimes(execution, [], deps(true, false)).select(execution?.default).id,
+    ).toBe("nimblebrain-agent");
+    expect(
+      createAgentRuntimes(execution, [], deps(false, true)).select(execution?.default).id,
+    ).toBe("nimblebrain-agent");
+    expect(() => createAgentRuntimes(execution, [], deps(false, false))).toThrow(/run key/);
   });
 });
 

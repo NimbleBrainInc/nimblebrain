@@ -26,8 +26,9 @@ import type {
 } from "../engine/schemas/events.ts";
 import { CUT_OFF_FINISH_RAW, type EngineEvent, type EventSink } from "../engine/types.ts";
 import { log } from "../observability/log.ts";
+import { type BuiltinSources, createBuiltinSources } from "../tools/builtin-sources.ts";
 import { isSealFailureReason } from "../tools/credential-store.ts";
-import { originOf, recordLlmCall, recordToolUsage } from "../usage/record.ts";
+import { originOf, recordLlmCall, recordToolCall, recordToolUsage } from "../usage/record.ts";
 
 /**
  * Defensive cap on in-flight runs tracked for promoted-but-never-called. A run
@@ -56,6 +57,12 @@ export const MAX_TRACKED_RUNS = 1000;
  */
 export class MetricsEventSink implements EventSink {
   private readonly runs = new Map<string, { promoted: Set<string>; called: Set<string> }>();
+
+  /**
+   * The kernel's own sources, shared with telemetry: a call to any other source
+   * is a connector call, and writes a call line to the usage ledger.
+   */
+  constructor(private readonly builtinSources: BuiltinSources = createBuiltinSources()) {}
 
   /** Per-event-type metric handlers; event types with no metric are absent. */
   private readonly handlers: EngineEventHandlers = {
@@ -130,11 +137,16 @@ export class MetricsEventSink implements EventSink {
 
   /**
    * Count the tool call and note it as called for its run's promotion tracking.
-   * A usage report the call carried is recorded in the run's own scope, which
-   * attributes it as a model call in the same run is.
+   * A usage report the call carried, and a connector call's line, are recorded
+   * in the run's own scope, which attributes them as a model call in the same
+   * run is. A held call, and one the host refused before dispatch, ran nothing,
+   * so neither writes a call line.
    */
   private onToolDone(data: ToolDonePayload): void {
     if (data.usage) recordToolUsage(data.name, data.usage);
+    if (!data.held && !data.refused && this.builtinSources.isConnectorCall(data.name)) {
+      recordToolCall(data.name, { ok: data.ok, ms: data.ms, reported: Boolean(data.usage) });
+    }
     toolCallsTotal.inc({ ok: data.ok ? "true" : "false", door: "run" });
     this.run(data.runId).called.add(data.name);
   }
@@ -144,18 +156,25 @@ export class MetricsEventSink implements EventSink {
    * REST calls are its UI plumbing and are not counted as tool use, but what
    * any door's call reported using is recorded. The REST door emits after its
    * request context has ended, so the attribution is the payload's, which the
-   * door filled from its own request.
+   * door filled from its own request. A connector call at `/mcp` writes a call
+   * line; a task started there is emitted once, at its acceptance.
    */
   private onDoorToolDone(data: BridgeToolDonePayload): void {
-    if (data.usage) {
-      recordToolUsage(data.name, data.usage, {
-        userId: data.userId,
-        workspaceId: data.workspaceId,
-        ...(data.clientName ? { clientName: data.clientName } : {}),
-      });
-    }
+    const attribution = {
+      userId: data.userId,
+      workspaceId: data.workspaceId,
+      ...(data.clientName ? { clientName: data.clientName } : {}),
+    };
+    if (data.usage) recordToolUsage(data.name, data.usage, attribution);
     if (data.via === "shell") return;
     toolCallsTotal.inc({ ok: data.ok ? "true" : "false", door: data.via });
+    if (this.builtinSources.isConnectorCall(data.name)) {
+      recordToolCall(
+        data.name,
+        { ok: data.ok, ms: data.ms, reported: Boolean(data.usage) },
+        attribution,
+      );
+    }
   }
 
   /** Track a tool promotion so run end can label it used-or-not. */

@@ -1,7 +1,8 @@
 /**
- * Org → About is three facts: the runtime's version (its build beside it only
- * when that differs), the agent `nb__about` reports when the tab opens, and
- * the gateway: the bootstrap's providers, and whether it enforces run limits.
+ * Org → About is four facts: the runtime's version (its build beside it only
+ * when that differs), the agent `nb__about` reports when the tab opens, the
+ * gateway: the bootstrap's providers, and whether it enforces run limits, and
+ * who holds a run with a spend budget.
  */
 
 import { afterEach, describe, expect, mock, test } from "bun:test";
@@ -98,17 +99,22 @@ const worker = (probe: NonNullable<AboutOutput["agentRuntime"]["probe"]>, title 
 });
 
 describe("Org → About", () => {
-  test("asks nb__about when it opens, and shows three facts for the native engine", async () => {
-    answer = answering({ agentRuntime: NATIVE, modelGateway: NO_GATEWAY });
+  test("asks nb__about when it opens, and shows four facts for the native engine", async () => {
+    answer = answering({ agentRuntime: NATIVE, modelGateway: NO_GATEWAY, budgetedRuns: "runtime" });
     const page = await render();
     expect(calls).toEqual(["nb__about"]);
-    expect(facts(page)).toEqual({ Version: "1.2.0", Agent: "Native engine", Gateway: "None" });
+    expect(facts(page)).toEqual({
+      Version: "1.2.0",
+      Agent: "Native engine",
+      Gateway: "None",
+      Budgets: "Held by the agent runtime",
+    });
     expect(page.textContent).not.toContain("What is running here");
     expect(page.querySelector("h3")).toBeNull();
   });
 
   test("shows the build beside the version only when it differs", async () => {
-    answer = answering({ agentRuntime: NATIVE, modelGateway: NO_GATEWAY });
+    answer = answering({ agentRuntime: NATIVE, modelGateway: NO_GATEWAY, budgetedRuns: "runtime" });
     version = { version: "abc1234", buildSha: "abc1234" };
     expect(facts(await render()).Version).toBe("abc1234");
     await act(async () => unmount?.());
@@ -125,10 +131,12 @@ describe("Org → About", () => {
         contract: "1.4",
       }),
       modelGateway: { configured: true, enforcesGrants: true },
+      budgetedRuns: "gateway",
     });
     expect(facts(await render())).toMatchObject({
       Agent: "nimblebrain-agent 0.9.0 · contract 1.4 · admitted",
       Gateway: "anthropic, google · enforces run limits",
+      Budgets: "Held by the gateway",
     });
   });
 
@@ -142,11 +150,13 @@ describe("Org → About", () => {
         contract: "2.0",
       }),
       modelGateway: { configured: true, enforcesGrants: false },
+      budgetedRuns: "native",
     });
     expect(facts(await render())).toMatchObject({
       Agent:
         "nimblebrain-agent 2.0.0 · contract 2.0 · refused: it speaks contract 2.0 and this runtime speaks 1.x",
       Gateway: "anthropic",
+      Budgets: "Run on the native engine",
     });
   });
 
@@ -161,8 +171,11 @@ describe("Org → About", () => {
         "Claude Code",
       ),
       modelGateway: NO_GATEWAY,
+      budgetedRuns: "refused",
     });
-    expect(facts(await render()).Agent).toBe("Claude Code · not answering");
+    const shown = facts(await render());
+    expect(shown.Agent).toBe("Claude Code · not answering");
+    expect(shown.Budgets).toBe("Refused: configure a model gateway");
   });
 
   test("keeps the version and shows the error when the call fails", async () => {

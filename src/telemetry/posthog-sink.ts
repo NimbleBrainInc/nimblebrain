@@ -12,6 +12,7 @@ import type {
   ToolDonePayload,
 } from "../engine/schemas/events.ts";
 import type { EngineEvent, EventSink } from "../engine/types.ts";
+import { type BuiltinSources, createBuiltinSources } from "../tools/builtin-sources.ts";
 import {
   IDENTITY_SOURCES,
   isPersonalConnectorName,
@@ -153,11 +154,11 @@ export class PostHogEventSink implements EventSink {
   };
 
   /**
-   * Tool sources the kernel ships (`nb`, the identity sources, and the platform
-   * apps the runtime adds at start). A call to any other source is a call to a
-   * connector the person installed, the step that shows the install is in use.
+   * Tool sources the kernel ships, shared with the usage ledger's sink. A call
+   * to any other source is a call to a connector the person installed, the step
+   * that shows the install is in use.
    */
-  private readonly builtinSources = new Set<string>(["nb", ...IDENTITY_SOURCES]);
+  private readonly builtinSources: BuiltinSources;
 
   private resolveConnector: ConnectorCatalogResolver = async () => undefined;
   /** `<wsId>|<serverName>` → its catalog id or `custom`, resolved once. */
@@ -165,8 +166,12 @@ export class PostHogEventSink implements EventSink {
   /** Each connection's last state, `<owner>|<serverName>|<principal>`, to read a sign-in's outcome from its transition. */
   private readonly connectionStates = new Map<string, string>();
 
-  constructor(telemetry: TelemetryManager) {
+  constructor(
+    telemetry: TelemetryManager,
+    builtinSources: BuiltinSources = createBuiltinSources(),
+  ) {
     this.telemetry = telemetry;
+    this.builtinSources = builtinSources;
   }
 
   /** How a workspace connector maps to its catalog id. Set by the runtime. */
@@ -220,7 +225,7 @@ export class PostHogEventSink implements EventSink {
   }
 
   addBuiltinSources(names: Iterable<string>): void {
-    for (const name of names) this.builtinSources.add(name);
+    this.builtinSources.add(names);
   }
 
   emit(event: EngineEvent): void {
@@ -310,8 +315,8 @@ export class PostHogEventSink implements EventSink {
     origin: Record<string, string>,
     reported?: ToolUsageItem[],
   ): void {
-    const { sourcePrefix: source, bareToolName: tool, hasSeparator } = splitInnerToolName(name);
-    const isConnector = hasSeparator && source.length > 0 && !this.builtinSources.has(source);
+    const { sourcePrefix: source, bareToolName: tool } = splitInnerToolName(name);
+    const isConnector = this.builtinSources.isConnectorCall(name);
     if (isConnector && metrics) metrics.connectorToolCalls++;
     if (!this.named()) return;
     const base = {

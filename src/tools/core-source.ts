@@ -455,8 +455,16 @@ function renderAboutText(about: AboutOutput): string {
   const gateway = !gw.configured
     ? "none"
     : `configured; ${gw.enforcesGrants ? "enforces" : "does not enforce"} run grants`;
-  return `Agent: ${agent}\nModel gateway: ${gateway}`;
+  return `Agent: ${agent}\nModel gateway: ${gateway}\nBudgeted runs: ${BUDGETED_RUNS_TEXT[about.budgetedRuns]}`;
 }
+
+/** Who holds a run with a spend budget, as `nb__about` and the About tab say it. */
+const BUDGETED_RUNS_TEXT: Record<AboutOutput["budgetedRuns"], string> = {
+  runtime: "held by the agent runtime",
+  gateway: "held by the model gateway",
+  native: "run on the native engine",
+  refused: "refused until a model gateway is configured",
+};
 
 function renderAboutProbe(title: string, probe: AboutProbe): string {
   if (probe.status === "not_answering") return `${title}, not answering`;
@@ -814,7 +822,7 @@ export function createCoreToolDefs(runtime: Runtime): InProcessTool[] {
       name: "about",
       annotations: READ_ONLY,
       description:
-        "Describe what runs this installation's turns, asked live: the default agent runtime (the native engine, or a worker's agent with its name and version, the contract version it announces, and whether this runtime admits it or it is not answering), and whether a model gateway is configured and enforces a run's grant. Names no URL or host. Read by the org settings About tab.",
+        "Describe what runs this installation's turns, asked live: the default agent runtime (the native engine, or a worker's agent with its name and version, the contract version it announces, and whether this runtime admits it or it is not answering), whether a model gateway is configured and enforces a run's grant, and who holds a run with a spend budget (the agent runtime, the gateway, the native engine, or nobody, so it is refused). Names no URL or host. Read by the org settings About tab.",
       meta: { ui: { visibility: ["app"] }, ...WORKSPACE_OPTIONAL_META },
       inputSchema: AboutInput,
       outputSchema: AboutOutput,

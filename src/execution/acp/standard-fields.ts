@@ -5,23 +5,29 @@
  *
  * - `systemPrompt` on `session/new` (`sessionCapabilities.systemPrompt`): the
  *   door's system prompt, as `override` when the agent takes it, else `append`.
- * - `providers/*` (`agentCapabilities.providers`): every provider the agent
- *   lists that the installation's gateway serves, in a protocol the agent
- *   supports for it, is routed to its path on the gateway with that protocol
- *   and the run's model credential as its one header. Any other provider is
- *   turned off, so the agent's model calls reach the gateway or nothing; a run
- *   whose agent requires a provider the gateway cannot serve is refused.
- *   Only with a gateway and a credential: without them the agent
- *   calls its providers as it is configured (a developer's machine).
+ * - `providers/*` (`agentCapabilities.providers`): the runtime is the one
+ *   source of an agent's model access. With a gateway, every provider the
+ *   agent lists that the gateway serves, in a protocol the agent supports for
+ *   it, is routed to its path on the gateway with the run's model credential
+ *   as its one header. Without one, every provider the agent lists that the
+ *   installation configured is routed to that provider's own endpoint with the
+ *   installation's key in its header (`providerEndpoints`,
+ *   `src/model/registry.ts`). Any other provider is turned off, so the agent
+ *   never calls a provider on keys of its own; a run whose agent requires a
+ *   provider the runtime cannot route is refused.
  * - the session's `model` config option (`category: "model"`): set to the
  *   run's model with `session/set_config_option` (`chooseModel`).
  *
- * The credential travels only to the agent, as a header it presents to the
- * gateway; it is never logged.
+ * The credential and the installation's keys travel only to the agent, as
+ * headers it presents to the gateway or the provider; they are never logged.
  */
 
 import * as acp from "@agentclientprotocol/sdk/unstable";
-import { type MODEL_PROVIDERS, modelGatewayBaseURL } from "../../model/registry.ts";
+import {
+  type MODEL_PROVIDERS,
+  modelGatewayBaseURL,
+  type ProviderEndpoint,
+} from "../../model/registry.ts";
 import { AgentRuntimeError } from "../agent-runtime-error.ts";
 import type { ResolvedRun } from "../types.ts";
 import type { AcpStandardDelivery } from "./driver.ts";
@@ -42,6 +48,32 @@ const GATEWAY_PROTOCOL: Record<(typeof MODEL_PROVIDERS)[number], acp.LlmProtocol
   cloudflare: "openai",
 };
 
+/**
+ * The protocol each of the installation's own providers speaks at its own
+ * endpoint: the gateway's, plus a local model server, which speaks OpenAI's.
+ */
+const DIRECT_PROTOCOL: Record<string, acp.LlmProtocol> = { ...GATEWAY_PROTOCOL, local: "openai" };
+
+/**
+ * Where a run's model access comes from: the installation's gateway, or, with
+ * none, the installation's own providers (`providerEndpoints`). An agent is
+ * routed to one of them and nothing else.
+ */
+export interface ModelAccessSource {
+  modelGateway?: string;
+  providerEndpoints?: Readonly<Record<string, ProviderEndpoint>>;
+}
+
+/** Which way a run's model access went, when it went by `providers/*`. */
+export type ModelAccessRoute = "gateway" | "installation";
+
+/** Where one provider's calls go: its protocol, base URL and headers. */
+type Route = { apiType: acp.LlmProtocol; baseUrl: string; headers: Record<string, string> };
+
+function protocolOf(table: Record<string, acp.LlmProtocol>, id: string) {
+  return Object.hasOwn(table, id) ? table[id] : undefined;
+}
+
 /** The run's system prompt in ACP's field, when the agent takes it and there is one. */
 export function standardSystemPrompt(
   capabilities: AgentCapabilities,
@@ -56,47 +88,76 @@ export function standardSystemPrompt(
 }
 
 /**
- * Route the agent's providers to the gateway with the run's credential, when
- * the agent takes `providers/*` and the run has a gateway and a credential.
- * Resolves whether the run's model access went this way.
+ * Route the agent's providers by `providers/*`, when the agent takes it: to
+ * the gateway with the run's credential when the installation has a gateway
+ * (and the run a credential), else to the installation's own providers with
+ * their keys. Resolves which way the run's model access went, or `undefined`
+ * when it went neither way (an agent that does not take `providers/*`, a
+ * gateway run with no credential, or a runtime given no source).
  */
 export async function deliverModelAccess(
   agent: Pick<acp.ClientContext, "request">,
   capabilities: AgentCapabilities,
   run: ResolvedRun,
-  modelGateway: string | undefined,
-): Promise<boolean> {
-  if (!capabilities?.providers || !modelGateway || !run.modelCredential) return false;
+  source: ModelAccessSource,
+): Promise<ModelAccessRoute | undefined> {
+  if (!capabilities?.providers) return undefined;
+  const { modelGateway, providerEndpoints } = source;
+  let routeFor: (providerId: string) => Route | undefined;
+  let route: ModelAccessRoute;
+  let where: string;
+  if (modelGateway) {
+    const credential = run.modelCredential;
+    if (!credential) return undefined;
+    route = "gateway";
+    where = "the installation's gateway does not serve";
+    routeFor = (providerId) => {
+      const apiType = protocolOf(GATEWAY_PROTOCOL, providerId);
+      return apiType
+        ? {
+            apiType,
+            baseUrl: modelGatewayBaseURL(modelGateway, providerId),
+            headers: { Authorization: `Bearer ${credential}` },
+          }
+        : undefined;
+    };
+  } else if (providerEndpoints) {
+    route = "installation";
+    where = "the installation has not configured";
+    routeFor = (providerId) => {
+      const apiType = protocolOf(DIRECT_PROTOCOL, providerId);
+      const endpoint = Object.hasOwn(providerEndpoints, providerId)
+        ? providerEndpoints[providerId]
+        : undefined;
+      return apiType && endpoint
+        ? { apiType, baseUrl: endpoint.baseURL, headers: { ...endpoint.headers } }
+        : undefined;
+    };
+  } else {
+    return undefined;
+  }
   const { providers } = await agent.request(acp.methods.agent.providers.list, {});
-  for (const provider of providers) {
-    const { providerId, supported, required } = provider;
-    const apiType = Object.hasOwn(GATEWAY_PROTOCOL, providerId)
-      ? GATEWAY_PROTOCOL[providerId as keyof typeof GATEWAY_PROTOCOL]
-      : undefined;
-    if (apiType && supported.includes(apiType)) {
-      await agent.request(acp.methods.agent.providers.set, {
-        providerId,
-        apiType,
-        baseUrl: modelGatewayBaseURL(modelGateway, providerId),
-        headers: { Authorization: `Bearer ${run.modelCredential}` },
-      });
+  for (const { providerId, supported, required } of providers) {
+    const target = routeFor(providerId);
+    if (target && supported.includes(target.apiType)) {
+      await agent.request(acp.methods.agent.providers.set, { providerId, ...target });
     } else if (required) {
       throw new Error(
-        `the agent requires provider "${providerId}", which the installation's gateway does not serve in a protocol the agent supports for it`,
+        `the agent requires provider "${providerId}", which ${where} in a protocol the agent supports for it`,
       );
     } else {
       await agent.request(acp.methods.agent.providers.disable, { providerId });
     }
   }
-  return true;
+  return route;
 }
 
 /** What went by ACP's own fields, for the driver to leave out of its `_meta`. */
 export function delivered(
   systemPrompt: acp.SystemPrompt | undefined,
-  modelAccess: boolean,
+  modelAccess: ModelAccessRoute | undefined,
 ): AcpStandardDelivery {
-  return { systemPrompt: systemPrompt !== undefined, modelAccess };
+  return { systemPrompt: systemPrompt !== undefined, modelAccess: modelAccess !== undefined };
 }
 
 /**
