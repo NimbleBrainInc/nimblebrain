@@ -111,6 +111,8 @@ async function main(): Promise<void> {
       ports.api,
       "--config",
       CONFIG_PATH,
+      // Extra arguments (`--native`, `--no-web`) pass through to the launcher.
+      ...process.argv.slice(2),
     ],
     {
       cwd: ROOT,

@@ -7,6 +7,12 @@
  * server, with unified prefixed output and readiness gating. The runtime binary
  * (`src/cli/index.ts`) only serves; this script orchestrates the dev loop on top
  * of it, alongside the other `scripts/dev-*.ts` tooling.
+ *
+ * Agents run on the pinned nimblebrain-agent worker (ADR-0086), which this
+ * script starts on loopback before the API and stops with it, unless the
+ * developer chose a runtime: `--native` (temporary, until the in-process engine
+ * is removed), `NB_AGENT_RUNTIME` in the environment, or `execution` in the
+ * workdir's `nimblebrain.json`. See `scripts/lib/dev-agent-worker.ts`.
  */
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -16,6 +22,18 @@ import { loadConfig } from "../src/cli/config.ts";
 import { defaultWorkDir } from "../src/connectors/runtime/paths.ts";
 import { log } from "../src/observability/log.ts";
 import { setAppDevMode } from "../src/runtime/dev-registry.ts";
+import {
+  AGENT_WORKER_HOST,
+  agentRuntimeEnv,
+  agentWorkerPort,
+  buildAgentWorkerArgs,
+  buildAgentWorkerEnv,
+  freePort,
+  pinnedAgentBin,
+  planAgentWorker,
+  portIsFree,
+  waitForAgentWorker,
+} from "./lib/dev-agent-worker.ts";
 import { type EnvFileLoadResult, loadDotenvIntoProcess, resolveDevOrigins } from "./lib/dev-env.ts";
 import { ensureDevInstanceConfig } from "./lib/dev-instance.ts";
 import { prepareCheckout } from "./lib/dev-prepare.ts";
@@ -27,6 +45,8 @@ interface DevOptions {
   debug: boolean;
   app?: string;
   appPort?: number;
+  /** `--native`: run the in-process engine, no worker. Temporary, until the engine is removed. */
+  native: boolean;
   /** The `.env` read at startup; its `applied` keys came from the file, not the shell. */
   envFile: EnvFileLoadResult;
 }
@@ -110,7 +130,8 @@ function buildApiArgs(
 
 /**
  * Build the dev-mode env: the inherited env plus the origins this launch
- * derives from its own ports (`resolveDevOrigins`). `NB_WEB_URL` is where the
+ * derives from its own ports (`resolveDevOrigins`), plus `agentRuntime`, the
+ * runtime this launch chose (`scripts/lib/dev-agent-worker.ts`). `NB_WEB_URL` is where the
  * API bounces the browser after an OAuth callback; without it the bounce lands
  * on the API port, which serves a JSON error page, not the SPA. The web port
  * mirrors web/vite.config.ts: `NB_WEB_PORT` if set, else 27246.
@@ -119,11 +140,13 @@ function buildDevEnv(
   port: number,
   noWeb: boolean,
   envFileKeys: readonly string[],
+  agentRuntime: Record<string, string>,
 ): Record<string, string | undefined> {
   const webPort = noWeb ? null : process.env.NB_WEB_PORT || "27246";
   return {
     ...process.env,
     ...resolveDevOrigins(process.env, envFileKeys, { api: port, web: webPort }),
+    ...agentRuntime,
   };
 }
 
@@ -133,7 +156,13 @@ function logDevEnv(envFile: EnvFileLoadResult, devEnv: Record<string, string | u
     const skipped = envFile.skipped.length > 0 ? `, ${envFile.skipped.length} already set` : "";
     log.info(`[dev] Loaded ${envFile.path} (applied ${envFile.applied.length}${skipped})`);
   }
-  for (const key of ["NB_PUBLIC_ORIGIN", "ALLOWED_ORIGINS", "NB_WEB_URL"]) {
+  for (const key of [
+    "NB_PUBLIC_ORIGIN",
+    "ALLOWED_ORIGINS",
+    "NB_WEB_URL",
+    "NB_AGENT_RUNTIME",
+    "NB_AGENT_RUNTIME_URL",
+  ]) {
     if (devEnv[key]) log.info(`[dev]   ${key}=${devEnv[key]}`);
   }
 }
@@ -264,8 +293,79 @@ function installShutdown(children: Subprocess[]): () => boolean {
   return () => shuttingDown;
 }
 
+/**
+ * Start the pinned nimblebrain-agent worker on loopback and return the env that
+ * points the API at it, or, when the developer chose a runtime, start nothing
+ * and return what the API gets instead (`planAgentWorker`). Exits the process
+ * when the worker cannot start.
+ */
+async function startAgentWorker(
+  apiPort: number,
+  execution: unknown,
+  native: boolean,
+  children: Subprocess[],
+  isShuttingDown: () => boolean,
+): Promise<Record<string, string>> {
+  const plan = planAgentWorker(process.env, execution, native);
+  if (!plan.start) {
+    log.info(`[dev] Agent runtime: ${plan.reason}`);
+    return plan.apiEnv;
+  }
+
+  const fail = (message: string): never => {
+    log.error(`[dev] ${message}`);
+    signalChildren(children, "SIGTERM");
+    process.exit(1);
+  };
+
+  let { port, explicit } = agentWorkerPort(apiPort, process.env);
+  if (!(await portIsFree(port))) {
+    if (explicit)
+      fail(`NB_AGENT_PORT=${port} is in use on ${AGENT_WORKER_HOST}; free it or pick another`);
+    const taken = port;
+    port = await freePort();
+    log.info(`[dev] Port ${taken} is in use; the agent worker takes ${port}`);
+  }
+
+  const repoRoot = join(import.meta.dir, "..");
+  let args: string[];
+  try {
+    args = buildAgentWorkerArgs(process.env, pinnedAgentBin(repoRoot), process.execPath);
+  } catch {
+    return fail(
+      "The pinned nimblebrain-agent is not installed (run `bun install`), or set NB_AGENT_BIN; `--native` runs without it",
+    );
+  }
+
+  log.info(`[dev] Starting nimblebrain-agent worker on ${AGENT_WORKER_HOST}:${port}...`);
+  const workerProc = spawn({
+    cmd: args,
+    cwd: repoRoot,
+    stdout: "pipe",
+    stderr: "pipe",
+    env: buildAgentWorkerEnv(process.env, port),
+  });
+  pipeChild(children, workerProc, "[agent]");
+  let exited = false;
+  workerProc.exited.then((code) => {
+    exited = true;
+    if (isShuttingDown()) return;
+    log.warn(
+      `[dev] The nimblebrain-agent worker exited (code ${code}); chats fail until the launcher restarts. \`--native\` runs without it.`,
+    );
+  });
+
+  try {
+    await waitForAgentWorker(port, { timeoutMs: 30_000, exited: () => exited });
+  } catch (err) {
+    fail(`The nimblebrain-agent worker did not start: ${err instanceof Error ? err.message : err}`);
+  }
+  log.info("[dev] Agent worker ready");
+  return agentRuntimeEnv(port);
+}
+
 async function runDev(options: DevOptions): Promise<void> {
-  const { port, noWeb, config, debug, app: appPath, appPort = 5173, envFile } = options;
+  const { port, noWeb, config, debug, app: appPath, appPort = 5173, native, envFile } = options;
   const children: Subprocess[] = [];
 
   // A fresh clone has no web deps and no app UI dists, and the README quickstart
@@ -278,16 +378,22 @@ async function runDev(options: DevOptions): Promise<void> {
 
   // `serve` refuses a workdir with no instance.json. Resolve the workdir the
   // way `serve` will and give it the dev adapter if it has none.
-  const { workDir } = loadConfig({
+  const { workDir, execution } = loadConfig({
     config: config ? resolve(config) : undefined,
     defaultWorkDir: defaultWorkDir(),
   });
   const written = workDir ? ensureDevInstanceConfig(workDir) : null;
   if (written) log.info(`[dev] Wrote ${written}: the dev identity provider, no login`);
 
+  // Shutdown first, so a signal during startup stops the worker too.
+  const isShuttingDown = installShutdown(children);
+
+  // --- nimblebrain-agent worker, unless the developer chose a runtime ---
+  const agentRuntime = await startAgentWorker(port, execution, native, children, isShuttingDown);
+
   // --- API server with bun --watch ---
   const apiArgs = buildApiArgs(cliEntry, port, config, debug);
-  const devEnv = buildDevEnv(port, noWeb, envFile.applied);
+  const devEnv = buildDevEnv(port, noWeb, envFile.applied, agentRuntime);
   logDevEnv(envFile, devEnv);
 
   log.info("[dev] Starting API server with file watching...");
@@ -302,13 +408,10 @@ async function runDev(options: DevOptions): Promise<void> {
   await waitForApiReadyOrExit(apiProc, port);
 
   // --- Web dev server (unless --no-web) ---
-  const webProc = startWebServer(noWeb, children);
+  startWebServer(noWeb, children);
 
   // --- App dev server (when --app is specified) ---
   startAppServer(appPath, appPort, children);
-
-  // --- Shutdown handling ---
-  const isShuttingDown = installShutdown(children);
 
   // Wait for API process to exit (bun --watch keeps it alive)
   const apiExitCode = await apiProc.exited;
@@ -316,14 +419,8 @@ async function runDev(options: DevOptions): Promise<void> {
   if (!isShuttingDown()) {
     log.info(`[dev] API server exited with code ${apiExitCode}`);
 
-    // Clean up web process if still running
-    if (webProc) {
-      try {
-        webProc.kill("SIGTERM");
-      } catch {
-        // Already dead
-      }
-    }
+    // Clean up the web server, app server and worker if still running
+    signalChildren(children, "SIGTERM");
   }
 
   process.exit(apiExitCode ?? 0);
@@ -348,6 +445,7 @@ async function main(): Promise<void> {
       app: { type: "string" },
       "app-port": { type: "string" },
       debug: { type: "boolean" },
+      native: { type: "boolean" },
     },
   });
   await runDev({
@@ -357,6 +455,7 @@ async function main(): Promise<void> {
     debug: (values.debug as boolean | undefined) ?? false,
     app: values.app as string | undefined,
     appPort: values["app-port"] ? Number(values["app-port"]) : undefined,
+    native: (values.native as boolean | undefined) ?? false,
     envFile,
   });
 }
