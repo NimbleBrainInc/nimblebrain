@@ -33,7 +33,7 @@ import {
 } from "../../tools/in-process-app.ts";
 import type { McpSource } from "../../tools/mcp-source.ts";
 import { WORKSPACE_OPTIONAL_META } from "../../tools/workspace-optional.ts";
-import { aggregateUsage } from "../../usage/aggregate.ts";
+import { aggregateUsage, labelDimensionRefusal } from "../../usage/aggregate.ts";
 import { UsageReportInput, UsageReportOutput } from "../schemas/usage.ts";
 
 const USAGE_REPORT_DESCRIPTION =
@@ -44,7 +44,10 @@ const USAGE_REPORT_DESCRIPTION =
   "`workspaceId`, `userId`, `model`, and `origin` narrow the calls counted. " +
   "Tool usage comes back in `tools` by server, meter and unit, split further by " +
   "`toolGroupBy` when set, and `servers` lists the servers that reported any. " +
-  "`calls` counts every connector call by server, whether or not it reported usage.";
+  "`calls` counts every connector call by server, whether or not it reported usage. " +
+  "`labels` narrows to the lines of runs carrying those labels; `labelKeys` lists the label " +
+  'keys in the period, and the `label` dimension groups by one: `groupBy` or `stackBy` "label" ' +
+  'with `labelKey`, `toolGroupBy` "label" with `toolLabelKey`.';
 
 /**
  * Resolve the owner filter and scope for a request, enforcing the org-admin
@@ -112,6 +115,10 @@ export function createUsageSource(runtime: Runtime, eventSink: EventSink): McpSo
 
           const period = args.period ?? "month";
           const groupBy = args.groupBy ?? "day";
+          // A `label` dimension and its key go together; the schema cannot say
+          // so at its root, where no model provider accepts a conditional.
+          const labelRefused = labelDimensionRefusal({ ...args, groupBy });
+          if (labelRefused) return fail(labelRefused);
 
           // The ledger is tenant-wide and workspace-agnostic: a line carries the
           // workspace it was bound to, so there is nothing to enumerate. The
@@ -122,11 +129,14 @@ export function createUsageSource(runtime: Runtime, eventSink: EventSink): McpSo
             ownerFilter: resolved.ownerFilter,
             stackBy: args.stackBy,
             toolGroupBy: args.toolGroupBy,
+            labelKey: args.labelKey,
+            toolLabelKey: args.toolLabelKey,
             filters: {
               workspaceId: args.workspaceId,
               userId: args.userId,
               model: args.model,
               origin: args.origin,
+              labels: args.labels,
             },
           });
 

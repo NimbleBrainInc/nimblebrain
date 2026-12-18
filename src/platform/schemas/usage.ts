@@ -15,6 +15,7 @@ export const USAGE_GROUP_BYS = [
   "origin",
   "provider",
   "workspace",
+  "label",
 ] as const;
 
 /**
@@ -23,7 +24,14 @@ export const USAGE_GROUP_BYS = [
  * dimension (`conversation`) would multiply the row count by the
  * tenant's whole history.
  */
-export const USAGE_STACK_BYS = ["model", "user", "origin", "provider", "workspace"] as const;
+export const USAGE_STACK_BYS = [
+  "model",
+  "user",
+  "origin",
+  "provider",
+  "workspace",
+  "label",
+] as const;
 
 /**
  * Who a call was for. Mirrors `ToolCallOrigin` in `src/usage/types.ts`: a model
@@ -34,6 +42,7 @@ export const USAGE_ORIGINS = ["chat", "task", "system", "direct"] as const;
 /**
  * The dimensions tool usage can be grouped by (`toolGroupBy`). `client` is the
  * outside client's self-reported name, which only a call at `/mcp/<wsId>` carries.
+ * `label` is the value of the run label `toolLabelKey` names.
  */
 export const USAGE_TOOL_GROUP_BYS = [
   "server",
@@ -42,6 +51,7 @@ export const USAGE_TOOL_GROUP_BYS = [
   "user",
   "client",
   "origin",
+  "label",
 ] as const;
 
 const UsageGroupBy = StringEnum(USAGE_GROUP_BYS, {
@@ -50,7 +60,9 @@ const UsageGroupBy = StringEnum(USAGE_GROUP_BYS, {
     "`origin` splits interactive chat from task runs; `conversation` buckets chat calls by " +
     "conversation, and leaves task runs and background jobs out of its rows (their cost " +
     "per task is in `tasks__stats`); `provider` buckets by the model string's provider " +
-    "prefix; `workspace` buckets by the workspace the call was bound to.",
+    "prefix; `workspace` buckets by the workspace the call was bound to; `label` buckets by " +
+    "the value of the run label `labelKey` names, with calls that carry no such label in " +
+    'the row keyed "".',
 });
 
 export const UsageReportInput = Type.Object({
@@ -88,6 +100,14 @@ export const UsageReportInput = Type.Object({
         "returned as `stack` on the row. For a stacked daily chart.",
     }),
   ),
+  labelKey: Type.Optional(
+    Type.String({
+      minLength: 1,
+      description:
+        'The run label key a `label` dimension in `groupBy` or `stackBy` groups by, e.g. "campaign". ' +
+        "Required with that dimension. `labelKeys` in the result lists the keys in the period.",
+    }),
+  ),
   workspaceId: Type.Optional(
     Type.String({
       minLength: 1,
@@ -120,8 +140,23 @@ export const UsageReportInput = Type.Object({
   toolGroupBy: Type.Optional(
     StringEnum(USAGE_TOOL_GROUP_BYS, {
       description:
-        "Also split the `tools` rows by this dimension, returned as each row's `key`. " +
-        "`client` is the outside client's name, null for a call that named none.",
+        "Also split the `tools` and `calls` rows by this dimension, returned as each row's " +
+        "`key`. `client` is the outside client's name, null for a call that named none; " +
+        "`label` is the value of the run label `toolLabelKey` names, null for a line without it.",
+    }),
+  ),
+  toolLabelKey: Type.Optional(
+    Type.String({
+      minLength: 1,
+      description: 'The run label key `toolGroupBy: "label"` groups by. Required with it.',
+    }),
+  ),
+  labels: Type.Optional(
+    Type.Record(Type.String(), Type.String(), {
+      description:
+        "Only lines of runs carrying every one of these labels with exactly this value, e.g. " +
+        '{ "campaign": "spring" }. Applies to the totals, breakdowns, `tools` and `calls`; a ' +
+        "line outside a labelled run matches no label.",
     }),
   ),
 });
@@ -143,7 +178,8 @@ export type UsageToolGroupBy = (typeof USAGE_TOOL_GROUP_BYS)[number];
 // so the shape does not vary with the age of the lines it reads. Tool usage
 // lines are summed apart into `tools`, and connector call lines into `calls`;
 // neither touches a token or cost total. A breakdown `key` is a free string: a day, a model, an id, or `"none"` / `"unknown"` for
-// an absent one.
+// an absent one. A `label` row of lines without the label is keyed `""`, which
+// no label value can be.
 
 const Count = (description?: string) =>
   Type.Integer({ minimum: 0, ...(description ? { description } : {}) });
@@ -323,6 +359,11 @@ export const UsageReportOutput = Type.Object({
       "`tools` is.",
   }),
   models: Type.Array(UsageModelEntry),
+  labelKeys: Type.Array(Type.String(), {
+    description:
+      "The distinct run label keys on the lines in the period, after the filters, sorted. " +
+      "Any of them can be grouped by with the `label` dimension.",
+  }),
   breakdown: Type.Array(UsageBreakdownEntry, {
     description: "The rows of the first requested `groupBy` dimension.",
   }),

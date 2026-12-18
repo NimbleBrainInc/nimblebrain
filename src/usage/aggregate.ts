@@ -241,6 +241,11 @@ export interface UsageReport {
    */
   calls: ToolCallTotal[];
   models: ModelUsage[];
+  /**
+   * The distinct run label keys on the lines read, after every filter, sorted:
+   * the keys a `label` dimension can group by in this period.
+   */
+  labelKeys: string[];
   breakdown: BreakdownEntry[];
   breakdowns: Partial<Record<UsageGroupBy, BreakdownEntry[]>>;
   /**
@@ -359,13 +364,22 @@ function normalizeGroupBys(groupBy: string | string[]): UsageGroupBy[] {
   return [...new Set(valid.length > 0 ? valid : fallback)];
 }
 
+/**
+ * The row of a record without the grouped label: `""`, which no label value
+ * can be (a value is 1 to 256 characters), so it never merges with a real one.
+ */
+export const UNLABELLED_KEY = "";
+
 /** The row a record belongs to in a dimension that describes every record. */
 function keyFor(
   record: LlmCallRecord,
   dimension: Exclude<UsageGroupBy, "conversation">,
   modelKey: string,
+  labelKey: string | undefined,
 ): string {
   switch (dimension) {
+    case "label":
+      return (labelKey !== undefined ? record.labels?.[labelKey] : undefined) ?? UNLABELLED_KEY;
     case "model":
       return modelKey;
     case "user":
@@ -391,8 +405,11 @@ function groupKeyFor(
   record: LlmCallRecord,
   groupBy: UsageGroupBy,
   modelKey: string,
+  labelKey: string | undefined,
 ): string | undefined {
-  return groupBy === "conversation" ? record.conversationId : keyFor(record, groupBy, modelKey);
+  return groupBy === "conversation"
+    ? record.conversationId
+    : keyFor(record, groupBy, modelKey, labelKey);
 }
 
 function getBreakdownAccumulator(
@@ -601,6 +618,10 @@ export interface AggregateUsageOptions {
   stackBy?: UsageStackBy;
   /** Split the `tools` rows by this dimension. See `ToolUsageTotal.key`. */
   toolGroupBy?: UsageToolGroupBy;
+  /** The label key a `label` dimension in `groupBy` or `stackBy` groups by. */
+  labelKey?: string;
+  /** The label key `toolGroupBy: "label"` groups by. */
+  toolLabelKey?: string;
 }
 
 export interface UsageFilters {
@@ -611,6 +632,8 @@ export interface UsageFilters {
   /** Only calls to this model, matched as the qualified string or its short name. */
   model?: string;
   origin?: UsageOrigin;
+  /** Only lines carrying every one of these labels with exactly this value. */
+  labels?: Readonly<Record<string, string>>;
 }
 
 /**
@@ -633,7 +656,41 @@ function matchesFilters(record: UsageLedgerEntry, filters: UsageFilters): boolea
     }
   }
   if (filters.origin !== undefined && record.origin !== filters.origin) return false;
+  if (filters.labels !== undefined && !carriesLabels(record, filters.labels)) return false;
   return true;
+}
+
+/** Whether a line carries every label in `wanted` with exactly its value. */
+function carriesLabels(
+  record: UsageLedgerEntry,
+  wanted: Readonly<Record<string, string>>,
+): boolean {
+  for (const [key, value] of Object.entries(wanted)) {
+    if (record.labels?.[key] !== value) return false;
+  }
+  return true;
+}
+
+/**
+ * Why a `label` dimension cannot be read without its key, or null when every
+ * `label` dimension asked for names one. The report's caller refuses such a
+ * request before reading anything.
+ */
+export function labelDimensionRefusal(request: {
+  groupBy?: string | string[];
+  stackBy?: string;
+  labelKey?: string;
+  toolGroupBy?: string;
+  toolLabelKey?: string;
+}): string | null {
+  const groupBys = request.groupBy === undefined ? [] : [request.groupBy].flat();
+  if ((groupBys.includes("label") || request.stackBy === "label") && !request.labelKey) {
+    return 'Grouping by "label" needs `labelKey`: the label key to group by.';
+  }
+  if (request.toolGroupBy === "label" && !request.toolLabelKey) {
+    return '`toolGroupBy: "label"` needs `toolLabelKey`: the label key to group by.';
+  }
+  return null;
 }
 
 /** Parse one shard's lines into the records in range the caller may see. */
@@ -714,6 +771,7 @@ interface AggregationSink {
   breakdownMaps: Map<UsageGroupBy, Map<string, BreakdownAccumulator>>;
   groupBys: UsageGroupBy[];
   stackBy?: UsageStackBy;
+  labelKey?: string;
 }
 
 /** Get or create the per-model accumulator for `modelKey`. */
@@ -762,7 +820,7 @@ function accumulateRecord(record: LlmCallRecord, sink: AggregationSink): void {
 
   for (const dimension of sink.groupBys) {
     const map = sink.breakdownMaps.get(dimension)!;
-    const key = groupKeyFor(record, dimension, modelKey);
+    const key = groupKeyFor(record, dimension, modelKey, sink.labelKey);
     if (key === undefined) continue;
     const bucket = getBreakdownAccumulator(map, key);
     addTokens(bucket.tokens, tokens);
@@ -774,7 +832,7 @@ function accumulateRecord(record: LlmCallRecord, sink: AggregationSink): void {
     if (runId) bucket.runIds.add(runId);
     if (!priced) bucket.unpricedCalls++;
     if (dimension === "day" && sink.stackBy) {
-      addToStack(bucket, keyFor(record, sink.stackBy, modelKey), cost.total);
+      addToStack(bucket, keyFor(record, sink.stackBy, modelKey, sink.labelKey), cost.total);
     }
   }
 }
@@ -822,7 +880,9 @@ export async function aggregateUsage(
   groupBy: string | string[],
   options: AggregateUsageOptions = {},
 ): Promise<UsageReport> {
-  const { from, to, ownerFilter, filters, stackBy, toolGroupBy } = options;
+  const { from, to, ownerFilter, filters, stackBy, toolGroupBy, labelKey, toolLabelKey } = options;
+  const refused = labelDimensionRefusal({ groupBy, stackBy, labelKey, toolGroupBy, toolLabelKey });
+  if (refused) throw new Error(refused);
   const range = resolveDateRange(period, from, to);
   const groupBys = normalizeGroupBys(groupBy);
 
@@ -845,6 +905,7 @@ export async function aggregateUsage(
     breakdownMaps: new Map<UsageGroupBy, Map<string, BreakdownAccumulator>>(),
     groupBys,
     stackBy,
+    ...(labelKey !== undefined ? { labelKey } : {}),
   };
   for (const dimension of groupBys) sink.breakdownMaps.set(dimension, new Map());
 
@@ -885,10 +946,11 @@ export async function aggregateUsage(
     // characters past the cut, so the one consumer that needs to know the rows
     // are partial is the one consumer that would never see it.
     ...(Object.keys(truncatedBreakdowns).length > 0 ? { truncatedBreakdowns } : {}),
-    tools: aggregateToolUsage(toolLines, toolGroupBy),
+    tools: aggregateToolUsage(toolLines, toolGroupBy, toolLabelKey),
     servers: reportingServers(toolLines),
-    calls: aggregateToolCalls(callLines, toolGroupBy),
+    calls: aggregateToolCalls(callLines, toolGroupBy, toolLabelKey),
     models,
+    labelKeys: labelKeysOf(lines),
     breakdown,
     breakdowns,
   };
@@ -907,9 +969,10 @@ export async function aggregateUsage(
 function aggregateToolUsage(
   lines: readonly ToolUsageLedgerEntry[],
   groupBy: UsageToolGroupBy | undefined,
+  labelKey: string | undefined,
 ): ToolUsageTotal[] {
   const groups = new Map<string, ToolUsageTotal[]>();
-  for (const row of sumToolLines(lines, groupBy)) {
+  for (const row of sumToolLines(lines, groupBy, labelKey)) {
     const key = JSON.stringify([row.key ?? null, row.server, row.meter, row.unit]);
     const group = groups.get(key);
     if (group) group.push(row);
@@ -918,9 +981,18 @@ function aggregateToolUsage(
   return [...groups.values()].flatMap(mergeUnpriced).sort(byToolRow);
 }
 
-/** A tool line's value of a `toolGroupBy` dimension; null for a line with no client. */
-function toolKeyFor(line: ToolUsageLedgerEntry, groupBy: UsageToolGroupBy): string | null {
+/**
+ * A tool line's value of a `toolGroupBy` dimension; null for a line with no
+ * client, or without the grouped label.
+ */
+function toolKeyFor(
+  line: ToolUsageLedgerEntry,
+  groupBy: UsageToolGroupBy,
+  labelKey: string | undefined,
+): string | null {
   switch (groupBy) {
+    case "label":
+      return labelOf(line, labelKey);
     case "server":
       return line.server;
     case "meter":
@@ -940,10 +1012,11 @@ function toolKeyFor(line: ToolUsageLedgerEntry, groupBy: UsageToolGroupBy): stri
 function sumToolLines(
   lines: readonly ToolUsageLedgerEntry[],
   groupBy: UsageToolGroupBy | undefined,
+  labelKey: string | undefined,
 ): ToolUsageTotal[] {
   const rows = new Map<string, ToolUsageTotal>();
   for (const line of lines) {
-    const key = groupBy ? toolKeyFor(line, groupBy) : undefined;
+    const key = groupBy ? toolKeyFor(line, groupBy, labelKey) : undefined;
     const rowKey = JSON.stringify([
       key ?? null,
       line.server,
@@ -1009,8 +1082,14 @@ function reportingServers(lines: readonly ToolUsageLedgerEntry[]): ToolServerSum
 }
 
 /** A call line's value of a `toolGroupBy` dimension; null where the dimension does not describe a call. */
-function callKeyFor(line: CallLedgerEntry, groupBy: UsageToolGroupBy): string | null {
+function callKeyFor(
+  line: CallLedgerEntry,
+  groupBy: UsageToolGroupBy,
+  labelKey: string | undefined,
+): string | null {
   switch (groupBy) {
+    case "label":
+      return labelOf(line, labelKey);
     case "server":
       return line.server;
     case "meter":
@@ -1030,10 +1109,11 @@ function callKeyFor(line: CallLedgerEntry, groupBy: UsageToolGroupBy): string | 
 function aggregateToolCalls(
   lines: readonly CallLedgerEntry[],
   groupBy: UsageToolGroupBy | undefined,
+  labelKey: string | undefined,
 ): ToolCallTotal[] {
   const rows = new Map<string, ToolCallTotal>();
   for (const line of lines) {
-    const key = groupBy ? callKeyFor(line, groupBy) : undefined;
+    const key = groupBy ? callKeyFor(line, groupBy, labelKey) : undefined;
     const rowKey = JSON.stringify([key ?? null, line.server]);
     let row = rows.get(rowKey);
     if (!row) {
@@ -1064,6 +1144,20 @@ function byToolRow(a: ToolUsageTotal, b: ToolUsageTotal): number {
     a.unit.localeCompare(b.unit) ||
     (a.cost?.unit ?? "").localeCompare(b.cost?.unit ?? "")
   );
+}
+
+/** A line's value of the label `labelKey`, or null when it carries none. */
+function labelOf(line: UsageLedgerEntry, labelKey: string | undefined): string | null {
+  return (labelKey !== undefined ? line.labels?.[labelKey] : undefined) ?? null;
+}
+
+/** The distinct label keys across `lines`, sorted. */
+function labelKeysOf(lines: readonly UsageLedgerEntry[]): string[] {
+  const keys = new Set<string>();
+  for (const line of lines) {
+    if (line.labels) for (const key of Object.keys(line.labels)) keys.add(key);
+  }
+  return [...keys].sort();
 }
 
 function compareKeys(a: string | null | undefined, b: string | null | undefined): number {

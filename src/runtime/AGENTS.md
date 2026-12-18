@@ -28,6 +28,14 @@ Every run may name spend accounts (`RunBudget.spendAccounts`, `TaskRequest.spend
 - **A run on a runtime held by the gateway's grant is reserved as a whole** (ADR-0063). Its calls never reach the door, so `openSpendAccounts` calls `SpendHold.reserveRun` instead of handing the engine a gate: each account reserves its balance divided by `sharedBy` (the most runs the source says may share it, a batch's concurrency; absent, one), capped at what is unreserved, and the least share in tokens (a `usd` share at the dearest per-token rate) and the run's input-token cap become the `grant` claim on its model credential. The runtime's reported `llm.done` usage is debited as it arrives, drawing the reservation down; `release` returns the rest. Only a runtime that mints a per-run credential, behind a gateway whose `/providers` answer says `"grants": true`, is held this way (`Runtime.holdsByGrant`). When the gateway stops such a run (`spendAccountId` `model-gateway:run`), the door names what set the grant instead: the account whose share it was, or stopReason `max_input_tokens` for the cap (`attributeGrantStop`), so a source tells its own account apart as for a native run. A cap stop keeps `spendAccountId` `model-gateway:run`, so a source says the gateway refused the run's next call, not that the engine projected it past the cap.
 - **Chat names no account**, so it never opens a hold. Model calls outside the engine loop (title generation, mid-turn compaction) are not checked.
 
+## Run labels
+
+A run may carry labels (`RunSpec.labels`, `TaskRequest.labels`): at most 8 opaque key-value pairs within the bounds in `src/runtime/labels.ts` (ADR-0084).
+
+- **The door checks them, before anything else.** `startRun` runs `checkRunLabels` first and throws `RunLabelsInvalidError` (`run_labels_invalid`) for a description out of bounds, so a refused run touches nothing; the run worker records it `not_started`, `work_invalid`.
+- **The kernel stamps them and never derives them.** `buildRunContext` puts them on the run's request context, and `src/usage/record.ts` copies them onto every model, tool and call line written in it. A ledger line is written in the run's own context (the metrics sink at `llm.done` and `tool.done`), so the per-call restamp does not carry them, as it does not carry `credentialSubject`. A door's call carries none.
+- **Never branch on a key or parse a value**, and never add one the kernel computes (a task id, a batch): what a run is about is its source's knowledge, as with spend accounts.
+
 ## The run worker
 
 `src/runtime/run-worker.ts` runs what the bound tasks contract (`ai.nimblebrain.tasks`, `contracts/tasks/CONTRACT.md` §5) says is owed. The kernel binds it by contract id (`TASKS_CONTRACT`) and never names the plugin; with nothing bound there is no worker, nothing polls, and `tasks__*` does not exist. `Runtime.createTasksRunWorker` wires it; `start()` runs it last, `shutdown` stops it before the bound servers.

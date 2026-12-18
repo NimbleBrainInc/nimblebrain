@@ -237,6 +237,7 @@ describe("the per-user breakdown row carries the same two signals", () => {
       tools: [],
       servers: [],
       models: [],
+      labelKeys: [],
       // The body reads `breakdowns.user`, not `breakdown` — the per-dimension
       // map is what the org view groups by.
       breakdowns: {
@@ -795,6 +796,7 @@ describe("the tool usage section", () => {
           tools: TOOL_ROWS,
           servers: TOOL_SERVERS,
           models: [],
+          labelKeys: [],
           breakdowns: {},
           breakdown: [],
         } as Parameters<typeof OrgUsageBody>[0]["report"],
@@ -807,5 +809,118 @@ describe("the tool usage section", () => {
     expect(el.textContent).toContain("Tool usage");
     expect(el.textContent).toContain("1,240 requests");
     expect(el.textContent).toContain("Not reported");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Run labels: one dimension per label key the report lists, in both pickers.
+// ---------------------------------------------------------------------------
+
+describe("run label dimensions", () => {
+  const range = { from: "2026-03-01", to: "2026-03-10" };
+
+  function optionTexts(el: HTMLElement, id: string): string[] {
+    const select = el.querySelector(`#${id}`) as HTMLSelectElement;
+    return [...select.options].map((o) => o.textContent ?? "");
+  }
+
+  function choose(el: HTMLElement, id: string, value: string): void {
+    const select = el.querySelector(`#${id}`) as HTMLSelectElement;
+    const setValue = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")?.set;
+    const WindowEvent = window.Event;
+    act(() => {
+      setValue?.call(select, value);
+      select.dispatchEvent(new WindowEvent("change", { bubbles: true }));
+    });
+  }
+
+  function filterBar(
+    labelKeys: string[],
+    onChange: (f: UsageFilterState) => void = () => {},
+  ): HTMLDivElement {
+    return render(
+      React.createElement(UsageFilterBar, {
+        filters: filterState(),
+        onChange,
+        labels: NO_LABELS,
+        models: [],
+        labelKeys,
+      }),
+    );
+  }
+
+  test("with no label keys, neither picker changes", () => {
+    expect(optionTexts(filterBar([]), "usage-filter-group")).toEqual([
+      "Model",
+      "Workspace",
+      "User",
+      "Origin",
+    ]);
+    mounted?.unmount();
+    mounted = null;
+    expect(optionTexts(toolSection({ labelKeys: [] }), "usage-tool-group")).toEqual([
+      "Server",
+      "Meter",
+      "Workspace",
+      "User",
+      "Client",
+      "Origin",
+    ]);
+  });
+
+  test("each label key is offered in the model usage picker, and choosing one reports it", () => {
+    let next: UsageFilterState | null = null;
+    const el = filterBar(["campaign", "lead"], (f) => {
+      next = f;
+    });
+    expect(optionTexts(el, "usage-filter-group").slice(4)).toEqual([
+      "Label: campaign",
+      "Label: lead",
+    ]);
+    choose(el, "usage-filter-group", "label:campaign");
+    expect((next as UsageFilterState | null)?.groupBy).toBe("label:campaign");
+  });
+
+  test("each label key is offered in the tool picker, and choosing one reports it", () => {
+    let next: string | null = null;
+    const el = toolSection({
+      labelKeys: ["campaign"],
+      onGroupByChange: (d) => {
+        next = d;
+      },
+    });
+    expect(optionTexts(el, "usage-tool-group").slice(6)).toEqual(["Label: campaign"]);
+    choose(el, "usage-tool-group", "label:campaign");
+    expect(next as string | null).toBe("label:campaign");
+  });
+
+  test("a label dimension is sent as the label dimension with its key", () => {
+    const args = reportArgs(
+      filterState({ groupBy: "label:campaign", toolGroupBy: "label:lead" }),
+      range,
+    );
+    expect(args).toMatchObject({
+      groupBy: ["label", "day", "origin"],
+      stackBy: "label",
+      labelKey: "campaign",
+      toolGroupBy: "label",
+      toolLabelKey: "lead",
+    });
+    const plain = reportArgs(filterState(), range);
+    expect(plain).not.toHaveProperty("labelKey");
+    expect(plain).not.toHaveProperty("toolLabelKey");
+  });
+
+  test("a label row reads its value, and the row without the label reads Unlabelled", () => {
+    expect(labelFor("label:campaign", "spring", NO_LABELS).name).toBe("spring");
+    expect(labelFor("label:campaign", "", NO_LABELS).name).toBe("Unlabelled");
+    const el = toolSection({
+      calls: [],
+      tools: [{ ...TOOL_ROWS[0]!, key: null }],
+      groupBy: "label:campaign",
+      selected: "label:campaign",
+    });
+    expect(el.querySelector("thead th")?.textContent).toBe("campaign");
+    expect(el.querySelector("tbody td")?.textContent).toBe("Unlabelled");
   });
 });

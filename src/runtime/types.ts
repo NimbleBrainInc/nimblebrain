@@ -536,6 +536,15 @@ export interface TaskRequest {
    * for (`src/runtime/spend.ts`). Absent = no account.
    */
   spendAccounts?: SpendAccount[];
+  /**
+   * What the run is about, as the caller names it: opaque key-value pairs the
+   * door checks against the bounds in `src/runtime/labels.ts` (at most 8; each
+   * key 1-64 characters of `[a-z0-9._-]`, each value a string of 1-256), and
+   * refuses out of bounds before the run starts (`RunLabelsInvalidError`). The
+   * kernel stamps them on every usage ledger line the run produces and never
+   * interprets them. Absent = no labels.
+   */
+  labels?: Record<string, string>;
   /** Glob patterns filtering which tools are available. Matches use the same logic as chat. */
   allowedTools?: string[];
   /**

@@ -376,12 +376,14 @@ describe("aggregateUsage", () => {
       "breakdown",
       "breakdowns",
       "calls",
+      "labelKeys",
       "models",
       "period",
       "servers",
       "tools",
       "totals",
     ]);
+    expect(report.labelKeys).toEqual([]);
     expect(report.tools).toEqual([]);
     expect(report.servers).toEqual([]);
     expect(report.calls).toEqual([]);
@@ -1376,5 +1378,136 @@ describe("connector call lines", () => {
     expect(await count({ filters: { origin: "direct" } })).toBe(1);
     expect(await count({ filters: { model: "claude-sonnet-4-5" } })).toBeUndefined();
     expect(await count({ from: "2026-03-01", to: "2026-03-31" })).toBe(1);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Run labels (ADR-0084): filtered and grouped on read
+// ---------------------------------------------------------------------------
+
+describe("run labels", () => {
+  /**
+   * Two labelled runs and one unlabelled chat, each with a model line, a tool
+   * line and a call line.
+   */
+  function writeLabelled(dir: string): void {
+    const TASK = { origin: "task" as const, conversationId: undefined };
+    const spring = { campaign: "spring", lead: "acme" };
+    const autumn = { campaign: "autumn" };
+    writeRecord(dir, { origin: "task", runId: "run_s", labels: spring });
+    writeRecord(dir, { origin: "task", runId: "run_a", labels: autumn });
+    writeRecord(dir, { conversationId: "conv_1", runId: "turn-1" });
+    writeToolLine(dir, { ...TASK, runId: "run_s", labels: spring, quantity: "2" });
+    writeToolLine(dir, { ...TASK, runId: "run_a", labels: autumn, quantity: "3" });
+    writeToolLine(dir, { quantity: "5" });
+    writeCallLine(dir, { ...TASK, runId: "run_s", labels: spring });
+    writeCallLine(dir, { ...TASK, runId: "run_a", labels: autumn });
+    writeCallLine(dir, {});
+  }
+
+  it("the filter narrows the totals, breakdowns, tools and calls to lines carrying every label", async () => {
+    const dir = makeTmpDir();
+    writeLabelled(dir);
+    const report = await aggregateUsage(dir, "all", ["origin", "model"], {
+      toolGroupBy: "server",
+      filters: { labels: { campaign: "spring" } },
+    });
+    expect(report.totals.llmCalls).toBe(1);
+    expect(report.totals.runs).toBe(1);
+    expect(report.breakdowns.origin?.map((r) => [r.key, r.llmCalls])).toEqual([["task", 1]]);
+    expect(report.breakdowns.model?.map((r) => r.llmCalls)).toEqual([1]);
+    expect(report.tools.map((r) => r.quantity)).toEqual(["2"]);
+    expect(report.calls.map((r) => r.calls)).toEqual([1]);
+
+    const both = await aggregateUsage(dir, "all", "day", {
+      filters: { labels: { campaign: "spring", lead: "acme" } },
+    });
+    expect(both.totals.llmCalls).toBe(1);
+    const mismatched = await aggregateUsage(dir, "all", "day", {
+      filters: { labels: { campaign: "spring", lead: "other" } },
+    });
+    expect(mismatched.totals.llmCalls).toBe(0);
+    expect(mismatched.tools).toEqual([]);
+    expect(mismatched.calls).toEqual([]);
+  });
+
+  it("groups model breakdowns by a label key, unlabelled lines in the row keyed empty", async () => {
+    const dir = makeTmpDir();
+    writeLabelled(dir);
+    const report = await aggregateUsage(dir, "all", ["label", "day"], {
+      labelKey: "campaign",
+      stackBy: "label",
+    });
+    expect(report.breakdowns.label?.map((r) => [r.key, r.llmCalls])).toEqual([
+      ["", 1],
+      ["autumn", 1],
+      ["spring", 1],
+    ]);
+    const day = report.breakdowns.day?.find((r) => r.llmCalls > 0);
+    expect(Object.keys(day?.stack ?? {}).sort()).toEqual(["", "autumn", "spring"]);
+
+    const byLead = await aggregateUsage(dir, "all", "label", { labelKey: "lead" });
+    expect(byLead.breakdown.map((r) => [r.key, r.llmCalls])).toEqual([
+      ["", 2],
+      ["acme", 1],
+    ]);
+  });
+
+  it("groups tools and calls by a label key, lines without it under null", async () => {
+    const dir = makeTmpDir();
+    writeLabelled(dir);
+    const report = await aggregateUsage(dir, "all", "day", {
+      toolGroupBy: "label",
+      toolLabelKey: "campaign",
+    });
+    expect(report.tools.map((r) => [r.key, r.quantity])).toEqual([
+      ["autumn", "3"],
+      ["spring", "2"],
+      [null, "5"],
+    ]);
+    expect(report.calls.map((r) => [r.key, r.calls])).toEqual([
+      ["autumn", 1],
+      ["spring", 1],
+      [null, 1],
+    ]);
+  });
+
+  it("refuses a label dimension without its key", async () => {
+    const dir = makeTmpDir();
+    await expect(aggregateUsage(dir, "all", "label")).rejects.toThrow("labelKey");
+    await expect(aggregateUsage(dir, "all", "day", { stackBy: "label" })).rejects.toThrow(
+      "labelKey",
+    );
+    await expect(aggregateUsage(dir, "all", "day", { toolGroupBy: "label" })).rejects.toThrow(
+      "toolLabelKey",
+    );
+  });
+
+  it("lists the distinct label keys, sorted, after the filters", async () => {
+    const dir = makeTmpDir();
+    writeLabelled(dir);
+    expect((await aggregateUsage(dir, "all", "day")).labelKeys).toEqual(["campaign", "lead"]);
+    const autumn = await aggregateUsage(dir, "all", "day", {
+      filters: { labels: { campaign: "autumn" } },
+    });
+    expect(autumn.labelKeys).toEqual(["campaign"]);
+    const chatOnly = await aggregateUsage(dir, "all", "day", { filters: { origin: "chat" } });
+    expect(chatOnly.labelKeys).toEqual([]);
+  });
+
+  it("leaves the report as it was when labels are not asked for", async () => {
+    const plain = makeTmpDir();
+    const labelled = makeTmpDir();
+    writeRecord(plain, { origin: "task", runId: "run_1" });
+    writeToolLine(plain, {});
+    writeCallLine(plain, {});
+    writeRecord(labelled, { origin: "task", runId: "run_1", labels: { campaign: "spring" } });
+    writeToolLine(labelled, { labels: { campaign: "spring" } });
+    writeCallLine(labelled, { labels: { campaign: "spring" } });
+    const options = { toolGroupBy: "server" as const };
+    const a = await aggregateUsage(plain, "all", ["day", "model", "origin"], options);
+    const b = await aggregateUsage(labelled, "all", ["day", "model", "origin"], options);
+    expect({ ...b, labelKeys: [] }).toEqual(a);
+    expect(b.labelKeys).toEqual(["campaign"]);
   });
 });

@@ -30,9 +30,12 @@ import {
   addDecimalStrings,
   type DateRange,
   DIMENSION_OPTIONS,
+  dimensionName,
   formatCurrencyAmount,
   formatNumber,
   formatQuantity,
+  type LabelDimension,
+  labelKeyOf,
   ORIGIN_LABELS,
   RANGE_OPTIONS,
   type RangePreset,
@@ -41,9 +44,11 @@ import {
   TOOL_DIMENSION_OPTIONS,
   type ToolDimension,
   totalTokenCount,
+  UNLABELLED,
   type UsageDimension,
   type UsageReport,
   UsageTotalsCards,
+  withLabelOptions,
 } from "./usage-shared";
 
 // ── Org usage / audit ────────────────────────────────────────────────
@@ -101,6 +106,10 @@ export function labelFor(
   key: string,
   labels: UsageLabels,
 ): { name: string; detail: string | null } {
+  // A label row is its value; lines without the label share the row keyed "".
+  if (labelKeyOf(dimension) !== undefined) {
+    return { name: key === "" ? UNLABELLED : key, detail: null };
+  }
   switch (dimension) {
     case "user": {
       const u = labels.users.get(key);
@@ -115,7 +124,16 @@ export function labelFor(
       return { name: ORIGIN_LABELS[key] ?? key, detail: null };
     case "model":
       return { name: shortModel(key), detail: null };
+    default:
+      return { name: key, detail: null };
   }
+}
+
+/** The dimension the report is asked for: a label dimension is `label`, with its key beside it. */
+function reportDimension<D extends string>(dimension: D): Exclude<D, LabelDimension> | "label" {
+  return labelKeyOf(dimension as UsageDimension) !== undefined
+    ? "label"
+    : (dimension as Exclude<D, LabelDimension>);
 }
 
 /** The effective window for the current filters, or null while a custom range is invalid. */
@@ -127,13 +145,18 @@ export function rangeFor(filters: UsageFilterState, now?: Date): DateRange | nul
 
 /** The `usage__report` arguments for a filter state and window. */
 export function reportArgs(filters: UsageFilterState, range: DateRange) {
+  const groupBy = reportDimension(filters.groupBy);
+  const labelKey = labelKeyOf(filters.groupBy);
+  const toolLabelKey = labelKeyOf(filters.toolGroupBy);
   return {
     scope: "org" as const,
     from: range.from,
     to: range.to,
-    groupBy: [...new Set<UsageDimension | "day">([filters.groupBy, "day", "origin"])],
-    stackBy: filters.groupBy,
-    toolGroupBy: filters.toolGroupBy,
+    groupBy: [...new Set<typeof groupBy | "day">([groupBy, "day", "origin"])],
+    stackBy: groupBy,
+    ...(labelKey !== undefined ? { labelKey } : {}),
+    toolGroupBy: reportDimension(filters.toolGroupBy),
+    ...(toolLabelKey !== undefined ? { toolLabelKey } : {}),
     ...(filters.workspaceId !== ALL ? { workspaceId: filters.workspaceId } : {}),
     ...(filters.userId !== ALL ? { userId: filters.userId } : {}),
     ...(filters.model !== ALL ? { model: filters.model } : {}),
@@ -164,6 +187,8 @@ export function OrgUsageTab() {
   // The model list the filter offers. Taken from a report with no model
   // filter, so choosing a model does not shrink the list to that one model.
   const [models, setModels] = useState<string[]>([]);
+  // The run label keys the pickers offer, from the latest report.
+  const [labelKeys, setLabelKeys] = useState<string[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const requestSeq = useRef(0);
@@ -203,14 +228,26 @@ export function OrgUsageTab() {
     };
   }, []);
 
-  const argsKey = range ? JSON.stringify(reportArgs(filters, range)) : null;
+  // The page's own dimensions ride with the arguments: a label dimension is
+  // sent as `label`, and the body renders by the key it names.
+  const argsKey = range
+    ? JSON.stringify({
+        args: reportArgs(filters, range),
+        groupBy: filters.groupBy,
+        toolGroupBy: filters.toolGroupBy,
+      })
+    : null;
 
   useEffect(() => {
     if (!argsKey) return;
     // Only the latest request may land: a slow response for an old filter
     // must not overwrite the report for the current one.
     const seq = ++requestSeq.current;
-    const args = JSON.parse(argsKey) as ReturnType<typeof reportArgs>;
+    const { args, groupBy, toolGroupBy } = JSON.parse(argsKey) as {
+      args: ReturnType<typeof reportArgs>;
+      groupBy: UsageDimension;
+      toolGroupBy: ToolDimension;
+    };
     setLoading(true);
     setError(null);
     callToolWithoutWorkspace("usage", "report", args)
@@ -218,8 +255,9 @@ export function OrgUsageTab() {
         if (seq !== requestSeq.current) return;
         const next = parseToolResult<UsageReport>(res);
         setReport(next);
-        setReportGroupBy(args.stackBy);
-        setReportToolGroupBy(args.toolGroupBy);
+        setReportGroupBy(groupBy);
+        setReportToolGroupBy(toolGroupBy);
+        setLabelKeys(next.labelKeys);
         if (args.model === undefined) setModels(next.models.map((m) => m.model));
       })
       .catch((err: unknown) => {
@@ -237,7 +275,13 @@ export function OrgUsageTab() {
       title="Usage"
       description="Token consumption and cost across the organization. All dates are UTC."
       controls={
-        <UsageFilterBar filters={filters} onChange={setFilters} labels={labels} models={models} />
+        <UsageFilterBar
+          filters={filters}
+          onChange={setFilters}
+          labels={labels}
+          models={models}
+          labelKeys={labelKeys}
+        />
       }
       // Only the first load blanks the page; a refetch keeps the last report
       // on screen so changing a filter does not flash the whole body.
@@ -252,6 +296,7 @@ export function OrgUsageTab() {
           groupBy={reportGroupBy}
           toolGroupBy={reportToolGroupBy}
           selectedToolGroupBy={filters.toolGroupBy}
+          labelKeys={labelKeys}
           onToolGroupByChange={(toolGroupBy) => setFilters((f) => ({ ...f, toolGroupBy }))}
         />
       ) : null}
@@ -265,11 +310,14 @@ export function UsageFilterBar({
   onChange,
   labels,
   models,
+  labelKeys = [],
 }: {
   filters: UsageFilterState;
   onChange: (next: UsageFilterState) => void;
   labels: UsageLabels;
   models: string[];
+  /** The run label keys in the report, each offered as a dimension. */
+  labelKeys?: readonly string[];
 }) {
   const set = <K extends keyof UsageFilterState>(key: K, value: UsageFilterState[K]) =>
     onChange({ ...filters, [key]: value });
@@ -350,7 +398,7 @@ export function UsageFilterBar({
             value={filters.groupBy}
             onChange={(e) => set("groupBy", e.target.value as UsageDimension)}
           >
-            {DIMENSION_OPTIONS.map((opt) => (
+            {withLabelOptions(DIMENSION_OPTIONS, labelKeys, filters.groupBy).map((opt) => (
               <option key={opt.value} value={opt.value}>
                 {opt.label}
               </option>
@@ -443,6 +491,7 @@ export function OrgUsageBody({
   groupBy,
   toolGroupBy = "server",
   selectedToolGroupBy = toolGroupBy,
+  labelKeys = [],
   onToolGroupByChange = () => {},
 }: {
   report: UsageReport;
@@ -452,17 +501,19 @@ export function OrgUsageBody({
   toolGroupBy?: ToolDimension;
   /** The tool dimension the picker shows, ahead of a refetch landing. */
   selectedToolGroupBy?: ToolDimension;
+  /** The run label keys the tool picker offers. */
+  labelKeys?: readonly string[];
   onToolGroupByChange?: (next: ToolDimension) => void;
 }) {
   const hasActivity = report.totals.llmCalls > 0;
-  const rows = report.breakdowns[groupBy] ?? [];
+  const rows = report.breakdowns[reportDimension(groupBy)] ?? [];
   const dayBreakdown = report.breakdowns.day ?? [];
-  const dimensionLabel = DIMENSION_OPTIONS.find((o) => o.value === groupBy)?.label ?? groupBy;
+  const dimensionLabel = dimensionName(groupBy, DIMENSION_OPTIONS);
   const series = useMemo(() => seriesFor(groupBy, rows, labels), [groupBy, rows, labels]);
 
   // Sorted by cost descending — the audit question is "where is the money going."
   const tableRows = [...rows].sort((a, b) => b.cost.total - a.cost.total);
-  const truncated = report.truncatedBreakdowns?.[groupBy];
+  const truncated = report.truncatedBreakdowns?.[reportDimension(groupBy)];
 
   return (
     <div className="space-y-6">
@@ -553,6 +604,7 @@ export function OrgUsageBody({
         labels={labels}
         groupBy={toolGroupBy}
         selected={selectedToolGroupBy}
+        labelKeys={labelKeys}
         onGroupByChange={onToolGroupByChange}
       />
     </div>
@@ -578,7 +630,12 @@ export function toolKeyLabel(
   key: string | null | undefined,
   labels: UsageLabels,
 ): { name: string; detail: string | null } {
-  if (key == null) return { name: "Unattributed", detail: null };
+  if (key == null) {
+    return {
+      name: labelKeyOf(dimension) !== undefined ? UNLABELLED : "Unattributed",
+      detail: null,
+    };
+  }
   switch (dimension) {
     case "workspace":
     case "user":
@@ -620,6 +677,7 @@ export function ToolUsageSection({
   labels,
   groupBy,
   selected,
+  labelKeys = [],
   onGroupByChange,
 }: {
   calls: UsageToolCalls[];
@@ -630,9 +688,11 @@ export function ToolUsageSection({
   groupBy: ToolDimension;
   /** The dimension the picker shows. */
   selected: ToolDimension;
+  /** The run label keys the picker offers, each as a dimension. */
+  labelKeys?: readonly string[];
   onGroupByChange: (next: ToolDimension) => void;
 }) {
-  const dimensionLabel = TOOL_DIMENSION_OPTIONS.find((o) => o.value === groupBy)?.label ?? groupBy;
+  const dimensionLabel = dimensionName(groupBy, TOOL_DIMENSION_OPTIONS);
   // Grouped by server or meter, the key is already a column of its own.
   const keyColumn = groupBy !== "server" && groupBy !== "meter";
 
@@ -652,7 +712,7 @@ export function ToolUsageSection({
             value={selected}
             onChange={(e) => onGroupByChange(e.target.value as ToolDimension)}
           >
-            {TOOL_DIMENSION_OPTIONS.map((opt) => (
+            {withLabelOptions(TOOL_DIMENSION_OPTIONS, labelKeys, selected).map((opt) => (
               <option key={opt.value} value={opt.value}>
                 {opt.label}
               </option>

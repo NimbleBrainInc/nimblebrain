@@ -90,6 +90,18 @@ export interface RequestContext {
    */
   credentialSubject?: string;
   /**
+   * The labels of the run this context belongs to (`RunSpec.labels`), set by
+   * the run-start door. The usage ledger stamps them on every line written in
+   * the run's context: its model calls, and its tool calls' reports and call
+   * lines. Opaque: nothing reads a key or a value. Absent in a chat, at a door,
+   * and outside a run.
+   *
+   * Not carried by the per-call restamp (`buildPerCallContext`), as
+   * {@link credentialSubject} is not: a run's ledger lines are written in the
+   * run's own context, where the engine emits `llm.done` and `tool.done`.
+   */
+  labels?: Readonly<Record<string, string>>;
+  /**
    * The model this turn is actually running on, already resolved and
    * provider-qualified.
    *
