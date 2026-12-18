@@ -18,7 +18,6 @@ import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { type Subprocess, spawn } from "bun";
-import { loadConfig } from "../src/cli/config.ts";
 import { defaultWorkDir } from "../src/connectors/runtime/paths.ts";
 import { log } from "../src/observability/log.ts";
 import { setAppDevMode } from "../src/runtime/dev-registry.ts";
@@ -29,6 +28,7 @@ import {
   buildAgentWorkerArgs,
   buildAgentWorkerEnv,
   freePort,
+  loadLauncherConfig,
   pinnedAgentBin,
   planAgentWorker,
   portIsFree,
@@ -374,7 +374,7 @@ async function runDev(options: DevOptions): Promise<void> {
 
   // `serve` refuses a workdir with no instance.json. Resolve the workdir the
   // way `serve` will and give it the dev adapter if it has none.
-  const { workDir, execution } = loadConfig({
+  const { workDir, execution } = loadLauncherConfig({
     config: config ? resolve(config) : undefined,
     defaultWorkDir: defaultWorkDir(),
   });

@@ -21,6 +21,9 @@
 import { realpathSync } from "node:fs";
 import { createServer } from "node:net";
 import { join } from "node:path";
+import { type CliFlags, loadConfig } from "../../src/cli/config.ts";
+import { AGENT_RUNTIME_ENV } from "../../src/config/agent-runtime.ts";
+import type { RuntimeConfig } from "../../src/runtime/types.ts";
 
 export const AGENT_WORKER_HOST = "127.0.0.1";
 
@@ -43,9 +46,25 @@ export type AgentWorkerPlan =
     };
 
 /**
+ * The workdir config as the launcher reads it: `loadConfig` with the
+ * agent-runtime variables hidden, so `execution` is what `nimblebrain.json`
+ * (or its override file) sets and never one the environment implies. The API
+ * still reads the environment when it boots.
+ */
+export function loadLauncherConfig(flags: CliFlags): RuntimeConfig {
+  const names = Object.values(AGENT_RUNTIME_ENV);
+  const saved = names.map((name) => [name, process.env[name]] as const);
+  for (const name of names) delete process.env[name];
+  try {
+    return loadConfig(flags);
+  } finally {
+    for (const [name, value] of saved) if (value !== undefined) process.env[name] = value;
+  }
+}
+
+/**
  * Whether the launcher starts a worker. `native` is the `--native` flag;
- * `execution` is the workdir config's `execution` block as loaded with no
- * `NB_AGENT_RUNTIME` set, so it is the file's own.
+ * `execution` is the file's own `execution` block (`loadLauncherConfig`).
  */
 export function planAgentWorker(
   env: Record<string, string | undefined>,
