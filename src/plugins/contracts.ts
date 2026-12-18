@@ -50,6 +50,11 @@ export interface ContractDefinition {
   consents: Record<string, ConsentPointers>;
   /** The public tools annotated `readOnlyHint: false`: a call to one changes what its caller's views show. */
   writeTools: string[];
+  /**
+   * The tools carrying a `loads` marking, with its pointers: where a call's arguments name
+   * files the host brings in before it sends the call.
+   */
+  loads: Record<string, string[]>;
   /** The document as published: the source of each tool's answer schema (`contract-answers.ts`). */
   document: Readonly<Record<string, unknown>>;
 }
@@ -137,12 +142,16 @@ export function parseContractDefinition(raw: unknown, file: string): ContractDef
 function toolSets(
   tools: Record<string, unknown>,
   fail: (what: string) => never,
-): Pick<ContractDefinition, "privateTools" | "unattendedRefused" | "consents" | "writeTools"> {
+): Pick<
+  ContractDefinition,
+  "privateTools" | "unattendedRefused" | "consents" | "writeTools" | "loads"
+> {
   const sets = {
     privateTools: [] as string[],
     unattendedRefused: [] as string[],
     consents: {} as Record<string, ConsentPointers>,
     writeTools: [] as string[],
+    loads: {} as Record<string, string[]>,
   };
   for (const [tool, spec] of Object.entries(tools)) {
     const marks = toolMarks(tool, spec, fail);
@@ -152,14 +161,15 @@ function toolSets(
     }
     if (marks.consent) sets.consents[tool] = marks.consent;
     if (marks.visibility === "public" && marks.writes) sets.writeTools.push(tool);
+    if (marks.loads) sets.loads[tool] = marks.loads;
   }
   return sets;
 }
 
 /**
  * One tool's markings, checked: visibility; unattended, stated on every public tool and on no
- * private one (no run reaches a private tool); and consent (only on a public tool refused
- * unattended).
+ * private one (no run reaches a private tool); consent (only on a public tool refused
+ * unattended); and loads (only on a public tool: no person calls a private one).
  */
 function toolMarks(
   tool: string,
@@ -169,12 +179,14 @@ function toolMarks(
   visibility: "public" | "private";
   unattended?: "allowed" | "refused";
   consent?: ConsentPointers;
+  loads?: string[];
   writes: boolean;
 } {
   const marks = (spec ?? {}) as {
     visibility?: unknown;
     unattended?: unknown;
     consent?: unknown;
+    loads?: unknown;
     annotations?: { readOnlyHint?: unknown } | null;
   };
   const { visibility, unattended, consent } = marks;
@@ -195,6 +207,9 @@ function toolMarks(
     visibility: visibility as "public" | "private",
     ...(unattended !== undefined ? { unattended: unattended as "allowed" | "refused" } : {}),
     ...(pointers ? { consent: pointers } : {}),
+    ...(marks.loads !== undefined
+      ? { loads: loadPointers(tool, marks.loads, visibility, fail) }
+      : {}),
     writes: marks.annotations?.readOnlyHint === false,
   };
 }
@@ -217,6 +232,21 @@ function consentPointers(
     fail(`tools.${tool}.consent must name subject and statedTools as JSON Pointers`);
   }
   return { scope, subject, statedTools };
+}
+
+/** A tool's `loads` marking, checked: JSON Pointers, at least one, on a public tool. */
+function loadPointers(
+  tool: string,
+  loads: unknown,
+  visibility: unknown,
+  fail: (what: string) => never,
+): string[] {
+  if (visibility !== "public") fail(`tools.${tool}.loads is allowed only on a public tool`);
+  const isPointer = (p: unknown): p is string => typeof p === "string" && p.startsWith("/");
+  if (!Array.isArray(loads) || loads.length === 0 || !loads.every(isPointer)) {
+    fail(`tools.${tool}.loads must name at least one JSON Pointer`);
+  }
+  return [...(loads as string[])];
 }
 
 /** `major.minor` as numbers, or null when it is not that shape. */
@@ -256,6 +286,8 @@ export interface ContractBinding {
   consents: Record<string, ConsentPointers>;
   /** The contract's public tools that write, by their annotations. */
   writeTools: string[];
+  /** The contract's tools whose arguments name files, with the pointers each is read at. */
+  loads: Record<string, string[]>;
   /** The contract document this binding is held to: every answer is checked against its schemas. */
   document: Readonly<Record<string, unknown>>;
 }
@@ -331,6 +363,7 @@ function bindImplementation(
     unattendedRefused: [...def.unattendedRefused],
     consents: { ...def.consents },
     writeTools: [...def.writeTools],
+    loads: { ...def.loads },
     document: def.document,
   });
 }

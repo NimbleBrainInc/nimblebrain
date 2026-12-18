@@ -37,6 +37,7 @@ const SINGLETON: ContractDefinition = {
   unattendedRefused: ["append"],
   consents: {},
   writeTools: [],
+  loads: {},
   document: doc(),
 };
 const ADDITIVE: ContractDefinition = {
@@ -47,6 +48,7 @@ const ADDITIVE: ContractDefinition = {
   unattendedRefused: [],
   consents: {},
   writeTools: [],
+  loads: {},
   document: doc({ contract: "ai.example.tools", version: "1.0", cardinality: "additive" }),
 };
 const REGISTRY: ContractRegistry = new Map([
@@ -175,6 +177,36 @@ describe("loadContracts", () => {
     }
   });
 
+  test("reads each public tool's loads marking", () => {
+    const def = parseContractDefinition(
+      doc({
+        tools: {
+          list: { visibility: "public", unattended: "allowed", loads: ["/file", "/tables/*/file"] },
+          append: { visibility: "private" },
+        },
+      }),
+      "f.json",
+    );
+    expect(def.loads).toEqual({ list: ["/file", "/tables/*/file"] });
+  });
+
+  test("refuses a loads marking on a private tool, and one that is not JSON Pointers", () => {
+    expect(() =>
+      parseContractDefinition(
+        doc({ tools: { append: { visibility: "private", loads: ["/file"] } } }),
+        "f.json",
+      ),
+    ).toThrow(/loads is allowed only on a public tool/);
+    for (const loads of [[], "/file", ["file"], [7]]) {
+      expect(() =>
+        parseContractDefinition(
+          doc({ tools: { list: { visibility: "public", unattended: "allowed", loads } } }),
+          "f.json",
+        ),
+      ).toThrow(/loads must name at least one JSON Pointer/);
+    }
+  });
+
   test("reads <name>/v<major>/contract.json, and refuses a major the version does not state", () => {
     const dir = mkdtempSync(join(tmpdir(), "contracts-"));
     dirs.push(dir);
@@ -267,6 +299,7 @@ describe("checkContracts", () => {
         unattendedRefused: ["append"],
         consents: {},
         writeTools: [],
+        loads: {},
         document: SINGLETON.document,
       },
       ...["a", "b"].map((plugin) => ({
@@ -279,6 +312,7 @@ describe("checkContracts", () => {
         unattendedRefused: [],
         consents: {},
         writeTools: [],
+        loads: {},
         document: ADDITIVE.document,
       })),
     ]);

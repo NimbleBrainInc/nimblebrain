@@ -10,7 +10,7 @@
  * (`schemas/contracts/<short-name>/v<major>/contract.json`). Each is authored in
  * `contracts/<short-name>/source/`, whose `index.ts` exports a `ContractSource`:
  * the identity, version, cardinality, each tool's visibility, unattended
- * marking, consent marking and annotations, the errors, the tools' TypeBox schemas by visibility, and
+ * marking, consent marking, annotations and loads marking, the errors, the tools' TypeBox schemas by visibility, and
  * the named schemas tools share.
  *
  * Each tool's input and output schema sits in `$defs` under `<tool>_input` and
@@ -26,7 +26,8 @@
  * without one, a private input that is not closed, a `consent` on a private
  * tool or on one an unattended run may call, a consent with no `scope`, a consent whose
  * pointers name no `subject` string in the tool's output or no `statedTools` array in its
- * input, annotations on a private tool, a public tool
+ * input, annotations on a private tool, a `loads` on a private tool or one whose pointer names no
+ * `files://` URI in the tool's input, a public tool
  * that does not state its annotations (`readOnlyHint`, and `destructiveHint` when it writes),
  * a `$ref` in a public tool's schema (public schemas are whole, for every MCP
  * client), a `$ref` that names no shared schema, and a nested `$defs` in any
@@ -43,6 +44,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { SOURCE as CONVERSATIONS } from "../conversations/source/index.ts";
+import { SOURCE as DATASETS } from "../datasets/source/index.ts";
 import { SOURCE as FILES } from "../files/source/index.ts";
 import { SOURCE as TASKS } from "../tasks/source/index.ts";
 import type {
@@ -55,7 +57,7 @@ import type {
 import { emitTypes } from "./emit-types.ts";
 
 /** Every contract this repository publishes. */
-export const SOURCES: readonly ContractSource[] = [CONVERSATIONS, TASKS, FILES];
+export const SOURCES: readonly ContractSource[] = [CONVERSATIONS, TASKS, FILES, DATASETS];
 
 const REPO = resolve(import.meta.dir, "../..");
 const PUBLISHED_ORIGIN = "https://schemas.nimblebrain.ai/";
@@ -97,7 +99,7 @@ function sharedName(ref: string, shared: Record<string, unknown>): string | unde
 /** Throw when one tool's entry breaks a rule of the document. */
 function checkTool(source: ContractSource, tool: string, entry: ContractToolEntry): void {
   const { meta, schemas } = source;
-  const { visibility, unattended, consent, annotations } = entry;
+  const { visibility, unattended, consent, annotations, loads } = entry;
   const pair = schemas[visibility][tool];
   if (!pair) {
     throw new Error(
@@ -123,6 +125,7 @@ function checkTool(source: ContractSource, tool: string, entry: ContractToolEntr
     throw new Error(`${meta.contract}: private tool "${tool}" carries annotations`);
   }
   if (visibility === "public") checkAnnotations(meta.contract, tool, annotations);
+  if (loads) checkLoads(meta.contract, tool, entry, pair.input);
   for (const kind of ["input", "output"] as const) {
     checkToolSchema(source, `${tool}'s ${kind}`, visibility, pair[kind]);
   }
@@ -179,11 +182,18 @@ function subschemas(node: Record<string, unknown>, at: string): Array<[string, u
   return out;
 }
 
-/** The property schema a JSON Pointer names, walking `properties` from `schema`; undefined when it names none. */
+/**
+ * The property schema a JSON Pointer names, walking `properties` from `schema`, and an array's
+ * `items` at a `*` segment; undefined when it names none.
+ */
 function schemaAt(schema: unknown, pointer: string): Record<string, unknown> | undefined {
   if (!pointer.startsWith("/")) return undefined;
   let at = schema as Record<string, unknown> | undefined;
   for (const raw of pointer.slice(1).split("/")) {
+    if (raw === "*" && at?.type === "array") {
+      at = at.items as Record<string, unknown> | undefined;
+      continue;
+    }
     const key = raw.replaceAll("~1", "/").replaceAll("~0", "~");
     const props = at?.properties as Record<string, unknown> | undefined;
     at = props && Object.hasOwn(props, key) ? (props[key] as Record<string, unknown>) : undefined;
@@ -217,6 +227,29 @@ function checkConsent(
       throw new Error(
         `${contract}: "${tool}"'s consent.${key} (${consent[key]}) names no ${type} in its ${schema === input ? "input" : "output"}`,
       );
+    }
+  }
+}
+
+/**
+ * Throw unless a `loads` marking sits on a public tool and every pointer of it names a `files://` URI in the tool's input: a string whose
+ * pattern admits nothing else, so the host never brings in what is not a file.
+ */
+function checkLoads(
+  contract: string,
+  tool: string,
+  { visibility, loads = [] }: ContractToolEntry,
+  input: unknown,
+): void {
+  if (visibility !== "public") {
+    throw new Error(`${contract}: private tool "${tool}" carries a loads marking`);
+  }
+  if (loads.length === 0) throw new Error(`${contract}: "${tool}"'s loads names nothing`);
+  const schema: unknown = JSON.parse(JSON.stringify(input));
+  for (const pointer of loads) {
+    const at = schemaAt(schema, pointer);
+    if (at?.type !== "string" || !String(at.pattern).startsWith("^files://")) {
+      throw new Error(`${contract}: "${tool}"'s loads (${pointer}) names no files:// URI`);
     }
   }
 }
@@ -279,21 +312,27 @@ function checkSource(source: ContractSource): void {
   }
 }
 
+/** A tool's markings as its document entry states them, each only when it is declared. */
+function markingsOf(declared: ContractToolEntry): Record<string, unknown> {
+  const { visibility, unattended, consent, annotations, loads } = declared;
+  const entry: Record<string, unknown> = { visibility };
+  if (unattended) entry.unattended = unattended;
+  if (consent) entry.consent = { ...consent };
+  if (annotations) entry.annotations = annotations;
+  if (loads) entry.loads = [...loads];
+  return entry;
+}
+
 /** One contract document, as committed text. */
 export function emit(source: ContractSource): string {
   checkSource(source);
   const { meta, schemas, shared = {} } = source;
   const tools: Record<string, unknown> = {};
   const defs: Record<string, unknown> = {};
-  for (const [tool, { visibility, unattended, consent, annotations }] of Object.entries(
-    meta.tools,
-  )) {
-    const pair = schemas[visibility][tool];
+  for (const [tool, declared] of Object.entries(meta.tools)) {
+    const pair = schemas[declared.visibility][tool];
     if (!pair) throw new Error(`${meta.contract}: no schemas for "${tool}"`);
-    const entry: Record<string, unknown> = { visibility };
-    if (unattended) entry.unattended = unattended;
-    if (consent) entry.consent = { ...consent };
-    if (annotations) entry.annotations = annotations;
+    const entry = markingsOf(declared);
     for (const kind of ["input", "output"] as const) {
       const key = defKey(tool, kind);
       entry[kind] = { $ref: `#/$defs/${key}` };

@@ -1,8 +1,8 @@
-# The datasets contract, `ai.nimblebrain.datasets` 1.0 (draft)
+# The datasets contract, `ai.nimblebrain.datasets` 1.0
 
-**Draft.** No document is published for this contract and no host consumes it. Its sources,
-its document and its conformance runner land with the first implementation, and until then
-anything here may change. The decision behind it is
+The tools, their markings, schemas and errors are the published document,
+[`schemas/contracts/datasets/v1/contract.json`](../../schemas/contracts/datasets/v1/contract.json);
+this file is the rules a schema cannot state. The decision behind it is
 [ADR-0085](../../adr/0085-a-dataset-is-a-view-over-files-and-a-plugin-answers-it-with-sql.md).
 
 An implementation answers questions about tables held in files: what a table contains, and
@@ -52,15 +52,21 @@ same file id.
   sheet. An implementation MUST read CSV, TSV and XLSX.
 - **Every cell is text.** The implementation converts nothing on load, so a leading zero, a
   long id or an unreadable date survives, and a query casts what it needs. An empty cell is
-  an empty string or null, and `describe` counts both as unfilled.
+  an empty string or null, and `describe` counts both, and one of spaces alone, as unfilled.
+- **A workbook's cell is its stored value, not its display**: a number in plain digits, never
+  rounded to what the sheet shows; a date or time in ISO form; a formula's last result. A number
+  whose format only pads it with zeros (`00000`) keeps them, since they are part of the value.
 - **The header row is found, stated, and can be overridden.** An export may open with title
   lines. The implementation picks the header row, `describe` answers it as `headerRow`
-  (1-based), and a caller may pass another. Rows above it are not in the table.
+  (the file's row, from 1), and a caller may pass another. `0` means no row holds the names:
+  every row is in the table. Rows above the header are not.
 - **Column names are unique and never empty.** A blank header is `column_<n>`, its 1-based
-  position; a repeated one takes a suffix. The names `describe` answers are exactly those
+  position; a repeated one takes a suffix, compared without case. `rowid` is never a column's name. The names `describe` answers are exactly those
   `query` accepts, for the same file, sheet and header row.
-- **Nothing is dropped.** Heading, subtotal and total rows stay in the table. `describe`
-  points at them and the query decides.
+- **Nothing is dropped but rows with no value at all.** Heading, subtotal and total rows stay in
+  the table. `describe` points at them and the query decides.
+- **Rows keep the file's order**, and in the `duckdb` dialect `rowid` is a row's place in the
+  table, from 0: the `row` that `describe` answers beside each row it shows.
 
 ## 4. Public tools
 
@@ -72,12 +78,15 @@ same file id.
 | `file`, `sheet`, `headerRow` | What was read; `sheet` is `null` for a delimited file |
 | `sheets` | Each sheet's name and row count; empty for a delimited file |
 | `rows` | How many rows the table has, below the header |
-| `columns[]` | `name`; `looksLike` (`number`, `date`, `text`, `empty`) and, for a date, its `format`; `filled`; `distinct`; `examples` |
-| `firstRows`, `lastRows` | A few rows from each end |
+| `columns[]` | `name`; `looksLike` (`number`, `date`, `text`, `empty`) and, for a date, its `formats`; `filled`; `distinct`; `examples` |
+| `firstRows`, `lastRows` | A few rows from each end, each `{ row, cells }` |
 | `oddRows` | Rows that look like headings or totals, bounded, with `oddRowCount` |
 | `dialect` | The SQL dialect `query` accepts; `duckdb` in 1.0 |
 
-`looksLike` is advice from the values, not a type. `looksLike` and `dialect` are open
+`looksLike` is advice from the values, not a type. **`formats` holds every format that reads the
+values equally well**, so dates that do not say whether the day or the month comes first answer
+two. A number's or a date's `examples` show one value of each way the column writes them, so a
+thousands separator or a parenthesis shows however rare it is. `looksLike` and `dialect` are open
 strings: a later minor may add a value.
 
 **`query({ tables, sql })`**. `tables` holds 1 to 5 of `{ name, file, sheet?, headerRow? }`.
@@ -102,11 +111,13 @@ WITH s AS (
   FROM (SELECT site, amount, try_cast(replace(amount, ',', '') AS decimal(18,2)) AS v FROM budget)
   GROUP BY site
 )
-SELECT s.site, s.spent, b.budget, s.unread + coalesce(b.unread, 0) AS unread
-FROM s LEFT JOIN b ON b.site = s.site ORDER BY s.spent DESC
+SELECT coalesce(s.site, b.site) AS site, s.spent, b.budget,
+  coalesce(s.unread, 0) + coalesce(b.unread, 0) AS unread
+FROM s FULL JOIN b ON b.site = s.site ORDER BY s.spent DESC
 ```
 
-Each table is summed before the join, so no row counts twice. `unread` counts the values the
+Each table is summed before the join, so no row counts twice, and the join is full, so a site in
+one file alone still shows. `unread` counts the values the
 cast could not read (`(50.00)`, `$10.00`), which a sum leaves out without an error.
 
 It answers `columns` (names, in order), `rows` (arrays of strings or `null`, so a decimal
@@ -116,18 +127,21 @@ and `tables` (each name with the `rows` it was read with).
 - **A result is bounded**: at most 200 rows, and at most 40,000 characters for the whole
   answer, whichever comes first, cut between rows. `describe` holds the same character
   bound, shortening examples and samples before columns, and answers `columnsOmitted` when it
-  leaves any out.
+  leaves any out. A single row over the bound, or a result whose column names alone are over
+  it, fails `query_failed`, saying so.
 - **The statement is one `SELECT`**, with or without `WITH`, as the engine's parser classifies
   it, never by matching text. Anything else fails `query_refused`.
 - **A query reaches its named tables and nothing else**: no file, network address,
-  environment variable, extension, or setting it could change, and no table of another call.
+  environment variable, extension, or setting it could change, and no table of another call. It
+  reads a copy, so nothing it does outlives it.
 - **Every load and query has a time and a memory limit** that holds whatever the engine is
   doing, so a query past one is stopped rather than asked to stop. It fails
   `limit_exceeded`, and the server keeps serving. The limits, and how many queries run at
   once, are the implementation's configuration. A call that cannot start soon fails `busy`.
 
 **The guide** tells an agent to describe before querying, to leave heading and total rows out
-of a sum and check the sum against the file's own total, to cast money to a decimal and not a
+of a sum and check the sum against the file's own total, to read from `examples` how a column
+writes its numbers before stripping a separator, to cast money to a decimal and not a
 float, to count the values a cast did not read before trusting a sum, to aggregate each table
 before a join, to say how many rows an answer rests on and what it filtered, and to query
 before explaining why a figure moved. It ships as the plugin's skill, and the server serves
@@ -194,9 +208,9 @@ is free text.
 | `unsupported_type` | Not a type this implementation reads as a table |
 | `too_large` | The file is larger than this implementation loads |
 | `load_failed` | The file could not be brought in, or not read as a table |
-| `sheet_not_found` | The workbook has no such sheet; `error` lists those it has |
-| `query_refused` | Not exactly one `SELECT` |
-| `query_failed` | The engine rejected the statement; `error` carries its message, so the agent can correct it |
+| `sheet_not_found` | No such sheet; `error` lists those there are. A delimited file has none |
+| `query_refused` | Not exactly one `SELECT`, or it reaches past its tables |
+| `query_failed` | The engine rejected the statement; `error` carries its message, so the agent can correct it. Also one row over the answer's bound |
 | `limit_exceeded` | Stopped at the time or memory limit |
 | `busy` | Too many queries running; try again |
 | `not_loaded` | The bytes are not held. Answered to the host, which never passes it on |
@@ -213,15 +227,14 @@ caller relies on: a new one is an added value of `dialect`, and an implementatio
 accepting the one it answered before.
 
 **Changing an existing tool's `loads` needs a new major**: a host that read the earlier document
-would send a call without its file. The list in `VERSIONING.md` §3 gains `loads` when this
-contract's document is published.
+would send a call without its file.
 
 Not in 1.0, and each able to arrive as a minor: saved datasets, a chart of a result, a
 result saved as a file, and sharing.
 
 ## 9. Acceptance
 
-**The conformance runner**, over MCP alone, checks the schemas and markings, the scope and
+**The conformance runner** ([`runner/conformance.ts`](runner/conformance.ts)), over MCP alone, checks the schemas and markings, the scope and
 principal rules, the load sequence, the bounds and every error, and:
 
 - each of these is refused, and the server still answers afterwards: a second statement, a

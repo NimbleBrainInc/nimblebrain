@@ -146,6 +146,7 @@ export default defineConfig({
                   { label: 'Workspaces', slug: 'using/workspaces' },
                   { label: 'Files', slug: 'using/files' },
                   { label: 'File Context', slug: 'using/file-context' },
+                  { label: 'Spreadsheets and CSV files', slug: 'using/spreadsheets' },
                   { label: 'Skills', slug: 'using/skills' },
                   { label: 'Scheduled tasks', slug: 'using/tasks' },
                   {

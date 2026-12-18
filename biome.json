@@ -55,6 +55,7 @@
       "packages/conversations/**/*.ts",
       "packages/tasks/**/*.ts",
       "packages/files/**/*.ts",
+      "packages/datasets/**/*.ts",
       "!**/dist",
       "!web/src/_generated",
       "!web/src/assets"
@@ -73,7 +74,8 @@
         "packages/server-sdk/**",
         "packages/conversations/**",
         "packages/tasks/**",
-        "packages/files/**"
+        "packages/files/**",
+        "packages/datasets/**"
       ],
       "plugins": ["./biome-plugins/double-cast.grit"]
     },
@@ -89,7 +91,8 @@
         "packages/server-sdk/**",
         "packages/conversations/**",
         "packages/tasks/**",
-        "packages/files/**"
+        "packages/files/**",
+        "packages/datasets/**"
       ],
       "plugins": ["./biome-plugins/never-cast.grit"]
     },
@@ -216,6 +219,34 @@
                   {
                     "group": ["../../../**", "!../../../schemas/contracts/files/v1/types.d.ts"],
                     "message": "A plugin never imports the kernel: packages/files imports only packages/server-sdk and reads the contract document and its published types (packages/files/AGENTS.md)."
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "includes": ["packages/datasets/**/*.ts"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "patterns": [
+                  {
+                    "group": [
+                      "../../**",
+                      "!../../server-sdk/src/*.ts",
+                      "!../../../schemas/contracts/datasets/v1/types.d.ts"
+                    ],
+                    "message": "A plugin never imports the kernel: packages/datasets imports only packages/server-sdk and reads the contract document and its published types (packages/datasets/AGENTS.md)."
+                  },
+                  {
+                    "group": ["../../../**", "!../../../schemas/contracts/datasets/v1/types.d.ts"],
+                    "message": "A plugin never imports the kernel: packages/datasets imports only packages/server-sdk and reads the contract document and its published types (packages/datasets/AGENTS.md)."
                   }
                 ]
               }

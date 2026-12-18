@@ -45,6 +45,13 @@ export interface ContractToolEntry {
    * private one, which is never listed to an agent.
    */
   annotations?: ToolAnnotations;
+  /**
+   * Where a public tool's arguments name files: JSON Pointers into them (RFC 6901), in which a
+   * `*` segment matches every element of an array. Before the host sends a person's call to the
+   * tool it resolves each file named there in the caller's scope and brings its bytes in
+   * (`contracts/datasets/CONTRACT.md` §5). Absent on a tool that names none.
+   */
+  loads?: readonly string[];
 }
 
 /**

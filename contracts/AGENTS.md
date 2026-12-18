@@ -27,7 +27,10 @@ version is one JSON document, emitted to the published tree at
   (`statedTools`) in its input. Every public tool states its MCP `annotations` (`readOnlyHint`, and `destructiveHint`
   beside `readOnlyHint: false`): they are what an implementation lists for the tool and what
   the host reads to tell a write, never derived from another marking. A private tool carries
-  none. The emitter refuses anything else.
+  none. The emitter refuses anything else. A public tool whose arguments name files states
+  `loads`: JSON Pointers into its arguments, where a `*` segment matches every element of an
+  array. The host brings each file in before it sends the call (`datasets/CONTRACT.md` §5); the
+  emitter checks that every pointer names a `files://` URI.
 - **The document's `$id` is stated in `source/`, never derived from its `contract` field.**
   `contract` is the identity (the name `implements[].contract` uses); the `$id` is where the
   document lives. The document is a valid JSON Schema 2020-12 document and compiles whole.
@@ -52,10 +55,10 @@ version is one JSON document, emitted to the published tree at
   schema checked as that type.
 - **Versioning is one rule for every contract: `VERSIONING.md`.** `major.minor`; same major
   compatible; a minor only adds and is served in place; anything else (a change to a tool's
-  `visibility`, `unattended`, `consent` or `annotations` among it) is a new major directory. Each
+  `visibility`, `unattended`, `consent`, `annotations` or `loads` among it) is a new major directory. Each
   `CONTRACT.md` points at it and lists only what a minor of that contract may add beyond it. A
   change to the emitted document is a contract change: decide which it is before landing it.
-- **The three contracts are fixed at 1.0** (`VERSIONING.md` §1).
+- **Every contract with a published document is fixed at 1.0** (`VERSIONING.md` §1).
 - **The call context is one shared spec, not each contract's.** `host-context/CONTEXT.md` is
   the normative rule for how a host stamps scope and principal on every request
   (`params._meta["ai.nimblebrain/context"]`) and when a server believes it; its schema is
@@ -69,7 +72,8 @@ version is one JSON document, emitted to the published tree at
 | `ai.nimblebrain.conversations` | `conversations/CONTRACT.md` | `schemas/contracts/conversations/v1/contract.json` | `conversations/runner/conformance.ts` |
 | `ai.nimblebrain.tasks` | `tasks/CONTRACT.md` | `schemas/contracts/tasks/v1/contract.json` | `tasks/runner/conformance.ts` |
 | `ai.nimblebrain.files` | `files/CONTRACT.md` | `schemas/contracts/files/v1/contract.json` | `files/runner/conformance.ts` |
+| `ai.nimblebrain.datasets` | `datasets/CONTRACT.md` | `schemas/contracts/datasets/v1/contract.json` | `datasets/runner/conformance.ts` |
 
 **A draft contract is its `CONTRACT.md` alone**, marked draft in its title: no sources, no
 document and no line in `SOURCES`, so nothing consumes it and it may change freely. Its
-document is published at 1.0 with its first implementation. `datasets/CONTRACT.md` is one.
+document is published at 1.0 with its first implementation.

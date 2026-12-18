@@ -63,13 +63,15 @@ RUN set -e; \
 
 COPY --chown=1000:1000 src/ src/
 # The built-in plugins (ADR-0076): the conversations and tasks plugins the
-# runtime starts by default and the files plugin, whose servers run from their
-# source over stdio, and the server SDK they build on. Copied over the screens
+# runtime starts by default, the files plugin, and the datasets plugin, which
+# runs only where the operator configures it; their servers run from their
+# source over stdio, with the server SDK they build on. Copied over the screens
 # built above; their dist/ is not in the build context.
 COPY --chown=1000:1000 packages/server-sdk/ packages/server-sdk/
 COPY --chown=1000:1000 packages/conversations/ packages/conversations/
 COPY --chown=1000:1000 packages/tasks/ packages/tasks/
 COPY --chown=1000:1000 packages/files/ packages/files/
+COPY --chown=1000:1000 packages/datasets/ packages/datasets/
 # The published schemas the runtime validates against: nimblebrain.json
 # against schemas/config/v1/config.schema.json, and the plugin extension schema
 # and the contract documents the plugin loader reads.

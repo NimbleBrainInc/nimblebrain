@@ -152,7 +152,8 @@ let bound: Map<string, BoundServer>;
 /** The default plugins, each contract's server replaced by the scripted one with its script. */
 function scriptedDefaults(): ResolvedPlugins {
   workDir = mkdtempSync(join(tmpdir(), "nb-bound-answers-"));
-  const resolved = checkConfiguredPlugins(undefined, { workDir }) as ResolvedPlugins;
+  // Datasets is left out: its binding needs the runtime's loader, and no case here scripts it.
+  const resolved = checkConfiguredPlugins({ datasets: false }, { workDir }) as ResolvedPlugins;
   for (const binding of resolved.bindings) {
     const server = resolved.plugins.find((p) => p.name === binding.plugin)?.servers[binding.server];
     if (!server) throw new Error(`no server for ${binding.contract}`);

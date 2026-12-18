@@ -1,0 +1,54 @@
+---
+title: Spreadsheets and CSV files
+description: Ask questions about a spreadsheet or a CSV export and get figures computed from every row.
+---
+
+import { Aside } from '@astrojs/starlight/components';
+
+Attach a spreadsheet or a CSV export in chat, or keep one in **Files**, and ask about it: a total, a breakdown by month, the ten largest rows, how two files compare. The agent works the answer out with a query over every row of the file, so a figure is the same whether the file has a hundred rows or a hundred thousand.
+
+## What you can ask
+
+- **Totals and breakdowns.** "What did the North site spend, by month?"
+- **Rankings.** "Which five vendors got the most?"
+- **Comparisons.** "Which sites are more than 10% over budget?", with the ledger in one file and the budget in another.
+- **Lookups.** "Show me the largest single debit, with its date and document number."
+- **Checks.** "Does the sum of the rows match the file's own grand total?"
+
+Ask for how many rows an answer rests on, or what it left out, and the agent says.
+
+## The files it reads
+
+| Type | Notes |
+|---|---|
+| CSV, TSV | One table a file. |
+| Excel (`.xlsx`) | One table a sheet. Name the sheet, or the agent reads the first and lists the others. |
+
+A file can be up to 25 MB. A large Excel workbook (roughly past 100,000 rows) can be too big to read: export that sheet as CSV and it loads.
+
+Reports rarely start at row one, and often carry subtotals. The agent finds the header row below any title lines, and points at the rows that look like headings or totals so a sum leaves them out. If it picks the wrong header row, tell it which row holds the column names.
+
+<Aside type="tip">
+  Numbers are read exactly as the file writes them: an account number keeps its leading zeros, and a long id keeps every digit.
+</Aside>
+
+## What the agent does
+
+The agent uses two tools:
+
+- `datasets__describe` reads one table and reports its columns, what each looks like, example values, the row count, the first and last rows, and the rows that look like totals.
+- `datasets__query` runs one read-only SQL `SELECT` over up to five tables, each a file or a sheet of one, and returns at most 200 rows.
+
+Only the result of a query reaches the model, never the file, so a large export costs no more to ask about than a small one.
+
+A query can read the files it names and nothing else, cannot change them, and is stopped if it runs too long. Your files stay yours: the agent can query only files you could open in **Files**, in the workspace you are in.
+
+## In a scheduled task
+
+A scheduled task can use the same tools: list `datasets__*` among its tools, and `files__*` if it needs to find the file. See [Scheduled tasks](/using/tasks/).
+
+## Limits
+
+- The file is read as it is. To change a spreadsheet, ask the agent to write a new file with `files__create`.
+- A query returns at most 200 rows and 40,000 characters. Ask for a summary, or a narrower question, when a result is cut.
+- Charts of a result, and saving a result as a file directly, are not available yet.

@@ -138,7 +138,8 @@ registry, and resolving the plugins an operator configures (ADR-0068, ADR-0076).
 
 - **The default plugins are configuration, in `src/config/plugins.ts` (`DEFAULT_PLUGINS`)**: the
   built-in conversations plugin (chat), the built-in tasks plugin (scheduled and unattended
-  work) and the built-in files plugin (files and attachments), each a system plugin. `withDefaultPlugins` lays the operator's `plugins` block over
+  work), the built-in files plugin (files and attachments) and the built-in datasets plugin (SQL
+  over the tables files hold), each a system plugin. `withDefaultPlugins` lays the operator's `plugins` block over
   them: an entry of a default's name replaces it, and `false` turns it off. With no block the
   instance runs the defaults exactly as an explicit entry would.
 - **A system plugin's skills join the core pool** while it is enabled: every
@@ -175,6 +176,9 @@ registry, and resolving the plugins an operator configures (ADR-0068, ADR-0076).
   the version the kernel consumes (`hostVersion`, stamped as the host context's
   `contractVersion` on every request to the server). Which tools carry which marking is the contract's decision, never the
   plugin's.
+- **A binding carries the contract's `loads` too**: each public tool whose arguments name files,
+  with the JSON Pointers they are read at (a `*` segment matches every element of an array;
+  `loads.ts`). The reader refuses the marking on a private tool.
 - **The kernel never names a plugin.** A kernel feature that needs a capability names the
   contract and asks for its binding; nothing here branches on a plugin's name.
 - **`checkConfiguredPlugins` is the boot hook.** It resolves the defaults with the operator's
@@ -263,7 +267,8 @@ registry, and resolving the plugins an operator configures (ADR-0068, ADR-0076).
   `conversations__*` is the namespace whichever plugin implements the contract; the
   implementation's `mcp.json` key only says which server to launch. The contract document
   carries no host name: how a host exposes the public tools is the host's (`CONTRACT.md` §5).
-  `ai.nimblebrain.tasks` is `tasks`, `ai.nimblebrain.files` is `files`.
+  `ai.nimblebrain.tasks` is `tasks`, `ai.nimblebrain.files` is `files`,
+  `ai.nimblebrain.datasets` is `datasets`.
 - **The host context is stamped in one place: the transport's `send`.** Every request to a
   bound server passes it, after every other `_meta` merge, and it overwrites
   `params._meta["ai.nimblebrain/context"]` (`contracts/host-context/CONTEXT.md`). Never set
@@ -343,7 +348,20 @@ registry, and resolving the plugins an operator configures (ADR-0068, ADR-0076).
   plugin's `transferOrigins` (`nimblebrain.json`, each an http or https origin, normalised at
   boot). The runtime binds only a server it starts over stdio, so today that is loopback and
   the listed origins. The client is `src/files/transfer.ts` (`src/files/AGENTS.md`).
+- **The host's part of a call is a conductor on the source** (`McpSource` mode `plugin`,
+  `conductors`, by bare tool name): it runs around the call's send, after the source's own
+  refusals, with the arguments as they are sent, and a tool that has one never runs as a task.
+  The binding makes one for each tool the contract marks `loads` (`bindLoads`): it reads the
+  URIs at the pointers and hands them, with `send`, to the contract's loader (`CallLoaders`, by
+  contract, passed to `startBoundServers`; the datasets loader is `src/datasets/loader.ts`). A
+  binding that marks `loads` with no loader refuses the boot: its calls would reach the server
+  without their files. Only a person's call passes a conductor; the kernel's own `host` calls
+  do not.
+- **A binding that loads files is offered only while files are on** (`withoutUnloadable`,
+  applied to the resolved set at boot): with nothing implementing the files contract it is left
+  out, and so is a plugin with no other binding, whose server is not started and whose skills
+  are not loaded.
 - **A contract can refuse calls the host knows to refuse** (`CallGuard`, by contract, passed to
   `startBoundServers`): checked on the kernel's own call and, through the source's
-  `refuseCall`, on every person call. The files binding refuses every call but
+  `refuseCall`, on every person call. The files and datasets bindings refuse every call but
   `delete_workspace` for a tombstoned workspace.
