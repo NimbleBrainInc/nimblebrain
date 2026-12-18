@@ -178,9 +178,10 @@ export async function read(env: Env, caller: Caller, args: Input<"read">): Promi
 }
 
 /**
- * The answer for a table larger than the host's preview bound: its first whole rows, never a row
- * cut short, since a caller that totals what it was shown gets a wrong figure that looks right.
- * Null for any other file, and for a table that fits.
+ * The answer for a table larger than the host's preview bound: its first whole rows, since a
+ * caller that totals what it was shown gets a wrong figure that looks right. Only a first row
+ * longer than the bound is cut, so a preview is never empty. Null for any other file, and for a
+ * table that fits.
  */
 function previewOf(
   env: Env,

@@ -43,7 +43,7 @@ The model is shown the first rows of a large table, never all of it, and works t
 
 ## What the model sees of a table
 
-A table of up to 8 KB of text is shown to the model whole, when you attach it and when the agent reads it with `files__read`. A larger one is shown as a preview: its first whole rows, enough to see the title lines and the header, followed by a note that the rest is not shown and that a total or a count needs a query. `files__read` also says how many rows the table has.
+A table of up to 8 KB of text is shown to the model whole, when you attach it and when the agent reads it with `files__read`. A larger one is shown as a preview: its first whole rows, enough to see the title lines and the header, followed by a note that the rest is not shown and that a total or a count needs a query. A row is shown whole or not at all, except a first row that is itself over 8 KB, which is cut there. `files__read` also says how many rows the table has.
 
 In the conversation, a CSV or TSV the agent read appears as a chip with its name. Click it to open the contents in the [Artifacts panel](/using/chat/#the-artifacts-panel), with **Copy** and **Download**. An Excel file appears as a download.
 

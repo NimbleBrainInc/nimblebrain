@@ -33,7 +33,7 @@ export function cutText(text: string, maxBytes: number): Extracted {
 
 /** A table's first rows, and how many rows its text holds. */
 export interface TablePreview {
-  /** The first whole rows, within the bound. */
+  /** The first whole rows within the bound, or the start of a first row longer than it. */
   text: string;
   /** The rows in `text`. */
   shown: number;
