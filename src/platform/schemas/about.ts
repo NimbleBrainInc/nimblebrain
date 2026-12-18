@@ -4,9 +4,10 @@ import { type Static, Type } from "@sinclair/typebox";
 //
 // What runs this installation's turns, each fact asked of the component that
 // owns it when the tool is called and carried by no other source: the default
-// agent runtime's agent over a probe, and whether the model gateway enforces a
-// run's grant. Read by the org settings About tab, which any signed-in person
-// can open, so nothing here names a URL, a host or a secret.
+// agent runtime's agent over a probe, whether the model gateway enforces a
+// run's grant, and so who holds a run with a spend budget. Read by the org
+// settings About tab, which any signed-in person can open, so nothing here
+// names a URL, a host or a secret.
 
 export const AboutInput = Type.Object({}, { additionalProperties: false });
 export type AboutInput = Static<typeof AboutInput>;
@@ -78,8 +79,24 @@ export const AboutModelGateway = Type.Object({
 });
 export type AboutModelGateway = Static<typeof AboutModelGateway>;
 
+/**
+ * Who holds a run with a spend budget (spend accounts or an input-token cap):
+ * `runtime`, the default runtime's own spend gate; `gateway`, the model
+ * gateway, to the run's grant; `native`, the native engine the run is sent to;
+ * `refused`, nothing, so such a run is refused until a model gateway is
+ * configured.
+ */
+export const AboutBudgetedRuns = Type.Union([
+  Type.Literal("runtime"),
+  Type.Literal("gateway"),
+  Type.Literal("native"),
+  Type.Literal("refused"),
+]);
+export type AboutBudgetedRuns = Static<typeof AboutBudgetedRuns>;
+
 export const AboutOutput = Type.Object({
   agentRuntime: AboutAgentRuntime,
   modelGateway: AboutModelGateway,
+  budgetedRuns: AboutBudgetedRuns,
 });
 export type AboutOutput = Static<typeof AboutOutput>;

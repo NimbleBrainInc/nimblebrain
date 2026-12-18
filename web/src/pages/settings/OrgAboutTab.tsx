@@ -1,6 +1,7 @@
 import { type ReactNode, useEffect, useState } from "react";
 import type {
   AboutAgentRuntime,
+  AboutBudgetedRuns,
   AboutModelGateway,
   AboutOutput,
 } from "../../_generated/platform-schemas/about";
@@ -10,11 +11,12 @@ import { useChatConfigContext } from "../../context/ChatContext";
 import { InlineError, Section, SettingsDashboardPage } from "./components";
 
 /**
- * Org → About — what is running here, as three facts.
+ * Org → About — what is running here, as four facts.
  *
  * Each fact comes from the component that owns it. The version and the
- * providers are the runtime's, from bootstrap. The agent and whether the
- * gateway enforces run limits are asked when the tab opens (`nb__about`),
+ * providers are the runtime's, from bootstrap. The agent, whether the gateway
+ * enforces run limits, and who holds a run's budget are asked when the tab
+ * opens (`nb__about`),
  * because a worker's agent answers for itself and bootstrap must stay fast.
  *
  * Role-exempt: any signed-in user can read it, so nothing here names a URL, a
@@ -56,6 +58,7 @@ export function OrgAboutTab() {
           <Fact label="Gateway">
             {about ? gatewayLine(about.modelGateway, configuredProviders) : pending}
           </Fact>
+          <Fact label="Budgets">{about ? BUDGETS_LINE[about.budgetedRuns] : pending}</Fact>
         </dl>
         {error ? <InlineError message={`Couldn't ask what runs turns: ${error}`} /> : null}
       </Section>
@@ -79,6 +82,14 @@ function gatewayLine(gateway: AboutModelGateway, providers: string[]): string {
   const served = providers.join(", ");
   return gateway.enforcesGrants ? `${served} · enforces run limits` : served;
 }
+
+/** Who holds a run with a spend budget (spend accounts or an input-token cap). */
+const BUDGETS_LINE: Record<AboutBudgetedRuns, string> = {
+  runtime: "Held by the agent runtime",
+  gateway: "Held by the gateway",
+  native: "Run on the native engine",
+  refused: "Refused: configure a model gateway",
+};
 
 function Fact({ label, children }: { label: string; children: ReactNode }) {
   return (

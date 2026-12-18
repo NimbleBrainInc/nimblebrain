@@ -119,6 +119,15 @@ export declare const AboutModelGateway: import("@sinclair/typebox").TObject<{
     enforcesGrants: import("@sinclair/typebox").TOptional<import("@sinclair/typebox").TBoolean>;
 }>;
 export type AboutModelGateway = Static<typeof AboutModelGateway>;
+/**
+ * Who holds a run with a spend budget (spend accounts or an input-token cap):
+ * `runtime`, the default runtime's own spend gate; `gateway`, the model
+ * gateway, to the run's grant; `native`, the native engine the run is sent to;
+ * `refused`, nothing, so such a run is refused until a model gateway is
+ * configured.
+ */
+export declare const AboutBudgetedRuns: import("@sinclair/typebox").TUnion<[import("@sinclair/typebox").TLiteral<"runtime">, import("@sinclair/typebox").TLiteral<"gateway">, import("@sinclair/typebox").TLiteral<"native">, import("@sinclair/typebox").TLiteral<"refused">]>;
+export type AboutBudgetedRuns = Static<typeof AboutBudgetedRuns>;
 export declare const AboutOutput: import("@sinclair/typebox").TObject<{
     agentRuntime: import("@sinclair/typebox").TObject<{
         /** The name a person knows it by (`Native engine`, `Claude Code`); its id when it has none. */
@@ -161,5 +170,6 @@ export declare const AboutOutput: import("@sinclair/typebox").TObject<{
          */
         enforcesGrants: import("@sinclair/typebox").TOptional<import("@sinclair/typebox").TBoolean>;
     }>;
+    budgetedRuns: import("@sinclair/typebox").TUnion<[import("@sinclair/typebox").TLiteral<"runtime">, import("@sinclair/typebox").TLiteral<"gateway">, import("@sinclair/typebox").TLiteral<"native">, import("@sinclair/typebox").TLiteral<"refused">]>;
 }>;
 export type AboutOutput = Static<typeof AboutOutput>;

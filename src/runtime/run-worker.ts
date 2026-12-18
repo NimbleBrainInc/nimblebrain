@@ -77,6 +77,7 @@ import type { MeteredRun } from "../usage/aggregate.ts";
 import { deliveryRetryDelayMs, MAX_DELIVERY_ATTEMPTS } from "../util/delivery-attempts.ts";
 import type { AdmissionLease, RunAdmission } from "./admission.ts";
 import {
+  BudgetNeedsGatewayError,
   DeclaredSkillsUnavailableError,
   DeclaredToolsUnavailableError,
   ModelNotAllowedError,
@@ -534,6 +535,11 @@ function thrownOutcome(err: unknown, cause: StopCause | undefined, startedAt: Da
       ...notStarted("interrupted", true, err.message, startedAt),
       stopReason: "error",
     };
+  }
+  // A budget the installation has no gateway to hold: nothing ran, and the next
+  // run is refused the same way until the operator configures one.
+  if (err instanceof BudgetNeedsGatewayError) {
+    return notStarted("internal", false, err.message, startedAt);
   }
   if (err instanceof DeclaredToolsUnavailableError) {
     return notStarted("tools_unavailable", false, err.message, startedAt);

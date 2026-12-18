@@ -6,11 +6,7 @@ import type { LanguageModelV4, LanguageModelV4Message } from "@ai-sdk/provider";
 import { MetricsEventSink } from "../adapters/metrics-events.ts";
 import { NoopEventSink } from "../adapters/noop-events.ts";
 import { WorkspaceLogSink } from "../adapters/workspace-log-sink.ts";
-import {
-  type NativeFallbackTerm,
-  nativeFallbackTotal,
-  registerJobNextRunGauge,
-} from "../api/metrics.ts";
+import { nativeFallbackTotal, registerJobNextRunGauge } from "../api/metrics.ts";
 import type { ConversationStreamEvents, TurnFrame } from "../api/schemas/events.ts";
 import { loadBrand } from "../brand/index.ts";
 import { listedServerRecords } from "../catalogs/listed-records.ts";
@@ -223,6 +219,7 @@ import {
 } from "../permissions/permission-store.ts";
 import type {
   AboutAgentRuntime,
+  AboutBudgetedRuns,
   AboutModelGateway,
   AboutOutput,
   AboutProbe,
@@ -384,6 +381,8 @@ import {
   matchConversation,
 } from "./conversation-carry.ts";
 import {
+  BudgetNeedsGatewayError,
+  type BudgetTerm,
   ChatDisabledError,
   ConversationAccessDeniedError,
   ConversationNotFoundError,
@@ -1444,6 +1443,7 @@ export class Runtime {
       dev: identityProvider instanceof DevIdentityProvider,
     });
     warnIfNoModelProvider(config, gateway, agentRuntimes.select(config.execution?.default));
+    assertRunCapIsHeld(config, agentRuntimes.select(config.execution?.default));
     warnOfLegacyData(workDir);
     const rt = new Runtime(
       resolveModelFn,
@@ -2164,7 +2164,9 @@ export class Runtime {
         } else {
           this.publishTurnEvent(turnKey, "error", {
             error:
-              err instanceof ModelAuthError || err instanceof AgentRuntimeError
+              err instanceof ModelAuthError ||
+              err instanceof AgentRuntimeError ||
+              err instanceof BudgetNeedsGatewayError
                 ? err.code
                 : "engine_error",
             message: err instanceof Error ? err.message : String(err),
@@ -2947,16 +2949,6 @@ export class Runtime {
   }
 
   /**
-   * The agent runtime a run executes on: `execution.default` when it can hold
-   * the run to its terms, else the native runtime, which checks every model
-   * call against them. A run that names spend accounts or caps its input tokens
-   * needs a runtime with a spend gate, or one whose model calls all cross a
-   * gateway that holds the run to the grant its credential carries (ADR-0063);
-   * running it on one without either would spend unchecked. The choice is made
-   * here, before the run starts, never as a retry after a refusal, and logged
-   * with the term the default could not hold.
-   */
-  /**
    * The door's own model work (a title, a history fold's summary) for `slot`.
    * The door decides it; who executes it follows the same rule as a turn. A
    * default runtime that brings its own model (`ownModel`, a CLI signed in to
@@ -2979,18 +2971,34 @@ export class Runtime {
     return this.agentRuntimes.select(this.config.execution?.default).capabilities.promotesTools;
   }
 
+  /**
+   * The agent runtime a run executes on: `execution.default` unless the run has
+   * a spend budget (spend accounts or an input-token cap) the default cannot
+   * hold (`budgetHolder`). Without a model gateway such a run is refused with
+   * `BudgetNeedsGatewayError` (ADR-0086); with one that does not hold it to its
+   * grant, it runs on the native runtime, which checks every model call, and
+   * counts in `nb_native_fallback_total`. Running it on the default would spend
+   * unchecked. The choice is made here, before the run starts, never as a retry
+   * after a refusal.
+   */
   private agentRuntimeFor(spec: RunSpec, runId: string): AgentRuntime {
     const preferred = this.agentRuntimes.select(this.config.execution?.default);
-    const unheld = termTheRuntimeCannotHold(preferred, spec, this.holdsByGrant(preferred));
-    if (!unheld) return preferred;
-    const native = this.agentRuntimes.select(NATIVE_RUNTIME_ID);
+    const term = budgetTermOf(spec);
+    if (!term) return preferred;
+    const holder = budgetHolder(
+      preferred,
+      this.holdsByGrant(preferred),
+      Boolean(this.config.execution?.modelGateway),
+    );
+    if (holder === "runtime" || holder === "gateway") return preferred;
+    if (holder === "refused") throw new BudgetNeedsGatewayError(term);
     log.info("[runtime] run executes on the native runtime: the default cannot hold its terms", {
       runId,
       default: preferred.id,
-      term: unheld,
+      term,
     });
-    nativeFallbackTotal.inc({ term: unheld });
-    return native;
+    nativeFallbackTotal.inc({ term });
+    return this.agentRuntimes.select(NATIVE_RUNTIME_ID);
   }
 
   /**
@@ -6636,8 +6644,9 @@ export class Runtime {
    * What runs this installation's turns, each asked of its owner now: the
    * default runtime's agent over its probe, within `PROBE_TIMEOUT_MS`, and
    * whether the model gateway enforces a run's grant, from its latest answer
-   * to `GET /providers`. A probe that fails or times out reads as not
-   * answering; it never fails the call. Nothing here names a URL or a host.
+   * to `GET /providers`, and so who holds a budgeted run (`budgetHolder`). A
+   * probe that fails or times out reads as not answering; it never fails the
+   * call. Nothing here names a URL or a host.
    */
   async describeExecution(): Promise<AboutOutput> {
     const runtime = this.agentRuntimes.select(this.config.execution?.default);
@@ -6647,7 +6656,12 @@ export class Runtime {
     const modelGateway: AboutModelGateway = gateway
       ? { configured: true, enforcesGrants: gateway.enforcesGrants() }
       : { configured: false };
-    return { agentRuntime, modelGateway };
+    const budgetedRuns = budgetHolder(
+      runtime,
+      this.holdsByGrant(runtime),
+      Boolean(this.config.execution?.modelGateway),
+    );
+    return { agentRuntime, modelGateway, budgetedRuns };
   }
 
   /**
@@ -7749,8 +7763,9 @@ function resolveModel(
 /**
  * Say at boot when no model provider is configured, and what fails because of
  * it. A default runtime that brings its own model (`ownModel`) runs every turn
- * and the door's own model work without one; only a run it cannot hold (a
- * spend budget, ADR-0062) needs the native engine, and so a provider.
+ * and the door's own model work without one. With no gateway either, a run
+ * with a spend budget is refused at the door (ADR-0086), so it needs no
+ * provider.
  */
 function warnIfNoModelProvider(
   config: RuntimeConfig,
@@ -7761,7 +7776,7 @@ function warnIfNoModelProvider(
   const settings = `nimblebrain.json sets providers (providers.local for a model server you run) or the environment holds a provider key (${Object.values(MODEL_PROVIDER_KEY_ENV).join(", ")})`;
   if (defaultRuntime.capabilities.ownModel) {
     log.info(
-      `[runtime] No model provider is configured: every turn runs on ${defaultRuntime.id}, which brings its own model. A run with a spend budget runs on the native engine and fails until ${settings}.`,
+      `[runtime] No model provider is configured: every turn runs on ${defaultRuntime.id}, which brings its own model.`,
     );
     return;
   }
@@ -8719,19 +8734,41 @@ function syncCoreSkills(workDir: string): void {
   }
 }
 
-/**
- * The run term an agent runtime cannot hold, if any. A runtime with a spend
- * gate checks each model call against the run's spend accounts and its run-wide
- * input-token cap; one held by the gateway's grant is held to both by the grant
- * its credential carries (ADR-0063).
- */
-function termTheRuntimeCannotHold(
-  runtime: AgentRuntime,
-  spec: RunSpec,
-  heldByGrant: boolean,
-): NativeFallbackTerm | undefined {
-  if (runtime.capabilities.spendGate || heldByGrant) return undefined;
+/** The term that gives a run a spend budget: spend accounts first, then an input-token cap. */
+function budgetTermOf(spec: RunSpec): BudgetTerm | undefined {
   if (spec.budget.spendAccounts?.length) return "spend_accounts";
   if (spec.budget.maxRunInputTokens !== undefined) return "max_run_input_tokens";
   return undefined;
+}
+
+/**
+ * Who holds a budgeted run on the default runtime `runtime` (ADR-0086):
+ * `runtime`, its own spend gate, which checks each model call; `gateway`, the
+ * model gateway, to the grant the run's credential carries (ADR-0063);
+ * `native`, the native runtime the door sends the run to, where a gateway
+ * exists but does not hold it; `refused`, where there is no gateway, so the
+ * door refuses the run before it starts.
+ */
+function budgetHolder(
+  runtime: AgentRuntime,
+  heldByGrant: boolean,
+  hasGateway: boolean,
+): AboutBudgetedRuns {
+  if (runtime.capabilities.spendGate) return "runtime";
+  if (heldByGrant) return "gateway";
+  return hasGateway ? "native" : "refused";
+}
+
+/**
+ * Refuse a boot whose every task would be refused at the door: `runs.maxRunInputTokens`
+ * caps every task, and the default runtime cannot hold a cap without a model gateway.
+ */
+function assertRunCapIsHeld(config: RuntimeConfig, defaultRuntime: AgentRuntime): void {
+  if (resolveRunsConfig(config.runs).maxRunInputTokens === undefined) return;
+  if (budgetHolder(defaultRuntime, false, Boolean(config.execution?.modelGateway)) !== "refused") {
+    return;
+  }
+  throw new Error(
+    `runs.maxRunInputTokens caps every task, and the default agent runtime (${defaultRuntime.id}) can hold that cap only through a model gateway. Configure execution.modelGateway, or remove runs.maxRunInputTokens.`,
+  );
 }
