@@ -716,7 +716,8 @@ interface RoutedCase {
   };
   path: string;
   auth: Record<string, string>;
-  usage: { inputTokens: number; outputTokens: number };
+  /** One entry per model call, in order: the tool-call turn, then the final answer. */
+  usage: { inputTokens: number; outputTokens: number }[];
 }
 
 const ANTHROPIC_KEY = "sk-ant-routing-test";
@@ -739,7 +740,10 @@ const ROUTED: Record<string, RoutedCase> = {
     },
     path: "/v1/messages",
     auth: { "x-api-key": ANTHROPIC_KEY },
-    usage: { inputTokens: 2 * 12, outputTokens: 9 + 7 },
+    usage: [
+      { inputTokens: 12, outputTokens: 9 },
+      { inputTokens: 12, outputTokens: 7 },
+    ],
   },
   openai: {
     model: "openai:gpt-5-mini",
@@ -754,10 +758,10 @@ const ROUTED: Record<string, RoutedCase> = {
     },
     path: "/v1/responses",
     auth: { authorization: `Bearer ${OPENAI_KEY}`, "openai-organization": OPENAI_ORG },
-    usage: {
-      inputTokens: 2 * FAKE_OPENAI_USAGE.input_tokens,
-      outputTokens: 2 * FAKE_OPENAI_USAGE.output_tokens,
-    },
+    usage: Array(2).fill({
+      inputTokens: FAKE_OPENAI_USAGE.input_tokens,
+      outputTokens: FAKE_OPENAI_USAGE.output_tokens,
+    }),
   },
   google: {
     model: "google:gemini-2.5-flash",
@@ -768,10 +772,10 @@ const ROUTED: Record<string, RoutedCase> = {
     },
     path: "/v1beta/models/gemini-2.5-flash:streamGenerateContent",
     auth: { "x-goog-api-key": GOOGLE_KEY },
-    usage: {
-      inputTokens: 2 * FAKE_GEMINI_USAGE.promptTokenCount,
-      outputTokens: 2 * FAKE_GEMINI_USAGE.candidatesTokenCount,
-    },
+    usage: Array(2).fill({
+      inputTokens: FAKE_GEMINI_USAGE.promptTokenCount,
+      outputTokens: FAKE_GEMINI_USAGE.candidatesTokenCount,
+    }),
   },
 };
 
@@ -813,12 +817,16 @@ describe("nimblebrain-agent on a hosted provider, without a gateway", () => {
         const priced = events.filter(
           (e): e is EngineEventOf<"llm.done"> => e.type === "llm.done" && !e.data.transcriptOnly,
         );
-        expect(priced.reduce((n, e) => n + e.data.usage.inputTokens, 0)).toBe(c.usage.inputTokens);
-        expect(priced.reduce((n, e) => n + e.data.usage.outputTokens, 0)).toBe(
-          c.usage.outputTokens,
-        );
-        expect(result.usage.inputTokens).toBe(c.usage.inputTokens);
-        expect(result.usage.outputTokens).toBe(c.usage.outputTokens);
+        // Each model call is priced on its own event with that call's usage,
+        // and the run's total is their sum.
+        expect(
+          priced.map((e) => ({
+            inputTokens: e.data.usage.inputTokens,
+            outputTokens: e.data.usage.outputTokens,
+          })),
+        ).toEqual(c.usage);
+        expect(result.usage.inputTokens).toBe(c.usage.reduce((n, u) => n + u.inputTokens, 0));
+        expect(result.usage.outputTokens).toBe(c.usage.reduce((n, u) => n + u.outputTokens, 0));
       } finally {
         await server.close();
       }
