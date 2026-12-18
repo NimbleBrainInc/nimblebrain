@@ -1,6 +1,6 @@
 # 0086. The native engine is removed once every installation runs a worker, and the ledger keeps the agent's report
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-17
 - Serves: orchestrate remote MCP, secure RBAC
 - Amends: [ADR-0082](./0082-the-runtime-decides-and-records-every-run-and-a-worker-pool-runs-every-turn.md) (the conditions for removing the in-process engine)
