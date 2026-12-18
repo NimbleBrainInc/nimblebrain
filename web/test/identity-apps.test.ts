@@ -45,7 +45,7 @@ describe("identity-apps", () => {
     expect(identityAppRoute("tasks", "000f7ed6658f9d30")).toBe("/w/000f7ed6658f9d30/tasks");
   });
 
-  it("identity set is exactly { conversations, files, tasks }", () => {
-    expect([...IDENTITY_APP_SOURCES]).toEqual(["conversations", "files", "tasks"]);
+  it("identity set is exactly { conversations, files, tasks, datasets }", () => {
+    expect([...IDENTITY_APP_SOURCES]).toEqual(["conversations", "files", "tasks", "datasets"]);
   });
 });

@@ -23,6 +23,7 @@ const OWNER = {
   email: "owner@example.com",
   displayName: "Owner",
   orgRole: "member" as const,
+  preferences: {},
 };
 const DOWNLOAD = "http://127.0.0.1:41001/down/secret-capability";
 const UPLOAD = "http://127.0.0.1:41002/up/secret-capability";
