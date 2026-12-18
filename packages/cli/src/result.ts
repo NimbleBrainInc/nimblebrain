@@ -39,6 +39,8 @@ export const ERRORS = {
   RUNTIME_UNSUPPORTED:
     "Pass a newer runtime with --runtime, or leave it out to install the newest release.",
   NOT_RUNNING: "Run `npx nimblebrain up`, then run this again.",
+  AGENT_WORKER_DOWN:
+    "Run `npx nimblebrain up` to start it again; if it stops again, `npx nimblebrain logs` shows why.",
   TELEMETRY_LOCKED:
     "Nothing to change: DO_NOT_TRACK or the install's configuration decides telemetry here.",
   LOCAL_MODEL_UNREACHABLE:

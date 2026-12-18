@@ -96,6 +96,114 @@ export function takesAgentRuntime(composeText: string): boolean {
   return composeText.includes("NB_AGENT_RUNTIME_URL");
 }
 
+/** The Compose service that runs NimbleBrain's agent worker beside the runtime, in a release that ships one. */
+export const AGENT_SERVICE = "agent";
+
+/** The agent runtime that service serves, as the runtime names it in `NB_AGENT_RUNTIME`. */
+export const AGENT_SERVICE_RUNTIME = "nimblebrain-agent";
+
+/** The names under the Compose file's top-level `services:` key. */
+export function services(composeText: string): string[] {
+  const block = composeText.match(/^services:[^\n]*\n((?:[ \t#][^\n]*\n?|\n)*)/m)?.[1] ?? "";
+  const indent = block.match(/^([ \t]+)[A-Za-z0-9]/m)?.[1];
+  if (!indent) return [];
+  return [...block.matchAll(new RegExp(`^${indent}([A-Za-z0-9][A-Za-z0-9_.-]*):`, "gm"))].map(
+    (m) => m[1] ?? "",
+  );
+}
+
+/** Whether the release runs the agent worker as a Compose service beside the runtime. */
+export function hasAgentService(composeText: string): boolean {
+  return services(composeText).includes(AGENT_SERVICE);
+}
+
+/**
+ * The value Compose gives the runtime for `name`: the Compose file's literal,
+ * or its `${NAME}`, `${NAME:-default}` or `${NAME-default}` resolved against
+ * `.env` (every Compose call runs without the shell's, `composeEnv`). Empty
+ * when the file does not pass it.
+ */
+export function composedValue(composeText: string, name: string, envText: string): string {
+  const line = composeText.match(new RegExp(`^\\s*(?:-\\s*${name}=|${name}:\\s*)(.*)$`, "m"))?.[1];
+  if (line === undefined) return "";
+  const value = line
+    .replace(/\s+#.*$/, "")
+    .trim()
+    .replace(/^(["'])(.*)\1$/, "$2");
+  const ref = value.match(/^\$\{([A-Za-z_][A-Za-z0-9_]*)(?:(:?)-([^}]*))?\}$/);
+  if (!ref) return value;
+  const set = envText.match(new RegExp(`^${ref[1]}=(.*?)\\r?$`, "m"))?.[1];
+  if (ref[3] === undefined) return set ?? "";
+  if (set === undefined || (ref[2] === ":" && set === "")) return ref[3];
+  return set;
+}
+
+/**
+ * Whether the runtime's turns run on the release's agent service: its Compose
+ * file runs one, and `NB_AGENT_RUNTIME` resolves to it, as it does when `.env`
+ * names no subscription's worker in a release whose default is that service.
+ */
+export function usesAgentService(composeText: string, envText: string): boolean {
+  return (
+    hasAgentService(composeText) &&
+    composedValue(composeText, "NB_AGENT_RUNTIME", envText) === AGENT_SERVICE_RUNTIME
+  );
+}
+
+/** One Compose service's container, as `compose ps --format json` reports it. */
+export interface ServiceContainer {
+  /** Compose's state: running, exited, restarting, created, paused or dead. */
+  state: string;
+  /** The container's health check: healthy, unhealthy or starting; null without one. */
+  health: string | null;
+  image: string | null;
+}
+
+/**
+ * The install's containers by service, from `compose ps --all --format json`,
+ * which prints one JSON array (Compose before 2.21) or one object per line.
+ * Undefined when Compose could not answer (Docker stopped); a service with no
+ * container is absent.
+ */
+export async function serviceContainers(
+  deps: Deps,
+  home: string,
+): Promise<Map<string, ServiceContainer> | undefined> {
+  if (!(await claimWritten(deps, home))) return new Map();
+  const res = await compose(deps, home, ["ps", "--all", "--format", "json"], 30_000);
+  if (res.code !== 0) return undefined;
+  const text = res.stdout.trim();
+  let rows: unknown[] = [];
+  try {
+    rows = text.startsWith("[")
+      ? (JSON.parse(text) as unknown[])
+      : text
+          .split("\n")
+          .filter((l) => l.trim())
+          .map((l) => JSON.parse(l) as unknown);
+  } catch {
+    return undefined;
+  }
+  const out = new Map<string, ServiceContainer>();
+  for (const row of rows) {
+    const r = row as { Service?: unknown; State?: unknown; Health?: unknown; Image?: unknown };
+    if (typeof r.Service !== "string") continue;
+    out.set(r.Service, {
+      state: typeof r.State === "string" ? r.State : "unknown",
+      health: typeof r.Health === "string" && r.Health ? r.Health : null,
+      image: typeof r.Image === "string" && r.Image ? r.Image : null,
+    });
+  }
+  return out;
+}
+
+/** The tag of an image reference (`ghcr.io/org/name:v1.2.3` gives `v1.2.3`); null without one. */
+export function imageTag(image: string | null): string | null {
+  const name = image?.split("@")[0]?.split("/").pop() ?? "";
+  const at = name.lastIndexOf(":");
+  return at < 0 ? null : name.slice(at + 1) || null;
+}
+
 /**
  * Key variables the runtime still reads under an old name while the current one is unset.
  * A Compose file passes both, so an install whose `.env` holds the old name keeps its key;

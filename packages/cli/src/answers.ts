@@ -29,7 +29,7 @@ const MODEL_SOURCE =
   "{source, label, model}: what runs NimbleBrain's agents, as use names it (claude, codex, api or local; null when nothing does yet); that as a person reads it, such as your Claude Max subscription through Claude Code (Sonnet); and the model a subscription's turns run on as --model named it (sonnet by default for claude; null for Codex's own default, and for api and local). A subscription is in use whenever .env names its worker; a saved key or local model is then kept for switching back";
 
 const AGENT_RUNTIME =
-  "{name, worker}: the runtime NimbleBrain's agents run on (native, claude-code or codex), and the agent worker that serves it as {running, pid, url, log, login_item} (null for native): whether it answers /healthz, its process id while it runs, its ACP URL on 127.0.0.1, its log file, and the macOS LaunchAgent that starts it at login and again after a crash (null when none is installed, as after down)";
+  "{name, worker}: the runtime NimbleBrain's agents run on (native, nimblebrain-agent for the release's own agent service, claude-code or codex), and the agent worker on this machine that serves it as {running, pid, url, log, login_item} (null for native and nimblebrain-agent): whether it answers /healthz, its process id while it runs, its ACP URL on 127.0.0.1, its log file, and the macOS LaunchAgent that starts it at login and again after a crash (null when none is installed, as after down)";
 
 /** The fields of every answer that carries an install's state (`status`, `init`, `up`, `update`). */
 const STATE = {
@@ -48,6 +48,8 @@ const STATE = {
   local_model: "The Ollama model saved for NimbleBrain's agents (nimblebrain-<model>), or null",
   model_source: MODEL_SOURCE,
   agent_runtime: AGENT_RUNTIME,
+  agent_service:
+    "{in_use, running, state, health, image, tag}: the agent worker the release's Compose file runs beside NimbleBrain (null when it runs none): whether the agents' turns run on it (false while a subscription's worker serves them), whether its container runs, Compose's state (running, exited, restarting, …; missing with no container, unknown when Compose did not answer), its health check (healthy, unhealthy, starting, or null), its image, and that image's tag",
   telemetry:
     "{state, locked?, ask?, set?}: on, off or undecided; locked says why no one can change it here; ask and set, only while undecided, are the question to pass to the person and the command that answers it",
   updates:
@@ -103,7 +105,10 @@ export const ANSWER_FIELDS = {
   },
   up: { ...STATE, ollama_started: OLLAMA_STARTED },
   down: { health: "down" },
-  logs: { lines: "The runtime's last log lines, up to 100" },
+  logs: {
+    lines:
+      "The runtime's last log lines, up to 100, and the agent worker's when the release runs one beside it (up to 100 more), each prefixed with its service",
+  },
   update: {
     ...STATE,
     already: "true when the install was already on that release",

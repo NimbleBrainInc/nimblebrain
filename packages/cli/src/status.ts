@@ -1,5 +1,10 @@
 import { join } from "node:path";
-import { type AgentRuntimeState, agentRuntimeState } from "./agent-worker.ts";
+import {
+  type AgentRuntimeState,
+  type AgentServiceState,
+  agentRuntimeState,
+  agentServiceState,
+} from "./agent-worker.ts";
 import { serverNameOf, skillInstalled } from "./agents.ts";
 import type { Agent } from "./args.ts";
 import { hasKey, hostLoopback, keyVars } from "./compose.ts";
@@ -108,6 +113,8 @@ export interface StatusResult {
   model_source: ModelSource;
   /** The runtime NimbleBrain's agents run on, and its worker on this machine. */
   agent_runtime: AgentRuntimeState;
+  /** The agent worker the release's Compose file runs beside the runtime; null when it runs none. */
+  agent_service: AgentServiceState | null;
   telemetry: TelemetryField;
 }
 
@@ -158,6 +165,7 @@ export async function status(deps: Deps, home: string): Promise<StatusResult> {
     local_model: localModelOf(envText) ?? null,
     model_source: await currentSource(deps, home),
     agent_runtime: await agentRuntimeState(deps, home),
+    agent_service: await agentServiceState(deps, home),
     telemetry: await currentTelemetry(deps, home, url),
   };
 }

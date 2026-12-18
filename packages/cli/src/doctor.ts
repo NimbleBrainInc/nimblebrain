@@ -1,4 +1,12 @@
-import { daemonVariant, findCompose } from "./compose.ts";
+import {
+  AGENT_SERVICE,
+  daemonVariant,
+  findCompose,
+  imageTag,
+  paths,
+  serviceContainers,
+  usesAgentService,
+} from "./compose.ts";
 import type { Deps } from "./deps.ts";
 import { heldByText, movePort, type PortMove } from "./ports.ts";
 import { CliError, type ErrorCode, type FixVariant } from "./result.ts";
@@ -63,6 +71,34 @@ export async function doctor(
     checks: log.checks,
     arch: facts.arch,
     ...(moved ? { port_moved: moved } : {}),
+  };
+}
+
+/**
+ * The agent worker the release runs beside the runtime, when the install's
+ * turns run on it and the runtime is up: a stopped or unhealthy one fails every
+ * chat turn. Undefined, nothing checked, when the release runs none, a
+ * subscription's worker serves the turns, or the whole install is stopped
+ * (`up` starts both). The CLI never starts it itself: Compose runs it.
+ */
+export async function checkAgentService(deps: Deps, home: string): Promise<Check | undefined> {
+  const composeText = (await deps.readText(paths(home).compose)) ?? "";
+  const envText = (await deps.readText(paths(home).env)) ?? "";
+  if (!usesAgentService(composeText, envText)) return undefined;
+  const containers = await serviceContainers(deps, home);
+  if (containers?.get("platform")?.state !== "running") return undefined;
+  const c = containers.get(AGENT_SERVICE);
+  if (c?.state !== "running" || c.health === "unhealthy") {
+    const what = !c ? "not created" : c.state === "running" ? "unhealthy" : c.state;
+    const detail = `NimbleBrain's agent worker is ${what}, and every chat turn runs on it.`;
+    const failed = { check: "agent-worker", ok: false, detail };
+    throw new CliError("AGENT_WORKER_DOWN", detail, { check: failed.check, checks: [failed] });
+  }
+  const tag = imageTag(c.image);
+  return {
+    check: "agent-worker",
+    ok: true,
+    detail: `running${c.health ? ` (${c.health})` : ""}${tag ? `, ${tag}` : ""}`,
   };
 }
 

@@ -12,6 +12,35 @@ export const LOCAL_COMPOSE: string = REPO_COMPOSE.includes("NB_LOCAL_MODEL_URL")
       "      - DO_NOT_TRACK=${DO_NOT_TRACK:-}\n      - NB_LOCAL_MODEL_URL=${NB_LOCAL_MODEL_URL:-}\n      - NB_LOCAL_MODEL=${NB_LOCAL_MODEL:-}\n      - NB_LOCAL_MODEL_CONTEXT=${NB_LOCAL_MODEL_CONTEXT:-}\n",
     );
 
+/** A Compose file's top-level `services:` block with one service's entry removed. */
+function withoutService(text: string, name: string): string {
+  return text.replace(new RegExp(`^  ${name}:\\n(?:(?:    [^\\n]*)?\\n)*`, "m"), "");
+}
+
+/**
+ * A release's Compose file that runs the agent worker as a service beside the
+ * runtime, and makes it the runtime's default where `.env` names no other.
+ */
+export const AGENT_COMPOSE: string = withoutService(REPO_COMPOSE, "agent")
+  .replace(
+    "NB_AGENT_RUNTIME=${NB_AGENT_RUNTIME:-}",
+    "NB_AGENT_RUNTIME=${NB_AGENT_RUNTIME:-nimblebrain-agent}",
+  )
+  .replace(
+    "NB_AGENT_RUNTIME_URL=${NB_AGENT_RUNTIME_URL:-}",
+    "NB_AGENT_RUNTIME_URL=${NB_AGENT_RUNTIME_URL:-http://agent:8080/acp}",
+  )
+  .replace(
+    "\n  web:\n",
+    "\n  agent:\n    image: ghcr.io/nimblebraininc/nimblebrain-agent:${NIMBLEBRAIN_AGENT_TAG:-v0.7.0}\n    restart: unless-stopped\n    networks:\n      - internal\n\n  web:\n",
+  );
+
+/** A release's Compose file from before the agent worker ran beside the runtime. */
+export const NO_AGENT_COMPOSE: string = withoutService(REPO_COMPOSE, "agent").replace(
+  /NB_AGENT_RUNTIME(_URL)?=\$\{(NB_AGENT_RUNTIME(?:_URL)?):-[^}]*\}/g,
+  "NB_AGENT_RUNTIME$1=${$2:-}",
+);
+
 /** A model as Ollama's `/api/show` describes it. */
 export interface OllamaModel {
   capabilities: string[];

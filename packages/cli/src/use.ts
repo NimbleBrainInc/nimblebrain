@@ -1,3 +1,4 @@
+import { agentRuntimeState } from "./agent-worker.ts";
 import { SOURCE_LIST, SOURCES, type Source } from "./args.ts";
 import { hasKey, keyProvider, keyVars, paths } from "./compose.ts";
 import {
@@ -106,7 +107,7 @@ async function useApi(ctx: Ctx, webPort: number) {
   return {
     ok: true as const,
     model_source: await currentSource(deps, home),
-    agent_runtime: { name: "native" as const, worker: null },
+    agent_runtime: await agentRuntimeState(deps, home),
     provider: keyProvider((await deps.readText(p.env)) ?? "", composeText),
   };
 }
@@ -131,7 +132,7 @@ async function useLocal(ctx: Ctx, webPort: number) {
   return {
     ok: true as const,
     model_source: await currentSource(deps, home),
-    agent_runtime: { name: "native" as const, worker: null },
+    agent_runtime: await agentRuntimeState(deps, home),
     local_model: name,
     ollama_started: started,
   };
