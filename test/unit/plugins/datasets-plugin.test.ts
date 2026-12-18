@@ -86,7 +86,8 @@ describe("a workbook's cells", () => {
   const text = (cell: object, date1904 = false) => cellText({ t: "n", ...cell }, SSF, date1904);
   test.each([
     ["a number is its stored value", { v: 1234.567, z: "#,##0" }, "1234.567"],
-    ["without binary noise", { v: 0.1 + 0.2 }, "0.3"],
+    ["with every digit it holds", { v: 0.1 + 0.2 }, "0.30000000000000004"],
+    ["a 16-digit id whole", { v: 1234567890123456 }, "1234567890123456"],
     ["zeros a format pads with are kept", { v: 123, z: "00000" }, "00123"],
     ["a date", { v: 46_037, z: "m/d/yy" }, "2026-01-15"],
     ["a date and time", { v: 46_037.75, z: "m/d/yy h:mm" }, "2026-01-15 18:00:00"],

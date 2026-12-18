@@ -6,15 +6,17 @@
  *
  * Also what the runner cannot see: the server and its workers end with the host, the data
  * directory is a cache emptied at start, a call that cannot start in time is `busy`, and a purge
- * stops what reads the workspace's files.
+ * stops what reads the workspace's files and what still sends one.
  */
 
 import { afterEach, describe, expect, it } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { spawnSync } from "bun";
 import { runConformance } from "../../contracts/datasets/runner/conformance.ts";
+import { COMPLETION_GRACE_MS } from "../../packages/datasets/src/held.ts";
 import { plugin } from "../../packages/datasets/src/main.ts";
 import { datasetsCaller } from "../helpers/datasets-plugin.ts";
 
@@ -31,6 +33,12 @@ function tempDir(): string {
   const dir = mkdtempSync(join(tmpdir(), "datasets-plugin-"));
   undo.push(() => rmSync(dir, { recursive: true, force: true }));
   return dir;
+}
+
+/** How a test forgets the load of a body that has stopped arriving. */
+interface Stalled {
+  host: (tool: string, args: object) => Promise<unknown>;
+  pastCompleting: () => void;
 }
 
 const manyRows = `x\n${Array.from({ length: 5_000 }, (_, i) => `v${i}`).join("\n")}\n`;
@@ -105,6 +113,46 @@ describe("datasets plugin", () => {
     expect(await endless).toMatchObject({ code: "not_loaded" });
     expect(Date.now() - start).toBeLessThan(5_000);
   }, 30_000);
+
+  it.each([
+    ["its workspace is purged", (env: Stalled) => env.host("delete_workspace", {})],
+    ["its load is past completing", (env: Stalled) => env.pastCompleting()],
+  ])(
+    "drops a body still arriving when %s, and ends its PUT",
+    async (_when, forget) => {
+      const clock = { now: Date.now() };
+      const dataDir = tempDir();
+      const env = plugin({ dataDir, now: () => clock.now });
+      undo.push(env.stop);
+      const { host } = datasetsCaller(env);
+      const size = 200_000;
+      const file = { id: "f", filename: "a.csv", mimeType: "text/csv", size };
+      const begun = await host("begin_load", { file });
+      // Half the body, and then nothing: the sender holds the request open.
+      const url = new URL(begun.url);
+      const socket = connect(Number(url.port), url.hostname);
+      undo.push(() => socket.destroy());
+      const answered = new Promise<string>((done) => socket.once("data", (d) => done(String(d))));
+      socket.write(
+        `PUT ${url.pathname} HTTP/1.1\r\nHost: ${url.host}\r\nContent-Length: ${size}\r\n\r\n`,
+      );
+      socket.write("x".repeat(size / 2));
+      const loads = join(dataDir, "loads");
+      const arrived = () => readdirSync(loads).some((name) => Bun.file(join(loads, name)).size > 0);
+      for (let i = 0; i < 100 && !arrived(); i++) await Bun.sleep(20);
+      expect(arrived()).toBe(true);
+      await forget({
+        host,
+        pastCompleting: () => {
+          clock.now = Date.parse(begun.expiresAt) + COMPLETION_GRACE_MS;
+          env.sweep();
+        },
+      });
+      expect(readdirSync(loads)).toEqual([]);
+      expect(await answered).toStartWith("HTTP/1.1 404");
+    },
+    20_000,
+  );
 
   it("a worker ends when the server that started it is gone", async () => {
     // A server that is killed runs no cleanup, so the worker has to notice by itself.

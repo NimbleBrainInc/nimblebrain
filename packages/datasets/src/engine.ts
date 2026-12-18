@@ -234,8 +234,7 @@ export async function query(
       truncated: false,
       tables: made.map(({ name, rows }) => ({ name, rows })),
     };
-    // Room for rowCount's digits and the longer spelling of truncated.
-    let chars = JSON.stringify(answer).length + 8;
+    let chars = charsBeforeRows(answer);
     for (;;) {
       const chunk = await result.fetchChunk();
       if (!chunk || chunk.rowCount === 0) return answer;
@@ -256,8 +255,18 @@ export async function query(
   }
 }
 
+/** The characters an answer takes before any row. Names alone over the bound are refused. */
+function charsBeforeRows(answer: Results["query"]): number {
+  // Room for rowCount's digits and the longer spelling of truncated.
+  const chars = JSON.stringify(answer).length + 8;
+  if (chars > MAX_ANSWER_CHARS) throw new JobError("query_failed", TOO_MANY_NAMES);
+  return chars;
+}
+
 const TOO_WIDE =
   "one row of the result is longer than an answer may be: select fewer columns, or shorten the long ones";
+const TOO_MANY_NAMES =
+  "the result's column names alone are longer than an answer may be: select fewer columns";
 
 const asText = (value: DuckDBValue) => (value === null ? null : String(value));
 

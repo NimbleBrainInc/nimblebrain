@@ -127,7 +127,8 @@ and `tables` (each name with the `rows` it was read with).
 - **A result is bounded**: at most 200 rows, and at most 40,000 characters for the whole
   answer, whichever comes first, cut between rows. `describe` holds the same character
   bound, shortening examples and samples before columns, and answers `columnsOmitted` when it
-  leaves any out. A single row over the bound fails `query_failed`, saying so.
+  leaves any out. A single row over the bound, or a result whose column names alone are over
+  it, fails `query_failed`, saying so.
 - **The statement is one `SELECT`**, with or without `WITH`, as the engine's parser classifies
   it, never by matching text. Anything else fails `query_refused`.
 - **A query reaches its named tables and nothing else**: no file, network address,

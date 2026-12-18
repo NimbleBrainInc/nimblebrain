@@ -350,7 +350,7 @@ function workbook(): FileBody {
   const sheet = utils.aoa_to_sheet([
     ["Posted", "Amount", "Code", "Flag"],
     [{ t: "n", v: day("2026-01-15"), z: "m/d/yy" }, { t: "n", v: 1234.5, z: "#,##0" }, 1, true],
-    [{ t: "n", v: day("2026-02-01"), z: "m/d/yy" }, { t: "n", v: 0.1 + 0.2 }, 2, false],
+    [{ t: "n", v: day("2026-02-01"), z: "m/d/yy" }, { t: "n", v: 1234567890123456 }, 2, false],
   ]);
   for (const cell of ["C2", "C3"]) sheet[cell].z = "00000";
   const book = utils.book_new();
@@ -606,7 +606,7 @@ async function tableCases(run: Run): Promise<void> {
       q.rows,
       [
         ["2026-01-15", "1234.5", "00001"],
-        ["2026-02-01", "0.3", "00002"],
+        ["2026-02-01", "1234567890123456", "00002"],
       ],
       "rows",
     );
@@ -636,7 +636,9 @@ async function queryCases(run: Run): Promise<void> {
   const book = workbook();
   const rows = Array.from({ length: 5_000 }, (_, i) => `${i},${"x".repeat(60)}`);
   const long = csv(`n,text\n${rows.join("\n")}\n`);
-  for (const file of [ledger, book, long]) await load(person, file);
+  const names = Array.from({ length: 1_500 }, (_, i) => `a rather long column name ${i}`);
+  const wide = csv(`${names.join(",")}\n${names.map(() => "some text").join(",")}\n`);
+  for (const file of [ledger, book, long, wide]) await load(person, file);
 
   await test("a query joins tables of two files and answers decimals as text", async () => {
     const q = await person.ok("query", {
@@ -678,13 +680,15 @@ async function queryCases(run: Run): Promise<void> {
     );
   });
   await test("describe holds the same bound on a wide table, saying what it left out", async () => {
-    const names = Array.from({ length: 1_500 }, (_, i) => `a rather long column name ${i}`);
-    const wide = csv(`${names.join(",")}\n${names.map(() => "some text").join(",")}\n`);
-    await load(person, wide);
     const d = await person.ok("describe", { file: uri(wide) });
     const chars = JSON.stringify(d).length;
     assert(chars <= MAX_ANSWER_CHARS, `the answer holds ${chars} characters`);
     eq((d.columns as unknown[]).length + Number(d.columnsOmitted), 1_500, "columns accounted for");
+  });
+  await test("column names alone over the bound are query_failed, with no row to answer", async () => {
+    await person.fails("query", ask(wide, "select * from t where false"), "query_failed");
+    const few = await person.ok("query", ask(wide, `select "${names[0]}" from t where false`));
+    eq([few.columns, few.rows], [[names[0]], []], "a result of no rows");
   });
   await test("anything but one SELECT is query_refused, and the server still answers", async () => {
     for (const sql of [
