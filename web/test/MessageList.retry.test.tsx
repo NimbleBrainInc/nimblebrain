@@ -102,4 +102,26 @@ describe("MessageList retry affordance", () => {
     expect(container.textContent).toContain("Start a new conversation");
     expect(retryButton(container)).toBeNull();
   });
+
+  it("offers no retry for a budget the installation has no gateway to hold", () => {
+    const { container } = render(
+      <MessageList
+        messages={[
+          {
+            role: "assistant",
+            content: "",
+            error:
+              "This run has a spend budget (spend accounts), and this installation has no model gateway to hold it. Configure execution.modelGateway, or remove the budget.",
+            errorCode: "budget_needs_gateway",
+          },
+        ]}
+        isStreaming={false}
+        streamingState={null}
+        displayDetail="balanced"
+        onRetry={() => {}}
+      />,
+    );
+    expect(container.textContent).toContain("Configure execution.modelGateway");
+    expect(retryButton(container)).toBeNull();
+  });
 });
