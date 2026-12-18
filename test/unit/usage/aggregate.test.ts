@@ -1472,6 +1472,40 @@ describe("run labels", () => {
     ]);
   });
 
+  it("reads a key named like an Object.prototype member only from the line's own labels", async () => {
+    const dir = makeTmpDir();
+    const TASK = { origin: "task" as const, conversationId: undefined };
+    const named = { constructor: "campaign-a" };
+    const other = { campaign: "spring" };
+    writeRecord(dir, { origin: "task", runId: "run_c", labels: named });
+    writeRecord(dir, { origin: "task", runId: "run_s", labels: other });
+    writeToolLine(dir, { ...TASK, runId: "run_c", labels: named, quantity: "2" });
+    writeToolLine(dir, { ...TASK, runId: "run_s", labels: other, quantity: "3" });
+    writeCallLine(dir, { ...TASK, runId: "run_c", labels: named });
+    writeCallLine(dir, { ...TASK, runId: "run_s", labels: other });
+
+    const report = await aggregateUsage(dir, "all", "label", {
+      labelKey: "constructor",
+      toolGroupBy: "label",
+      toolLabelKey: "toString",
+    });
+    expect(report.breakdown.map((r) => [r.key, r.llmCalls])).toEqual([
+      ["", 1],
+      ["campaign-a", 1],
+    ]);
+    expect(report.tools.map((r) => [r.key, r.quantity])).toEqual([[null, "5"]]);
+    expect(report.calls.map((r) => [r.key, r.calls])).toEqual([[null, 2]]);
+
+    const byConstructor = await aggregateUsage(dir, "all", "day", {
+      toolGroupBy: "label",
+      toolLabelKey: "constructor",
+      filters: { labels: { constructor: "campaign-a" } },
+    });
+    expect(byConstructor.totals.llmCalls).toBe(1);
+    expect(byConstructor.tools.map((r) => [r.key, r.quantity])).toEqual([["campaign-a", "2"]]);
+    expect(byConstructor.calls.map((r) => [r.key, r.calls])).toEqual([["campaign-a", 1]]);
+  });
+
   it("refuses a label dimension without its key", async () => {
     const dir = makeTmpDir();
     await expect(aggregateUsage(dir, "all", "label")).rejects.toThrow("labelKey");

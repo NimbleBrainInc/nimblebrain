@@ -379,7 +379,7 @@ function keyFor(
 ): string {
   switch (dimension) {
     case "label":
-      return (labelKey !== undefined ? record.labels?.[labelKey] : undefined) ?? UNLABELLED_KEY;
+      return labelValue(record, labelKey) ?? UNLABELLED_KEY;
     case "model":
       return modelKey;
     case "user":
@@ -666,7 +666,7 @@ function carriesLabels(
   wanted: Readonly<Record<string, string>>,
 ): boolean {
   for (const [key, value] of Object.entries(wanted)) {
-    if (record.labels?.[key] !== value) return false;
+    if (labelValue(record, key) !== value) return false;
   }
   return true;
 }
@@ -1148,7 +1148,20 @@ function byToolRow(a: ToolUsageTotal, b: ToolUsageTotal): number {
 
 /** A line's value of the label `labelKey`, or null when it carries none. */
 function labelOf(line: UsageLedgerEntry, labelKey: string | undefined): string | null {
-  return (labelKey !== undefined ? line.labels?.[labelKey] : undefined) ?? null;
+  return labelValue(line, labelKey) ?? null;
+}
+
+/**
+ * A line's value of the label `key`, read as an own property only. A valid key
+ * can name an `Object.prototype` member (`constructor`), and a plain lookup on
+ * a line without that label would return the inherited member instead of
+ * nothing. Every read of a label by key goes through here.
+ */
+function labelValue(line: UsageLedgerEntry, key: string | undefined): string | undefined {
+  const labels = line.labels;
+  return key !== undefined && labels !== undefined && Object.hasOwn(labels, key)
+    ? labels[key]
+    : undefined;
 }
 
 /** The distinct label keys across `lines`, sorted. */
