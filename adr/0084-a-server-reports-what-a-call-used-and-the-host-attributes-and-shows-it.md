@@ -193,7 +193,9 @@ unless the server reports it.
   (`nb`), an identity source, or a platform app. The host holds one set of its own
   sources, and every sink that tells a connector's call from the kernel's reads it.
   Not counted: the web shell's own REST calls, which are UI plumbing; a held call,
-  which ran nothing; and a request for input, which completes only on its retry.
+  or one the host refused before dispatch (an unknown tool, invalid input, a policy
+  or permission denial), which ran nothing; and a request for input, which completes
+  only on its retry. A dispatched call the connector failed is counted, `ok: false`.
 - **A task started at the MCP endpoint is counted once, at its acceptance.** Its
   outcome adds the report, not a second call, so the call line of a task-augmented
   call carries no report even when its outcome does.
