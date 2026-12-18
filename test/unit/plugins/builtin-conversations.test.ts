@@ -48,6 +48,7 @@ describe("the built-in conversations plugin", () => {
         ],
         consents: {},
         writeTools: ["update"],
+        loads: {},
         document: loadContracts().get("ai.nimblebrain.conversations")?.document,
       },
     ]);

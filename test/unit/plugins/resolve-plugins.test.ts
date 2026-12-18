@@ -11,6 +11,7 @@ import {
   type ResolvePluginsResult,
   resolvePlugins,
 } from "../../../src/plugins/index.ts";
+import { withoutUnloadable } from "../../../src/plugins/loads.ts";
 
 const PLUGIN_SCHEMA = "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json";
 const MCP_SCHEMA = "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json";
@@ -126,6 +127,7 @@ describe("resolvePlugins", () => {
         ],
         consents: {},
         writeTools: ["update"],
+        loads: {},
         document: CONTRACTS.get(CONVERSATIONS)?.document,
       },
     ]);
@@ -320,19 +322,20 @@ describe("checkConfiguredPlugins", () => {
     }) as ContractRegistry;
     expect(
       checkConfiguredPlugins(
-        { conversations: false, tasks: false, files: false },
+        { conversations: false, tasks: false, files: false, datasets: false },
         { workDir: "/w", contracts },
       ),
     ).toBeNull();
   });
 
-  test("with no plugins block it binds the built-in conversations, tasks and files plugins, as explicit entries do", () => {
+  test("with no plugins block it binds the built-in conversations, tasks, files and datasets plugins, as explicit entries do", () => {
     const byDefault = checkConfiguredPlugins(undefined, { workDir: "/w" });
     const explicit = checkConfiguredPlugins(
       {
         conversations: { source: "builtin", system: true },
         tasks: { source: "builtin", system: true },
         files: { source: "builtin", system: true },
+        datasets: { source: "builtin", system: true },
       },
       { workDir: "/w" },
     );
@@ -341,22 +344,27 @@ describe("checkConfiguredPlugins", () => {
       ["conversations", true],
       ["tasks", true],
       ["files", true],
+      ["datasets", true],
     ]);
     expect(byDefault?.bindings.map((b) => b.contract)).toEqual([
       "ai.nimblebrain.conversations",
       "ai.nimblebrain.tasks",
       "ai.nimblebrain.files",
+      "ai.nimblebrain.datasets",
     ]);
   });
 
-  test("tasks: false leaves the conversations and files plugins alone", () => {
+  test("tasks: false leaves the other default plugins alone", () => {
     const resolved = checkConfiguredPlugins({ tasks: false }, { workDir: "/w" });
-    expect(resolved?.plugins.map((p) => p.name)).toEqual(["conversations", "files"]);
+    expect(resolved?.plugins.map((p) => p.name)).toEqual(["conversations", "files", "datasets"]);
   });
 
-  test("files: false leaves the conversations and tasks plugins alone", () => {
+  test("files: false leaves the other default plugins resolved; the runtime leaves out what reads files", () => {
     const resolved = checkConfiguredPlugins({ files: false }, { workDir: "/w" });
-    expect(resolved?.plugins.map((p) => p.name)).toEqual(["conversations", "tasks"]);
+    expect(resolved?.plugins.map((p) => p.name)).toEqual(["conversations", "tasks", "datasets"]);
+    const kept = resolved && withoutUnloadable(resolved, "ai.nimblebrain.files");
+    expect(kept?.plugins.map((p) => p.name)).toEqual(["conversations", "tasks"]);
+    expect(kept?.bindings.map((b) => b.contract)).not.toContain("ai.nimblebrain.datasets");
     expect(resolved?.bindings.map((b) => b.contract)).not.toContain("ai.nimblebrain.files");
   });
 
@@ -403,7 +411,12 @@ describe("checkConfiguredPlugins", () => {
     const base = tmp();
     writeConversations(base);
     const resolved = checkConfiguredPlugins(
-      { conversations: { source: "./conversations", system: true }, tasks: false, files: false },
+      {
+        conversations: { source: "./conversations", system: true },
+        tasks: false,
+        files: false,
+        datasets: false,
+      },
       { workDir: "/w", configPath: join(base, "nimblebrain.json") },
     );
     expect(resolved?.plugins.map((p) => p.root)).toEqual([join(base, "conversations")]);
@@ -413,7 +426,12 @@ describe("checkConfiguredPlugins", () => {
     const base = tmp();
     writeConversations(base);
     const resolved = checkConfiguredPlugins(
-      { conversations: { source: "./conversations", system: true }, tasks: false, files: false },
+      {
+        conversations: { source: "./conversations", system: true },
+        tasks: false,
+        files: false,
+        datasets: false,
+      },
       { workDir: "/w", configPath: join(base, "nimblebrain.json") },
     );
     if (!resolved) throw new Error("expected a resolved set");

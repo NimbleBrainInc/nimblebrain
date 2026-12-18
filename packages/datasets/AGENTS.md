@@ -3,8 +3,8 @@
 Scope: `packages/datasets/`. An implementation of the datasets contract
 (`contracts/datasets/CONTRACT.md`, `ai.nimblebrain.datasets` 1.0): an Agent Plugin with one MCP
 server that answers SQL over spreadsheets and CSV files with DuckDB, and its skill. It has no
-screen. The runtime does not bind it by default: its tools need the host to bring each file in
-(CONTRACT.md §5). How to run it standalone is in `README.md`.
+screen. The runtime binds it by default and brings each file a call names in before the call
+(CONTRACT.md §5, `src/datasets/AGENTS.md`). How to run it standalone is in `README.md`.
 
 ## Boundaries
 

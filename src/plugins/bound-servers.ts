@@ -53,7 +53,7 @@ import type { RunConsent, RunConsentKey } from "../providers/consent/types.ts";
 import { getRequestContext } from "../runtime/request-context.ts";
 import { KNOWN_CONSENT_SCOPES, type RunConsentLedger } from "../runtime/run-consent.ts";
 import { CONTRACT_SOURCE_NAMES } from "../tools/identity-sources.ts";
-import { McpSource } from "../tools/mcp-source.ts";
+import { type CallConductor, McpSource } from "../tools/mcp-source.ts";
 import { ContractToolError, contractSchemas } from "./contract-answers.ts";
 import {
   ContractCallAbortedError,
@@ -67,6 +67,7 @@ import {
 } from "./contract-calls.ts";
 import type { ConsentPointers, ContractBinding } from "./contracts.ts";
 import type { ResolvedPlugins } from "./index.ts";
+import { type CallLoader, type CallLoaders, loadedUris } from "./loads.ts";
 import { logStderr } from "./stderr-lines.ts";
 
 /** Where a request carries its host context. */
@@ -603,6 +604,31 @@ function bindConsent(
   return consentRecorder({ contract: binding.contract, marks, ledger });
 }
 
+/**
+ * The conductor of each tool a binding's contract marks `loads`: it reads the URIs at the
+ * marked pointers and hands the call to the contract's loader. Refuses a binding that marks
+ * `loads` with no loader: its calls would reach the server without their files.
+ */
+function bindLoads(
+  name: string,
+  binding: ContractBinding,
+  loader: (() => CallLoader) | undefined,
+): Map<string, CallConductor> {
+  const marked = Object.entries(binding.loads);
+  if (marked.length > 0 && !loader) {
+    throw new Error(
+      `[plugins] ${name}: the contract marks tools that load files and the runtime has no loader for it`,
+    );
+  }
+  return new Map(
+    marked.map(([tool, pointers]): [string, CallConductor] => [
+      tool,
+      (args, send, signal) =>
+        (loader as () => CallLoader)()({ tool, uris: loadedUris(args, pointers) }, send, signal),
+    ]),
+  );
+}
+
 /** Start one binding's server and connect to it. */
 async function startBoundServer(
   resolved: ResolvedPlugins,
@@ -612,6 +638,7 @@ async function startBoundServer(
   consents: RunConsentLedger | undefined,
   guard: CallGuard | undefined,
   hostEnv: Readonly<Record<string, string>> = {},
+  loaders: CallLoaders = new Map(),
 ): Promise<BoundServer> {
   const name = `${binding.contract}: the ${binding.plugin} plugin's server "${binding.server}"`;
   const plugin = resolved.plugins.find((p) => p.name === binding.plugin);
@@ -636,6 +663,25 @@ async function startBoundServer(
   }
   mkdirSync(plugin.dataDir, { recursive: true });
   const consent = bindConsent(name, binding, consents);
+  // The runtime binds only a server it starts over stdio (above), so its
+  // transfer URLs point at loopback or at an origin the operator listed.
+  const transferDestinations: TransferDestinations = {
+    serverOrigin: null,
+    listed: plugin.transferOrigins,
+    loopback: true,
+  };
+  // Made on the first call that loads: it calls this server as `host`, through `call` below.
+  const makeLoader = loaders.get(binding.contract);
+  let loader: CallLoader | undefined;
+  const conductors = bindLoads(
+    name,
+    binding,
+    makeLoader &&
+      (() => {
+        loader ??= makeLoader({ contract: binding.contract, call, transferDestinations });
+        return loader;
+      }),
+  );
   const answers = contractSchemas(binding.document);
   const unattendedRefused = new Set(binding.unattendedRefused);
   // Set once the source exists: a crash is reported through the sink it is given.
@@ -678,6 +724,7 @@ async function startBoundServer(
       ]),
       resultOverlay: overlays.get(binding.contract),
       ...(guard ? { refuseCall: (tool) => guard(tool, getRequestContext()?.workspaceId) } : {}),
+      ...(conductors.size > 0 ? { conductors } : {}),
     },
     sink,
   );
@@ -830,9 +877,7 @@ async function startBoundServer(
     source,
     unattendedRefused,
     privateTools: new Set(binding.privateTools),
-    // The runtime binds only a server it starts over stdio (above), so its
-    // transfer URLs point at loopback or at an origin the operator listed.
-    transferDestinations: { serverOrigin: null, listed: plugin.transferOrigins, loopback: true },
+    transferDestinations,
     call,
     watch,
     connection: () => source.getClient() ?? null,
@@ -857,6 +902,7 @@ export async function startBoundServers(
   consents?: RunConsentLedger,
   guards: ReadonlyMap<string, CallGuard> = new Map(),
   environments: ServerEnvironments = new Map(),
+  loaders: CallLoaders = new Map(),
 ): Promise<Map<string, BoundServer>> {
   const settled = await Promise.allSettled(
     resolved.bindings.map((binding) =>
@@ -868,6 +914,7 @@ export async function startBoundServers(
         consents,
         guards.get(binding.contract),
         environments.get(binding.contract),
+        loaders,
       ),
     ),
   );

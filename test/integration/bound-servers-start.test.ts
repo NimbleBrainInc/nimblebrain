@@ -19,6 +19,7 @@ import { join, resolve } from "node:path";
 import type { EventSink } from "../../src/engine/types.ts";
 import { startBoundServers, stopBoundServers } from "../../src/plugins/bound-servers.ts";
 import { checkConfiguredPlugins, type ResolvedPlugins } from "../../src/plugins/index.ts";
+import type { CallLoaders } from "../../src/plugins/loads.ts";
 import type { RunConsentLedger } from "../../src/runtime/run-consent.ts";
 import { McpSource } from "../../src/tools/mcp-source.ts";
 
@@ -29,6 +30,10 @@ const consents: RunConsentLedger = {
   record: async () => {},
   lookup: async () => null,
 };
+/** A loader for each contract that marks `loads`: it sends every call as it is. */
+const loaders: CallLoaders = new Map([["ai.nimblebrain.datasets", () => (_call, send) => send()]]);
+const started = (resolved: ResolvedPlugins) =>
+  startBoundServers(resolved, sink, new Map(), consents, new Map(), new Map(), loaders);
 /** How long a held server waits for the others to be spawned before it gives up, in seconds. */
 const BARRIER_S = 10;
 
@@ -81,7 +86,7 @@ describe("startBoundServers", () => {
     try {
       const resolved = defaultsWith(barrier(marks));
       expect(resolved.bindings.length).toBeGreaterThan(1);
-      const bound = await startBoundServers(resolved, sink, new Map(), consents);
+      const bound = await started(resolved);
       try {
         expect([...bound.keys()]).toEqual(resolved.bindings.map((b) => b.contract));
       } finally {
@@ -100,7 +105,7 @@ describe("startBoundServers", () => {
     );
     const stop = spyOn(McpSource.prototype, "stop");
     try {
-      await expect(startBoundServers(resolved, sink, new Map(), consents)).rejects.toThrow(
+      await expect(started(resolved)).rejects.toThrow(
         /ai\.nimblebrain\.files: the files plugin's server "files" did not start/,
       );
       expect(stop).toHaveBeenCalledTimes(resolved.bindings.length - 1);
@@ -119,4 +124,11 @@ console.log(Object.keys(require.cache).filter((k) => /unpdf|mammoth|xlsx/.test(k
     expect(run.exitCode).toBe(0);
     expect(run.stdout.toString().trim()).toBe("");
   });
+
+  it("refuses a binding whose contract marks tools that load files when the runtime has no loader for it", async () => {
+    const resolved = defaultsWith(() => (command, args) => [command, args]);
+    await expect(startBoundServers(resolved, sink, new Map(), consents)).rejects.toThrow(
+      /ai\.nimblebrain\.datasets: .* marks tools that load files and the runtime has no loader for it/,
+    );
+  }, 20_000);
 });

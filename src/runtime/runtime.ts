@@ -80,6 +80,8 @@ import {
   type ListOptions,
   type StoredMessage,
 } from "../conversation/types.ts";
+import { DATASETS_CONTRACT } from "../datasets/contract.ts";
+import { createDatasetsLoader } from "../datasets/loader.ts";
 import { collectSchemaReads } from "../engine/call-tool.ts";
 import { textContent } from "../engine/content-helpers.ts";
 import type { AdminToolCallPayload } from "../engine/schemas/events.ts";
@@ -237,6 +239,7 @@ import {
   type PluginRecordStore,
   sameOwner,
 } from "../plugins/installed/record.ts";
+import { withoutUnloadable } from "../plugins/loads.ts";
 import type {
   AppStateInfo,
   CallToolInfo,
@@ -650,6 +653,18 @@ async function readRunKeyRingJson(
     purpose: "run key",
   });
   return stored ? stored.reveal() : null;
+}
+
+/**
+ * The plugins the instance runs, checked (`checkConfiguredPlugins`), without any that reads
+ * files while files are off (`withoutUnloadable`). Null with every plugin turned off.
+ */
+function instancePlugins(config: RuntimeConfig, workDir: string): ResolvedPlugins | null {
+  const configured = checkConfiguredPlugins(config.plugins, {
+    workDir,
+    ...(config.configPath ? { configPath: config.configPath } : {}),
+  });
+  return configured && withoutUnloadable(configured, FILES_CONTRACT);
 }
 
 /** Where each enabled system plugin lives. */
@@ -1209,10 +1224,7 @@ export class Runtime {
     // block over them, read, validated and held to their contracts, so a setup
     // that cannot work refuses the boot here. Nothing is started from the
     // result yet; every plugin turned off reads nothing.
-    const resolvedPlugins = checkConfiguredPlugins(config.plugins, {
-      workDir,
-      ...(config.configPath ? { configPath: config.configPath } : {}),
-    });
+    const resolvedPlugins = instancePlugins(config, workDir);
 
     const gateway = modelGatewayAccess(config, runKey);
     const resolveModelFn = resolveModel(config, gateway);
@@ -1711,18 +1723,18 @@ export class Runtime {
           },
         ],
       ]);
-      // Nothing is written to a workspace the kernel is purging, at any door
-      // (CONTRACT.md §10.6); `delete_workspace` is the purge itself.
+      // A workspace the kernel is purging takes no call on its files or what
+      // is held of them, at any door (files CONTRACT.md §10.6, datasets §5);
+      // `delete_workspace` is the purge itself.
+      const purging = (what: string) => (tool: string, workspaceId: string | undefined) =>
+        tool !== "delete_workspace" &&
+        workspaceId !== undefined &&
+        this._workspaceStore.isDeleted(workspaceId)
+          ? `workspace_deleted: ${workspaceId} is deleted; its ${what} take no call`
+          : null;
       const guards = new Map([
-        [
-          FILES_CONTRACT,
-          (tool: string, workspaceId: string | undefined) =>
-            tool !== "delete_workspace" &&
-            workspaceId !== undefined &&
-            this._workspaceStore.isDeleted(workspaceId)
-              ? `workspace_deleted: ${workspaceId} is deleted; its files take no call`
-              : null,
-        ],
+        [FILES_CONTRACT, purging("files")],
+        [DATASETS_CONTRACT, purging("datasets")],
       ]);
       this._boundServers = await startBoundServers(
         resolved,
@@ -1732,6 +1744,9 @@ export class Runtime {
         guards,
         // The operator's per-file limit is the files server's too, by the host's launch convention.
         new Map([[FILES_CONTRACT, filesServerEnv(this.getFilesConfig().maxFileSize)]]),
+        // The files a datasets call names are brought in through the files
+        // contract before the call is sent (datasets CONTRACT.md §5).
+        new Map([[DATASETS_CONTRACT, createDatasetsLoader({ files: () => this._files })]]),
       );
       // What each contract refuses an unattended run, by the name agents call it.
       this._unattendedRefused = new Set(

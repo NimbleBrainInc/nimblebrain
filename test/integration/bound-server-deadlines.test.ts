@@ -82,7 +82,8 @@ const info = spyOn(log, "info");
 
 function scriptedDefaults(): ResolvedPlugins {
   workDir = mkdtempSync(join(tmpdir(), "nb-bound-deadlines-"));
-  const resolved = checkConfiguredPlugins(undefined, { workDir }) as ResolvedPlugins;
+  // Datasets is left out: its binding needs the runtime's loader, and no case here scripts it.
+  const resolved = checkConfiguredPlugins({ datasets: false }, { workDir }) as ResolvedPlugins;
   for (const binding of resolved.bindings) {
     const server = resolved.plugins.find((p) => p.name === binding.plugin)?.servers[binding.server];
     if (!server) throw new Error(`no server for ${binding.contract}`);
