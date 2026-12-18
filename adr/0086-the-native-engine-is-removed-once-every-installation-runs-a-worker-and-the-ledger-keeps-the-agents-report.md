@@ -75,9 +75,10 @@ plus that overrun (ADR-0063).
 
 ## Alternatives considered
 
-- **Keep the ledger condition.** It prices the cut-off call, at the cost of a
-  database per installation, an import job, a network path and retention, for one
-  call per cancelled turn. Rejected for now; it remains open.
+- **Keep the ledger condition.** It prices what a cancel loses: the cut-off call or,
+  when the agent never answers the cancel, the whole turn. The cost is a database
+  per installation, an import job, a network path and retention. Rejected for now;
+  it remains open.
 - **Keep the in-process engine for budgeted runs without a gateway.** That keeps a
   second engine, with its own loop, tests and model layer, for a case local installs
   rarely use. Rejected.
