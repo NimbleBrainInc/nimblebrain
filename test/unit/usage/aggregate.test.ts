@@ -2,6 +2,7 @@ import { afterAll, describe, expect, it } from "bun:test";
 import { appendFileSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { UsageToolGroupBy } from "../../../src/platform/schemas/usage.ts";
 import {
   aggregateUsage,
   computeCacheHitRate,
@@ -372,10 +373,12 @@ describe("aggregateUsage", () => {
       "breakdowns",
       "models",
       "period",
+      "servers",
       "tools",
       "totals",
     ]);
     expect(report.tools).toEqual([]);
+    expect(report.servers).toEqual([]);
     expect(report.breakdowns.day).toEqual(report.breakdown);
 
     // totals.tokens — exact bucket set; if a rename happens, this fails
@@ -991,7 +994,7 @@ describe("tool usage lines", () => {
 
     const a = await aggregateUsage(plain, "all", groupBys);
     const b = await aggregateUsage(mixed, "all", groupBys);
-    expect({ ...b, tools: [] }).toEqual(a);
+    expect({ ...b, tools: [], servers: [] }).toEqual(a);
     expect(b.tools).toHaveLength(1);
   });
 
@@ -1067,6 +1070,16 @@ describe("tool usage lines", () => {
     expect(await sum({ from: "2026-03-01", to: "2026-03-31" })).toBe("16");
   });
 
+  it("a direct origin filter leaves every model call out and keeps the direct tool lines", async () => {
+    const dir = makeTmpDir();
+    writeRecord(dir, { origin: "system" });
+    writeToolLine(dir, { quantity: "1", origin: "system" });
+    writeToolLine(dir, { quantity: "2", origin: "direct", conversationId: undefined });
+    const report = await aggregateUsage(dir, "all", "day", { filters: { origin: "direct" } });
+    expect(report.totals.llmCalls).toBe(0);
+    expect(report.tools.map((t) => t.quantity)).toEqual(["2"]);
+  });
+
   it("are not counted in a run's metering", () => {
     const dir = makeTmpDir();
     writeRecord(dir, { origin: "task", runId: "run_m" });
@@ -1076,5 +1089,153 @@ describe("tool usage lines", () => {
       to: "2026-04-30",
     });
     expect(metered.get("run_m")?.inputTokens).toBe(1000);
+  });
+});
+
+describe("tool usage grouped by toolGroupBy", () => {
+  /** Lines across two servers, users, workspaces, clients and origins. */
+  function seed(dir: string): void {
+    writeToolLine(dir, { quantity: "1", clientName: "editor", origin: "direct" });
+    writeToolLine(dir, { quantity: "2", userId: "usr_b", cost: { amount: "0.01", unit: "USD" } });
+    writeToolLine(dir, {
+      quantity: "4",
+      workspaceId: "ws_00aaaaaaaaaaaaaa",
+      origin: "task",
+      cost: { amount: "0.02", unit: "USD" },
+    });
+    writeToolLine(dir, {
+      server: "acme-search",
+      meter: "page.render",
+      unit: "page",
+      quantity: "8",
+      clientName: "editor",
+      origin: "direct",
+    });
+  }
+
+  const rowsOf = async (dir: string, toolGroupBy: UsageToolGroupBy) =>
+    (await aggregateUsage(dir, "all", "day", { toolGroupBy })).tools.map((t) => [
+      t.key,
+      t.server,
+      t.meter,
+      t.quantity,
+      t.cost?.amount,
+      t.entries,
+      t.unpricedEntries,
+    ]);
+
+  it("by server", async () => {
+    const dir = makeTmpDir();
+    seed(dir);
+    expect(await rowsOf(dir, "server")).toEqual([
+      ["acme-search", "acme-search", "page.render", "8", undefined, 1, 1],
+      ["search", "search", "search.request", "7", "0.03", 3, 1],
+    ]);
+  });
+
+  it("by meter", async () => {
+    const dir = makeTmpDir();
+    seed(dir);
+    expect(await rowsOf(dir, "meter")).toEqual([
+      ["page.render", "acme-search", "page.render", "8", undefined, 1, 1],
+      ["search.request", "search", "search.request", "7", "0.03", 3, 1],
+    ]);
+  });
+
+  it("by workspace", async () => {
+    const dir = makeTmpDir();
+    seed(dir);
+    expect(await rowsOf(dir, "workspace")).toEqual([
+      ["ws_0076759dbbe19fcc", "acme-search", "page.render", "8", undefined, 1, 1],
+      ["ws_0076759dbbe19fcc", "search", "search.request", "3", "0.01", 2, 1],
+      ["ws_00aaaaaaaaaaaaaa", "search", "search.request", "4", "0.02", 1, 0],
+    ]);
+  });
+
+  it("by user", async () => {
+    const dir = makeTmpDir();
+    seed(dir);
+    expect(await rowsOf(dir, "user")).toEqual([
+      ["usr_b", "search", "search.request", "2", "0.01", 1, 0],
+      ["usr_test", "acme-search", "page.render", "8", undefined, 1, 1],
+      ["usr_test", "search", "search.request", "5", "0.02", 2, 1],
+    ]);
+  });
+
+  it("by client, with calls that named none under a null client, last", async () => {
+    const dir = makeTmpDir();
+    seed(dir);
+    expect(await rowsOf(dir, "client")).toEqual([
+      ["editor", "acme-search", "page.render", "8", undefined, 1, 1],
+      ["editor", "search", "search.request", "1", undefined, 1, 1],
+      [null, "search", "search.request", "6", "0.03", 2, 0],
+    ]);
+  });
+
+  it("by origin", async () => {
+    const dir = makeTmpDir();
+    seed(dir);
+    expect(await rowsOf(dir, "origin")).toEqual([
+      ["chat", "search", "search.request", "2", "0.01", 1, 0],
+      ["direct", "acme-search", "page.render", "8", undefined, 1, 1],
+      ["direct", "search", "search.request", "1", undefined, 1, 1],
+      ["task", "search", "search.request", "4", "0.02", 1, 0],
+    ]);
+  });
+
+  it("applies the filters before grouping", async () => {
+    const dir = makeTmpDir();
+    seed(dir);
+    const report = await aggregateUsage(dir, "all", "day", {
+      toolGroupBy: "client",
+      filters: { origin: "direct" },
+    });
+    expect(report.tools.map((t) => [t.key, t.server, t.quantity])).toEqual([
+      ["editor", "acme-search", "8"],
+      ["editor", "search", "1"],
+    ]);
+    const user = await aggregateUsage(dir, "all", "day", {
+      toolGroupBy: "server",
+      filters: { userId: "usr_b" },
+    });
+    expect(user.tools.map((t) => [t.key, t.quantity])).toEqual([["search", "2"]]);
+    expect(user.servers).toEqual([{ server: "search", entries: 1 }]);
+  });
+
+  it("leaves the rows exactly as they were without toolGroupBy", async () => {
+    const dir = makeTmpDir();
+    seed(dir);
+    const { tools } = await aggregateUsage(dir, "all", "day");
+    expect(tools).toEqual([
+      {
+        server: "acme-search",
+        meter: "page.render",
+        unit: "page",
+        quantity: "8",
+        entries: 1,
+        unpricedEntries: 1,
+      },
+      {
+        server: "search",
+        meter: "search.request",
+        unit: "request",
+        quantity: "7",
+        cost: { amount: "0.03", unit: "USD" },
+        entries: 3,
+        unpricedEntries: 1,
+      },
+    ]);
+    for (const row of tools) expect(row).not.toHaveProperty("key");
+  });
+
+  it("lists each server that reported, with its entry count", async () => {
+    const dir = makeTmpDir();
+    seed(dir);
+    writeRecord(dir, {});
+    const { servers } = await aggregateUsage(dir, "all", "day");
+    expect(servers).toEqual([
+      { server: "acme-search", entries: 1 },
+      { server: "search", entries: 3 },
+    ]);
   });
 });

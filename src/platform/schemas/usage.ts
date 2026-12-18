@@ -25,8 +25,24 @@ export const USAGE_GROUP_BYS = [
  */
 export const USAGE_STACK_BYS = ["model", "user", "origin", "provider", "workspace"] as const;
 
-/** Who a call was for. Mirrors `LlmCallOrigin` in `src/usage/types.ts`. */
-export const USAGE_ORIGINS = ["chat", "task", "system"] as const;
+/**
+ * Who a call was for. Mirrors `ToolCallOrigin` in `src/usage/types.ts`: a model
+ * call's origins (`LlmCallOrigin`), plus `direct`, which only a tool line carries.
+ */
+export const USAGE_ORIGINS = ["chat", "task", "system", "direct"] as const;
+
+/**
+ * The dimensions tool usage can be grouped by (`toolGroupBy`). `client` is the
+ * outside client's self-reported name, which only a call at `/mcp/<wsId>` carries.
+ */
+export const USAGE_TOOL_GROUP_BYS = [
+  "server",
+  "meter",
+  "workspace",
+  "user",
+  "client",
+  "origin",
+] as const;
 
 const UsageGroupBy = StringEnum(USAGE_GROUP_BYS, {
   description:
@@ -95,7 +111,17 @@ export const UsageReportInput = Type.Object({
   ),
   origin: Type.Optional(
     StringEnum(USAGE_ORIGINS, {
-      description: "Only calls with this origin: `chat`, `task` (task runs), or `system`.",
+      description:
+        "Only calls with this origin: `chat`, `task` (task runs), `system` (the platform's " +
+        "own work), or `direct` (a tool call a person or their client made outside any chat " +
+        "or task run; tool usage only, so it leaves every model call out).",
+    }),
+  ),
+  toolGroupBy: Type.Optional(
+    StringEnum(USAGE_TOOL_GROUP_BYS, {
+      description:
+        "Also split the `tools` rows by this dimension, returned as each row's `key`. " +
+        "`client` is the outside client's name, null for a call that named none.",
     }),
   ),
 });
@@ -104,6 +130,7 @@ export type UsageReportInput = Static<typeof UsageReportInput>;
 export type UsageGroupBy = (typeof USAGE_GROUP_BYS)[number];
 export type UsageStackBy = (typeof USAGE_STACK_BYS)[number];
 export type UsageOrigin = (typeof USAGE_ORIGINS)[number];
+export type UsageToolGroupBy = (typeof USAGE_TOOL_GROUP_BYS)[number];
 
 // ── Output schemas (§2.1) ──────────────────────────────────────────────
 //
@@ -198,6 +225,13 @@ function ByGroupBy<T extends TSchema>(value: T, options: { description?: string 
 const Decimal = (description: string) => Type.String({ description });
 
 export const UsageToolEntry = Type.Object({
+  key: Type.Optional(
+    Type.Union([Type.String(), Type.Null()], {
+      description:
+        "The row's value of the requested `toolGroupBy` dimension. Present only when " +
+        "`toolGroupBy` was set; null for a `client` row of calls that named no client.",
+    }),
+  ),
   server: Type.String({ description: "The connector the calls went to." }),
   meter: Type.String({
     description: "What was used, as the server named it. The server's string, shown as text.",
@@ -222,6 +256,12 @@ export const UsageToolEntry = Type.Object({
   ),
 });
 export type UsageToolEntry = Static<typeof UsageToolEntry>;
+
+export const UsageToolServer = Type.Object({
+  server: Type.String({ description: "A connector that reported usage in the period." }),
+  entries: Count("Report entries it sent in the period, after the filters."),
+});
+export type UsageToolServer = Static<typeof UsageToolServer>;
 
 export const UsageReportOutput = Type.Object({
   scope: StringEnum(["user", "org"] as const, {
@@ -250,6 +290,11 @@ export const UsageReportOutput = Type.Object({
       "providers reported (ADR-0084). Filtered as the model totals are; a `model` filter " +
       "leaves every tool entry out. Empty when no tool in range reported usage; a server " +
       "that reports nothing is unknown, not free.",
+  }),
+  servers: Type.Array(UsageToolServer, {
+    description:
+      "Each server that reported tool usage in the period, by name, with its entry count. " +
+      "A connected server absent here reported nothing, which is unknown, not free.",
   }),
   models: Type.Array(UsageModelEntry),
   breakdown: Type.Array(UsageBreakdownEntry, {

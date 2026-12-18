@@ -31,6 +31,14 @@ import type { LanguageModelV4Usage } from "@ai-sdk/provider";
 export type LlmCallOrigin = "chat" | "task" | "system";
 
 /**
+ * Who a tool call was for: a model call's origins, plus `direct` for a call a
+ * person or their client made at a door (`/mcp/<wsId>`, the REST tool-call
+ * doors, a task outcome polled at `/mcp`), inside no chat and no task run.
+ * `system` stays the platform's own work, so a model line is never `direct`.
+ */
+export type ToolCallOrigin = LlmCallOrigin | "direct";
+
+/**
  * Unit prices in USD per 1M tokens, resolved at write time and stored on the
  * ledger line.
  *
@@ -177,7 +185,7 @@ export interface ToolUsageLedgerEntry {
   kind: "tool";
   /** ISO-8601, when the host received the report. */
   ts: string;
-  origin: LlmCallOrigin;
+  origin: ToolCallOrigin;
   userId: string;
   workspaceId: string;
   conversationId?: string;
