@@ -46,6 +46,8 @@ export interface OpenLoad extends Caller {
   path: string;
   expiresAt: number;
   completed: boolean;
+  /** Aborted when the load is forgotten, which ends a body still arriving for it. */
+  forgotten: AbortController;
 }
 
 export interface HeldOptions {
@@ -84,9 +86,15 @@ export class Held {
     return file;
   }
 
-  openLoad(load: Omit<OpenLoad, "loadId" | "path" | "completed">): OpenLoad {
+  openLoad(load: Omit<OpenLoad, "loadId" | "path" | "completed" | "forgotten">): OpenLoad {
     const loadId = randomBytes(16).toString("hex");
-    const open = { ...load, loadId, path: join(this.#loadsDir, loadId), completed: false };
+    const open = {
+      ...load,
+      loadId,
+      path: join(this.#loadsDir, loadId),
+      completed: false,
+      forgotten: new AbortController(),
+    };
     this.#loads.set(loadId, open);
     return open;
   }
@@ -175,6 +183,7 @@ export class Held {
 
   #forgetLoad(load: OpenLoad): void {
     this.#loads.delete(load.loadId);
+    load.forgotten.abort();
     rmSync(load.path, { force: true });
   }
 

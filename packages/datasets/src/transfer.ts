@@ -78,26 +78,40 @@ export class Transfers {
 
   /**
    * Stream the body beside its final name, at most the declared size, then rename it there: a
-   * body is stored whole or not at all, and the last one stored wins.
+   * body is stored whole or not at all, and the last one stored wins. A load forgotten while its
+   * body arrives takes what arrived with it at once, however long the sender holds the request.
    */
   async #store(load: OpenLoad, req: Request): Promise<Response> {
     const partial = `${load.path}.${randomBytes(8).toString("hex")}`;
     const fd = openSync(partial, "w");
+    const body = req.body?.getReader();
+    let arriving = true;
+    const end = () => {
+      if (!arriving) return;
+      arriving = false;
+      closeSync(fd);
+      rmSync(partial, { force: true });
+      body?.cancel().catch(() => {});
+    };
+    load.forgotten.signal.addEventListener("abort", end, { once: true });
     let written = 0;
     try {
-      for await (const chunk of req.body ?? []) {
-        written += chunk.byteLength;
+      for (;;) {
+        const chunk = await body?.read();
+        if (!arriving) return NOT_FOUND();
+        if (!chunk || chunk.done) break;
+        written += chunk.value.byteLength;
         if (written > load.size) return new Response(null, { status: 413 });
-        writeSync(fd, chunk);
+        writeSync(fd, chunk.value);
       }
-      // The load may have ended while its body arrived.
+      // The load may have been completed while its body arrived.
       const open = this.#held.load(load, load.loadId);
       if (!open || open.completed) return NOT_FOUND();
       renameSync(partial, load.path);
       return new Response(null, { status: 204 });
     } finally {
-      closeSync(fd);
-      rmSync(partial, { force: true });
+      load.forgotten.signal.removeEventListener("abort", end);
+      end();
     }
   }
 }

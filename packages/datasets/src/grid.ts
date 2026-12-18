@@ -254,9 +254,12 @@ function numberText(
   return date ?? plainNumber(value);
 }
 
-/** A number at the 15 significant digits a spreadsheet keeps, so 0.1 + 0.2 reads 0.3. */
+/**
+ * The stored number in the fewest digits that read back as it, so none it holds is lost: a
+ * 16-digit id stays whole, and a sum the sheet shows as 0.3 reads 0.30000000000000004.
+ */
 function plainNumber(value: number): string {
-  return String(Number(value.toPrecision(15)));
+  return String(value);
 }
 
 function dateText(value: number, ssf: Formats, date1904: boolean): string | null {
