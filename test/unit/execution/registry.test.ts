@@ -4,6 +4,7 @@ import {
   type AgentRuntimeDeps,
   assertPoolable,
   createAgentRuntimes,
+  needsConnectionCredential,
 } from "../../../src/execution/registry.ts";
 import type { AgentRuntime } from "../../../src/execution/types.ts";
 import { createEchoModel } from "../../helpers/echo-model.ts";
@@ -178,5 +179,21 @@ describe("a subscription CLI worker", () => {
       deps({ dev: true, connectionCredential: null }),
     );
     expect(runtimes.select("codex").capabilities.ownModel).toBe("codex-subscription");
+  });
+});
+
+describe("needsConnectionCredential", () => {
+  const only = (entry: AgentRuntimeConfig): ExecutionConfig => ({ runtimes: { w: entry } });
+
+  test("a worker outside dev needs one", () => {
+    expect(needsConnectionCredential(only(worker()), false)).toBe(true);
+  });
+
+  test("no worker, dev, or only a subscription CLI needs none", () => {
+    expect(needsConnectionCredential(undefined, false)).toBe(false);
+    expect(needsConnectionCredential({}, false)).toBe(false);
+    expect(needsConnectionCredential(only(worker()), true)).toBe(false);
+    expect(needsConnectionCredential(only(worker({ driver: "claude-code" })), false)).toBe(false);
+    expect(needsConnectionCredential(only(worker({ driver: "codex" })), false)).toBe(false);
   });
 });

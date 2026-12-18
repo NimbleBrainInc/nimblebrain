@@ -161,6 +161,20 @@ function assertRunnable(config: ExecutionConfig, deps: AgentRuntimeDeps): void {
 }
 
 /**
+ * Whether the configured runtimes need the run key to sign a connection
+ * credential: any worker outside the dev identity provider. A subscription
+ * CLI's entry does not count, since it runs only under the dev identity
+ * provider and is refused everywhere else.
+ */
+export function needsConnectionCredential(
+  config: ExecutionConfig | undefined,
+  dev: boolean,
+): boolean {
+  if (dev) return false;
+  return Object.values(config?.runtimes ?? {}).some((entry) => !isSubscriptionCli(entry));
+}
+
+/**
  * A configured runtime is a pool of shared workers, which may serve only an
  * agent whose tools are the run's projection alone. An agent with tools of its
  * own acts on the host it runs on, so it runs in a sandbox per session, never
