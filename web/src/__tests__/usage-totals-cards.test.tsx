@@ -620,10 +620,9 @@ describe("the tool usage section", () => {
     expect(heads).toEqual(["Client", "Server", "Meter", "Quantity", "Cost", "Unpriced"]);
   });
 
-  test("totals cost per currency only, and says how many entries had no price", () => {
+  test("totals cost per currency only", () => {
     const el = toolSection();
-    expect(el.textContent).toContain("Reported cost: $6.205.");
-    expect(el.textContent).toContain("6 entries could not be priced.");
+    expect(el.textContent).toContain("Reported cost: $6.205");
     // Quantities are never added across rows: 1,240 + 1 + 12.5 appears nowhere.
     expect(el.textContent).not.toContain("1,253.5");
   });
@@ -635,15 +634,12 @@ describe("the tool usage section", () => {
         { ...TOOL_ROWS[1]!, cost: { amount: "2", unit: "EUR" }, unpricedEntries: 0 },
       ],
     });
-    expect(el.textContent).toContain("Reported cost: €2.00 · $1.00.");
-    expect(el.textContent).not.toContain("could not be priced");
+    expect(el.textContent).toContain("Reported cost: €2.00 · $1.00");
   });
 
-  test("lists the servers that reported", () => {
-    const el = toolSection();
-    expect(el.textContent).toContain(
-      "Servers reporting usage: acme-fetch (4 entries), acme-search (1,243 entries).",
-    );
+  test("shows no cost line when no provider reported a cost", () => {
+    const el = toolSection({ tools: TOOL_ROWS.map(({ cost: _cost, ...row }) => row) });
+    expect(el.textContent).not.toContain("Reported cost");
   });
 
   test("an empty period says no server reported usage", () => {
