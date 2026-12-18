@@ -600,10 +600,6 @@ export function toolCostTotals(tools: UsageToolEntry[]): {
   return { costs, unpriced };
 }
 
-function entriesLabel(n: number): string {
-  return `${formatNumber(n)} ${n === 1 ? "entry" : "entries"}`;
-}
-
 /** Exported for the render test in web/src/__tests__/usage-totals-cards.test.tsx. */
 export function ToolUsageSection({
   tools,
@@ -629,7 +625,6 @@ export function ToolUsageSection({
   return (
     <Section
       title="Tool usage"
-      description="What tool calls used, as each server reported it. Cost is the provider's figure, shown where one was reported."
       action={
         <div className="flex items-center gap-2">
           <Label
@@ -683,7 +678,7 @@ export function ToolUsageSection({
               ))}
             </TableBody>
           </Table>
-          <ToolUsageNotes tools={tools} servers={servers} />
+          <ToolUsageCost tools={tools} />
         </>
       )}
     </Section>
@@ -727,28 +722,13 @@ function ToolUsageRow({
   );
 }
 
-/** The cost total per currency, the unpriced count, and the servers that reported. */
-function ToolUsageNotes({
-  tools,
-  servers,
-}: {
-  tools: UsageToolEntry[];
-  servers: UsageReport["servers"];
-}) {
-  const { costs, unpriced } = toolCostTotals(tools);
+/** The reported cost, totalled per currency. Shown only when a provider reported one. */
+function ToolUsageCost({ tools }: { tools: UsageToolEntry[] }) {
+  const { costs } = toolCostTotals(tools);
+  if (costs.length === 0) return null;
   return (
-    <>
-      <p className="mt-2 text-xs text-muted-foreground">
-        {costs.length > 0
-          ? `Reported cost: ${costs.map((c) => formatCurrencyAmount(c.amount, c.unit)).join(" · ")}.`
-          : "No provider reported a cost."}
-        {unpriced > 0 ? ` ${entriesLabel(unpriced)} could not be priced.` : ""}
-      </p>
-      <p className="mt-1 text-xs text-muted-foreground">
-        Servers reporting usage:{" "}
-        {servers.map((s) => `${s.server} (${entriesLabel(s.entries)})`).join(", ")}. A connected
-        server not listed reported nothing, which is unknown, not free.
-      </p>
-    </>
+    <p className="mt-2 text-xs text-muted-foreground">
+      Reported cost: {costs.map((c) => formatCurrencyAmount(c.amount, c.unit)).join(" · ")}
+    </p>
   );
 }
