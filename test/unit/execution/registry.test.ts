@@ -74,10 +74,22 @@ describe("createAgentRuntimes", () => {
 });
 
 describe("a configured worker, at boot", () => {
-  test("needs the model gateway outside the dev identity provider", () => {
-    expect(() => createAgentRuntimes(pooled({ modelGateway: undefined }), [], deps())).toThrow(
-      /execution.runtimes needs execution.modelGateway/,
+  test("needs no model gateway: with the run key it boots outside the dev identity provider", () => {
+    const runtimes = createAgentRuntimes(
+      pooled({ modelGateway: undefined, default: "pool" }),
+      [],
+      deps({ providerEndpoints: {} }),
     );
+    expect(runtimes.select("pool").id).toBe("pool");
+  });
+
+  test("needs no model gateway under the dev identity provider", () => {
+    const runtimes = createAgentRuntimes(
+      pooled({ modelGateway: undefined }),
+      [],
+      deps({ connectionCredential: null, dev: true }),
+    );
+    expect(runtimes.select("pool").id).toBe("pool");
   });
 
   test("needs the run key outside the dev identity provider", () => {

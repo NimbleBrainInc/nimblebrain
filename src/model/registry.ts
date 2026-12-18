@@ -505,6 +505,115 @@ function localProvider(cfg: LocalProviderConfig): ProviderV4 {
 }
 
 /**
+ * Where one of the installation's providers is reached directly, and the
+ * headers that authorize a call there: what an agent worker is handed for it
+ * when the installation has no gateway. The headers hold the installation's
+ * key, so the value lives in memory only; never log or persist it.
+ */
+export interface ProviderEndpoint {
+  baseURL: string;
+  headers: Record<string, string>;
+}
+
+/** Each hosted provider's own API root, as its client's base URL. */
+const PROVIDER_DEFAULT_BASE_URLS = {
+  anthropic: "https://api.anthropic.com/v1",
+  openai: "https://api.openai.com/v1",
+  google: "https://generativelanguage.googleapis.com/v1beta",
+  xai: "https://api.x.ai/v1",
+  nebius: NEBIUS_DEFAULT_BASE_URL,
+  greenpt: GREENPT_DEFAULT_BASE_URL,
+} as const;
+
+const bearer = (key: string) => ({ Authorization: `Bearer ${key}` });
+
+/**
+ * The installation's own providers as endpoints an agent calls directly: each
+ * provider `config` names, at its configured base URL (else its own API's),
+ * with the installation's key in the header its API reads (`x-api-key` for
+ * Anthropic, `x-goog-api-key` for Gemini, a bearer token for every
+ * OpenAI-style API). The key is the one `buildRegistry` builds the provider
+ * with: the config's, else the provider's environment variable. A hosted
+ * provider with no key (or Cloudflare with no account) has no endpoint, so a
+ * worker's calls to it are refused rather than sent unauthorized. `local` is
+ * its configured server, with its key when it has one and no header otherwise.
+ */
+export function providerEndpoints(
+  config: ProvidersConfig,
+  env: Record<string, string | undefined>,
+): Record<string, ProviderEndpoint> {
+  const providers = config.providers ?? {};
+  const endpointOf = <K extends keyof Providers>(id: K): ProviderEndpoint | undefined => {
+    const cfg = providers[id];
+    return cfg ? ENDPOINTS[id](cfg, env) : undefined;
+  };
+  const result: Record<string, ProviderEndpoint> = {};
+  for (const id of Object.keys(ENDPOINTS) as (keyof Providers)[]) {
+    const endpoint = endpointOf(id);
+    if (endpoint) result[id] = endpoint;
+  }
+  return result;
+}
+
+type Env = Record<string, string | undefined>;
+type Providers = NonNullable<ProvidersConfig["providers"]>;
+
+/** A hosted provider's key: its config's, else its environment variable. */
+const keyOf = (id: (typeof MODEL_PROVIDERS)[number], apiKey: string | undefined, env: Env) =>
+  apiKey?.trim() || providerKeyFromEnv(id, env);
+
+/** An OpenAI-style provider at its configured base URL, else its own, with a bearer key. */
+const openAIStyle =
+  (id: "xai" | "nebius" | "greenpt") =>
+  (cfg: { apiKey?: string; baseURL?: string }, env: Env): ProviderEndpoint | undefined => {
+    const key = keyOf(id, cfg.apiKey, env);
+    return key
+      ? { baseURL: cfg.baseURL ?? PROVIDER_DEFAULT_BASE_URLS[id], headers: bearer(key) }
+      : undefined;
+  };
+
+/** How each provider's endpoint is built from its config, or none when it cannot be called. */
+const ENDPOINTS: {
+  [K in keyof Providers]-?: (
+    cfg: NonNullable<Providers[K]>,
+    env: Env,
+  ) => ProviderEndpoint | undefined;
+} = {
+  anthropic: (cfg, env) => {
+    const key = keyOf("anthropic", cfg.apiKey, env);
+    return key
+      ? { baseURL: PROVIDER_DEFAULT_BASE_URLS.anthropic, headers: { "x-api-key": key } }
+      : undefined;
+  },
+  openai: (cfg, env) => {
+    const key = keyOf("openai", cfg.apiKey, env);
+    if (!key) return undefined;
+    const headers: Record<string, string> = bearer(key);
+    if (cfg.organization) headers["OpenAI-Organization"] = cfg.organization;
+    return { baseURL: cfg.baseURL ?? PROVIDER_DEFAULT_BASE_URLS.openai, headers };
+  },
+  google: (cfg, env) => {
+    const key = keyOf("google", cfg.apiKey, env);
+    return key
+      ? { baseURL: PROVIDER_DEFAULT_BASE_URLS.google, headers: { "x-goog-api-key": key } }
+      : undefined;
+  },
+  xai: openAIStyle("xai"),
+  nebius: openAIStyle("nebius"),
+  greenpt: openAIStyle("greenpt"),
+  cloudflare: (cfg, env) => {
+    const key = keyOf("cloudflare", cfg.apiKey, env);
+    const account = cfg.accountId ?? env.CLOUDFLARE_ACCOUNT_ID?.trim();
+    const baseURL = cfg.baseURL ?? (account ? cloudflareBaseURL(account) : undefined);
+    return key && baseURL ? { baseURL, headers: bearer(key) } : undefined;
+  },
+  local: (cfg) =>
+    cfg.baseURL
+      ? { baseURL: cfg.baseURL, headers: cfg.apiKey ? bearer(cfg.apiKey) : {} }
+      : undefined,
+};
+
+/**
  * Each configured provider's model allowlist (`providers.<id>.models`), the one
  * provider field `buildRegistry` does not read. With no `providers` block it
  * reports none, as the registry builds none.

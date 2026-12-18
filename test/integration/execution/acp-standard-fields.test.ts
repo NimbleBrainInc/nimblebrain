@@ -14,6 +14,7 @@ import { AGENT_CONTRACT_META_KEY } from "../../../src/execution/acp/drivers/nimb
 import { AgentRuntimeError } from "../../../src/execution/agent-runtime-error.ts";
 import type { ResolvedRun } from "../../../src/execution/types.ts";
 import { MODEL_GATEWAY_BUDGET_ACCOUNT } from "../../../src/model/gateway-refusal.ts";
+import { type ProviderEndpoint, providerEndpoints } from "../../../src/model/registry.ts";
 import { rejectionOf } from "../../helpers/acp/rejection.ts";
 import {
   emptyLog,
@@ -55,7 +56,12 @@ const provider = (providerId: string, supported: string[], required = false): ac
 
 async function execute(
   agent: Partial<ScriptedAgentOptions>,
-  opts: { modelGateway?: string; driver?: AcpDriver; run?: Partial<ResolvedRun> } = {},
+  opts: {
+    modelGateway?: string;
+    providerEndpoints?: Record<string, ProviderEndpoint>;
+    driver?: AcpDriver;
+    run?: Partial<ResolvedRun>;
+  } = {},
 ) {
   const log = emptyLog();
   const plans: AcpSessionPlan[] = [];
@@ -71,7 +77,10 @@ async function execute(
     "std",
     driver,
     scriptedConnection({ script: () => [{ text: "ok" }], log, ...agent }),
-    opts.modelGateway ? { modelGateway: opts.modelGateway } : {},
+    {
+      ...(opts.modelGateway ? { modelGateway: opts.modelGateway } : {}),
+      ...(opts.providerEndpoints ? { providerEndpoints: opts.providerEndpoints } : {}),
+    },
   );
   const result = runtime.execute(resolvedRun(opts.run), {
     tools: new StaticToolRouter([], () => ({ content: [], isError: false })),
@@ -188,7 +197,7 @@ describe("providers", () => {
     });
   });
 
-  test("is left alone without a gateway or a credential", async () => {
+  test("is left alone with no source of model access, or a gateway and no credential", async () => {
     const noGateway = await execute({ providers: listed });
     await noGateway.result;
     const noCredential = await execute(
@@ -198,6 +207,115 @@ describe("providers", () => {
     await noCredential.result;
     expect([...noGateway.log.providerCalls, ...noCredential.log.providerCalls]).toEqual([]);
     expect(noGateway.plans[0]?.delivered.modelAccess).toBe(false);
+  });
+});
+
+describe("providers without a gateway", () => {
+  // The installation's own providers, as the runtime builds them from its config.
+  const endpoints = providerEndpoints(
+    {
+      providers: {
+        anthropic: { apiKey: "sk-ant-install" },
+        openai: { apiKey: "sk-openai-install" },
+        local: { baseURL: "http://localhost:11434/v1", models: ["llama3"] },
+      },
+    },
+    {},
+  );
+
+  test("routes each configured provider to its own endpoint with the installation's key, and turns off the rest", async () => {
+    const { result, log, plans } = await execute(
+      {
+        providers: [
+          provider("anthropic", ["anthropic"]),
+          provider("openai", ["openai"]),
+          provider("google", ["gemini"]),
+          provider("local", ["openai"]),
+        ],
+      },
+      { providerEndpoints: endpoints },
+    );
+    await result;
+    expect(log.providerCalls).toEqual([
+      {
+        method: "set",
+        params: {
+          providerId: "anthropic",
+          apiType: "anthropic",
+          baseUrl: "https://api.anthropic.com/v1",
+          headers: { "x-api-key": "sk-ant-install" },
+        },
+      },
+      {
+        method: "set",
+        params: {
+          providerId: "openai",
+          apiType: "openai",
+          baseUrl: "https://api.openai.com/v1",
+          headers: { Authorization: "Bearer sk-openai-install" },
+        },
+      },
+      { method: "disable", params: { providerId: "google" } },
+      {
+        method: "set",
+        params: {
+          providerId: "local",
+          apiType: "openai",
+          baseUrl: "http://localhost:11434/v1",
+          headers: {},
+        },
+      },
+    ]);
+    expect(plans[0]?.delivered.modelAccess).toBe(true);
+  });
+
+  test("needs no model credential", async () => {
+    const { result, log } = await execute(
+      { providers: [provider("anthropic", ["anthropic"])] },
+      { providerEndpoints: endpoints, run: { modelCredential: undefined } },
+    );
+    await result;
+    expect(log.providerCalls.map((c) => c.method)).toEqual(["set"]);
+  });
+
+  test("turns off every provider when the installation configured none", async () => {
+    const { result, log } = await execute(
+      { providers: [provider("anthropic", ["anthropic"])] },
+      { providerEndpoints: {} },
+    );
+    await result;
+    expect(log.providerCalls).toEqual([{ method: "disable", params: { providerId: "anthropic" } }]);
+  });
+
+  test("refuses the run when the agent requires a provider the installation has not configured", async () => {
+    const { result } = await execute(
+      { providers: [provider("google", ["gemini"], true)] },
+      { providerEndpoints: endpoints },
+    );
+    expect(await rejectionOf(result)).toMatchObject({
+      message: expect.stringMatching(
+        /requires provider "google", which the installation has not configured/,
+      ),
+    });
+  });
+
+  test("a gateway wins over the installation's providers", async () => {
+    const { result, log } = await execute(
+      { providers: [provider("anthropic", ["anthropic"])] },
+      { modelGateway: GATEWAY, providerEndpoints: endpoints },
+    );
+    await result;
+    expect(log.providerCalls).toEqual([
+      {
+        method: "set",
+        params: {
+          providerId: "anthropic",
+          apiType: "anthropic",
+          baseUrl: `${GATEWAY}/anthropic/v1`,
+          headers: { Authorization: "Bearer turn-jwt" },
+        },
+      },
+    ]);
   });
 });
 
@@ -225,7 +343,11 @@ describe("a model call the gateway refused for a spent run budget", () => {
         },
       );
 
-  async function refusedTurn(failTurn: () => unknown, modelGateway: string | undefined) {
+  async function refusedTurn(
+    failTurn: () => unknown,
+    modelGateway: string | undefined,
+    providerEndpoints?: Record<string, ProviderEndpoint>,
+  ) {
     const events: EngineEvent[] = [];
     const runtime = createAcpRuntime(
       "std",
@@ -236,7 +358,7 @@ describe("a model call the gateway refused for a spent run budget", () => {
         failTurn,
         initMeta: { [AGENT_CONTRACT_META_KEY]: "1.0" },
       }),
-      modelGateway ? { modelGateway } : {},
+      modelGateway ? { modelGateway } : providerEndpoints ? { providerEndpoints } : {},
     );
     const result = runtime.execute(resolvedRun(), {
       tools: new StaticToolRouter([], () => ({ content: [], isError: false })),
@@ -263,6 +385,16 @@ describe("a model call the gateway refused for a spent run budget", () => {
 
   test("is a run error when the agent's model access did not go to the gateway", async () => {
     const { result, events } = await refusedTurn(refused(), undefined);
+    expect(await rejectionOf(result)).toMatchObject({
+      message: expect.stringContaining("model call failed with status 429"),
+    });
+    expect(events.map((e) => e.type)).toContain("run.error");
+  });
+
+  test("is a run error when the agent's model access went to the installation's own provider", async () => {
+    const { result, events } = await refusedTurn(refused(), undefined, {
+      anthropic: { baseURL: "https://api.anthropic.com/v1", headers: { "x-api-key": "k" } },
+    });
     expect(await rejectionOf(result)).toMatchObject({
       message: expect.stringContaining("model call failed with status 429"),
     });

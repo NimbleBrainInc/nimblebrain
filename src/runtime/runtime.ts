@@ -181,6 +181,8 @@ import {
   MODEL_PROVIDER_KEY_ENV,
   MODEL_PROVIDERS,
   type ModelGatewayAccess,
+  type ProviderEndpoint,
+  providerEndpoints,
   providerModelAllowlists,
 } from "../model/registry.ts";
 import { type ModelSlot, parseModelSlotRef } from "../model/slots.ts";
@@ -1445,6 +1447,7 @@ export class Runtime {
       resolveModel: resolveModelFn,
       connectionCredential: runKey ? () => runKey.mintConnectionCredential() : null,
       dev: identityProvider instanceof DevIdentityProvider,
+      providerEndpoints: workerProviderEndpoints(config, gateway),
     });
     warnIfNoModelProvider(config, gateway, agentRuntimes.select(config.execution?.default));
     assertRunCapIsHeld(config, agentRuntimes.select(config.execution?.default));
@@ -7748,6 +7751,18 @@ function modelGatewayAccess(
     );
   }
   return { url: gatewayUrl, fetch: modelGatewayFetch(runKey) };
+}
+
+/**
+ * The installation's own providers, which a worker's agent is routed to when
+ * the installation has no gateway (ADR-0086); with one, none. They hold the
+ * installation's keys: memory only, never logged.
+ */
+function workerProviderEndpoints(
+  config: RuntimeConfig,
+  gateway: ModelGatewayAccess | undefined,
+): Record<string, ProviderEndpoint> {
+  return gateway ? {} : providerEndpoints(config, process.env);
 }
 
 function resolveModel(
