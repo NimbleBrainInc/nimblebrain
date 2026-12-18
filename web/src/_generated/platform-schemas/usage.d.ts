@@ -126,6 +126,14 @@ export declare const UsageToolServer: import("@sinclair/typebox").TObject<{
     entries: import("@sinclair/typebox").TInteger;
 }>;
 export type UsageToolServer = Static<typeof UsageToolServer>;
+export declare const UsageToolCalls: import("@sinclair/typebox").TObject<{
+    key: TOptional<import("@sinclair/typebox").TUnion<[import("@sinclair/typebox").TString, import("@sinclair/typebox").TNull]>>;
+    server: import("@sinclair/typebox").TString;
+    calls: import("@sinclair/typebox").TInteger;
+    failed: import("@sinclair/typebox").TInteger;
+    reported: import("@sinclair/typebox").TInteger;
+}>;
+export type UsageToolCalls = Static<typeof UsageToolCalls>;
 export declare const UsageReportOutput: import("@sinclair/typebox").TObject<{
     scope: import("@sinclair/typebox").TUnsafe<"org" | "user">;
     period: import("@sinclair/typebox").TObject<{
@@ -170,6 +178,13 @@ export declare const UsageReportOutput: import("@sinclair/typebox").TObject<{
     servers: import("@sinclair/typebox").TArray<import("@sinclair/typebox").TObject<{
         server: import("@sinclair/typebox").TString;
         entries: import("@sinclair/typebox").TInteger;
+    }>>;
+    calls: import("@sinclair/typebox").TArray<import("@sinclair/typebox").TObject<{
+        key: TOptional<import("@sinclair/typebox").TUnion<[import("@sinclair/typebox").TString, import("@sinclair/typebox").TNull]>>;
+        server: import("@sinclair/typebox").TString;
+        calls: import("@sinclair/typebox").TInteger;
+        failed: import("@sinclair/typebox").TInteger;
+        reported: import("@sinclair/typebox").TInteger;
     }>>;
     models: import("@sinclair/typebox").TArray<import("@sinclair/typebox").TObject<{
         /** The model string with its provider prefix and date suffix stripped. */

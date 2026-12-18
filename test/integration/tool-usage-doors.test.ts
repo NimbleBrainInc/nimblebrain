@@ -2,7 +2,9 @@
  * Tool usage reports at the doors outside a run (ADR-0084): `/mcp/<wsId>`,
  * a task's outcome read through its `tasks/get`, and the shell's REST door.
  * Each records what the call reported in the usage ledger, attributed to the
- * caller and the workspace, and none hands the report to its caller.
+ * caller and the workspace, and none hands the report to its caller. A call to
+ * a connector at `/mcp` writes one call line whether or not it reported, and a
+ * task counts once, at its acceptance.
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
@@ -24,7 +26,7 @@ import { Runtime } from "../../src/runtime/runtime.ts";
 import type { TaskOwnerContext, Tool, ToolSource } from "../../src/tools/types.ts";
 import { usageMonthDir, usageMonthOf } from "../../src/usage/paths.ts";
 import { USAGE_META_KEY } from "../../src/usage/tool-report.ts";
-import type { ToolUsageLedgerEntry } from "../../src/usage/types.ts";
+import type { CallLedgerEntry, ToolUsageLedgerEntry } from "../../src/usage/types.ts";
 import { devProvider } from "../helpers/dev-provider.ts";
 import { createEchoModel } from "../helpers/echo-model.ts";
 import { MCP_PROTOCOL_VERSION } from "../helpers/mcp-client.ts";
@@ -124,6 +126,28 @@ class MeteredSource implements ToolSource {
   }
 }
 
+const QUIET = "acme-mail";
+
+/** A connector that never reports usage. */
+class QuietSource implements ToolSource {
+  readonly name = QUIET;
+  async start(): Promise<void> {}
+  async stop(): Promise<void> {}
+  async tools(): Promise<Tool[]> {
+    return [
+      {
+        name: `${QUIET}__send`,
+        description: "Sends",
+        inputSchema: { type: "object", properties: {} },
+        source: `mcp:${QUIET}`,
+      },
+    ];
+  }
+  async execute(): Promise<ToolResult> {
+    return { content: textContent("sent"), isError: false };
+  }
+}
+
 let runtime: Runtime;
 let handle: ServerHandle;
 let workDir: string;
@@ -138,6 +162,7 @@ beforeAll(async () => {
   });
   await provisionTestWorkspace(runtime);
   runtime.getRegistryForWorkspace(TEST_WORKSPACE_ID).addSource(new MeteredSource());
+  runtime.getRegistryForWorkspace(TEST_WORKSPACE_ID).addSource(new QuietSource());
   handle = startServer({ runtime, port: 0 });
 });
 
@@ -147,8 +172,8 @@ afterAll(async () => {
   rmSync(workDir, { recursive: true, force: true });
 });
 
-/** Every tool line in the ledger this month, across shards. */
-function toolLines(): ToolUsageLedgerEntry[] {
+/** Every ledger line this month, across shards. */
+function ledgerLines(): (ToolUsageLedgerEntry | CallLedgerEntry)[] {
   const dir = usageMonthDir(workDir, usageMonthOf(new Date()));
   if (!existsSync(dir)) return [];
   return readdirSync(dir)
@@ -157,9 +182,18 @@ function toolLines(): ToolUsageLedgerEntry[] {
       readFileSync(join(dir, f), "utf-8")
         .split("\n")
         .filter(Boolean)
-        .map((l) => JSON.parse(l) as ToolUsageLedgerEntry),
-    )
-    .filter((l) => l.kind === "tool");
+        .map((l) => JSON.parse(l) as ToolUsageLedgerEntry | CallLedgerEntry),
+    );
+}
+
+/** Every tool line in the ledger this month. */
+function toolLines(): ToolUsageLedgerEntry[] {
+  return ledgerLines().filter((l): l is ToolUsageLedgerEntry => l.kind === "tool");
+}
+
+/** Every call line in the ledger this month for one tool. */
+function callLines(tool: string): CallLedgerEntry[] {
+  return ledgerLines().filter((l): l is CallLedgerEntry => l.kind === "call" && l.tool === tool);
 }
 
 /** One 2026-07-28 request at `/mcp/<wsId>`; the raw body text and its parsed message. */
@@ -230,6 +264,37 @@ describe("/mcp/<wsId>", () => {
     });
     expect(lines[0]?.userId).toBeTruthy();
     expect(lines[1]).toMatchObject({ meter: "search.result", status: "estimated" });
+    expect(callLines("search").at(-1)).toMatchObject({
+      server: SOURCE,
+      ok: true,
+      reported: true,
+      clientName: CLIENT,
+      origin: "direct",
+    });
+  });
+
+  it("writes a call line for a connector that reports nothing", async () => {
+    const before = callLines("send").length;
+    const { body } = await mcpPost("tools/call", { name: `${QUIET}__send`, arguments: {} });
+    expect(body.result?.content).toEqual([{ type: "text", text: "sent" }]);
+
+    const lines = callLines("send").slice(before);
+    expect(lines).toEqual([
+      {
+        kind: "call",
+        ts: expect.any(String),
+        origin: "direct",
+        userId: expect.any(String),
+        workspaceId: TEST_WORKSPACE_ID,
+        server: QUIET,
+        tool: "send",
+        ok: true,
+        ms: expect.any(Number),
+        reported: false,
+        clientName: CLIENT,
+      },
+    ]);
+    expect(toolLines().filter((l) => l.server === QUIET)).toEqual([]);
   });
 
   it("never returns a task's report from tasks/get, and records it once however often it is polled", async () => {
@@ -252,6 +317,9 @@ describe("/mcp/<wsId>", () => {
 
     const lines = newLines(0, "research");
     expect(lines).toHaveLength(2);
+    // One call, at the task's acceptance; the polls add its report, not calls.
+    expect(callLines("research")).toHaveLength(1);
+    expect(callLines("research")[0]).toMatchObject({ server: SOURCE, origin: "direct" });
     expect(lines[0]).toMatchObject({
       server: SOURCE,
       tool: "research",
@@ -265,6 +333,7 @@ describe("/mcp/<wsId>", () => {
 describe("REST door", () => {
   it("records a shell call's report, and answers without it", async () => {
     const before = toolLines().length;
+    const callsBefore = callLines("search").length;
     const res = await fetch(
       `http://localhost:${handle.port}/v1/workspaces/${TEST_WORKSPACE_ID}/tools/call`,
       {
@@ -286,5 +355,7 @@ describe("REST door", () => {
     });
     expect(lines[0]?.userId).toBeTruthy();
     expect(lines[0]).not.toHaveProperty("clientName");
+    // The shell's own calls are UI plumbing: no call line.
+    expect(callLines("search")).toHaveLength(callsBefore);
   });
 });

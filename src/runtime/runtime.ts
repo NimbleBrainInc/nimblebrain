@@ -306,6 +306,7 @@ import { captureAutomationCreated } from "../telemetry/automation.ts";
 import { telemetryCatalogId } from "../telemetry/catalog-id.ts";
 import { TelemetryManager } from "../telemetry/manager.ts";
 import { PostHogEventSink } from "../telemetry/posthog-sink.ts";
+import { type BuiltinSources, createBuiltinSources } from "../tools/builtin-sources.ts";
 import {
   type ConnectorPort,
   connectorPortForSource,
@@ -1130,8 +1131,11 @@ export class Runtime {
         ...(ctx.runTrigger ? { trigger: ctx.runTrigger } : {}),
       };
     });
-    const telemetrySink = new PostHogEventSink(telemetryManager);
-    const events = buildRuntimeEventSink(declaredConfig, telemetrySink);
+    // One set of the kernel's own sources for every sink that tells a
+    // connector's call from the kernel's: telemetry and the usage ledger.
+    const builtinSources = createBuiltinSources();
+    const telemetrySink = new PostHogEventSink(telemetryManager, builtinSources);
+    const events = buildRuntimeEventSink(declaredConfig, telemetrySink, builtinSources);
     registerBuiltinCredentialStoreBackends();
     const credentialStore = createCredentialStore({
       workDir,
@@ -1556,8 +1560,9 @@ export class Runtime {
       // A connector may never take the name of a source the runtime registers
       // itself; install and boot both read that from the reserved set.
       assertRuntimeSourceNamesReserved([systemTools.name, ...platformSources.map((s) => s.name)]);
-      // Telemetry counts calls to connector tools apart from the kernel's own.
-      telemetrySink.addBuiltinSources(platformSources.map((s) => s.name));
+      // Telemetry and the usage ledger count calls to connector tools apart
+      // from the kernel's own.
+      builtinSources.add(platformSources.map((s) => s.name));
       // Identified telemetry names a connector by its catalog id, never by the
       // name it was installed under, which someone may have chosen.
       telemetrySink.setConnectorResolver(async (owner, serverName) => {
@@ -7883,10 +7888,15 @@ function buildEventSink(config: Pick<RuntimeConfig, "workDir" | "events" | "logg
 function buildRuntimeEventSink(
   config: Pick<RuntimeConfig, "workDir" | "events" | "logging">,
   telemetry: PostHogEventSink,
+  builtinSources: BuiltinSources,
 ): EventSink {
   // Always attached: a person can turn telemetry on while the runtime runs, and
   // the sink drops every event while it is off or undecided.
-  return new MultiEventSink([buildEventSink(config), new MetricsEventSink(), telemetry]);
+  return new MultiEventSink([
+    buildEventSink(config),
+    new MetricsEventSink(builtinSources),
+    telemetry,
+  ]);
 }
 
 function buildSkills(

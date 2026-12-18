@@ -43,7 +43,8 @@ const USAGE_REPORT_DESCRIPTION =
   'pair it with `groupBy: "user"` for a per-user breakdown. ' +
   "`workspaceId`, `userId`, `model`, and `origin` narrow the calls counted. " +
   "Tool usage comes back in `tools` by server, meter and unit, split further by " +
-  "`toolGroupBy` when set, and `servers` lists the servers that reported any.";
+  "`toolGroupBy` when set, and `servers` lists the servers that reported any. " +
+  "`calls` counts every connector call by server, whether or not it reported usage.";
 
 /**
  * Resolve the owner filter and scope for a request, enforcing the org-admin
