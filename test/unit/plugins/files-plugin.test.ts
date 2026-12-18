@@ -17,6 +17,7 @@ import { fileKind, isAllowed, recordedType } from "../../../packages/files/src/m
 import { COMPLETION_GRACE_MS, sweepUploads } from "../../../packages/files/src/private.ts";
 import { callTool, envOf } from "../../../packages/files/src/server.ts";
 import { Store } from "../../../packages/files/src/store.ts";
+import { tablePreview } from "../../../packages/files/src/text.ts";
 import { parseRange, Transfers } from "../../../packages/files/src/transfer.ts";
 import {
   buildZip,
@@ -45,6 +46,7 @@ type Result = {
 };
 
 let quota: number | undefined;
+let tablePreviewBytes: number | undefined;
 const env = () =>
   envOf({
     store,
@@ -53,6 +55,7 @@ const env = () =>
     uploadTtlMs: 60_000,
     downloadTtlMs: 30_000,
     ...(quota === undefined ? {} : { ownerQuotaBytes: quota }),
+    ...(tablePreviewBytes === undefined ? {} : { tablePreviewBytes }),
   });
 /** The host context's `now`: what every record is stamped with, apart from the transfer clock. */
 const NOW = "2031-02-01T12:00:00.000Z";
@@ -82,6 +85,7 @@ beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), "files-plugin-"));
   clock = T0;
   quota = undefined;
+  tablePreviewBytes = undefined;
   fresh();
 });
 
@@ -524,6 +528,104 @@ describe("the transfer handler", () => {
     for (const bad of [...aliases, `${url}=`, `${url}%21`]) {
       expect((await transfers.handle(new Request(bad))).status).toBe(404);
     }
+  });
+});
+
+describe("a table read under a preview bound", () => {
+  const LEDGER = ["site,amount", ...Array.from({ length: 40 }, (_, i) => `Site ${i},${i}.50`)].join(
+    "\n",
+  );
+  const table = (filename = "ledger.csv", mimeType = "text/csv", body = LEDGER) =>
+    created({ manifest: { filename, mimeType }, body, encoding: "text" });
+  const text = (r: Result) => r.content.find((c) => c.type === "text")?.text ?? "";
+
+  test("a table over the bound answers its first whole rows, the count, and where to query it", async () => {
+    tablePreviewBytes = 100;
+    const file = await table();
+    const r = await call("read", { id: file.id }, person);
+    const answer = r.structuredContent as Answer;
+    expect(answer.truncated).toBe(true);
+    expect(Buffer.byteLength(answer.extractedText)).toBeLessThanOrEqual(100);
+    // Whole rows only: a row cut short would be read as a smaller amount.
+    expect(answer.extractedText.endsWith("\n")).toBe(true);
+    const shown = answer.extractedText.trimEnd().split("\n");
+    expect(LEDGER.startsWith(answer.extractedText)).toBe(true);
+    expect(text(r)).toContain(`[Preview: the first ${shown.length} of 41 rows.`);
+    expect(text(r)).toContain("search your tools for one that queries datasets");
+    expect(text(r)).toContain(`files://${file.id}`);
+    // The advice names what answers the question, never a tool or a plugin.
+    expect(text(r)).not.toContain("__");
+    // The link to the file is answered as on every read.
+    expect(r.content[0]).toMatchObject({ type: "resource_link", uri: `files://${file.id}` });
+  });
+
+  test("a table that fits is read whole, with no advice", async () => {
+    tablePreviewBytes = 10_000;
+    const file = await table();
+    const r = await call("read", { id: file.id }, person);
+    expect(r.structuredContent).toMatchObject({ extractedText: LEDGER, truncated: false });
+    expect(text(r)).not.toContain("Preview");
+  });
+
+  test("with no bound a table reads like any text", async () => {
+    const file = await table();
+    const r = await call("read", { id: file.id, maxBytes: 100 }, person);
+    expect((r.structuredContent as Answer).extractedText).toBe(LEDGER.slice(0, 100));
+    expect(text(r)).not.toContain("Preview");
+    expect(text(r)).toContain("`read` answers no more of this file's text");
+  });
+
+  test("the bound is for tables: other text is read to its own bound", async () => {
+    tablePreviewBytes = 100;
+    const note = await created({
+      manifest: { filename: "notes.md", mimeType: "text/markdown" },
+      body: LEDGER,
+      encoding: "text",
+    });
+    const r = await call("read", { id: note.id }, person);
+    expect(r.structuredContent).toMatchObject({ extractedText: LEDGER, truncated: false });
+  });
+
+  test("a smaller maxBytes still bounds the preview, and a TSV is a table too", async () => {
+    tablePreviewBytes = 1_000;
+    const file = await table(
+      "ledger.tsv",
+      "text/tab-separated-values",
+      LEDGER.replaceAll(",", "\t"),
+    );
+    const r = await call("read", { id: file.id, maxBytes: 60 }, host);
+    const answer = r.structuredContent as Answer;
+    expect(Buffer.byteLength(answer.extractedText)).toBeLessThanOrEqual(60);
+    expect(answer.truncated).toBe(true);
+    expect(text(r)).toContain("of 41 rows");
+  });
+
+  test("a workbook's first sheet is previewed as its rows", async () => {
+    tablePreviewBytes = 40;
+    const begun = await ok("begin_upload", {
+      filename: "book.xlsx",
+      mimeType: XLSX_MIME,
+      size: xlsxWithRows(30).byteLength,
+      source: "app",
+    });
+    await transfers.handle(new Request(begun.url, { method: "PUT", body: xlsxWithRows(30) }));
+    const done = await ok("complete_upload", { uploadId: begun.uploadId });
+    const r = await call("read", { id: done.file.id }, person);
+    expect((r.structuredContent as Answer).truncated).toBe(true);
+    expect(text(r)).toContain("of 30 rows");
+  });
+
+  test("rows are counted where they end: a line break inside a quoted cell is not one", () => {
+    const quoted = 'a,b\n1,"two\nlines"\n3,4\n';
+    expect(tablePreview(quoted, 5)).toEqual({ text: "a,b\n", shown: 1, rows: 3 });
+    expect(tablePreview(quoted, 20)).toEqual({ text: 'a,b\n1,"two\nlines"\n', shown: 2, rows: 3 });
+    expect(tablePreview(quoted, 1_000)).toBeNull();
+    // No final line break: the last row still counts.
+    expect(tablePreview("a\nb\nc", 4)).toEqual({ text: "a\nb\n", shown: 2, rows: 3 });
+  });
+
+  test("a first row longer than the bound is cut at a character, so a preview is never empty", () => {
+    expect(tablePreview("ééééé,1\n2,3\n", 5)).toEqual({ text: "éé", shown: 1, rows: 2 });
   });
 });
 

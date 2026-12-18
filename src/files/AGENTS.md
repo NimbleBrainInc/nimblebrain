@@ -28,6 +28,8 @@ code implements. The built-in implementation is `packages/files/` (`packages/fil
 - **The per-file limit is one value**: `files.maxFileSize` is passed to the bound server as
   `NB_FILES_MAX_FILE_BYTES` (`filesServerEnv`, `contract.ts`) when it starts, so the intake and
   `begin_upload` never disagree. Never give the plugin a limit of its own in `mcp.json`.
+  The table preview bound travels the same way (`NB_FILES_TABLE_PREVIEW_BYTES`), set only
+  while a datasets implementation is bound (`src/datasets/AGENTS.md`).
 - **Check before opening any upload**: count, each size, the total, the host's own type
   allowlist. **The allowlist is host configuration** (`files.allowedTypes`, default
   `DEFAULT_ALLOWED_TYPES` in `mime.ts`), not the contract's: the contract leaves type policy
@@ -104,7 +106,10 @@ code implements. The built-in implementation is `packages/files/` (`packages/fil
   - A connector's host-resources read and list (`src/host-resources/resolver.ts`): `list`
     followed to its last cursor, the type filter exact.
 - **The model's view of an attachment comes from `read`**, with `maxExtractedTextSize` (at
-  most the contract's 1 MiB) as `maxBytes`. The kernel runs no parser.
+  most the contract's 1 MiB) as `maxBytes`. The kernel runs no parser. While a datasets
+  implementation is bound, a table (`isTableType`) is read for no more than the preview bound,
+  and one that does not fit is followed by `tablePreviewNote` in place of `TRUNCATED_NOTE`:
+  `files__read` would answer the same preview, so the note points at querying instead.
 
 ## Runs and purges
 

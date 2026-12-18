@@ -80,7 +80,7 @@ import {
   type ListOptions,
   type StoredMessage,
 } from "../conversation/types.ts";
-import { DATASETS_CONTRACT } from "../datasets/contract.ts";
+import { DATASETS_CONTRACT, TABLE_PREVIEW_BYTES } from "../datasets/contract.ts";
 import { createDatasetsLoader } from "../datasets/loader.ts";
 import { collectSchemaReads } from "../engine/call-tool.ts";
 import { textContent } from "../engine/content-helpers.ts";
@@ -1742,8 +1742,19 @@ export class Runtime {
         overlays,
         this.getConsentLedger(),
         guards,
-        // The operator's per-file limit is the files server's too, by the host's launch convention.
-        new Map([[FILES_CONTRACT, filesServerEnv(this.getFilesConfig().maxFileSize)]]),
+        // The operator's per-file limit is the files server's too, by the host's launch
+        // convention, and so is the table preview bound while something queries tables.
+        new Map([
+          [
+            FILES_CONTRACT,
+            filesServerEnv(
+              this.getFilesConfig().maxFileSize,
+              resolved.bindings.some((b) => b.contract === DATASETS_CONTRACT)
+                ? TABLE_PREVIEW_BYTES
+                : undefined,
+            ),
+          ],
+        ]),
         // The files a datasets call names are brought in through the files
         // contract before the call is sent (datasets CONTRACT.md §5).
         new Map([[DATASETS_CONTRACT, createDatasetsLoader({ files: () => this._files })]]),
@@ -4883,6 +4894,15 @@ export class Runtime {
   announceFilesChange(ownerId: string): void {
     const name = CONTRACT_SOURCE_NAMES.get(FILES_CONTRACT);
     if (name) this.announceIdentitySourceChange(name, ownerId);
+  }
+
+  /**
+   * How much of a table an attachment shows the model, or undefined to show it like
+   * any text: the preview bound, while a datasets implementation is bound to query
+   * the rest (ADR-0085).
+   */
+  getTablePreviewBytes(): number | undefined {
+    return this._boundServers.has(DATASETS_CONTRACT) ? TABLE_PREVIEW_BYTES : undefined;
   }
 
   /** The `maxBytes` the kernel passes to the files plugin's `read`: the text budget, within the contract's bound. */

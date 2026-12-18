@@ -39,7 +39,13 @@ The agent uses two tools:
 - `datasets__describe` reads one table and reports its columns, what each looks like, example values, the row count, the first and last rows, and the rows that look like totals.
 - `datasets__query` runs one read-only SQL `SELECT` over up to five tables, each a file or a sheet of one, and returns at most 200 rows.
 
-Only the result of a query reaches the model, never the file, so a large export costs no more to ask about than a small one.
+The model is shown the first rows of a large table, never all of it, and works the answer out with a query, so a large export costs no more to ask about than a small one.
+
+## What the model sees of a table
+
+A table of up to 8 KB of text is shown to the model whole, when you attach it and when the agent reads it with `files__read`. A larger one is shown as a preview: its first whole rows, enough to see the title lines and the header, followed by a note that the rest is not shown and that a total or a count needs a query. `files__read` also says how many rows the table has.
+
+In the conversation, a CSV or TSV the agent read appears as a chip with its name. Click it to open the contents in the [Artifacts panel](/using/chat/#the-artifacts-panel), with **Copy** and **Download**. An Excel file appears as a download.
 
 A query can read the files it names and nothing else, cannot change them, and is stopped if it runs too long. Your files stay yours: the agent can query only files you could open in **Files**, in the workspace you are in.
 

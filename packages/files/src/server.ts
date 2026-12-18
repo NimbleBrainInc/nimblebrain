@@ -94,6 +94,8 @@ export interface ServerOptions {
   maxFileBytes?: number;
   /** The bytes one owner's files may hold in a workspace; no bound when absent. */
   ownerQuotaBytes?: number;
+  /** The most of a table's text `read` answers before it answers a preview; no preview when absent. */
+  tablePreviewBytes?: number;
   /** The built screen's HTML file; a placeholder page when absent. */
   screenPath?: string;
 }
@@ -160,6 +162,7 @@ export function envOf(opts: ServerOptions): PrivateEnv {
     downloadTtlMs: Math.min(opts.downloadTtlMs ?? MAX_DOWNLOAD_TTL_MS, MAX_DOWNLOAD_TTL_MS),
     maxFileBytes: opts.maxFileBytes ?? DEFAULT_MAX_FILE_BYTES,
     ownerQuotaBytes: opts.ownerQuotaBytes ?? null,
+    tablePreviewBytes: opts.tablePreviewBytes ?? null,
   };
 }
 
@@ -256,8 +259,8 @@ async function runPublic<T extends Tool>(
 ) {
   const read = READ[tool];
   if (read) {
-    const { output, row } = await read(env, caller, input);
-    return success(output, [fileLink(row), { type: "text", text: pub.readText(output) }]);
+    const { output, row, preview } = await read(env, caller, input);
+    return success(output, [fileLink(row), { type: "text", text: pub.readText(output, preview) }]);
   }
   const one = ONE_FILE[tool];
   if (one) {

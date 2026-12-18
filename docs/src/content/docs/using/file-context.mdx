@@ -25,14 +25,14 @@ Attached files appear as chips below the input. Remove a file by clicking the X 
 | Word | `.docx` | Document text and structure |
 | Excel | `.xlsx` | Tabular data |
 | Images | `.png`, `.jpg`, `.jpeg`, `.gif`, `.webp` | The image itself (visual analysis) |
-| Plain text | `.txt`, `.md`, `.csv`, `.json`, `.xml` | File contents as-is |
+| Plain text | `.txt`, `.md`, `.csv`, `.tsv`, `.json`, `.xml` | File contents as-is |
 
 ## How it works
 
 When you attach a file to a message:
 
 1. Every file of the message is checked (count, size, type), then stored by the files plugin under your account, all or none
-2. For a text, Word, Excel or other document, its text is read from the plugin, up to `maxExtractedTextSize` (200 KB by default)
+2. For a text, Word, Excel or other document, its text is read from the plugin, up to `maxExtractedTextSize` (200 KB by default). A CSV, TSV or Excel sheet over 8 KB is read as its first rows, with a note telling the agent to query the rest ([Spreadsheets and CSV files](/using/spreadsheets/#what-the-model-sees-of-a-table))
 3. That text is included as context in the conversation; an image or a PDF goes to the model as the file itself when the model takes it, and a PDF a model cannot take is read as text
 4. The agent can reference the file content when responding
 

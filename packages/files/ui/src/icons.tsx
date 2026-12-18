@@ -215,6 +215,7 @@ export function FileTypeIcon({
   if (mimeType.startsWith("font/")) return <TypeIcon size={size} />;
   if (
     mimeType === "text/csv" ||
+    mimeType === "text/tab-separated-values" ||
     mimeType.includes("spreadsheet") ||
     mimeType.includes("xlsx") ||
     mimeType.includes("excel")
