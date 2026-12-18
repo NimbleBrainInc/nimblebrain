@@ -217,3 +217,25 @@ export class ModelNotAllowedError extends Error {
     this.name = "ModelNotAllowedError";
   }
 }
+
+/** A run term only a spend gate or the model gateway's grant can hold. */
+export type BudgetTerm = "spend_accounts" | "max_run_input_tokens";
+
+/**
+ * Thrown at the door, before a run starts, when the run has a spend budget
+ * (spend accounts or an input-token cap), the default agent runtime has no
+ * spend gate, and the installation has no model gateway to hold the run to
+ * its grant (ADR-0086). Retrying cannot fix it: the installation needs a
+ * gateway, or the run must drop its budget. `code` reaches the chat as the
+ * stream error's code, so the chat states the fix and offers no retry.
+ */
+export class BudgetNeedsGatewayError extends Error {
+  readonly code = "budget_needs_gateway";
+  constructor(public readonly term: BudgetTerm) {
+    const budget = term === "spend_accounts" ? "spend accounts" : "an input-token cap";
+    super(
+      `This run has a spend budget (${budget}), and this installation has no model gateway to hold it. Configure execution.modelGateway, or remove the budget.`,
+    );
+    this.name = "BudgetNeedsGatewayError";
+  }
+}

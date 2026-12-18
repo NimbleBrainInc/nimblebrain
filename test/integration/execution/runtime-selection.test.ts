@@ -1,8 +1,10 @@
 /**
  * The door executes a run on the runtime `execution.default` names when that
- * runtime can hold the run to its terms, else on the native runtime, and a
- * conversation outlives any one runtime: every turn is recorded in the
- * engine's vocabulary, so the next turn replays it whichever runtime runs it.
+ * runtime can hold the run to its terms. A budgeted run it cannot hold runs on
+ * the native runtime where the installation has a model gateway, and is
+ * refused before it starts where it has none (ADR-0086). A conversation
+ * outlives any one runtime: every turn is recorded in the engine's vocabulary,
+ * so the next turn replays it whichever runtime runs it.
  */
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
@@ -11,9 +13,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { LanguageModelV4, LanguageModelV4Prompt } from "@ai-sdk/provider";
 import { nativeFallbackTotal } from "../../../src/api/metrics.ts";
+import type { ExecutionConfig } from "../../../src/config/execution.ts";
 import type { ConversationEvent } from "../../../src/conversation/types.ts";
 import { createAcpRuntime } from "../../../src/execution/acp/acp-runtime.ts";
 import type { UserIdentity } from "../../../src/identity/provider.ts";
+import { BudgetNeedsGatewayError, type BudgetTerm } from "../../../src/runtime/errors.ts";
 import { Runtime } from "../../../src/runtime/runtime.ts";
 import type { RuntimeConfig, TaskRequest } from "../../../src/runtime/types.ts";
 import { usageMonthDir, usageMonthOf } from "../../../src/usage/paths.ts";
@@ -130,6 +134,24 @@ async function fallbacksDuring(act: () => Promise<unknown>): Promise<Record<stri
   };
 }
 
+/**
+ * A model gateway the door sees configured. It never answers, so it does not
+ * say it enforces grants and holds no run to one; the runtime's models stay
+ * the injected one.
+ */
+const GATEWAY = "http://model-gateway.invalid";
+
+/** Run `act` with `execution` as the installation's execution config, then restore it. */
+async function withExecution<T>(execution: ExecutionConfig, act: () => Promise<T>): Promise<T> {
+  const configured = config.execution;
+  config.execution = execution;
+  try {
+    return await act();
+  } finally {
+    config.execution = configured;
+  }
+}
+
 /** The runtime each `execution.bound` of a task run names, from the run's own sink. */
 async function taskRuntimeOf(request: TaskRequest): Promise<string[]> {
   const bound: string[] = [];
@@ -239,37 +261,77 @@ describe("runtime selection", () => {
     expect(title?.runtime).toBeUndefined();
   });
 
-  test("a run that names spend accounts executes on the native runtime when the default has no spend gate", async () => {
-    config.execution = { ...config.execution, default: "scripted-acp" };
+  test("with a gateway that holds no grant, a run that names spend accounts executes on the native runtime", async () => {
     let bound: string[] = [];
-    const moved = await fallbacksDuring(async () => {
-      bound = await taskRuntimeOf({
-        prompt: "budgeted",
-        workspaceId: TEST_WORKSPACE_ID,
-        identity: USER,
-        spendAccounts: [{ id: "t:1", unit: "input_tokens", remaining: 1_000_000 }],
-      });
-    });
+    const moved = await withExecution({ default: "scripted-acp", modelGateway: GATEWAY }, () =>
+      fallbacksDuring(async () => {
+        bound = await taskRuntimeOf({
+          prompt: "budgeted",
+          workspaceId: TEST_WORKSPACE_ID,
+          identity: USER,
+          spendAccounts: [{ id: "t:1", unit: "input_tokens", remaining: 1_000_000 }],
+        });
+      }),
+    );
 
     expect(bound).toEqual(["native"]);
     expect(moved).toEqual({ spend_accounts: 1, max_run_input_tokens: 0 });
   });
 
-  test("a run that caps its input tokens executes on the native runtime when the default has no spend gate", async () => {
-    config.execution = { ...config.execution, default: "scripted-acp" };
+  test("with a gateway that holds no grant, a run that caps its input tokens executes on the native runtime", async () => {
     let bound: string[] = [];
-    const moved = await fallbacksDuring(async () => {
-      bound = await taskRuntimeOf({
-        prompt: "capped",
-        workspaceId: TEST_WORKSPACE_ID,
-        identity: USER,
-        maxRunInputTokens: 1_000_000,
-      });
-    });
+    const moved = await withExecution({ default: "scripted-acp", modelGateway: GATEWAY }, () =>
+      fallbacksDuring(async () => {
+        bound = await taskRuntimeOf({
+          prompt: "capped",
+          workspaceId: TEST_WORKSPACE_ID,
+          identity: USER,
+          maxRunInputTokens: 1_000_000,
+        });
+      }),
+    );
 
     expect(bound).toEqual(["native"]);
     expect(moved).toEqual({ spend_accounts: 0, max_run_input_tokens: 1 });
   });
+
+  const budgets: [BudgetTerm, Pick<TaskRequest, "spendAccounts" | "maxRunInputTokens">][] = [
+    [
+      "spend_accounts",
+      { spendAccounts: [{ id: "t:3", unit: "input_tokens", remaining: 1_000_000 }] },
+    ],
+    ["max_run_input_tokens", { maxRunInputTokens: 1_000_000 }],
+  ];
+  for (const [term, budget] of budgets) {
+    test(`without a gateway, a run with ${term} is refused before it starts, naming the fix`, async () => {
+      config.execution = { ...config.execution, default: "scripted-acp" };
+      const promptsBefore = prompts.length;
+      const agentPromptsBefore = agentLog.prompts.length;
+      const events: string[] = [];
+      let thrown: unknown;
+      const moved = await fallbacksDuring(async () => {
+        try {
+          await runtime.executeTask(
+            { prompt: "refused", workspaceId: TEST_WORKSPACE_ID, identity: USER, ...budget },
+            { emit: (event) => events.push(event.type) },
+          );
+        } catch (err) {
+          thrown = err;
+        }
+      });
+
+      expect(thrown).toBeInstanceOf(BudgetNeedsGatewayError);
+      const refusal = thrown as BudgetNeedsGatewayError;
+      expect(refusal.code).toBe("budget_needs_gateway");
+      expect(refusal.term).toBe(term);
+      expect(refusal.message).toContain("Configure execution.modelGateway, or remove the budget.");
+      // Nothing started: no event, no model call, no agent turn, no fallback.
+      expect(events).toEqual([]);
+      expect(prompts.length).toBe(promptsBefore);
+      expect(agentLog.prompts.length).toBe(agentPromptsBefore);
+      expect(moved).toEqual({ spend_accounts: 0, max_run_input_tokens: 0 });
+    });
+  }
 
   test("a run with neither executes on the default", async () => {
     config.execution = { ...config.execution, default: "scripted-acp" };

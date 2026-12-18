@@ -32,7 +32,7 @@ import {
  * The runtime reads the answer from `.env` alone: `NB_AGENT_RUNTIME` names a
  * subscription's worker, else `NB_LOCAL_MODEL` a local model, else a model
  * key is the hosted provider's. A subscription keeps a saved key or local
- * model: a run with a spend budget runs on NimbleBrain's own engine, on that.
+ * model, so switching back to it needs nothing new.
  */
 
 /** The subscription sources, by the runtime that serves each. */
