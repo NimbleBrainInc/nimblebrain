@@ -95,7 +95,7 @@ Only workspace-level events are written to this log; conversation streaming even
 {"ts":"2026-03-25T14:30:04.000Z","event":"tool.promoted","runId":"abc123","toolName":"postgres__query"}
 ```
 
-**`bridge.tool.done`** — A tool call made outside an agent run completed: one line per call, with the tool `name`, `ok`, `ms`, the caller's `userId` and the `workspaceId`. `via` names the door: `shell` for the web app's own calls, `app` for an app view, `mcp` for an outside MCP client at `/mcp/<wsId>`, which also carries its self-reported `clientName` when it gives one. A call that only asked the client for input is recorded once, when its retry completes.
+**`bridge.tool.done`** — A tool call made outside an agent run completed: one line per call, with the tool `name`, `ok`, `ms`, the caller's `userId` and the `workspaceId`. `via` names the door: `shell` for the web app's own calls, `app` for an app view, `mcp` for an outside MCP client at `/mcp/<wsId>`, which also carries its self-reported `clientName` when it gives one. A call that only asked the client for input is recorded once, when its retry completes. When the tool reported what the call used, the line carries it as `usage`: one entry per meter, as the server sent it (see [Usage ledger](#usage-ledger)).
 
 **`http.error`** — An HTTP-level error surfaced in the workspace.
 
@@ -148,6 +148,18 @@ cat ~/.nimblebrain/logs/workspace/2026-03-25.jsonl \
 <Aside type="tip">
   This log captures workspace events, not per-run token usage or cost. For run-level token counts and estimated cost, query the agent's `usage__report` tool instead.
 </Aside>
+
+## Usage ledger
+
+Spend is recorded apart from these logs, in the usage ledger: one JSONL file per process per month at `{workDir}/usage/<YYYY-MM>/`, kept for `usage.ledger.retentionMonths` (default 24). `usage__report` reads it, and nothing else. It holds three kinds of line:
+
+- **A model call**: one line per priced call, with its tokens, its model and the rates it was priced at. A line with no `kind`, or `kind: "model"`, is one.
+- **A tool report entry** (`kind: "tool"`): what a tool call reported using, one line per entry of the server's [usage report](/server-sdk/usage/). It carries the `server` and bare `tool`, the entry as received (`meter`, a decimal-string `quantity`, `unit`, `status`, and `cost` when the provider gave one), and the attribution a model call's line carries (`userId`, `workspaceId`, `origin`, and the `conversationId` and `runId` of a call made in a run). A call made at `/mcp/<wsId>` also carries the outside client's self-reported `clientName`. A task's report is recorded once, when its outcome is first read.
+- **A connector call** (`kind: "call"`): one line per completed call to a connector, whether or not it reported usage. It carries the `server` and bare `tool`, `ok`, `ms`, `reported` (whether the result carried a usage report), and the attribution a tool report entry carries. Calls to the platform's own tools, the web app's own calls, and held calls or calls refused before they reached the connector are not recorded; a task started at `/mcp/<wsId>` is one call, recorded when it is accepted.
+
+  A tool line's `origin` is `chat` or `task` for a call made in a chat or a task run, and `direct` for a call a person or their client made outside any run: at `/mcp/<wsId>`, through the REST tool-call doors, or a task outcome read at `/mcp/<wsId>`. `system` is the platform's own work, and a model call is never `direct`.
+
+A call with no report writes nothing, which means its usage is unknown, not zero. A report that fails its [schema](https://schemas.nimblebrain.ai/usage/v1/usage.schema.json) is dropped whole. `usage__report` sums tool lines apart from model calls, into `tools`, by server, meter and unit; they change no token or model cost total. With `toolGroupBy` (`server`, `meter`, `workspace`, `user`, `client` or `origin`) each row is also split by that dimension and carries its value as `key`; a `client` row of calls that named no client has a null `key`. `servers` lists each server that reported usage in the period with its entry count. The `workspaceId`, `userId`, `origin` and date filters apply to tool lines as to model calls; a `model` filter leaves every tool line out. Each entry is also counted in the `nb_tool_usage_reports_total{server, status}` metric.
 
 ## Log rotation
 

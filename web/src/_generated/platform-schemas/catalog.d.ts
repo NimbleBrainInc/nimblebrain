@@ -118,7 +118,8 @@ export declare const PlatformToolCatalog: {
                 workspaceId: import("@sinclair/typebox").TOptional<import("@sinclair/typebox").TString>;
                 userId: import("@sinclair/typebox").TOptional<import("@sinclair/typebox").TString>;
                 model: import("@sinclair/typebox").TOptional<import("@sinclair/typebox").TString>;
-                origin: import("@sinclair/typebox").TOptional<import("@sinclair/typebox").TUnsafe<"chat" | "system" | "task">>;
+                origin: import("@sinclair/typebox").TOptional<import("@sinclair/typebox").TUnsafe<"chat" | "direct" | "system" | "task">>;
+                toolGroupBy: import("@sinclair/typebox").TOptional<import("@sinclair/typebox").TUnsafe<"client" | "meter" | "origin" | "server" | "user" | "workspace">>;
             }>;
         };
     };

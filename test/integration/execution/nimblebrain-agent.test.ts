@@ -17,6 +17,7 @@ import { createNimbleBrainAgentDriver } from "../../../src/execution/acp/drivers
 import { createNativeRuntime } from "../../../src/execution/native-runtime.ts";
 import type { AgentRuntime, ResolvedRun } from "../../../src/execution/types.ts";
 import { DEV_IDENTITY } from "../../../src/identity/providers/dev.ts";
+import { providerEndpoints } from "../../../src/model/registry.ts";
 import { Runtime } from "../../../src/runtime/runtime.ts";
 import { agentCommand, agentConnection } from "../../helpers/acp/nimblebrain-agent-driver.ts";
 import { devProvider } from "../../helpers/dev-provider.ts";
@@ -551,4 +552,112 @@ describe("nimblebrain-agent through the door", () => {
       rmSync(workDir, { recursive: true, force: true });
     }
   }, 60_000);
+});
+
+// Without a gateway, a worker reaches a local model server only through the
+// route the runtime hands it (`providers/set`): the agent has no key or endpoint
+// of its own for `local`. A server configured with no key gets no Authorization
+// header, and the agent reports the server's usage, which the record carries.
+
+const LOCAL_MODEL = "local:llama3.2:3b";
+const LOCAL_USAGE = { prompt_tokens: 1200, completion_tokens: 20, total_tokens: 1220 };
+
+/** A streaming Chat Completions server: a tool call first, then text, each with usage. */
+function startFakeLocalServer() {
+  const requests: { path: string; headers: Headers; body: Record<string, unknown> }[] = [];
+  const sse = (chunks: unknown[]) =>
+    new Response(
+      `${chunks.map((c) => `data: ${JSON.stringify(c)}\n\n`).join("")}data: [DONE]\n\n`,
+      {
+        headers: { "content-type": "text/event-stream" },
+      },
+    );
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(req) {
+      const body = (await req.json()) as Record<string, unknown>;
+      requests.push({ path: new URL(req.url).pathname, headers: req.headers, body });
+      const messages = body.messages as { role: string }[];
+      const afterTool = messages[messages.length - 1]?.role === "tool";
+      const base = { id: "c1", object: "chat.completion.chunk", created: 0, model: body.model };
+      const delta = afterTool
+        ? { content: "The tool says: shipped Oct 20" }
+        : {
+            tool_calls: [
+              {
+                index: 0,
+                id: "call_1",
+                type: "function",
+                function: { name: "lookup_order", arguments: '{"orderId":"8812"}' },
+              },
+            ],
+          };
+      return sse([
+        {
+          ...base,
+          choices: [{ index: 0, delta, finish_reason: afterTool ? "stop" : "tool_calls" }],
+        },
+        { ...base, choices: [], usage: LOCAL_USAGE },
+      ]);
+    },
+  });
+  return {
+    baseUrl: `http://127.0.0.1:${server.port}/v1`,
+    requests,
+    close: () => server.stop(true),
+  };
+}
+
+describe("nimblebrain-agent on a local model server, without a gateway", () => {
+  test("the run completes through the runtime's route, unauthorized, with usage reported", async () => {
+    const server = startFakeLocalServer();
+    try {
+      const agent = createAcpRuntime(
+        "nimblebrain-agent",
+        createNimbleBrainAgentDriver(),
+        agentConnection({}, {}),
+        {
+          providerEndpoints: providerEndpoints(
+            { providers: { local: { baseURL: server.baseUrl } } },
+            {},
+          ),
+        },
+      );
+      const calls: ToolCall[] = [];
+      const router = new StaticToolRouter([LOOKUP_ORDER], (call) => {
+        calls.push(call);
+        return { content: [{ type: "text", text: "shipped Oct 20" }], isError: false };
+      });
+      const events: EngineEvent[] = [];
+      const run = resolvedRun();
+      const result = await agent.execute(
+        { ...run, config: { ...run.config, model: LOCAL_MODEL } },
+        { tools: router, events: { emit: (e) => events.push(e) }, billSummary: () => {} },
+      );
+
+      expect(result.stopReason).toBe("complete");
+      expect(result.output.trim()).toBe("The tool says: shipped Oct 20");
+      expect(calls.map((c) => [c.name, c.input])).toEqual([["lookup_order", { orderId: "8812" }]]);
+
+      // Both model calls went to the local server, as the server's own model id.
+      expect(server.requests.map((r) => [r.path, r.body.model])).toEqual([
+        ["/v1/chat/completions", "llama3.2:3b"],
+        ["/v1/chat/completions", "llama3.2:3b"],
+      ]);
+      // No key configured, so nothing authorizes the calls.
+      for (const r of server.requests) expect(r.headers.get("authorization")).toBeNull();
+
+      // Each call's usage is the server's, as the agent reported it.
+      const priced = events.filter(
+        (e): e is EngineEventOf<"llm.done"> => e.type === "llm.done" && !e.data.transcriptOnly,
+      );
+      expect(priced.reduce((n, e) => n + e.data.usage.inputTokens, 0)).toBe(2 * 1200);
+      expect(priced.reduce((n, e) => n + e.data.usage.outputTokens, 0)).toBe(2 * 20);
+      expect(result.usage.inputTokens).toBe(2 * 1200);
+      expect(result.usage.outputTokens).toBe(2 * 20);
+    } finally {
+      await server.close();
+    }
+  }, 30_000);
 });

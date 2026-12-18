@@ -205,3 +205,47 @@ describe("nb__about's model gateway", () => {
     expect(out.modelGateway).toEqual({ configured: true, enforcesGrants: false });
   });
 });
+
+describe("nb__about's budgeted runs", () => {
+  /** Wait until the gateway has answered `GET /providers` once. */
+  async function gatewayAnswered(rt: Runtime): Promise<void> {
+    const deadline = Date.now() + 5_000;
+    while (rt.getGatewayProviders()?.served() === undefined && Date.now() < deadline) {
+      await Bun.sleep(10);
+    }
+  }
+
+  test("are held by the native engine's own spend gate when it is the default", async () => {
+    const out = await about(await start({ languageModel: createEchoModel() }));
+    expect(out.budgetedRuns).toBe("runtime");
+  });
+
+  test("are refused on a worker default with no gateway", async () => {
+    const out = await about(await startOn(agentAnnouncing("1.4")));
+    expect(out.budgetedRuns).toBe("refused");
+  });
+
+  test("run on the native engine behind a gateway that holds no grant", async () => {
+    process.env[RUN_KEY_ENV] = runKeyRingValue(runKeyJwk("run-1"));
+    const rt = await start({
+      secrets: { runKeyEnv: RUN_KEY_ENV },
+      agentRuntimes: [agentAnnouncing("1.4")],
+      execution: { default: "worker", modelGateway: "http://127.0.0.1:1" },
+    });
+    const out = await about(rt);
+    expect(out.budgetedRuns).toBe("native");
+  });
+
+  test("are held by a gateway that enforces grants", async () => {
+    gateway = startFakeAnthropic({ toolInput: "{}", providers: ["anthropic"], grants: true });
+    process.env[RUN_KEY_ENV] = runKeyRingValue(runKeyJwk("run-1"));
+    const rt = await start({
+      secrets: { runKeyEnv: RUN_KEY_ENV },
+      agentRuntimes: [agentAnnouncing("1.4")],
+      execution: { default: "worker", modelGateway: gateway.rootUrl },
+    });
+    await gatewayAnswered(rt);
+    const out = await about(rt);
+    expect(out.budgetedRuns).toBe("gateway");
+  });
+});

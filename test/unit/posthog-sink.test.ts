@@ -567,6 +567,64 @@ describe("PostHogEventSink on an identified deployment", () => {
     });
   });
 
+  it("carries a call's usage report on tool.called, from a run and from a door", async () => {
+    const { mock, sink } = identifiedSetup();
+    const usage = [
+      {
+        meter: "search.request",
+        quantity: "1",
+        unit: "request" as const,
+        status: "final" as const,
+        cost: { amount: "0.005", unit: "USD" },
+      },
+      { meter: "search.result", quantity: "10", unit: "result" as const, status: "final" as const },
+    ];
+    sink.emit(engineEvent("run.start", runStartPayload({ runId: "r1" })));
+    sink.emit(
+      engineEvent(
+        "tool.done",
+        toolDonePayload({ runId: "r1", name: "linear__search", ms: 3, workspaceId: "ws_1", usage }),
+      ),
+    );
+    sink.emit(
+      engineEvent("bridge.tool.done", {
+        id: "mcp_1",
+        userId: "usr_1",
+        workspaceId: "ws_1",
+        name: "linear__search",
+        ok: true,
+        ms: 2,
+        via: "mcp" as const,
+        usage,
+      }),
+    );
+    await settle();
+
+    const calls = mock.events.filter((e) => e.event === "tool.called");
+    expect(calls).toHaveLength(2);
+    for (const call of calls) {
+      expect(call.properties.usage).toEqual([
+        {
+          meter: "search.request",
+          quantity: "1",
+          unit: "request",
+          cost_amount: "0.005",
+          cost_unit: "USD",
+        },
+        { meter: "search.result", quantity: "10", unit: "result" },
+      ]);
+    }
+  });
+
+  it("sends no usage property for a call without a report", async () => {
+    const { mock, sink } = identifiedSetup();
+    sink.emit(engineEvent("run.start", runStartPayload({ runId: "r1" })));
+    sink.emit(toolDoneIn("linear__list_issues"));
+    await settle();
+    const call = mock.events.find((e) => e.event === "tool.called");
+    expect(call?.properties).not.toHaveProperty("usage");
+  });
+
   it("says what woke the run, as the run-start door recorded it", async () => {
     for (const trigger of ["chat", "schedule"]) {
       const { mock, sink } = identifiedSetup({ userId: "usr_1", workspaceId: "ws_1", trigger });

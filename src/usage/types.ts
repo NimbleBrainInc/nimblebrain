@@ -31,6 +31,14 @@ import type { LanguageModelV4Usage } from "@ai-sdk/provider";
 export type LlmCallOrigin = "chat" | "task" | "system";
 
 /**
+ * Who a tool call was for: a model call's origins, plus `direct` for a call a
+ * person or their client made at a door (`/mcp/<wsId>`, the REST tool-call
+ * doors, a task outcome polled at `/mcp`), inside no chat and no task run.
+ * `system` stays the platform's own work, so a model line is never `direct`.
+ */
+export type ToolCallOrigin = LlmCallOrigin | "direct";
+
+/**
  * Unit prices in USD per 1M tokens, resolved at write time and stored on the
  * ledger line.
  *
@@ -73,6 +81,31 @@ export interface UsageRateTier {
 }
 
 /**
+ * One line of the durable usage ledger: a priced model call, one entry of a
+ * tool call's usage report, or one completed connector call (ADR-0084). A line
+ * with no `kind` is a model call, which is how every line written before the
+ * other kinds existed still reads.
+ *
+ * Written only by `src/usage/record.ts`; read only by `src/usage/aggregate.ts`.
+ */
+export type UsageLedgerEntry = ModelUsageLedgerEntry | ToolUsageLedgerEntry | CallLedgerEntry;
+
+/** Whether a ledger line is a tool report's entry. */
+export function isToolLedgerLine(entry: UsageLedgerEntry): entry is ToolUsageLedgerEntry {
+  return entry.kind === "tool";
+}
+
+/** Whether a ledger line is a connector call. */
+export function isCallLedgerLine(entry: UsageLedgerEntry): entry is CallLedgerEntry {
+  return entry.kind === "call";
+}
+
+/** Whether a ledger line is a model call: the only kind that carries tokens and model cost. */
+export function isModelLedgerLine(entry: UsageLedgerEntry): entry is ModelUsageLedgerEntry {
+  return entry.kind === undefined || entry.kind === "model";
+}
+
+/**
  * One priced LLM call, as written to the durable usage ledger.
  *
  * Usage derived from a storage side effect — a conversation JSONL happening to
@@ -83,7 +116,9 @@ export interface UsageRateTier {
  *
  * Written only by `src/usage/record.ts`; read only by `src/usage/aggregate.ts`.
  */
-export interface UsageLedgerEntry {
+export interface ModelUsageLedgerEntry {
+  /** Absent on every line written before tool lines existed; read as `model`. */
+  kind?: "model";
   /** ISO-8601, the call's completion time. */
   ts: string;
   /** Which slot made the call: main loop, or a forked fast slot. */
@@ -120,6 +155,93 @@ export interface UsageLedgerEntry {
   runtime?: string;
   /** Resolved unit prices. Absent when the catalog did not know the model. */
   rates?: UsageRates;
+}
+
+/** What one of a tool usage quantity is: the closed list `schemas/usage/v1` holds. */
+export const TOOL_USAGE_UNITS = [
+  "request",
+  "result",
+  "page",
+  "token",
+  "check",
+  "second",
+  "byte",
+] as const;
+export type ToolUsageUnit = (typeof TOOL_USAGE_UNITS)[number];
+
+/** `final` when the provider said so; `estimated` when the server counted it. */
+export type ToolUsageStatus = "final" | "estimated";
+
+/**
+ * One entry of a tool call's usage report, as the host keeps it after
+ * validating the report against `schemas/usage/v1/usage.schema.json`: the
+ * schema's known fields only. Every number is a non-negative decimal string.
+ */
+export interface ToolUsageItem {
+  /** The server's dotted meter name. Its string, shown as text, never interpreted. */
+  meter: string;
+  quantity: string;
+  unit: ToolUsageUnit;
+  status: ToolUsageStatus;
+  /** What the provider said the entry cost; `unit` is an ISO 4217 code. */
+  cost?: { amount: string; unit: string };
+}
+
+/**
+ * One entry of a tool call's usage report, as written to the durable ledger:
+ * the entry as the server sent it, where the call came from, and the
+ * attribution a model call's line carries. One line per entry.
+ */
+export interface ToolUsageLedgerEntry {
+  kind: "tool";
+  /** ISO-8601, when the host received the report. */
+  ts: string;
+  origin: ToolCallOrigin;
+  userId: string;
+  workspaceId: string;
+  conversationId?: string;
+  runId?: string;
+  /** The tool source the call went to: the connector's server name. */
+  server: string;
+  /** The tool's bare name on that server. */
+  tool: string;
+  meter: string;
+  /** A non-negative decimal string, as the server sent it. */
+  quantity: string;
+  unit: ToolUsageUnit;
+  status: ToolUsageStatus;
+  cost?: { amount: string; unit: string };
+  /** The outside client's self-reported name, for a call made at the MCP endpoint. */
+  clientName?: string;
+}
+
+/**
+ * One completed call to a connector, as the host observed it, whether or not
+ * the server reported usage (ADR-0084). A fact about the call, not a figure
+ * about usage: a server that never reports shows its calls and no usage, never
+ * a cost of zero. Its attribution is a tool line's.
+ */
+export interface CallLedgerEntry {
+  kind: "call";
+  /** ISO-8601, when the call completed. */
+  ts: string;
+  origin: ToolCallOrigin;
+  userId: string;
+  workspaceId: string;
+  conversationId?: string;
+  runId?: string;
+  /** The tool source the call went to: the connector's server name. */
+  server: string;
+  /** The tool's bare name on that server. */
+  tool: string;
+  /** Whether the call succeeded: false for an `isError` result or a thrown call. */
+  ok: boolean;
+  /** How long the call took, in milliseconds. */
+  ms: number;
+  /** Whether the call's result carried a valid usage report. */
+  reported: boolean;
+  /** The outside client's self-reported name, for a call made at the MCP endpoint. */
+  clientName?: string;
 }
 
 export interface TokenUsage {

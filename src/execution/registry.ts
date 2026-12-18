@@ -7,7 +7,8 @@
 
 import type { LanguageModelV4 } from "@ai-sdk/provider";
 import type { AgentRuntimeConfig, ExecutionConfig } from "../config/execution.ts";
-import { createAcpRuntime } from "./acp/acp-runtime.ts";
+import type { ProviderEndpoint } from "../model/registry.ts";
+import { type AcpRuntimeOptions, createAcpRuntime } from "./acp/acp-runtime.ts";
 import type { AcpDriver } from "./acp/driver.ts";
 import { createNimbleBrainAgentDriver } from "./acp/drivers/nimblebrain-agent.ts";
 import { createSubscriptionCliDriver } from "./acp/drivers/subscription-cli.ts";
@@ -32,10 +33,17 @@ export interface AgentRuntimeDeps {
   connectionCredential: (() => string) | null;
   /**
    * Whether the instance runs the `dev` identity provider: the one case an
-   * external runtime may run without a model gateway and a run key, against a
-   * worker on the developer's own machine (ADR-0057).
+   * external runtime may run without a run key, against a worker on the
+   * developer's own machine (ADR-0057).
    */
   dev: boolean;
+  /**
+   * The installation's own providers as endpoints (`providerEndpoints`,
+   * `src/model/registry.ts`), routed to a worker's agent when the
+   * installation has no model gateway. They hold the installation's keys:
+   * memory only, never logged.
+   */
+  providerEndpoints?: Readonly<Record<string, ProviderEndpoint>>;
 }
 
 /**
@@ -58,7 +66,7 @@ export function createAgentRuntimes(
     runtimes.set(runtime.id, runtime);
   };
   const entries = Object.entries(config?.runtimes ?? {});
-  if (entries.length > 0) assertGatewayed(config ?? {}, deps);
+  if (entries.length > 0) assertRunnable(config ?? {}, deps);
   for (const [id, entry] of entries) {
     if (!isHttpUrl(entry.url))
       throw new Error(`execution.runtimes.${id}.url must be an http(s) URL`);
@@ -75,11 +83,7 @@ export function createAgentRuntimes(
     // A subscription CLI's worker runs on one person's machine as that person,
     // so under the dev identity provider it is not a shared pool.
     if (!(deps.dev && isSubscriptionCli(entry))) assertPoolable(id, driver);
-    add(
-      createAcpRuntime(id, driver, connection, {
-        ...(config?.modelGateway ? { modelGateway: config.modelGateway } : {}),
-      }),
-    );
+    add(createAcpRuntime(id, driver, connection, modelAccessFor(driver, config, deps)));
   }
   for (const runtime of injected) add(runtime);
 
@@ -115,13 +119,30 @@ function isSubscriptionCli(entry: AgentRuntimeConfig): boolean {
 }
 
 /**
- * External runtimes reach models through the installation's one gateway (the
- * only model endpoint an installation's agents may call, ADR-0057), with the
- * turn's credential, which only the run key mints; and a worker accepts only
- * a connection credential signed with that key. Outside the dev identity
- * provider both are required.
+ * Where a worker's agent is told its model calls go (ACP's `providers/*`):
+ * the installation's gateway when it has one, else the installation's own
+ * providers with their keys, so the runtime is the one source of an agent's
+ * model access (ADR-0086). An agent that brings its own access to models
+ * (`ownModel`, a subscription) is handed neither: its calls are billed
+ * elsewhere, and the installation's keys never go to it.
  */
-function assertGatewayed(config: ExecutionConfig, deps: AgentRuntimeDeps): void {
+function modelAccessFor(
+  driver: AcpDriver,
+  config: ExecutionConfig | undefined,
+  deps: AgentRuntimeDeps,
+): AcpRuntimeOptions {
+  if (config?.modelGateway) return { modelGateway: config.modelGateway };
+  if (driver.capabilities?.ownModel) return {};
+  return { providerEndpoints: deps.providerEndpoints ?? {} };
+}
+
+/**
+ * A worker accepts only a connection credential signed with the installation's
+ * run key, so outside the dev identity provider external runtimes need it. A
+ * gateway needs it too, since it mints the turn's model credential. Without a
+ * gateway a worker reaches the installation's own providers (`modelAccessFor`).
+ */
+function assertRunnable(config: ExecutionConfig, deps: AgentRuntimeDeps): void {
   const gateway = config.modelGateway;
   if (gateway !== undefined && !isHttpUrl(gateway)) {
     throw new Error("execution.modelGateway must be an http(s) URL");
@@ -134,12 +155,7 @@ function assertGatewayed(config: ExecutionConfig, deps: AgentRuntimeDeps): void 
   if (deps.dev) return;
   if (!deps.connectionCredential) {
     throw new Error(
-      "execution.runtimes needs the installation's run key to sign the connection credential",
-    );
-  }
-  if (!gateway) {
-    throw new Error(
-      "execution.runtimes needs execution.modelGateway: outside the dev identity provider an external agent calls models only through the installation's gateway",
+      "execution.runtimes needs the installation's run key to sign the connection credential a worker checks; set it (the nimblebrain.run_key secret at instance scope)",
     );
   }
 }

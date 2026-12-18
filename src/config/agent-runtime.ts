@@ -3,14 +3,17 @@
  *
  * A Docker install's only channel from the installer to the runtime is its
  * `.env`, which Compose passes through; the config file lives in the data
- * volume. So when `NB_AGENT_RUNTIME` names a subscription CLI's driver and
- * `NB_AGENT_RUNTIME_URL` its worker, the runtime adds that runtime to
- * `execution.runtimes` and makes it `execution.default`. A config file that
- * sets `execution` wins whole: the environment adds nothing to it.
+ * volume. So when `NB_AGENT_RUNTIME` names a driver and `NB_AGENT_RUNTIME_URL`
+ * its worker, the runtime adds that runtime to `execution.runtimes` under the
+ * driver's name and makes it `execution.default`: `nimblebrain-agent` for a
+ * worker beside the runtime (ADR-0086), `claude-code` or `codex` for a
+ * subscription CLI on the person's machine. A config file that sets
+ * `execution` wins whole: the environment adds nothing to it.
  *
  * Nothing here gates who may use it. The registry refuses the `claude-code`
- * and `codex` drivers outside the dev identity provider
- * (`src/execution/registry.ts`), whichever way they were configured.
+ * and `codex` drivers outside the dev identity provider, and any worker
+ * outside it without the run key (`src/execution/registry.ts`), whichever way
+ * they were configured.
  */
 
 import type { AgentRuntimeConfig, ExecutionConfig } from "./execution.ts";
@@ -20,8 +23,12 @@ export const AGENT_RUNTIME_ENV = {
   url: "NB_AGENT_RUNTIME_URL",
 } as const;
 
-/** The drivers the environment may name: a vendor CLI on the person's own machine. */
-const ENV_DRIVERS = ["claude-code", "codex"] as const satisfies AgentRuntimeConfig["driver"][];
+/** The drivers the environment may name: every driver a worker runs. */
+const ENV_DRIVERS = [
+  "nimblebrain-agent",
+  "claude-code",
+  "codex",
+] as const satisfies AgentRuntimeConfig["driver"][];
 type EnvDriver = (typeof ENV_DRIVERS)[number];
 
 export interface AgentRuntimeFromEnv {
@@ -33,8 +40,8 @@ export interface AgentRuntimeFromEnv {
 
 /**
  * The `execution` block the environment implies. Throws when it names a
- * runtime without a URL, a URL without a runtime, or a runtime that is not a
- * subscription CLI, so a half-set install fails at boot rather than on the
+ * runtime without a URL, a URL without a runtime, or a driver it does not
+ * know, so a half-set install fails at boot rather than on the
  * first chat. `native`, or neither set, changes nothing.
  */
 export function agentRuntimeFromEnv(
@@ -51,7 +58,7 @@ export function agentRuntimeFromEnv(
   }
   if (!isEnvDriver(runtime)) {
     throw new Error(
-      `${AGENT_RUNTIME_ENV.runtime} must be ${ENV_DRIVERS.join(" or ")} (or native), got "${runtime}"`,
+      `${AGENT_RUNTIME_ENV.runtime} must be ${ENV_DRIVERS.join(", ")} or native, got "${runtime}"`,
     );
   }
   if (url === "") {

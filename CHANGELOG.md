@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Breaking
+
+- On an agent worker default with no `execution.modelGateway`, a run with spend accounts or an input-token cap is refused before it starts (`budget_needs_gateway`) instead of running on the built-in engine, and `runs.maxRunInputTokens` fails the boot (ADR-0086, [docs](https://docs.nimblebrain.ai/config/nimblebrain-json/#execution)).
+
 ## [0.98.0] - 2026-12-17
 
 ### Added

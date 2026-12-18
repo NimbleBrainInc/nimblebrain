@@ -22,7 +22,7 @@ import type { ConnectorUiMeta, PlacementDeclaration } from "../../connectors/run
 import type { UnattendedDispatchClassification } from "../../orchestrator/unattended-dispatch.ts";
 import type { SealFailureReason } from "../../tools/credential-store.ts";
 import type { RelayedServerNotificationMethod } from "../../tools/server-notifications.ts";
-import type { TokenUsage } from "../../usage/types.ts";
+import type { TokenUsage, ToolUsageItem } from "../../usage/types.ts";
 import type { ResourceLinkInfo } from "../content-helpers.ts";
 import type { FinishReason, StopReason, ToolResult } from "../types.ts";
 
@@ -422,12 +422,23 @@ export const ToolDonePayload = Type.Object({
         "The call did not run; it waits for guidance or instructions the model has not read yet.",
     }),
   ),
+  refused: Type.Optional(
+    Type.Literal(true, {
+      description:
+        "The host refused the call before dispatching it (an unknown tool, invalid input, a policy denial); no tool ran.",
+    }),
+  ),
   heldReason: Type.Optional(
     Type.Literal("tool_schema_pending", {
       description: "Why it was held; absent when it waits for skill guidance.",
     }),
   ),
   schemaRead: Type.Optional(SchemaRead),
+  usage: Type.Optional(
+    opaque<ToolUsageItem[]>(
+      "What the call used, as the server reported it (ADR-0084): one entry per meter.",
+    ),
+  ),
   consecutiveRepeats: Type.Optional(Type.Number()),
   workspaceId: Type.Optional(
     Type.String({ description: "The workspace the call ran in, stamped by the runtime." }),
@@ -642,6 +653,11 @@ export const BridgeToolDonePayload = Type.Object({
   workspaceId: Type.Union([Type.String(), Type.Null()]),
   via: Type.Union([Type.Literal("shell"), Type.Literal("app"), Type.Literal("mcp")]),
   clientName: Type.Optional(Type.String()),
+  usage: Type.Optional(
+    opaque<ToolUsageItem[]>(
+      "What the call used, as the server reported it (ADR-0084): one entry per meter.",
+    ),
+  ),
 });
 export type BridgeToolDonePayload = Static<typeof BridgeToolDonePayload>;
 

@@ -1,5 +1,7 @@
 /**
- * The single site that records one priced LLM call.
+ * The single site that records one priced LLM call, one tool call's usage
+ * report (`recordToolUsage`, ADR-0084), and one completed connector call
+ * (`recordToolCall`).
  *
  * Every call path that spends tokens goes through here. A new one that does not
  * is invisible to cost accounting by construction — which is the defect this
@@ -23,12 +25,21 @@
  * `api/metrics.ts` owns the wire format and stays a pure sink: it takes labels
  * and increments, and knows nothing about request scoping.
  */
-import { type LlmUsageSource, recordLlmUsage } from "../api/metrics.ts";
+import { type LlmUsageSource, recordLlmUsage, recordToolUsageReport } from "../api/metrics.ts";
 import { log } from "../observability/log.ts";
 import { getRequestContext } from "../runtime/request-context.ts";
+import { splitInnerToolName } from "../util/tool-name.ts";
 import { resolveRates } from "./cost.ts";
 import type { UsageLedger } from "./ledger.ts";
-import type { LlmCallOrigin, TokenUsage, UsageLedgerEntry } from "./types.ts";
+import type {
+  CallLedgerEntry,
+  LlmCallOrigin,
+  ModelUsageLedgerEntry,
+  TokenUsage,
+  ToolCallOrigin,
+  ToolUsageItem,
+  ToolUsageLedgerEntry,
+} from "./types.ts";
 
 /**
  * The process's durable ledger, installed by the runtime at startup.
@@ -133,7 +144,7 @@ export function recordLlmCall(args: {
   // Absent when the catalog does not know the model, which the reader reports
   // as unpriced rather than as zero.
   const rates = resolveRates(args.model);
-  const entry: UsageLedgerEntry = {
+  const entry: ModelUsageLedgerEntry = {
     ts: new Date().toISOString(),
     source: args.source,
     origin,
@@ -153,4 +164,138 @@ export function recordLlmCall(args: {
     ...(rates ? { rates } : {}),
   };
   ledger.append(entry);
+}
+
+/**
+ * Who a tool call was for, named by its door rather than read from the scope.
+ *
+ * Only a door passes it: the REST doors and `/mcp/<wsId>` record after the
+ * call's request context has ended, and a task outcome polled at `/mcp` is
+ * recorded under the poll's. The values are the door's own request identity and
+ * workspace, never anything the call or its result said. A call through a door
+ * belongs to no run, so its lines are `direct`.
+ */
+export interface ToolUsageAttribution {
+  userId: string | null;
+  workspaceId: string | null;
+  /** The outside client's self-reported name, at the MCP endpoint. */
+  clientName?: string;
+}
+
+/**
+ * Record one tool call's usage report: one ledger line per entry, and one
+ * `nb_tool_usage_reports_total` increment per entry.
+ *
+ * `name` is the tool as the door or run named it, `<source>__<tool>`: the
+ * source is the line's `server`, the rest its `tool`. A run's call is
+ * attributed as `recordLlmCall` attributes a model call: origin, user,
+ * workspace, run and conversation from the ambient request context. A door's
+ * call names its user and workspace in `attribution` and is `direct`, since it
+ * belongs to no chat or task run. A
+ * report with no user or no workspace is logged and kept off the ledger, as a
+ * model call is; the counter still counts it.
+ */
+export function recordToolUsage(
+  name: string,
+  items: readonly ToolUsageItem[],
+  attribution?: ToolUsageAttribution,
+): void {
+  if (items.length === 0) return;
+  const { sourcePrefix: server, bareToolName: tool } = splitInnerToolName(name);
+  for (const item of items) recordToolUsageReport(server, item.status);
+  if (!ledger) return;
+  const base = toolCallBase(server, tool, attribution, "tool usage report");
+  if (!base) return;
+  const clientName = attribution?.clientName;
+  for (const item of items) ledger.append(toolLine({ kind: "tool", ...base }, item, clientName));
+}
+
+/** What the host observed of one completed connector call. */
+export interface ToolCallOutcome {
+  ok: boolean;
+  ms: number;
+  /** Whether the call's result carried a usage report. */
+  reported: boolean;
+}
+
+/**
+ * Record one completed connector call: one `call` ledger line, whether or not
+ * the server reported usage (ADR-0084). The caller decides what is a connector
+ * call; this attributes it exactly as `recordToolUsage` attributes a report: a
+ * run's call from the ambient request context, a door's from `attribution`, as
+ * `direct`. A call with no user or no workspace is logged and kept off the
+ * ledger.
+ */
+export function recordToolCall(
+  name: string,
+  outcome: ToolCallOutcome,
+  attribution?: ToolUsageAttribution,
+): void {
+  if (!ledger) return;
+  const { sourcePrefix: server, bareToolName: tool } = splitInnerToolName(name);
+  const base = toolCallBase(server, tool, attribution, "connector call");
+  if (!base) return;
+  const clientName = attribution?.clientName;
+  const entry: CallLedgerEntry = {
+    kind: "call",
+    ...base,
+    ok: outcome.ok,
+    ms: Math.max(0, Math.round(outcome.ms)),
+    reported: outcome.reported,
+    ...(clientName ? { clientName } : {}),
+  };
+  ledger.append(entry);
+}
+
+/**
+ * The attribution a tool call's lines share, or null when the call has no user
+ * or no workspace, which is logged: such a line would need an owner made up.
+ */
+function toolCallBase(
+  server: string,
+  tool: string,
+  attribution: ToolUsageAttribution | undefined,
+  what: string,
+): Omit<CallLedgerEntry, "kind" | "ok" | "ms" | "reported" | "clientName"> | null {
+  const ctx = getRequestContext();
+  const userId = attribution ? attribution.userId : ctx?.identity?.id;
+  const workspaceId = attribution ? attribution.workspaceId : ctx?.workspaceId;
+  if (!userId || !workspaceId) {
+    log.error(`[usage] ${what} outside a workspace and user scope; not recorded`, {
+      server,
+      tool,
+      hasUser: Boolean(userId),
+      hasWorkspace: Boolean(workspaceId),
+    });
+    return null;
+  }
+  const origin: ToolCallOrigin = attribution ? "direct" : originOf();
+  return {
+    ts: new Date().toISOString(),
+    origin,
+    userId,
+    workspaceId,
+    // Each id under its own name, as on a model call's line.
+    ...(ctx?.conversationId ? { conversationId: ctx.conversationId } : {}),
+    ...(ctx?.credentialSubject ? { runId: ctx.credentialSubject } : {}),
+    server,
+    tool,
+  };
+}
+
+/** One report entry as a ledger line, on the call's attribution. */
+function toolLine(
+  base: Omit<ToolUsageLedgerEntry, "meter" | "quantity" | "unit" | "status">,
+  item: ToolUsageItem,
+  clientName: string | undefined,
+): ToolUsageLedgerEntry {
+  return {
+    ...base,
+    meter: item.meter,
+    quantity: item.quantity,
+    unit: item.unit,
+    status: item.status,
+    ...(item.cost ? { cost: { amount: item.cost.amount, unit: item.cost.unit } } : {}),
+    ...(clientName ? { clientName } : {}),
+  };
 }

@@ -179,7 +179,7 @@ export interface RuntimeConfig {
   confirmationGate?: ConfirmationGate;
 
   /**
-   * Durable usage ledger — one JSONL line per priced LLM call, under
+   * Durable usage ledger — one JSONL line per priced LLM call and per tool usage report entry, under
    * `{workDir}/usage/`. See `src/usage/ledger.ts`.
    */
   usage?: {

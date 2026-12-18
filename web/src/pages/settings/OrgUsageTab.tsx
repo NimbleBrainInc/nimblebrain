@@ -1,5 +1,9 @@
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
-import type { UsageBreakdownEntry } from "../../_generated/platform-schemas/usage";
+import type {
+  UsageBreakdownEntry,
+  UsageToolCalls,
+  UsageToolEntry,
+} from "../../_generated/platform-schemas/usage";
 import { callToolWithoutWorkspace } from "../../api/client";
 import { parseToolResult } from "../../api/tool-result";
 import {
@@ -23,14 +27,19 @@ import { formatTokens, formatUsd } from "../../lib/format";
 import { Section, SettingsDashboardPage } from "./components";
 import type { DeletedWorkspace } from "./OrgDeletedWorkspacesTab";
 import {
+  addDecimalStrings,
   type DateRange,
   DIMENSION_OPTIONS,
+  formatCurrencyAmount,
   formatNumber,
+  formatQuantity,
   ORIGIN_LABELS,
   RANGE_OPTIONS,
   type RangePreset,
   resolveRangePreset,
   shortModel,
+  TOOL_DIMENSION_OPTIONS,
+  type ToolDimension,
   totalTokenCount,
   type UsageDimension,
   type UsageReport,
@@ -77,6 +86,8 @@ export interface UsageFilterState {
   range: RangePreset;
   custom: DateRange;
   groupBy: UsageDimension;
+  /** How the tool usage table is grouped. Set from the tool section, not the filter bar. */
+  toolGroupBy: ToolDimension;
 }
 
 const ALL = "all";
@@ -122,6 +133,7 @@ export function reportArgs(filters: UsageFilterState, range: DateRange) {
     to: range.to,
     groupBy: [...new Set<UsageDimension | "day">([filters.groupBy, "day", "origin"])],
     stackBy: filters.groupBy,
+    toolGroupBy: filters.toolGroupBy,
     ...(filters.workspaceId !== ALL ? { workspaceId: filters.workspaceId } : {}),
     ...(filters.userId !== ALL ? { userId: filters.userId } : {}),
     ...(filters.model !== ALL ? { model: filters.model } : {}),
@@ -136,12 +148,14 @@ export function OrgUsageTab() {
     range: "mtd",
     custom: resolveRangePreset("custom"),
     groupBy: "model",
+    toolGroupBy: "server",
   }));
   const [report, setReport] = useState<UsageReport | null>(null);
   // The dimension `report` was fetched for. The body renders by this, not by
   // the filter: a refetch keeps the last report on screen, and its breakdowns
   // and day stacks are keyed by the dimension it was asked for.
   const [reportGroupBy, setReportGroupBy] = useState<UsageDimension>("model");
+  const [reportToolGroupBy, setReportToolGroupBy] = useState<ToolDimension>("server");
   const [labels, setLabels] = useState<UsageLabels>({
     users: new Map(),
     workspaces: new Map(),
@@ -205,6 +219,7 @@ export function OrgUsageTab() {
         const next = parseToolResult<UsageReport>(res);
         setReport(next);
         setReportGroupBy(args.stackBy);
+        setReportToolGroupBy(args.toolGroupBy);
         if (args.model === undefined) setModels(next.models.map((m) => m.model));
       })
       .catch((err: unknown) => {
@@ -230,7 +245,16 @@ export function OrgUsageTab() {
       loadingMessage="Loading usage data..."
       loadError={error}
     >
-      {report ? <OrgUsageBody report={report} labels={labels} groupBy={reportGroupBy} /> : null}
+      {report ? (
+        <OrgUsageBody
+          report={report}
+          labels={labels}
+          groupBy={reportGroupBy}
+          toolGroupBy={reportToolGroupBy}
+          selectedToolGroupBy={filters.toolGroupBy}
+          onToolGroupByChange={(toolGroupBy) => setFilters((f) => ({ ...f, toolGroupBy }))}
+        />
+      ) : null}
     </SettingsDashboardPage>
   );
 }
@@ -417,10 +441,18 @@ export function OrgUsageBody({
   report,
   labels,
   groupBy,
+  toolGroupBy = "server",
+  selectedToolGroupBy = toolGroupBy,
+  onToolGroupByChange = () => {},
 }: {
   report: UsageReport;
   labels: UsageLabels;
   groupBy: UsageDimension;
+  /** The tool dimension `report` was fetched for, which its `tools` rows are keyed by. */
+  toolGroupBy?: ToolDimension;
+  /** The tool dimension the picker shows, ahead of a refetch landing. */
+  selectedToolGroupBy?: ToolDimension;
+  onToolGroupByChange?: (next: ToolDimension) => void;
 }) {
   const hasActivity = report.totals.llmCalls > 0;
   const rows = report.breakdowns[groupBy] ?? [];
@@ -513,6 +545,264 @@ export function OrgUsageBody({
           </>
         )}
       </Section>
+
+      <ToolUsageSection
+        calls={report.calls}
+        tools={report.tools}
+        servers={report.servers}
+        labels={labels}
+        groupBy={toolGroupBy}
+        selected={selectedToolGroupBy}
+        onGroupByChange={onToolGroupByChange}
+      />
     </div>
+  );
+}
+
+// ── Tool usage (ADR-0084) ────────────────────────────────────────────
+//
+// Every connector call, whether or not its server reports usage, then what the
+// calls reported using, as the servers reported it. Quantities are in each
+// meter's own unit, so nothing here adds quantities across rows: only reported
+// costs are totalled, per currency, beside how many entries had none.
+
+/** Whether a calls row's usage is known: every call reported, some did, or none did. */
+export function usageReportedLabel(row: Pick<UsageToolCalls, "calls" | "reported">): string {
+  if (row.reported === 0) return "Not reported";
+  return row.reported >= row.calls ? "Yes" : "Partly";
+}
+
+/** A tool row's group key as a person reads it. */
+export function toolKeyLabel(
+  dimension: ToolDimension,
+  key: string | null | undefined,
+  labels: UsageLabels,
+): { name: string; detail: string | null } {
+  if (key == null) return { name: "Unattributed", detail: null };
+  switch (dimension) {
+    case "workspace":
+    case "user":
+    case "origin":
+      return labelFor(dimension, key, labels);
+    default:
+      return { name: key, detail: null };
+  }
+}
+
+/**
+ * The reported cost per currency across the rows, each summed exactly, and how
+ * many entries reported none. Rows partition the entries, so summing their
+ * costs counts each entry once.
+ */
+export function toolCostTotals(tools: UsageToolEntry[]): {
+  costs: { amount: string; unit: string }[];
+  unpriced: number;
+} {
+  const byCurrency = new Map<string, string>();
+  let unpriced = 0;
+  for (const row of tools) {
+    unpriced += row.unpricedEntries;
+    if (!row.cost) continue;
+    const sum = byCurrency.get(row.cost.unit);
+    byCurrency.set(row.cost.unit, sum ? addDecimalStrings(sum, row.cost.amount) : row.cost.amount);
+  }
+  const costs = [...byCurrency]
+    .map(([unit, amount]) => ({ amount, unit }))
+    .sort((a, b) => a.unit.localeCompare(b.unit));
+  return { costs, unpriced };
+}
+
+/** Exported for the render test in web/src/__tests__/usage-totals-cards.test.tsx. */
+export function ToolUsageSection({
+  calls,
+  tools,
+  servers,
+  labels,
+  groupBy,
+  selected,
+  onGroupByChange,
+}: {
+  calls: UsageToolCalls[];
+  tools: UsageToolEntry[];
+  servers: UsageReport["servers"];
+  labels: UsageLabels;
+  /** The dimension `tools` is keyed by. */
+  groupBy: ToolDimension;
+  /** The dimension the picker shows. */
+  selected: ToolDimension;
+  onGroupByChange: (next: ToolDimension) => void;
+}) {
+  const dimensionLabel = TOOL_DIMENSION_OPTIONS.find((o) => o.value === groupBy)?.label ?? groupBy;
+  // Grouped by server or meter, the key is already a column of its own.
+  const keyColumn = groupBy !== "server" && groupBy !== "meter";
+
+  return (
+    <Section
+      title="Tool usage"
+      action={
+        <div className="flex items-center gap-2">
+          <Label
+            htmlFor="usage-tool-group"
+            className="whitespace-nowrap text-xs text-muted-foreground"
+          >
+            Group by
+          </Label>
+          <Select
+            id="usage-tool-group"
+            value={selected}
+            onChange={(e) => onGroupByChange(e.target.value as ToolDimension)}
+          >
+            {TOOL_DIMENSION_OPTIONS.map((opt) => (
+              <option key={opt.value} value={opt.value}>
+                {opt.label}
+              </option>
+            ))}
+          </Select>
+        </div>
+      }
+    >
+      {calls.length === 0 && servers.length === 0 ? (
+        <p className="text-sm text-muted-foreground">No connector calls in this period.</p>
+      ) : null}
+      {calls.length > 0 ? (
+        <ToolCallsTable
+          calls={calls}
+          labels={labels}
+          groupBy={groupBy}
+          dimensionLabel={keyColumn ? dimensionLabel : null}
+        />
+      ) : null}
+      {servers.length === 0 ? null : (
+        <div className={calls.length > 0 ? "mt-6" : undefined}>
+          <Table>
+            <TableHeader>
+              <TableRow>
+                {keyColumn ? <TableHead>{dimensionLabel}</TableHead> : null}
+                <TableHead>Server</TableHead>
+                <TableHead>Meter</TableHead>
+                <TableHead className="text-right">Quantity</TableHead>
+                <TableHead className="text-right">Cost</TableHead>
+                <TableHead className="text-right">Unpriced</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {tools.map((row) => (
+                <ToolUsageRow
+                  key={JSON.stringify([
+                    row.key ?? null,
+                    row.server,
+                    row.meter,
+                    row.unit,
+                    row.cost?.unit ?? null,
+                  ])}
+                  row={row}
+                  label={keyColumn ? toolKeyLabel(groupBy, row.key, labels) : null}
+                />
+              ))}
+            </TableBody>
+          </Table>
+          <ToolUsageCost tools={tools} />
+        </div>
+      )}
+    </Section>
+  );
+}
+
+/** Calls per server: how many, how many failed, and whether they reported usage. */
+function ToolCallsTable({
+  calls,
+  labels,
+  groupBy,
+  dimensionLabel,
+}: {
+  calls: UsageToolCalls[];
+  labels: UsageLabels;
+  groupBy: ToolDimension;
+  /** The group key's column heading, or null when the key has no column. */
+  dimensionLabel: string | null;
+}) {
+  return (
+    <Table>
+      <TableHeader>
+        <TableRow>
+          {dimensionLabel ? <TableHead>{dimensionLabel}</TableHead> : null}
+          <TableHead>Server</TableHead>
+          <TableHead className="text-right">Calls</TableHead>
+          <TableHead className="text-right">Failed</TableHead>
+          <TableHead className="text-right">Usage reported</TableHead>
+        </TableRow>
+      </TableHeader>
+      <TableBody>
+        {calls.map((row) => {
+          const label = dimensionLabel ? toolKeyLabel(groupBy, row.key, labels) : null;
+          return (
+            <TableRow key={JSON.stringify([row.key ?? null, row.server])}>
+              {label ? (
+                <TableCell>
+                  <div className={row.key == null ? "text-muted-foreground" : "font-medium"}>
+                    {label.name}
+                  </div>
+                  {label.detail ? (
+                    <div className="text-xs text-muted-foreground">{label.detail}</div>
+                  ) : null}
+                </TableCell>
+              ) : null}
+              <TableCell className="font-mono text-xs">{row.server}</TableCell>
+              <TableCell className="text-right tabular-nums">{formatNumber(row.calls)}</TableCell>
+              <TableCell className="text-right tabular-nums">{formatNumber(row.failed)}</TableCell>
+              <TableCell className="text-right">{usageReportedLabel(row)}</TableCell>
+            </TableRow>
+          );
+        })}
+      </TableBody>
+    </Table>
+  );
+}
+
+/** One tool row. `label` is the group key's cell, or null when the key has no column. */
+function ToolUsageRow({
+  row,
+  label,
+}: {
+  row: UsageToolEntry;
+  label: { name: string; detail: string | null } | null;
+}) {
+  return (
+    <TableRow>
+      {label ? (
+        <TableCell>
+          <div className={row.key == null ? "text-muted-foreground" : "font-medium"}>
+            {label.name}
+          </div>
+          {label.detail ? (
+            <div className="text-xs text-muted-foreground">{label.detail}</div>
+          ) : null}
+        </TableCell>
+      ) : null}
+      <TableCell className="font-mono text-xs">{row.server}</TableCell>
+      <TableCell className="font-mono text-xs">{row.meter}</TableCell>
+      <TableCell className="text-right tabular-nums">
+        {formatQuantity(row.quantity, row.unit)}
+      </TableCell>
+      <TableCell className="text-right tabular-nums">
+        {row.cost ? (
+          formatCurrencyAmount(row.cost.amount, row.cost.unit)
+        ) : (
+          <span className="text-muted-foreground">—</span>
+        )}
+      </TableCell>
+      <TableCell className="text-right tabular-nums">{formatNumber(row.unpricedEntries)}</TableCell>
+    </TableRow>
+  );
+}
+
+/** The reported cost, totalled per currency. Shown only when a provider reported one. */
+function ToolUsageCost({ tools }: { tools: UsageToolEntry[] }) {
+  const { costs } = toolCostTotals(tools);
+  if (costs.length === 0) return null;
+  return (
+    <p className="mt-2 text-xs text-muted-foreground">
+      Reported cost: {costs.map((c) => formatCurrencyAmount(c.amount, c.unit)).join(" · ")}
+    </p>
   );
 }

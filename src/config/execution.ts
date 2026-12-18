@@ -29,8 +29,8 @@ export interface ExecutionConfig {
    * The installation's model gateway, by its root URL: each provider is served
    * at `<gateway>/<provider>`. Every external agent's model endpoint, reached
    * with the turn's credential, and the native engine's for every provider (the
-   * runtime then holds no provider config). Required outside the dev identity provider for external
-   * runtimes; absent, a worker calls its own provider with its own key.
+   * runtime then holds no provider config). Optional: absent, a worker's agent
+   * is routed to the installation's own providers with its keys (ADR-0086).
    */
   modelGateway?: string;
   /** Runtimes beside the native engine, by the name `default` refers to them. */

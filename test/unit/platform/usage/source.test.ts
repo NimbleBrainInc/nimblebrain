@@ -24,7 +24,7 @@ import type { Runtime } from "../../../../src/runtime/runtime.ts";
 import type { McpSource } from "../../../../src/tools/mcp-source.ts";
 import { MAX_BREAKDOWN_ROWS } from "../../../../src/usage/aggregate.ts";
 import { usageMonthDir, usageMonthOf } from "../../../../src/usage/paths.ts";
-import type { UsageLedgerEntry } from "../../../../src/usage/types.ts";
+import type { ModelUsageLedgerEntry } from "../../../../src/usage/types.ts";
 import { makeIdentity } from "../../../helpers/identity.ts";
 import { stub } from "../../../helpers/stub.ts";
 
@@ -69,7 +69,7 @@ async function seedSpend(
 ): Promise<void> {
   const dir = usageMonthDir(workDir, usageMonthOf(AT));
   await mkdir(dir, { recursive: true });
-  const entry: UsageLedgerEntry = {
+  const entry: ModelUsageLedgerEntry = {
     ts: AT,
     source: "main",
     origin: "chat",
@@ -343,7 +343,7 @@ describe("usage source — the report's optional fields", () => {
     // A task-run line on a model no catalog knows (`runs`, `unpricedCalls`),
     // and enough conversations to cap that breakdown (`truncatedBreakdowns`).
     const dir = usageMonthDir(workDir, usageMonthOf(AT));
-    const task: UsageLedgerEntry = {
+    const task: ModelUsageLedgerEntry = {
       ts: AT,
       source: "main",
       origin: "task",
