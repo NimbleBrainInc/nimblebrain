@@ -112,16 +112,24 @@ describe("questions about a ledger in Files", () => {
 
   it("sites over budget by more than 10%, across two files", async () => {
     const result = await ask(
-      "Compare my 2026 general ledger with my site budgets file: which sites have a net expense (debits minus credits) more than 10% over their budget? List only those sites.",
+      "Compare my 2026 general ledger with my site budgets file: which sites have a net expense (debits minus credits) more than 10% over their budget? Name only those sites, and mention no other site in your answer.",
     );
     expectQueried(result);
-    const over = bySite.filter(({ cents }, i) => cents * 10 > (budgets[i]?.cents ?? 0) * 11);
-    expect(over.length).toBeGreaterThan(0);
-    expect(over.length).toBeLessThan(SITES.length);
-    const answer = result.response.toLowerCase();
-    for (const { site } of over) {
-      if (!answer.includes(site.toLowerCase())) {
-        throw new Error(`expected ${site} in the answer:\n${result.response}\n\n${calls(result)}`);
+    const over = new Set(
+      bySite
+        .filter(({ cents }, i) => cents * 10 > (budgets[i]?.cents ?? 0) * 11)
+        .map(({ site }) => site.toUpperCase()),
+    );
+    expect(over.size).toBeGreaterThan(0);
+    expect(over.size).toBeLessThan(SITES.length);
+    const answer = result.response.toUpperCase();
+    // The budget file names every site, and one with no entries. The question asks for no other
+    // site to be mentioned, so a name anywhere in the answer is a site the answer gives as over.
+    for (const { site } of budgets) {
+      if (answer.includes(site) !== over.has(site)) {
+        throw new Error(
+          `expected ${over.has(site) ? site : `no ${site}`} in the answer:\n${result.response}\n\n${calls(result)}`,
+        );
       }
     }
   }, 180_000);
