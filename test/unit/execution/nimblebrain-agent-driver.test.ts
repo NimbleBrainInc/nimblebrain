@@ -58,6 +58,15 @@ describe("nimblebrain-agent driver", () => {
     expect(agentEnvironment({}, run(), keys)).not.toHaveProperty("ANTHROPIC_BASE_URL");
   });
 
+  test("a routed run gives the child no key and no endpoint", () => {
+    const keys = { NB_AGENT_API_KEY: "k", ANTHROPIC_API_KEY: "x" };
+    for (const model of ["anthropic:claude-sonnet-4-6", "google:gemini-2.5-flash"]) {
+      expect(
+        agentEnvironment({ routed: true, modelEndpoint: "http://h/v1" }, run(model), keys),
+      ).toEqual({ PATH: "/usr/bin:/bin:/usr/sbin:/sbin", NB_AGENT_MODEL: model });
+    }
+  });
+
   test("runs the pinned dev dependency's entry unless given a command", () => {
     expect(agentCommand({})).toEndWith("/node_modules/nimblebrain-agent/src/cli.ts");
     expect(agentCommand({ command: "/opt/agent/src/cli.ts" })).toBe("/opt/agent/src/cli.ts");

@@ -23,6 +23,11 @@ import { agentCommand, agentConnection } from "../../helpers/acp/nimblebrain-age
 import { devProvider } from "../../helpers/dev-provider.ts";
 import { createEchoModel } from "../../helpers/echo-model.ts";
 import { type FakeAnthropic, startFakeAnthropic } from "../../helpers/fake-anthropic.ts";
+import { FAKE_GEMINI_USAGE, startFakeGemini } from "../../helpers/fake-gemini.ts";
+import {
+  FAKE_OPENAI_USAGE,
+  startFakeOpenAIResponses,
+} from "../../helpers/fake-openai-responses.ts";
 import { provisionTestWorkspace, TEST_WORKSPACE_ID } from "../../helpers/test-workspace.ts";
 
 // nimblebrain-agent, the pinned dev dependency, against the native runtime on
@@ -660,4 +665,163 @@ describe("nimblebrain-agent on a local model server, without a gateway", () => {
       await server.close();
     }
   }, 30_000);
+});
+
+// Without a gateway, the runtime hands a worker each hosted provider the
+// installation configured (ADR-0086): its own API with the installation's key
+// in the one header that API reads. The worker holds no key of its own, and
+// the agent must send that header alone: no second auth header, no empty one,
+// no copy. The endpoints are `providerEndpoints`' own, with only the base URL
+// moved to a fake of the provider's API, since the config takes no base URL
+// for Anthropic or Google.
+
+/** Every header a provider API reads a credential or account from. */
+const AUTH_HEADERS = [
+  "authorization",
+  "x-api-key",
+  "x-goog-api-key",
+  "api-key",
+  "openai-organization",
+];
+
+/** The auth headers a request carried, by lower-case name. */
+function authHeaders(headers: Headers): Record<string, string> {
+  const found: Record<string, string> = {};
+  for (const name of AUTH_HEADERS) {
+    const value = headers.get(name);
+    if (value !== null) found[name] = value;
+  }
+  return found;
+}
+
+/** The installation's endpoints, with one provider's moved to a fake of its API. */
+function routedTo(
+  config: Parameters<typeof providerEndpoints>[0],
+  providerId: string,
+  baseURL: string,
+): ReturnType<typeof providerEndpoints> {
+  const endpoints = providerEndpoints(config, {});
+  const endpoint = endpoints[providerId];
+  if (!endpoint) throw new Error(`no endpoint for ${providerId}`);
+  return { ...endpoints, [providerId]: { ...endpoint, baseURL } };
+}
+
+interface RoutedCase {
+  model: string;
+  endpoints: (fakeUrl: string) => ReturnType<typeof providerEndpoints>;
+  start: () => {
+    baseUrl: string;
+    requests: () => { path: string; headers: Headers }[];
+    close: () => Promise<void>;
+  };
+  path: string;
+  auth: Record<string, string>;
+  usage: { inputTokens: number; outputTokens: number };
+}
+
+const ANTHROPIC_KEY = "sk-ant-routing-test";
+const OPENAI_KEY = "sk-openai-routing-test";
+const OPENAI_ORG = "org-routing-test";
+const GOOGLE_KEY = "goog-routing-test";
+
+const ROUTED: Record<string, RoutedCase> = {
+  anthropic: {
+    model: MODEL,
+    endpoints: (url) =>
+      routedTo({ providers: { anthropic: { apiKey: ANTHROPIC_KEY } } }, "anthropic", url),
+    start: () => {
+      const f = startFakeAnthropic({ toolInput: '{"orderId":"8812"}' });
+      return {
+        baseUrl: f.baseUrl,
+        requests: () => f.paths.map((path, i) => ({ path, headers: f.headers[i] as Headers })),
+        close: f.close,
+      };
+    },
+    path: "/v1/messages",
+    auth: { "x-api-key": ANTHROPIC_KEY },
+    usage: { inputTokens: 2 * 12, outputTokens: 9 + 7 },
+  },
+  openai: {
+    model: "openai:gpt-5-mini",
+    endpoints: (url) =>
+      providerEndpoints(
+        { providers: { openai: { apiKey: OPENAI_KEY, organization: OPENAI_ORG, baseURL: url } } },
+        {},
+      ),
+    start: () => {
+      const f = startFakeOpenAIResponses({ toolInput: '{"orderId":"8812"}' });
+      return { baseUrl: f.baseUrl, requests: () => f.requests, close: f.close };
+    },
+    path: "/v1/responses",
+    auth: { authorization: `Bearer ${OPENAI_KEY}`, "openai-organization": OPENAI_ORG },
+    usage: {
+      inputTokens: 2 * FAKE_OPENAI_USAGE.input_tokens,
+      outputTokens: 2 * FAKE_OPENAI_USAGE.output_tokens,
+    },
+  },
+  google: {
+    model: "google:gemini-2.5-flash",
+    endpoints: (url) => routedTo({ providers: { google: { apiKey: GOOGLE_KEY } } }, "google", url),
+    start: () => {
+      const f = startFakeGemini({ toolArgs: { orderId: "8812" } });
+      return { baseUrl: f.baseUrl, requests: () => f.requests, close: f.close };
+    },
+    path: "/v1beta/models/gemini-2.5-flash:streamGenerateContent",
+    auth: { "x-goog-api-key": GOOGLE_KEY },
+    usage: {
+      inputTokens: 2 * FAKE_GEMINI_USAGE.promptTokenCount,
+      outputTokens: 2 * FAKE_GEMINI_USAGE.candidatesTokenCount,
+    },
+  },
+};
+
+describe("nimblebrain-agent on a hosted provider, without a gateway", () => {
+  for (const [providerId, c] of Object.entries(ROUTED)) {
+    test(`${providerId}: the run goes to the provider's API with the installation's key alone`, async () => {
+      const server = c.start();
+      try {
+        const agent = createAcpRuntime(
+          "nimblebrain-agent",
+          createNimbleBrainAgentDriver(),
+          agentConnection({ routed: true }, {}),
+          { providerEndpoints: c.endpoints(server.baseUrl) },
+        );
+        const calls: ToolCall[] = [];
+        const router = new StaticToolRouter([LOOKUP_ORDER], (call) => {
+          calls.push(call);
+          return { content: [{ type: "text", text: "shipped Oct 20" }], isError: false };
+        });
+        const events: EngineEvent[] = [];
+        const run = resolvedRun();
+        const result = await agent.execute(
+          { ...run, config: { ...run.config, model: c.model } },
+          { tools: router, events: { emit: (e) => events.push(e) }, billSummary: () => {} },
+        );
+
+        expect(result.stopReason).toBe("complete");
+        expect(result.output.trim()).toBe("The tool says: shipped Oct 20");
+        expect(calls.map((c) => [c.name, c.input])).toEqual([
+          ["lookup_order", { orderId: "8812" }],
+        ]);
+
+        // Both model calls reached the fake on the provider's own path, each
+        // with the provider's one auth header carrying exactly the key.
+        const requests = server.requests();
+        expect(requests.map((r) => r.path)).toEqual([c.path, c.path]);
+        for (const r of requests) expect(authHeaders(r.headers)).toEqual(c.auth);
+
+        const priced = events.filter(
+          (e): e is EngineEventOf<"llm.done"> => e.type === "llm.done" && !e.data.transcriptOnly,
+        );
+        expect(priced.reduce((n, e) => n + e.data.usage.inputTokens, 0)).toBe(c.usage.inputTokens);
+        expect(priced.reduce((n, e) => n + e.data.usage.outputTokens, 0)).toBe(
+          c.usage.outputTokens,
+        );
+        expect(result.usage.inputTokens).toBe(c.usage.inputTokens);
+        expect(result.usage.outputTokens).toBe(c.usage.outputTokens);
+      } finally {
+        await server.close();
+      }
+    }, 30_000);
+  }
 });
