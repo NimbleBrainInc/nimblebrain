@@ -3,7 +3,7 @@
 - Status: Proposed
 - Date: 2026-12-17
 - Serves: orchestrate remote MCP; secure RBAC
-- Contract: [`contracts/datasets/CONTRACT.md`](../contracts/datasets/CONTRACT.md) (draft)
+- Contract: [`contracts/datasets/CONTRACT.md`](../contracts/datasets/CONTRACT.md)
 - Related: [ADR-0076](./0076-the-kernel-runs-apps-through-declared-interfaces-and-knows-none-by-name.md) (plugins and contracts), [ADR-0066](./0066-a-tool-is-sent-in-full-when-turns-use-it-and-a-conversation-keeps-what-it-loaded.md) (which tools are direct)
 
 ## Context

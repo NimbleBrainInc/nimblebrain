@@ -1,0 +1,24 @@
+{
+  "name": "@nimblebrain/datasets",
+  "version": "0.1.0",
+  "description": "The datasets plugin (Agent Plugins 1.0): one MCP server implementing ai.nimblebrain.datasets with DuckDB.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "private": true,
+  "bin": {
+    "nb-datasets": "bin/nb-datasets"
+  },
+  "engines": {
+    "bun": ">=1.2.0"
+  },
+  "dependencies": {
+    "@duckdb/node-api": "2.0.1-r.1",
+    "@e965/xlsx": "0.20.3",
+    "@modelcontextprotocol/server": "^2.3.0",
+    "ajv": "^8.18.0",
+    "ajv-formats": "^3.0.1"
+  },
+  "scripts": {
+    "start": "bun --no-env-file src/main.ts"
+  }
+}

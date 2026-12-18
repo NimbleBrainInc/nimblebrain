@@ -23,6 +23,12 @@ export interface ContractTool {
   consent?: { scope: string; subject: string; statedTools: string };
   /** The MCP annotations a server lists for the tool; stated on every public tool. */
   annotations?: ToolAnnotations;
+  /**
+   * Where a public tool's arguments name files the host brings in before the call, as JSON
+   * Pointers with `*` for every element of an array. The host's to read; a server does nothing
+   * for it.
+   */
+  loads?: string[];
   input: { $ref: string };
   output: { $ref: string };
 }

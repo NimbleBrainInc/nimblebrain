@@ -95,9 +95,9 @@
     "check:cli": "bunx tsc --noEmit -p packages/cli && cd packages/cli && bun run build && node dist/nimblebrain.js --version",
     "check:web-tests": "bun run scripts/check-web-tests.ts",
     "check:theme": "cd web && bun run check:theme",
-    "lint": "bunx @biomejs/biome check contracts/ src/ instrument/ scripts/ web/src/ web/test/ test/ packages/cli/src/ packages/cli/test/ packages/server-sdk/ packages/conversations/ packages/tasks/ packages/files/",
-    "format": "bunx @biomejs/biome format --write contracts/ src/ web/src/ web/test/ instrument/ scripts/ test/ packages/cli/src/ packages/cli/test/ packages/server-sdk/ packages/conversations/ packages/tasks/ packages/files/",
-    "format:check": "bunx @biomejs/biome format contracts/ src/ web/src/ web/test/ instrument/ scripts/ test/ packages/cli/src/ packages/cli/test/ packages/server-sdk/ packages/conversations/ packages/tasks/ packages/files/"
+    "lint": "bunx @biomejs/biome check contracts/ src/ instrument/ scripts/ web/src/ web/test/ test/ packages/cli/src/ packages/cli/test/ packages/server-sdk/ packages/conversations/ packages/tasks/ packages/files/ packages/datasets/",
+    "format": "bunx @biomejs/biome format --write contracts/ src/ web/src/ web/test/ instrument/ scripts/ test/ packages/cli/src/ packages/cli/test/ packages/server-sdk/ packages/conversations/ packages/tasks/ packages/files/ packages/datasets/",
+    "format:check": "bunx @biomejs/biome format contracts/ src/ web/src/ web/test/ instrument/ scripts/ test/ packages/cli/src/ packages/cli/test/ packages/server-sdk/ packages/conversations/ packages/tasks/ packages/files/ packages/datasets/"
   },
   "devDependencies": {
     "@biomejs/biome": "^2.5.14",
@@ -120,6 +120,7 @@
     "@ai-sdk/provider-utils": "^5.0.44",
     "@ai-sdk/xai": "^4.0.0",
     "@composio/core": "0.31.0",
+    "@duckdb/node-api": "2.0.1-r.1",
     "@e965/xlsx": "0.20.3",
     "@modelcontextprotocol/client": "^2.3.0",
     "@modelcontextprotocol/core": "^2.3.0",

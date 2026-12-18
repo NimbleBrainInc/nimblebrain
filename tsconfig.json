@@ -30,6 +30,7 @@
     "packages/conversations/**/*.ts",
     "packages/tasks/**/*.ts",
     "packages/files/**/*.ts",
+    "packages/datasets/**/*.ts",
     "src/**/*.ts",
     "instrument/**/*.ts",
     "scripts/**/*.ts"

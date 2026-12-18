@@ -1,0 +1,17 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "datasets",
+  "version": "0.1.0",
+  "description": "Questions about spreadsheets and CSV files, answered with SQL: one MCP server implementing the ai.nimblebrain.datasets contract.",
+  "author": { "name": "NimbleBrain", "url": "https://nimblebrain.ai" },
+  "license": "Apache-2.0",
+  "keywords": ["datasets", "spreadsheets", "csv", "excel", "sql"],
+  "extensions": {
+    "ai.nimblebrain": {
+      "$schema": "https://schemas.nimblebrain.ai/plugin-extension/v1/plugin-extension.schema.json",
+      "implements": [
+        { "contract": "ai.nimblebrain.datasets", "version": "1.0", "server": "datasets" }
+      ]
+    }
+  }
+}
