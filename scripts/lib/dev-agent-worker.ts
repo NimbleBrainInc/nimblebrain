@@ -4,9 +4,11 @@
  * `scripts/dev.ts` starts the pinned worker (the `nimblebrain-agent` dev
  * dependency, `serve`) on loopback and points the API at it with
  * `NB_AGENT_RUNTIME=nimblebrain-agent` and `NB_AGENT_RUNTIME_URL`, unless the
- * developer chose a runtime: `--native`, an `NB_AGENT_RUNTIME` in the
- * environment (shell or `.env`), or an `execution` block in the workdir's
- * `nimblebrain.json`. Then no worker starts and the runtime runs as configured.
+ * developer chose a runtime: an `execution` block in the workdir's
+ * `nimblebrain.json`, `--native`, or an `NB_AGENT_RUNTIME` in the environment
+ * (shell or `.env`). Then no worker starts and the runtime runs as configured.
+ * The file's `execution` wins whole, as the runtime reads it
+ * (`src/config/agent-runtime.ts`), so `--native` does not override it.
  * `--native` (or `NB_AGENT_RUNTIME=native`) is temporary: it goes when the
  * in-process engine does.
  *
@@ -50,6 +52,17 @@ export function planAgentWorker(
   execution: unknown,
   native: boolean,
 ): AgentWorkerPlan {
+  // Checked first: the runtime lets a file's `execution` win over any
+  // `NB_AGENT_RUNTIME`, `native` included, so the launcher reports that.
+  if (execution !== undefined) {
+    return {
+      start: false,
+      reason: native
+        ? "nimblebrain.json sets execution, which wins over --native; no worker starts"
+        : "nimblebrain.json sets execution, so no worker starts",
+      apiEnv: {},
+    };
+  }
   if (native) {
     return {
       start: false,
@@ -62,13 +75,6 @@ export function planAgentWorker(
     return {
       start: false,
       reason: `NB_AGENT_RUNTIME=${runtime} is set, so no worker starts`,
-      apiEnv: {},
-    };
-  }
-  if (execution !== undefined) {
-    return {
-      start: false,
-      reason: "nimblebrain.json sets execution, so no worker starts",
       apiEnv: {},
     };
   }

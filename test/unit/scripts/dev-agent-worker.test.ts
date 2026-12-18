@@ -41,6 +41,14 @@ describe("planAgentWorker", () => {
     });
   });
 
+  test("an execution block in nimblebrain.json wins over --native, and the launcher says so", () => {
+    expect(planAgentWorker({}, { default: "remote" }, true)).toEqual({
+      start: false,
+      reason: expect.stringContaining("wins over --native"),
+      apiEnv: {},
+    });
+  });
+
   test("--native starts no worker and runs the API on the native engine", () => {
     expect(planAgentWorker({ NB_AGENT_RUNTIME: "claude-code" }, undefined, true)).toEqual({
       start: false,

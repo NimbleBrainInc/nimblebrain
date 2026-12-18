@@ -10,9 +10,9 @@
  *
  * Agents run on the pinned nimblebrain-agent worker (ADR-0086), which this
  * script starts on loopback before the API and stops with it, unless the
- * developer chose a runtime: `--native` (temporary, until the in-process engine
- * is removed), `NB_AGENT_RUNTIME` in the environment, or `execution` in the
- * workdir's `nimblebrain.json`. See `scripts/lib/dev-agent-worker.ts`.
+ * developer chose a runtime: `execution` in the workdir's `nimblebrain.json`
+ * (which wins), `--native` (temporary, until the in-process engine is removed),
+ * or `NB_AGENT_RUNTIME` in the environment. See `scripts/lib/dev-agent-worker.ts`.
  */
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -45,7 +45,7 @@ interface DevOptions {
   debug: boolean;
   app?: string;
   appPort?: number;
-  /** `--native`: run the in-process engine, no worker. Temporary, until the engine is removed. */
+  /** `--native`: run the in-process engine, no worker, unless `nimblebrain.json` sets `execution`. Temporary, until the engine is removed. */
   native: boolean;
   /** The `.env` read at startup; its `applied` keys came from the file, not the shell. */
   envFile: EnvFileLoadResult;
@@ -174,8 +174,8 @@ function pipeChild(children: Subprocess[], proc: Subprocess, prefix: string): vo
   prefixLines(proc.stderr as ReadableStream<Uint8Array>, prefix, process.stderr);
 }
 
-/** Gate on API readiness; on timeout, SIGTERM the API child and exit the process. */
-async function waitForApiReadyOrExit(apiProc: Subprocess, port: number): Promise<void> {
+/** Gate on API readiness; on timeout, SIGTERM every child (the API and the worker) and exit. */
+async function waitForApiReadyOrExit(children: Subprocess[], port: number): Promise<void> {
   // Gate Vite spawns on API readiness. Without this, Vite proxies fire requests
   // into a not-yet-listening API and the user sees ECONNREFUSED stack traces
   // until the sources finish loading.
@@ -185,11 +185,7 @@ async function waitForApiReadyOrExit(apiProc: Subprocess, port: number): Promise
     log.info("[dev] API ready");
   } catch {
     log.info("[dev] API failed to become ready within 30s. Exiting.");
-    try {
-      apiProc.kill("SIGTERM");
-    } catch {
-      // Already dead
-    }
+    signalChildren(children, "SIGTERM");
     process.exit(1);
   }
 }
@@ -405,7 +401,7 @@ async function runDev(options: DevOptions): Promise<void> {
   });
   pipeChild(children, apiProc, "[api]");
 
-  await waitForApiReadyOrExit(apiProc, port);
+  await waitForApiReadyOrExit(children, port);
 
   // --- Web dev server (unless --no-web) ---
   startWebServer(noWeb, children);
