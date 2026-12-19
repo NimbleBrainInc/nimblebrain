@@ -26,9 +26,9 @@ import { runWithRequestContext } from "../../src/runtime/request-context.ts";
 import { Runtime } from "../../src/runtime/runtime.ts";
 import type { RuntimeConfig } from "../../src/runtime/types.ts";
 import { buildMcpRequest } from "../../web/src/mcp-bridge-client.ts";
+import { onScriptedAgent } from "../helpers/acp/scripted-model-agent.ts";
 import { ownerConversationsDir } from "../helpers/conversation-store.ts";
 import { devProvider } from "../helpers/dev-provider.ts";
-import { createEchoModel } from "../helpers/echo-model.ts";
 import { answer, callTasks, eventually } from "../helpers/tasks-plugin.ts";
 import { seedWorkspace } from "../helpers/test-workspace.ts";
 
@@ -46,7 +46,7 @@ let handle: ServerHandle | null;
 function config(extra: Partial<RuntimeConfig> = {}): RuntimeConfig {
   return {
     identityProvider: devProvider,
-    languageModel: createEchoModel(),
+    ...onScriptedAgent(),
     logging: { disabled: true },
     workDir,
     ...extra,

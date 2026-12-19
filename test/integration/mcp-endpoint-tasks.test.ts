@@ -37,7 +37,7 @@ import {
   type ToolSource,
 } from "../../src/tools/types.ts";
 import { buildMcpRequest, readMcpAnswer } from "../../web/src/mcp-bridge-client.ts";
-import { createEchoModel } from "../helpers/echo-model.ts";
+import { onScriptedAgent } from "../helpers/acp/scripted-model-agent.ts";
 import { makeIdentity } from "../helpers/identity.ts";
 import { MCP_PROTOCOL_VERSION } from "../helpers/mcp-client.ts";
 import { provisionTestWorkspace, TEST_WORKSPACE_ID } from "../helpers/test-workspace.ts";
@@ -216,7 +216,7 @@ beforeAll(async () => {
   workDir = await mkdtemp(join(tmpdir(), "nb-mcp-endpoint-tasks-"));
   runtime = await Runtime.start({
     identityProvider: ({ workDir: dir, userStore }) => new TwoIdentityProvider(dir, userStore),
-    languageModel: createEchoModel(),
+    ...onScriptedAgent(),
     logging: { disabled: true },
     workDir,
   });

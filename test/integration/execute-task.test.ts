@@ -24,12 +24,16 @@ import { afterEach, describe, expect, it, spyOn } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { LanguageModelV4, LanguageModelV4CallOptions } from "@ai-sdk/provider";
+import { unwrapCall } from "../../src/engine/call-tool.ts";
 import { textContent } from "../../src/engine/content-helpers.ts";
 import type { EngineEvent, EventSink, ThinkingEffort } from "../../src/engine/types.ts";
 import { getRequestContext } from "../../src/runtime/request-context.ts";
 import { Runtime } from "../../src/runtime/runtime.ts";
 import { defineInProcessApp, type InProcessTool } from "../../src/tools/in-process-app.ts";
+import {
+  onScriptedAgent,
+  type ScriptedModelAgentLog,
+} from "../helpers/acp/scripted-model-agent.ts";
 import { devProvider } from "../helpers/dev-provider.ts";
 import { createEchoModel } from "../helpers/echo-model.ts";
 import { firstPayloadOf } from "../helpers/engine-events.ts";
@@ -72,17 +76,28 @@ describe("runtime.executeTask", () => {
     }
   });
 
-  async function bootRuntime(echoResponses: Parameters<typeof createEchoModel>[0]) {
+  async function bootRuntime(
+    echoResponses: Parameters<typeof createEchoModel>[0],
+    on: "scripted-agent" | "native" = "scripted-agent",
+  ) {
     workDir = mkdtempSync(join(tmpdir(), "nb-exec-task-"));
     mkdirSync(workDir, { recursive: true });
+    const model = createEchoModel(echoResponses);
     const r = await Runtime.start({
       identityProvider: devProvider,
-      languageModel: createEchoModel(echoResponses),
+      ...(on === "native" ? { languageModel: model } : onScriptedAgent(model)),
       logging: { disabled: true },
       workDir,
     });
     return r;
   }
+
+  // The native engine checks a run's spend accounts and input cap before each
+  // model call (its spend gate) and reports a model call's finish reasons. A
+  // worker default is held to them by the gateway's grant instead (ADR-0063),
+  // and reports neither, so these run on the native engine and go with it
+  // (ADR-0088).
+  const ON_THE_NATIVE_ENGINE = "native" as const;
 
   async function provisionWorkspaces(r: Runtime) {
     const wsStore = r.getWorkspaceStore();
@@ -153,7 +168,7 @@ describe("runtime.executeTask", () => {
     // A 1-token cap is below any prompt, so the engine stops before the first
     // model call. Dropping the field anywhere between the task request and the
     // engine config lets the run complete instead.
-    runtime = await bootRuntime(undefined);
+    runtime = await bootRuntime(undefined, ON_THE_NATIVE_ENGINE);
     const { defaultWsId } = await provisionWorkspaces(runtime);
 
     const result = await runtime.executeTask({
@@ -168,27 +183,21 @@ describe("runtime.executeTask", () => {
   });
 
   describe("a task's thinkingEffort", () => {
-    // Sonnet 5 is effort-shaped: the tier reaches the wire as
-    // `providerOptions.anthropic.effort`, so the call options show which depth won.
+    // Sonnet 5 is effort-shaped: the tier reaches the agent as the session's
+    // `thinking.effort`, so the session options show which depth won.
     const MODEL = "anthropic:claude-sonnet-5";
 
     async function effortSent(
       config: { thinking?: "off" | "adaptive" | "enabled"; thinkingEffort?: ThinkingEffort },
       taskEffort: ThinkingEffort | undefined,
     ): Promise<unknown> {
-      const sent: Array<LanguageModelV4CallOptions["providerOptions"]> = [];
-      const echo = createEchoModel({ responses: [{ text: "done" }] });
-      const languageModel: LanguageModelV4 = {
-        ...echo,
-        doStream: (options) => {
-          sent.push(options.providerOptions);
-          return echo.doStream(options);
-        },
-      };
+      const agent: ScriptedModelAgentLog = { sessions: [] };
       workDir = mkdtempSync(join(tmpdir(), "nb-exec-task-"));
       runtime = await Runtime.start({
         identityProvider: devProvider,
-        languageModel,
+        ...onScriptedAgent(createEchoModel({ responses: [{ text: "done" }] }), {
+          log: agent,
+        }),
         logging: { disabled: true },
         workDir,
         ...config,
@@ -201,9 +210,8 @@ describe("runtime.executeTask", () => {
         model: MODEL,
         ...(taskEffort ? { thinkingEffort: taskEffort } : {}),
       });
-      expect(sent.length).toBeGreaterThan(0);
-      const anthropic = sent[0]?.anthropic as { effort?: unknown } | undefined;
-      return anthropic?.effort;
+      expect(agent.sessions.length).toBeGreaterThan(0);
+      return (agent.sessions[0]?.thinking as { effort?: unknown } | undefined)?.effort;
     }
 
     it("is the depth the run reasons at, over the operator's", async () => {
@@ -224,7 +232,7 @@ describe("runtime.executeTask", () => {
   });
 
   it("ends the run with spend_limit, naming the account, before a call that would overrun it", async () => {
-    runtime = await bootRuntime(undefined);
+    runtime = await bootRuntime(undefined, ON_THE_NATIVE_ENGINE);
     const { defaultWsId } = await provisionWorkspaces(runtime);
 
     const result = await runtime.executeTask({
@@ -246,7 +254,7 @@ describe("runtime.executeTask", () => {
   });
 
   it("debits every account after each model call, from the balance shared with runs in flight", async () => {
-    runtime = await bootRuntime(undefined);
+    runtime = await bootRuntime(undefined, ON_THE_NATIVE_ENGINE);
     const { defaultWsId } = await provisionWorkspaces(runtime);
     // Another run in flight keeps the balance alive past this run's end, so
     // what this run took from it stays observable.
@@ -287,7 +295,7 @@ describe("runtime.executeTask", () => {
   it("checks the live balance another run in flight already set for the same account", async () => {
     // The first run to name an id sets its balance; a later run naming it draws
     // on that balance, not on the amount it was given.
-    runtime = await bootRuntime(undefined);
+    runtime = await bootRuntime(undefined, ON_THE_NATIVE_ENGINE);
     const { defaultWsId } = await provisionWorkspaces(runtime);
     const inFlight = runtime
       .getSpendBalances()
@@ -313,7 +321,7 @@ describe("runtime.executeTask", () => {
   });
 
   it("a stop by another run's reservation reads reserved", async () => {
-    runtime = await bootRuntime(undefined);
+    runtime = await bootRuntime(undefined, ON_THE_NATIVE_ENGINE);
     const { defaultWsId } = await provisionWorkspaces(runtime);
     const inFlight = runtime
       .getSpendBalances()
@@ -376,9 +384,10 @@ describe("runtime.executeTask", () => {
     // The tasks executor reads these to explain a run that ended
     // "other"; its unit tests inject a TaskFnResult, so only this test covers
     // the engine → run handle → TaskResult passthrough.
-    runtime = await bootRuntime({
-      responses: [{ text: "", finishReason: "other", finishReasonRaw: "compaction" }],
-    });
+    runtime = await bootRuntime(
+      { responses: [{ text: "", finishReason: "other", finishReasonRaw: "compaction" }] },
+      ON_THE_NATIVE_ENGINE,
+    );
     const { defaultWsId } = await provisionWorkspaces(runtime);
 
     const result = await runtime.executeTask({
@@ -483,7 +492,7 @@ describe("runtime.executeTask", () => {
 
     // The wall for the task path: a task is bounded to the workspace it names,
     // and a name addressing ANOTHER workspace does not resolve. The run's
-    // listing holds no such name, so the engine refuses it before routing; the
+    // listing holds no such name, so the run refuses it before routing; the
     // router rejects the retired `ws_<id>-` form at parse on every other path
     // (test/unit/orchestrator/route-error-mapping.test.ts). The echo model is
     // scripted to emit the retired cross-workspace form directly.
@@ -513,10 +522,11 @@ describe("runtime.executeTask", () => {
     });
 
     expect(result.toolCalls.length).toBeGreaterThan(0);
-    expect(result.toolCalls[0]?.name).toBe(namespacedPing);
+    const [call] = result.toolCalls;
+    expect(call && unwrapCall(call.name, call.input).name).toBe(namespacedPing);
     // Rejected: a task bounded to its session workspace cannot NAME another.
-    expect(result.toolCalls[0]?.ok).toBe(false);
-    expect(result.toolCalls[0]?.output).toContain("not in this run's tool list");
+    expect(call?.ok).toBe(false);
+    expect(call?.output).toContain("not available in this run");
   });
 
   it("returns partial usage + runId tagged 'aborted' when the run is aborted mid-flight", async () => {

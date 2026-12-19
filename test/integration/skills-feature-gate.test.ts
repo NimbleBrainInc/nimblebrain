@@ -17,8 +17,8 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { IdentityToolRouter } from "../../src/runtime/identity-tool-router.ts";
 import { Runtime } from "../../src/runtime/runtime.ts";
+import { onScriptedAgent } from "../helpers/acp/scripted-model-agent.ts";
 import { asDevUser, devProvider } from "../helpers/dev-provider.ts";
-import { createEchoModel } from "../helpers/echo-model.ts";
 import { makeTestWorkDir } from "../helpers/test-workdir.ts";
 import { provisionTestWorkspace, TEST_WORKSPACE_ID } from "../helpers/test-workspace.ts";
 
@@ -39,7 +39,7 @@ const UNGATED = ["skills__list", "skills__read", "skills__loading_log"];
 async function startRuntime(workDir: string, skillManagement: boolean): Promise<Runtime> {
   const runtime = await Runtime.start({
     identityProvider: devProvider,
-    languageModel: createEchoModel(),
+    ...onScriptedAgent(),
     logging: { disabled: true },
     workDir,
     features: { skillManagement },

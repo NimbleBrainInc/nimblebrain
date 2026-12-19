@@ -39,8 +39,8 @@ import { FIRST_PARTY_GRANT, type VerifiedIdentity } from "../../src/identity/pro
 import { DevIdentityProvider } from "../../src/identity/providers/dev.ts";
 import { Runtime } from "../../src/runtime/runtime.ts";
 import { McpSource } from "../../src/tools/mcp-source.ts";
+import { onScriptedAgent } from "../helpers/acp/scripted-model-agent.ts";
 import { connectorListCatalogs } from "../helpers/connector-list-catalog.ts";
-import { createEchoModel } from "../helpers/echo-model.ts";
 import { makeIdentity } from "../helpers/identity.ts";
 import { newMcpClient } from "../helpers/mcp-client.ts";
 import { provisionTestWorkspace, TEST_WORKSPACE_ID } from "../helpers/test-workspace.ts";
@@ -263,7 +263,7 @@ beforeAll(async () => {
   runtime = await Runtime.start({
     catalogs: connectorListCatalogs(catalogDir),
     identityProvider: ({ workDir: dir, userStore }) => new TwoIdentityProvider(dir, userStore),
-    languageModel: createEchoModel(),
+    ...onScriptedAgent(),
     logging: { disabled: true },
     workDir,
   });

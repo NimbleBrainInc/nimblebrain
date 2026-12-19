@@ -16,8 +16,8 @@ import { join } from "node:path";
 import { handleBootstrap } from "../../src/api/handlers.ts";
 import { parseNotificationEnvelope } from "../../src/notifications/envelope.ts";
 import { Runtime } from "../../src/runtime/runtime.ts";
+import { onScriptedAgent } from "../helpers/acp/scripted-model-agent.ts";
 import { devProvider } from "../helpers/dev-provider.ts";
-import { createEchoModel } from "../helpers/echo-model.ts";
 
 const OPAQUE_ID = /^ws_[0-9a-f]{16}$/;
 
@@ -53,7 +53,7 @@ beforeEach(async () => {
   mkdirSync(workDir, { recursive: true });
   runtime = await Runtime.start({
     identityProvider: devProvider,
-    languageModel: createEchoModel(),
+    ...onScriptedAgent(),
     logging: { disabled: true },
     workDir,
   });

@@ -62,6 +62,9 @@ beforeAll(async () => {
   const recorder = recordingModel(scripted);
   calls = recorder.calls;
 
+  // A tools block that grows with the conversation is the native engine's, which
+  // promotes tools; an agent is sent one fixed list (ADR-0080). This goes with
+  // the engine (ADR-0088).
   runtime = await Runtime.start({
     identityProvider: devProvider,
     languageModel: recorder.model,

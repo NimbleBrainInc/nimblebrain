@@ -20,9 +20,9 @@ import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Runtime } from "../../../src/runtime/runtime.ts";
+import { onScriptedAgent } from "../../helpers/acp/scripted-model-agent.ts";
 import { ownerConversationsDir } from "../../helpers/conversation-store.ts";
 import { devProvider } from "../../helpers/dev-provider.ts";
-import { createEchoModel } from "../../helpers/echo-model.ts";
 
 const testDir = join(tmpdir(), `nb-ws-conv-${Date.now()}`);
 
@@ -66,7 +66,7 @@ describe("conversation persistence — workspace layout", () => {
 
     const runtime = await Runtime.start({
       identityProvider: devProvider,
-      languageModel: createEchoModel(),
+      ...onScriptedAgent(),
       workDir,
     });
 
@@ -104,7 +104,7 @@ describe("conversation persistence — workspace layout", () => {
 
     const runtime = await Runtime.start({
       identityProvider: devProvider,
-      languageModel: createEchoModel(),
+      ...onScriptedAgent(),
       workDir,
     });
 
@@ -143,7 +143,7 @@ describe("conversation persistence — workspace layout", () => {
 
     const runtime = await Runtime.start({
       identityProvider: devProvider,
-      languageModel: createEchoModel(),
+      ...onScriptedAgent(),
       workDir,
     });
 
@@ -186,7 +186,7 @@ describe("conversation persistence — workspace layout", () => {
 
     const runtime = await Runtime.start({
       identityProvider: devProvider,
-      languageModel: createEchoModel(),
+      ...onScriptedAgent(),
       workDir,
     });
 
@@ -229,7 +229,7 @@ describe("conversation persistence — workspace layout", () => {
 
     const runtime = await Runtime.start({
       identityProvider: devProvider,
-      languageModel: createEchoModel(),
+      ...onScriptedAgent(),
       workDir,
     });
 

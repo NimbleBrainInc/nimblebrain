@@ -5,8 +5,8 @@ import { join } from "node:path";
 import { DEV_IDENTITY } from "../../../src/identity/providers/dev.ts";
 import { RunInProgressError } from "../../../src/runtime/errors.ts";
 import { Runtime } from "../../../src/runtime/runtime.ts";
+import { onScriptedAgent } from "../../helpers/acp/scripted-model-agent.ts";
 import { devProvider } from "../../helpers/dev-provider.ts";
-import { createEchoModel } from "../../helpers/echo-model.ts";
 import { provisionTestWorkspace, TEST_WORKSPACE_ID } from "../../helpers/test-workspace.ts";
 
 const testDir = join(tmpdir(), `nimblebrain-concurrent-chat-${Date.now()}`);
@@ -22,7 +22,7 @@ describe("concurrent chat rejection", () => {
 
     const runtime = await Runtime.start({
       identityProvider: devProvider,
-      languageModel: createEchoModel(),
+      ...onScriptedAgent(),
       workDir,
     });
     await provisionTestWorkspace(runtime);
@@ -76,7 +76,7 @@ describe("concurrent chat rejection", () => {
 
     const runtime = await Runtime.start({
       identityProvider: devProvider,
-      languageModel: createEchoModel(),
+      ...onScriptedAgent(),
       workDir,
     });
     await provisionTestWorkspace(runtime);
@@ -120,7 +120,7 @@ describe("concurrent chat rejection", () => {
 
     const runtime = await Runtime.start({
       identityProvider: devProvider,
-      languageModel: createEchoModel(),
+      ...onScriptedAgent(),
       workDir,
     });
     await provisionTestWorkspace(runtime);
@@ -162,14 +162,14 @@ describe("concurrent chat rejection", () => {
     ).rejects.toThrow();
 
     // The refused call released the lock: the owner's next turn runs.
-    await expect(
-      runtime.chat({
+    expect(
+      await runtime.chat({
         message: "after",
         conversationId: convId,
         identity: alice,
         workspaceId: TEST_WORKSPACE_ID,
       }),
-    ).resolves.toBeDefined();
+    ).toBeDefined();
 
     await runtime.shutdown();
   });

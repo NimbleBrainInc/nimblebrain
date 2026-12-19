@@ -30,7 +30,7 @@ import { WorkosIdentityProvider } from "../../src/identity/providers/workos.ts";
 import { Runtime } from "../../src/runtime/runtime.ts";
 import { WorkspaceStore } from "../../src/workspace/workspace-store.ts";
 import { buildMcpRequest } from "../../web/src/mcp-bridge-client.ts";
-import { createEchoModel } from "../helpers/echo-model.ts";
+import { onScriptedAgent } from "../helpers/acp/scripted-model-agent.ts";
 import { fakeFetch } from "../helpers/fake-fetch.ts";
 import { readJson } from "../helpers/http.ts";
 import { stub } from "../helpers/stub.ts";
@@ -171,7 +171,7 @@ async function serve(config: Partial<WorkosAuth>): Promise<string> {
   cpSync(seedDir, workDir, { recursive: true });
   const runtime = await Runtime.start({
     identityProvider: () => workosProvider(config),
-    languageModel: createEchoModel(),
+    ...onScriptedAgent(),
     logging: { disabled: true },
     workDir,
   });

@@ -76,6 +76,9 @@ test("resumed turns calibrate from the first sent prompt, even after history win
     };
   });
 
+  // Windowing history to the calibrated budget is the native engine's
+  // (`transformContext`); an agent bounds its own history to the run's
+  // `maxInputTokens`. This goes with the engine (ADR-0088).
   const runtime = await Runtime.start({
     identityProvider: devProvider,
     languageModel: model,

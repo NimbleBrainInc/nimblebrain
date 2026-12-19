@@ -19,8 +19,8 @@ import {
   RUN_KEY_SET_PATH,
 } from "../../src/runtime/run-key.ts";
 import { Runtime } from "../../src/runtime/runtime.ts";
+import { onScriptedAgent } from "../helpers/acp/scripted-model-agent.ts";
 import { devProvider } from "../helpers/dev-provider.ts";
-import { createEchoModel } from "../helpers/echo-model.ts";
 import { readJson } from "../helpers/http.ts";
 import { runKeyJwk, runKeyRingValue, verifyAsGateway } from "../helpers/run-key.ts";
 
@@ -43,7 +43,7 @@ beforeAll(async () => {
   });
   runtime = await Runtime.start({
     identityProvider: devProvider,
-    languageModel: createEchoModel(),
+    ...onScriptedAgent(),
     logging: { disabled: true },
     workDir: testDir,
     runs: { maxRunDurationMs: 120_000 },

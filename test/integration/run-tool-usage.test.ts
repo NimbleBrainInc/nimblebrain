@@ -16,6 +16,7 @@ import { DEV_IDENTITY } from "../../src/identity/providers/dev.ts";
 import { Runtime } from "../../src/runtime/runtime.ts";
 import type { Tool, ToolSource } from "../../src/tools/types.ts";
 import { USAGE_META_KEY } from "../../src/usage/tool-report.ts";
+import { onScriptedAgent } from "../helpers/acp/scripted-model-agent.ts";
 import { devProvider } from "../helpers/dev-provider.ts";
 import { createEchoModel } from "../helpers/echo-model.ts";
 import { answer, callTasks, eventually, waitForRun } from "../helpers/tasks-plugin.ts";
@@ -72,9 +73,11 @@ beforeAll(async () => {
   runtime = await Runtime.start({
     identityProvider: devProvider,
     // The task's run searches twice; each batch item's run once.
-    languageModel: createEchoModel({
-      responses: [search, search, done, search, done, search, done],
-    }),
+    ...onScriptedAgent(
+      createEchoModel({
+        responses: [search, search, done, search, done, search, done],
+      }),
+    ),
     logging: { disabled: true },
     workDir,
     telemetry: { enabled: false },

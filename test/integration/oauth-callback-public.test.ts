@@ -20,7 +20,7 @@ import type { ServerHandle } from "../../src/api/server.ts";
 import { startServer } from "../../src/api/server.ts";
 import { _resetComposioConfigForTest } from "../../src/connectors/providers/composio/config.ts";
 import { Runtime } from "../../src/runtime/runtime.ts";
-import { createEchoModel } from "../helpers/echo-model.ts";
+import { onScriptedAgent } from "../helpers/acp/scripted-model-agent.ts";
 import { testAuthAdapter } from "../helpers/test-auth-adapter.ts";
 import { provisionTestWorkspace } from "../helpers/test-workspace.ts";
 
@@ -41,7 +41,7 @@ beforeAll(async () => {
   _resetComposioConfigForTest();
   runtime = await Runtime.start({
     identityProvider: testAuthAdapter(API_KEY),
-    languageModel: createEchoModel(),
+    ...onScriptedAgent(),
     logging: { disabled: true },
     http: { port: 0, host: "127.0.0.1" },
     workDir: testDir,

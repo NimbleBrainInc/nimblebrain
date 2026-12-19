@@ -1,18 +1,20 @@
 /**
  * The chat door runs a model's call only on a tool the run can list, and only
  * when that tool is model-visible. A source whose listing fails (a connector
- * that is reconnecting) still executes on demand, so the check is the engine's.
+ * that is reconnecting) still executes on demand, so the check is the run's.
  */
 
 import { afterEach, describe, expect, it } from "bun:test";
 import { mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { unwrapCall } from "../../src/engine/call-tool.ts";
 import { textContent } from "../../src/engine/content-helpers.ts";
 import type { EngineEvent } from "../../src/engine/types.ts";
 import { DEV_IDENTITY } from "../../src/identity/providers/dev.ts";
 import { Runtime } from "../../src/runtime/runtime.ts";
 import type { Tool, ToolSource } from "../../src/tools/types.ts";
+import { onScriptedAgent } from "../helpers/acp/scripted-model-agent.ts";
 import { devProvider } from "../helpers/dev-provider.ts";
 import { createEchoModel } from "../helpers/echo-model.ts";
 import { provisionTestWorkspace, TEST_WORKSPACE_ID } from "../helpers/test-workspace.ts";
@@ -51,9 +53,11 @@ async function startWith(toolName: string, source: ToolSource): Promise<Runtime>
   mkdirSync(dir, { recursive: true });
   const runtime = await Runtime.start({
     identityProvider: devProvider,
-    languageModel: createEchoModel({
-      responses: [{ toolCalls: [{ toolCallId: "c1", toolName, input: "{}" }] }, { text: "done" }],
-    }),
+    ...onScriptedAgent(
+      createEchoModel({
+        responses: [{ toolCalls: [{ toolCallId: "c1", toolName, input: "{}" }] }, { text: "done" }],
+      }),
+    ),
     logging: { disabled: true },
     workDir: dir,
     telemetry: { enabled: false },
@@ -82,9 +86,11 @@ describe("chat door: unlisted tools", () => {
     });
 
     expect(state.executed).toBe(0);
-    const call = result.toolCalls.find((c) => c.name === "flaky__app_action");
+    const call = result.toolCalls.find(
+      (c) => unwrapCall(c.name, c.input).name === "flaky__app_action",
+    );
     expect(call?.ok).toBe(false);
-    expect(call?.output).toContain("not in this run's tool list");
+    expect(call?.output).toContain("not available in this run");
   }, 60_000);
 
   it("runs a model-visible tool whose source lists again when the run re-reads", async () => {
@@ -96,13 +102,13 @@ describe("chat door: unlisted tools", () => {
     });
     const runtime = await startWith("back__action", source);
 
-    // The run-start listing fails; the source reconnects once the model has
-    // answered, so the refresh on the call's miss lists it.
+    // The run-start listing fails; the source reconnects once the run is bound
+    // to its runtime, so the refresh on the call's miss lists it.
     await runtime.chat(
       { identity: DEV_IDENTITY, workspaceId: TEST_WORKSPACE_ID, message: "go" },
       {
         emit: (event: EngineEvent) => {
-          if (event.type === "llm.done") state.connected = true;
+          if (event.type === "execution.bound") state.connected = true;
         },
       },
     );

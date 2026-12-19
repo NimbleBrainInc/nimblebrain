@@ -12,9 +12,9 @@ import { join } from "node:path";
 import { browseCatalog } from "../../src/catalogs/browse.ts";
 import type { CatalogConfig } from "../../src/config/catalogs.ts";
 import { Runtime } from "../../src/runtime/runtime.ts";
+import { onScriptedAgent } from "../helpers/acp/scripted-model-agent.ts";
 import { listingBytes, listingEntry } from "../helpers/ai-catalog.ts";
 import { devProvider } from "../helpers/dev-provider.ts";
-import { createEchoModel } from "../helpers/echo-model.ts";
 
 let workDir: string;
 let server: ReturnType<typeof Bun.serve> | null = null;
@@ -50,7 +50,7 @@ function serve(listings: Record<string, Uint8Array>): string {
 function start(catalogs: unknown) {
   return Runtime.start({
     identityProvider: devProvider,
-    languageModel: createEchoModel(),
+    ...onScriptedAgent(),
     logging: { disabled: true },
     workDir,
     // As an operator might write it: the shape is the boot's to check.

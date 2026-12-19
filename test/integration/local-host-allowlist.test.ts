@@ -20,8 +20,8 @@ import type { ExecutionConfig } from "../../src/config/execution.ts";
 import { DEV_IDENTITY } from "../../src/identity/providers/dev.ts";
 import { RUN_KEY_SET_PATH } from "../../src/runtime/run-key.ts";
 import { Runtime } from "../../src/runtime/runtime.ts";
+import { onScriptedAgent } from "../helpers/acp/scripted-model-agent.ts";
 import { devProvider } from "../helpers/dev-provider.ts";
-import { createEchoModel } from "../helpers/echo-model.ts";
 import { readJson } from "../helpers/http.ts";
 import { TEST_IDENTITY, testAuthAdapter } from "../helpers/test-auth-adapter.ts";
 
@@ -53,7 +53,7 @@ async function serve(
   mkdirSync(dir, { recursive: true });
   const runtime = await Runtime.start({
     identityProvider,
-    languageModel: createEchoModel(),
+    ...onScriptedAgent(),
     logging: { disabled: true },
     workDir: dir,
     ...(execution ? { execution } : {}),

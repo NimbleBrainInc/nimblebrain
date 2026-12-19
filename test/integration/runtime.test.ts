@@ -7,9 +7,9 @@ import { DEV_IDENTITY } from "../../src/identity/providers/dev.ts";
 import { Runtime } from "../../src/runtime/runtime.ts";
 import { filterTools } from "../../src/tools/surfacing.ts";
 import { ensureUserWorkspace } from "../../src/workspace/provisioning.ts";
+import { onScriptedAgent } from "../helpers/acp/scripted-model-agent.ts";
 import { ownerConversationsDir } from "../helpers/conversation-store.ts";
 import { devProvider } from "../helpers/dev-provider.ts";
-import { createEchoModel } from "../helpers/echo-model.ts";
 import { createMockModel } from "../helpers/mock-model.ts";
 import { provisionTestWorkspace, TEST_WORKSPACE_ID } from "../helpers/test-workspace.ts";
 
@@ -63,7 +63,7 @@ describe("Runtime", () => {
     const runtime = await Runtime.start({
       identityProvider: devProvider,
       workDir: testDir,
-      languageModel: createEchoModel(),
+      ...onScriptedAgent(),
     });
     await provisionTestWorkspace(runtime);
 
@@ -89,7 +89,7 @@ describe("Runtime", () => {
     await expect(
       Runtime.start({
         identityProvider: devProvider,
-        languageModel: createEchoModel(),
+        ...onScriptedAgent(),
       }),
     ).rejects.toThrow(/workDir/);
   });
@@ -99,7 +99,7 @@ describe("Runtime", () => {
     mkdirSync(workDir, { recursive: true });
     const runtime = await Runtime.start({
       identityProvider: devProvider,
-      languageModel: createEchoModel(),
+      ...onScriptedAgent(),
       workDir,
     });
     await provisionTestWorkspace(runtime);
@@ -125,7 +125,7 @@ describe("Runtime", () => {
     const runtime = await Runtime.start({
       identityProvider: devProvider,
       workDir: testDir,
-      languageModel: createEchoModel(),
+      ...onScriptedAgent(),
     });
     await provisionTestWorkspace(runtime);
 
@@ -151,7 +151,7 @@ describe("Runtime", () => {
 
     const runtime = await Runtime.start({
       identityProvider: devProvider,
-      languageModel: createEchoModel(),
+      ...onScriptedAgent(),
       workDir,
     });
 
@@ -190,7 +190,7 @@ describe("Runtime", () => {
 
     const runtime = await Runtime.start({
       identityProvider: devProvider,
-      languageModel: createEchoModel(),
+      ...onScriptedAgent(),
       workDir,
     });
 
@@ -235,7 +235,7 @@ You are a friendly greeter. Always respond with enthusiasm!
     const runtime = await Runtime.start({
       identityProvider: devProvider,
       workDir: testDir,
-      languageModel: createEchoModel(),
+      ...onScriptedAgent(),
       skillDirs: [skillDir],
     });
     await provisionTestWorkspace(runtime);
@@ -288,7 +288,7 @@ I am Nira, your AI assistant. You work at Acme Corp.
     const runtime = await Runtime.start({
       identityProvider: devProvider,
       workDir: testDir,
-      languageModel: model,
+      ...onScriptedAgent(model),
       skillDirs: [skillDir],
     });
     await provisionTestWorkspace(runtime);
@@ -317,7 +317,7 @@ I am Nira, your AI assistant. You work at Acme Corp.
     const runtime = await Runtime.start({
       identityProvider: devProvider,
       workDir: isolatedWorkDir,
-      languageModel: createEchoModel(),
+      ...onScriptedAgent(),
       skillDirs: [skillDir],
     });
     await provisionTestWorkspace(runtime);
@@ -368,7 +368,7 @@ Greet with enthusiasm!
     const runtime = await Runtime.start({
       identityProvider: devProvider,
       workDir: testDir,
-      languageModel: createEchoModel(),
+      ...onScriptedAgent(),
       events: [sink],
     });
     await provisionTestWorkspace(runtime);
@@ -389,7 +389,7 @@ Greet with enthusiasm!
     const runtime = await Runtime.start({
       identityProvider: devProvider,
       workDir: testDir,
-      languageModel: createEchoModel(),
+      ...onScriptedAgent(),
     });
 
     const tools = await runtime.availableTools();

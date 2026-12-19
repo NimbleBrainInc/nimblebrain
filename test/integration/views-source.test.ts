@@ -23,8 +23,8 @@ import { Runtime } from "../../src/runtime/runtime.ts";
 import { MCP_APP_MIME_TYPE } from "../../src/tools/apps-extension.ts";
 import { isHostDocumentSource, VIEWS_SOURCE_NAME } from "../../src/tools/host-document-sources.ts";
 import { McpSource } from "../../src/tools/mcp-source.ts";
+import { onScriptedAgent } from "../helpers/acp/scripted-model-agent.ts";
 import { devProvider } from "../helpers/dev-provider.ts";
-import { createEchoModel } from "../helpers/echo-model.ts";
 import { readJson } from "../helpers/http.ts";
 import { newMcpClient } from "../helpers/mcp-client.ts";
 import { provisionTestWorkspace, TEST_WORKSPACE_ID } from "../helpers/test-workspace.ts";
@@ -40,7 +40,7 @@ beforeAll(async () => {
   mkdirSync(workDir, { recursive: true });
   runtime = await Runtime.start({
     identityProvider: devProvider,
-    languageModel: createEchoModel(),
+    ...onScriptedAgent(),
     workDir,
     logging: { disabled: true },
     telemetry: { enabled: false },

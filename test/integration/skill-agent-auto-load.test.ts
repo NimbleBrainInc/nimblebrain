@@ -16,6 +16,7 @@ import { join } from "node:path";
 import type { LanguageModelV4CallOptions } from "@ai-sdk/provider";
 import { DEV_IDENTITY } from "../../src/identity/providers/dev.ts";
 import { Runtime } from "../../src/runtime/runtime.ts";
+import { onScriptedAgent } from "../helpers/acp/scripted-model-agent.ts";
 import { devProvider } from "../helpers/dev-provider.ts";
 import { createEchoModel } from "../helpers/echo-model.ts";
 import { provisionTestWorkspace, TEST_WORKSPACE_ID } from "../helpers/test-workspace.ts";
@@ -45,9 +46,7 @@ beforeAll(async () => {
   mkdirSync(testDir, { recursive: true });
   const base = createEchoModel({
     responses: [
-      // Conversation 1: the agent's writes, then its answer and the title. The
-      // first skills call is held until the authoring guide is read, then retried.
-      create("c0", { name: "every-message", description: "x", triggers: [""] }, TRIGGER_MARKER),
+      // Conversation 1: the agent's writes, then its answer and the title.
       create("c1", { name: "every-message", description: "x", triggers: [""] }, TRIGGER_MARKER),
       create("c2", { name: "every-tool", description: "x", toolAffinity: ["*_*"] }, GLOB_MARKER),
       create("c3", { name: "widened", description: "A procedure" }, UPDATED_MARKER),
@@ -87,7 +86,7 @@ beforeAll(async () => {
   } as typeof base;
   runtime = await Runtime.start({
     identityProvider: devProvider,
-    languageModel: model,
+    ...onScriptedAgent(model),
     logging: { disabled: true },
     workDir: testDir,
     telemetry: { enabled: false },

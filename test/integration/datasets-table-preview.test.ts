@@ -22,6 +22,7 @@ import type { ToolResult } from "../../src/engine/types.ts";
 import { DEV_IDENTITY } from "../../src/identity/providers/dev.ts";
 import { runWithRequestContext } from "../../src/runtime/request-context.ts";
 import { Runtime } from "../../src/runtime/runtime.ts";
+import { onScriptedAgent } from "../helpers/acp/scripted-model-agent.ts";
 import { devProvider } from "../helpers/dev-provider.ts";
 import { seedPluginFile } from "../helpers/files-plugin.ts";
 import { createMockModel } from "../helpers/mock-model.ts";
@@ -54,13 +55,18 @@ async function boot(name: string, plugins?: Record<string, false>): Promise<Inst
   const model = createMockModel((options: LanguageModelV4CallOptions) => {
     const last = options.prompt[options.prompt.length - 1];
     if (last?.role === "user") {
-      seen.push(last.content.map((p) => ("text" in p ? p.text : "")).join(""));
+      // The person's message and its attachments; the runtime's context head is not.
+      seen.push(
+        last.content
+          .map((p) => ("text" in p && !p.text.startsWith("<runtime-context>") ? p.text : ""))
+          .join(""),
+      );
     }
     return { content: [{ type: "text", text: "ok" }] };
   });
   const runtime = await Runtime.start({
     identityProvider: devProvider,
-    languageModel: model,
+    ...onScriptedAgent(model),
     logging: { disabled: true },
     workDir: dir,
     ...(plugins ? { plugins } : {}),

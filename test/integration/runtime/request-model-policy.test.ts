@@ -6,8 +6,8 @@ import { DEV_IDENTITY } from "../../../src/identity/providers/dev.ts";
 import { ModelNotAllowedError } from "../../../src/runtime/errors.ts";
 import { Runtime } from "../../../src/runtime/runtime.ts";
 import type { ModelSlots } from "../../../src/runtime/types.ts";
+import { onScriptedAgent } from "../../helpers/acp/scripted-model-agent.ts";
 import { devProvider } from "../../helpers/dev-provider.ts";
-import { createEchoModel } from "../../helpers/echo-model.ts";
 import { provisionTestWorkspace, TEST_WORKSPACE_ID } from "../../helpers/test-workspace.ts";
 
 const testDir = join(tmpdir(), `nimblebrain-request-model-policy-${Date.now()}`);
@@ -22,7 +22,7 @@ async function startWithAllowlist(name: string, models: string[], slots?: Partia
   mkdirSync(workDir, { recursive: true });
   const runtime = await Runtime.start({
     identityProvider: devProvider,
-    languageModel: createEchoModel(),
+    ...onScriptedAgent(),
     providers: { anthropic: { apiKey: "test-key", models } },
     ...(slots ? { models: slots } : {}),
     workDir,
@@ -129,7 +129,7 @@ describe("a deployment with no providers config has no policy to enforce", () =>
     mkdirSync(workDir, { recursive: true });
     const runtime = await Runtime.start({
       identityProvider: devProvider,
-      languageModel: createEchoModel(),
+      ...onScriptedAgent(),
       workDir,
     });
     await provisionTestWorkspace(runtime);

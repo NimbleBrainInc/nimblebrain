@@ -34,6 +34,7 @@ import { log } from "../../src/observability/log.ts";
 import { Runtime } from "../../src/runtime/runtime.ts";
 import { SKILLS_EXTENSION_ID, type SkillEntry } from "../../src/skills/skills-extension.ts";
 import { McpSource } from "../../src/tools/mcp-source.ts";
+import { onScriptedAgent } from "../helpers/acp/scripted-model-agent.ts";
 import { devProvider } from "../helpers/dev-provider.ts";
 import { createEchoModel } from "../helpers/echo-model.ts";
 import { handleSkillsList, skillEntryFor } from "../helpers/skills-server.ts";
@@ -192,7 +193,7 @@ beforeAll(async () => {
   mkdirSync(testDir, { recursive: true });
   runtime = await Runtime.start({
     identityProvider: devProvider,
-    languageModel: createCapturingModel(),
+    ...onScriptedAgent(createCapturingModel()),
     logging: { disabled: true },
     workDir: testDir,
     telemetry: { enabled: false },

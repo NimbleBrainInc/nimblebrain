@@ -22,7 +22,7 @@ import type { ConnectorRef } from "../../src/connectors/runtime/types.ts";
 import { DEV_IDENTITY } from "../../src/identity/providers/dev.ts";
 import { Runtime } from "../../src/runtime/runtime.ts";
 import { stopAllToolSurfaceWatches } from "../../src/tools/connector-surface.ts";
-import { createEchoModel } from "../helpers/echo-model.ts";
+import { onScriptedAgent } from "../helpers/acp/scripted-model-agent.ts";
 import { readJson } from "../helpers/http.ts";
 import { writeInstanceConfig } from "../helpers/instance-config.ts";
 
@@ -115,7 +115,7 @@ let savedLoopback: string | undefined;
 
 async function bootRuntime(): Promise<void> {
   runtime = await Runtime.start({
-    languageModel: createEchoModel(),
+    ...onScriptedAgent(),
     logging: { disabled: true },
     workDir: testDir,
   });

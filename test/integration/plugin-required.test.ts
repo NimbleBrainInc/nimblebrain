@@ -19,9 +19,9 @@ import type { UserIdentity } from "../../src/identity/provider.ts";
 import type { PluginsListOutput } from "../../src/platform/schemas/plugins.ts";
 import { Runtime } from "../../src/runtime/runtime.ts";
 import { createManageConnectorsTool } from "../../src/tools/connector-tools.ts";
+import { onScriptedAgent } from "../helpers/acp/scripted-model-agent.ts";
 import { listingBytes, sha256Of } from "../helpers/ai-catalog.ts";
 import { devProvider } from "../helpers/dev-provider.ts";
-import { createEchoModel } from "../helpers/echo-model.ts";
 import { bareConnectorEntry, type FixtureServer } from "../helpers/plugin-artifacts.ts";
 
 const ADMIN: UserIdentity = {
@@ -97,7 +97,7 @@ async function boot(catalogs: CatalogConfig[]): Promise<Runtime> {
   await runtime?.shutdown();
   runtime = await Runtime.start({
     identityProvider: devProvider,
-    languageModel: createEchoModel(),
+    ...onScriptedAgent(),
     logging: { disabled: true },
     workDir,
     catalogs,

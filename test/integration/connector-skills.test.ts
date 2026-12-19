@@ -34,6 +34,7 @@ import {
   materializeConnectorSkill,
 } from "../../src/skills/connector-skill-store.ts";
 import { McpSource } from "../../src/tools/mcp-source.ts";
+import { onScriptedAgent } from "../helpers/acp/scripted-model-agent.ts";
 import { asDevUser, devProvider } from "../helpers/dev-provider.ts";
 import { createEchoModel } from "../helpers/echo-model.ts";
 import { type RemoteMcpFixture, startRemoteMcpServer } from "../helpers/remote-mcp-fixture.ts";
@@ -157,7 +158,7 @@ beforeAll(async () => {
 
   runtime = await Runtime.start({
     identityProvider: devProvider,
-    languageModel: createCapturingModel(),
+    ...onScriptedAgent(createCapturingModel()),
     logging: { disabled: true },
     workDir: testDir,
     telemetry: { enabled: false },
@@ -398,6 +399,9 @@ describe("connector-skill adapter — mid-turn tool promotion", () => {
       ],
     });
 
+    // Promotion (`nb__manage_tools`) is the native engine's: a worker reaches an
+    // unlisted tool through `nb__call_tool`, which call-tool-projection.test.ts
+    // covers. This goes with the engine (ADR-0088).
     promoRuntime = await Runtime.start({
       identityProvider: devProvider,
       languageModel: model,
@@ -592,7 +596,7 @@ describe("connector-skill adapter — honors declared loading-strategy", () => {
 
     multiRuntime = await Runtime.start({
       identityProvider: devProvider,
-      languageModel: capturing,
+      ...onScriptedAgent(capturing),
       logging: { disabled: true },
       workDir: multiDir,
       telemetry: { enabled: false },
@@ -781,7 +785,7 @@ describe("connector-skill adapter — unmatched tool-affinity", () => {
     mkdirSync(dir, { recursive: true });
     affinityRuntime = await Runtime.start({
       identityProvider: devProvider,
-      languageModel: createEchoModel(),
+      ...onScriptedAgent(),
       logging: { disabled: true },
       workDir: dir,
       telemetry: { enabled: false },

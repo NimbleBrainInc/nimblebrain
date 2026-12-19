@@ -66,6 +66,11 @@ export function channelMcpServer(name: string, channel: McpChannel): ReachableMc
 }
 
 export interface McpToolRouter extends ToolRouter {
+  /** `_meta`, when given, rides the `tools/call` request as an agent's would. */
+  execute(
+    call: ToolCall & { _meta?: Record<string, unknown> },
+    signal?: AbortSignal,
+  ): Promise<ToolResult>;
   close(): Promise<void>;
 }
 

@@ -40,9 +40,9 @@ import type { SkillsLoadingLogOutput } from "../../src/platform/schemas/skills.t
 import { ConversationNotFoundError } from "../../src/runtime/errors.ts";
 import { runWithRequestContext } from "../../src/runtime/request-context.ts";
 import { Runtime } from "../../src/runtime/runtime.ts";
+import { onScriptedAgent } from "../helpers/acp/scripted-model-agent.ts";
 import { postChatTurn } from "../helpers/chat-turn.ts";
 import { devProvider } from "../helpers/dev-provider.ts";
-import { createEchoModel } from "../helpers/echo-model.ts";
 import { readJson } from "../helpers/http.ts";
 import { makeIdentity } from "../helpers/identity.ts";
 import { writeInstanceConfig } from "../helpers/instance-config.ts";
@@ -126,7 +126,7 @@ describe("runtime.chat — single-owner ownership check", () => {
     mkdirSync(workDir, { recursive: true });
     runtime = await Runtime.start({
       identityProvider: devProvider,
-      languageModel: createEchoModel(),
+      ...onScriptedAgent(),
       logging: { disabled: true },
       workDir,
     });
@@ -242,7 +242,7 @@ describe("runtime.chat — identity-provider gate", () => {
       },
     });
     runtime = await Runtime.start({
-      languageModel: createEchoModel(),
+      ...onScriptedAgent(),
       logging: { disabled: true },
       workDir,
     });
@@ -302,7 +302,7 @@ describe("HTTP — a conversation that is not the caller's in the path's workspa
           [ALICE_TOKEN]: ALICE,
           [BOB_TOKEN]: BOB,
         }),
-      languageModel: createEchoModel(),
+      ...onScriptedAgent(),
       logging: { disabled: true },
       workDir,
     });

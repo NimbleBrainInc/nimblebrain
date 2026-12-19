@@ -26,7 +26,7 @@ import { _resetComposioConfigForTest } from "../../src/connectors/providers/comp
 import type { VerifiedIdentity } from "../../src/identity/provider.ts";
 import { Runtime } from "../../src/runtime/runtime.ts";
 import type { IdentityStores } from "../../src/runtime/types.ts";
-import { createEchoModel } from "../helpers/echo-model.ts";
+import { onScriptedAgent } from "../helpers/acp/scripted-model-agent.ts";
 import { TEST_IDENTITY, TestAuthAdapter } from "../helpers/test-auth-adapter.ts";
 
 const API_KEY = "route-middleware-scope-test-key";
@@ -96,7 +96,7 @@ beforeAll(async () => {
   runtime = await Runtime.start({
     identityProvider: ({ workDir, userStore }: IdentityStores) =>
       new CountingProvider(API_KEY, userStore, workDir),
-    languageModel: createEchoModel(),
+    ...onScriptedAgent(),
     logging: { disabled: true },
     workDir: testDir,
   });

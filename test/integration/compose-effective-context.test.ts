@@ -23,6 +23,7 @@ import type { ComposeAssembledContextOutput } from "../../src/platform/schemas/c
 import { runWithRequestContext } from "../../src/runtime/request-context.ts";
 import { Runtime } from "../../src/runtime/runtime.ts";
 import { hashSkillBody } from "../../src/runtime/skills-loaded-payload.ts";
+import { onScriptedAgent } from "../helpers/acp/scripted-model-agent.ts";
 import { devProvider } from "../helpers/dev-provider.ts";
 import { createMockModel } from "../helpers/mock-model.ts";
 import { provisionTestWorkspace, TEST_WORKSPACE_ID } from "../helpers/test-workspace.ts";
@@ -159,7 +160,7 @@ describe("compose_effective_context — live mode", () => {
     const workDir = join(testDir, "live-basic");
     const runtime = await Runtime.start({
       identityProvider: devProvider,
-      languageModel: makeModel(),
+      ...onScriptedAgent(makeModel()),
       workDir,
       logging: { disabled: true },
       telemetry: { enabled: false },
@@ -217,7 +218,7 @@ describe("compose_effective_context — live mode", () => {
     const workDir = join(testDir, "live-ws");
     const runtime = await Runtime.start({
       identityProvider: devProvider,
-      languageModel: makeModel(),
+      ...onScriptedAgent(makeModel()),
       workDir,
       logging: { disabled: true },
       telemetry: { enabled: false },
@@ -237,7 +238,7 @@ describe("compose_effective_context — live mode", () => {
     const workDir = join(testDir, "no-conv");
     const runtime = await Runtime.start({
       identityProvider: devProvider,
-      languageModel: makeModel(),
+      ...onScriptedAgent(makeModel()),
       workDir,
       logging: { disabled: true },
       telemetry: { enabled: false },
@@ -258,7 +259,7 @@ describe("compose_effective_context — historical mode", () => {
     const workDir = join(testDir, "historical-match");
     const runtime = await Runtime.start({
       identityProvider: devProvider,
-      languageModel: makeModel(),
+      ...onScriptedAgent(makeModel()),
       workDir,
       logging: { disabled: true },
       telemetry: { enabled: false },
@@ -321,7 +322,7 @@ describe("compose_effective_context — historical mode", () => {
     const workDir = join(testDir, "historical-escape");
     const runtime = await Runtime.start({
       identityProvider: devProvider,
-      languageModel: makeModel(),
+      ...onScriptedAgent(makeModel()),
       workDir,
       logging: { disabled: true },
       telemetry: { enabled: false },
@@ -362,7 +363,7 @@ describe("compose_effective_context — historical mode", () => {
     const workDir = join(testDir, "historical-drift");
     const runtime = await Runtime.start({
       identityProvider: devProvider,
-      languageModel: makeModel(),
+      ...onScriptedAgent(makeModel()),
       workDir,
       logging: { disabled: true },
       telemetry: { enabled: false },
@@ -416,7 +417,7 @@ describe("compose_effective_context — historical mode", () => {
     const workDir = join(testDir, "historical-recovered");
     const runtime = await Runtime.start({
       identityProvider: devProvider,
-      languageModel: makeModel(),
+      ...onScriptedAgent(makeModel()),
       workDir,
       logging: { disabled: true },
       telemetry: { enabled: false },
@@ -478,7 +479,7 @@ describe("compose_effective_context — conversation_id resolution", () => {
     const workDir = join(testDir, "ctx-fallback");
     const runtime = await Runtime.start({
       identityProvider: devProvider,
-      languageModel: makeModel(),
+      ...onScriptedAgent(makeModel()),
       workDir,
       logging: { disabled: true },
       telemetry: { enabled: false },
@@ -496,7 +497,7 @@ describe("compose_effective_context — conversation_id resolution", () => {
     const workDir = join(testDir, "explicit-wins");
     const runtime = await Runtime.start({
       identityProvider: devProvider,
-      languageModel: makeModel(),
+      ...onScriptedAgent(makeModel()),
       workDir,
       logging: { disabled: true },
       telemetry: { enabled: false },

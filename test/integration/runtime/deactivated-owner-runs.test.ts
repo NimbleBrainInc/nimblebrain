@@ -21,8 +21,8 @@ import { join } from "node:path";
 import type { UserIdentity } from "../../../src/identity/provider.ts";
 import { WorkspaceMembershipRevokedError } from "../../../src/runtime/errors.ts";
 import { Runtime } from "../../../src/runtime/runtime.ts";
+import { onScriptedAgent } from "../../helpers/acp/scripted-model-agent.ts";
 import { devProvider } from "../../helpers/dev-provider.ts";
-import { createEchoModel } from "../../helpers/echo-model.ts";
 import { answer, callTasks, waitForRun } from "../../helpers/tasks-plugin.ts";
 import { seedWorkspace } from "../../helpers/test-workspace.ts";
 
@@ -38,7 +38,7 @@ async function startRuntime(name: string): Promise<Runtime> {
   mkdirSync(workDir, { recursive: true });
   return Runtime.start({
     identityProvider: devProvider,
-    languageModel: createEchoModel(),
+    ...onScriptedAgent(),
     logging: { disabled: true },
     workDir,
   });

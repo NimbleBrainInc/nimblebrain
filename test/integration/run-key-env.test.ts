@@ -11,8 +11,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { RUN_KEY_CREDENTIAL } from "../../src/runtime/run-key.ts";
 import { Runtime } from "../../src/runtime/runtime.ts";
+import { onScriptedAgent } from "../helpers/acp/scripted-model-agent.ts";
 import { devProvider } from "../helpers/dev-provider.ts";
-import { createEchoModel } from "../helpers/echo-model.ts";
 import { runKeyJwk, runKeyRingValue } from "../helpers/run-key.ts";
 
 const ENV_NAME = "NB_TEST_RUN_KEY";
@@ -39,7 +39,7 @@ function workDir(stored?: string): string {
 async function boot(dir: string, runKeyEnv?: string): Promise<Runtime> {
   const runtime = await Runtime.start({
     identityProvider: devProvider,
-    languageModel: createEchoModel(),
+    ...onScriptedAgent(),
     logging: { disabled: true },
     workDir: dir,
     ...(runKeyEnv ? { secrets: { runKeyEnv } } : {}),

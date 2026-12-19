@@ -23,6 +23,7 @@ import { NoopEventSink } from "../../src/adapters/noop-events.ts";
 import { DEV_IDENTITY } from "../../src/identity/providers/dev.ts";
 import { Runtime } from "../../src/runtime/runtime.ts";
 import { McpSource } from "../../src/tools/mcp-source.ts";
+import { onScriptedAgent } from "../helpers/acp/scripted-model-agent.ts";
 import { devProvider } from "../helpers/dev-provider.ts";
 import { createMockModel } from "../helpers/mock-model.ts";
 import { type RemoteMcpFixture, startRemoteMcpServer } from "../helpers/remote-mcp-fixture.ts";
@@ -111,39 +112,42 @@ beforeAll(async () => {
 
   runtime = await Runtime.start({
     identityProvider: devProvider,
-    languageModel: createMockModel((options) => {
-      prompts.push(options.prompt);
-      modelCalls += 1;
-      // First pass calls the server's tool — that is what fires the surface-once
-      // hook. A held call is re-issued once, as a model does on reading the
-      // guidance that follows it in its result. Everything after answers, so the run ends.
-      const last = options.prompt.findLast((m) => m.role === "tool");
-      const heldLast =
-        last?.role === "tool" &&
-        last.content.some(
-          (p) =>
-            p.type === "tool-result" &&
-            "value" in p.output &&
-            String(p.output.value).startsWith("Not run:"),
-        );
-      if (heldLast) {
-        return {
-          content: [
-            { type: "tool-call", toolCallId: "call-2", toolName: CALLED_TOOL, input: "{}" },
-          ],
-          finishReason: "tool-calls",
-        };
-      }
-      if (modelCalls === 1) {
-        return {
-          content: [
-            { type: "tool-call", toolCallId: "call-1", toolName: CALLED_TOOL, input: "{}" },
-          ],
-          finishReason: "tool-calls",
-        };
-      }
-      return { content: [{ type: "text", text: "ok" }] };
-    }),
+    ...onScriptedAgent(
+      createMockModel((options) => {
+        prompts.push(options.prompt);
+        modelCalls += 1;
+        // First pass calls the server's tool — that is what fires the surface-once
+        // hook. A held call is re-issued once, as a model does on reading the
+        // guidance that follows it in its result. Everything after answers, so the run ends.
+        const last = options.prompt.findLast((m) => m.role === "tool");
+        const heldLast =
+          last?.role === "tool" &&
+          last.content.some(
+            (p) =>
+              p.type === "tool-result" &&
+              "value" in p.output &&
+              String(p.output.value).startsWith("Not run:"),
+          );
+        if (heldLast) {
+          return {
+            content: [
+              { type: "tool-call", toolCallId: "call-2", toolName: CALLED_TOOL, input: "{}" },
+            ],
+            finishReason: "tool-calls",
+          };
+        }
+        if (modelCalls === 1) {
+          return {
+            content: [
+              { type: "tool-call", toolCallId: "call-1", toolName: CALLED_TOOL, input: "{}" },
+            ],
+            finishReason: "tool-calls",
+          };
+        }
+        return { content: [{ type: "text", text: "ok" }] };
+      }),
+      { readsAnswer: true },
+    ),
     logging: { disabled: true },
     workDir: testDir,
     telemetry: { enabled: false },
@@ -201,7 +205,7 @@ describe("published skills and the surface-once channel", () => {
     prompts = [];
     modelCalls = 0;
     // `allowedTools` excludes the server's tool, so it is not in the active set at
-    // turn start. The model promotes and calls it mid-turn.
+    // turn start. The model reaches it through `nb__call_tool` mid-turn.
     const chat = await runtime.chat({
       identity: DEV_IDENTITY,
       workspaceId: TEST_WORKSPACE_ID,
@@ -211,7 +215,8 @@ describe("published skills and the surface-once channel", () => {
 
     expect(modelCalls).toBeGreaterThan(1);
 
-    // The first call is held, not run, and the re-issue after the guidance runs.
+    // The first call is a read of the tool's instructions, held, not run, and
+    // the re-issue after the guidance runs.
     // Read the persisted `tool.done`s rather than inferring either from the
     // injection between them.
     const store = await runtime.resolveConversationStore(
@@ -224,7 +229,7 @@ describe("published skills and the surface-once channel", () => {
       (e) => e.type === "tool.done" && (e as { name?: string }).name === CALLED_TOOL,
     ) as Array<{ ok?: boolean; held?: true }>;
     expect(dones.map((d) => ({ ok: d.ok, held: d.held === true }))).toEqual([
-      { ok: false, held: true },
+      { ok: true, held: true },
       { ok: true, held: false },
     ]);
 

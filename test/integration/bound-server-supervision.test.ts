@@ -19,8 +19,8 @@ import { type BoundServer, restartDelayMs } from "../../src/plugins/bound-server
 import { DUE_BACKSTOP_MS, TASKS_CONTRACT } from "../../src/runtime/run-worker.ts";
 import { Runtime } from "../../src/runtime/runtime.ts";
 import { MIN_RUN_GAP_MS } from "../../src/scheduling/types.ts";
+import { onScriptedAgent } from "../helpers/acp/scripted-model-agent.ts";
 import { devProvider } from "../helpers/dev-provider.ts";
-import { createEchoModel } from "../helpers/echo-model.ts";
 import { answer, callTasks, waitForRun } from "../helpers/tasks-plugin.ts";
 
 const OWNER = DEV_IDENTITY;
@@ -30,7 +30,7 @@ const PROMPT_MS = 2_000;
 async function boot(workDir: string): Promise<Runtime> {
   return Runtime.start({
     identityProvider: devProvider,
-    languageModel: createEchoModel(),
+    ...onScriptedAgent(),
     logging: { disabled: true },
     workDir,
   });

@@ -21,8 +21,8 @@ import { type ServerHandle, startServer } from "../../src/api/server.ts";
 import type { PluginsListOutput } from "../../src/platform/schemas/plugins.ts";
 import { Runtime } from "../../src/runtime/runtime.ts";
 import { WorkspaceStore } from "../../src/workspace/workspace-store.ts";
+import { onScriptedAgent } from "../helpers/acp/scripted-model-agent.ts";
 import { devProvider } from "../helpers/dev-provider.ts";
-import { createEchoModel } from "../helpers/echo-model.ts";
 import { fakeFetch } from "../helpers/fake-fetch.ts";
 import { readJson } from "../helpers/http.ts";
 import { makeTestWorkDir } from "../helpers/test-workdir.ts";
@@ -58,7 +58,7 @@ beforeAll(async () => {
   summary = await seedPluginsDemo({ workDir, catalogDir: CATALOG_DIR, fleet });
   runtime = await Runtime.start({
     identityProvider: devProvider,
-    languageModel: createEchoModel(),
+    ...onScriptedAgent(),
     logging: { disabled: true },
     workDir,
     allowInsecureRemotes: true,
