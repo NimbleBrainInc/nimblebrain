@@ -10,6 +10,8 @@
 
 - **Questions about spreadsheets and CSV files.** The built-in `datasets` plugin, on by default, gives agents `datasets__describe` and `datasets__query`: one read-only SQL `SELECT` over CSV, TSV and Excel files in Files, so a total is computed from every row and only the result reaches the model. It needs up to 2 GiB of memory free beside the runtime; `"plugins": { "datasets": false }` turns it off ([docs](https://docs.nimblebrain.ai/using/spreadsheets/), [config](https://docs.nimblebrain.ai/config/nimblebrain-json/#datasets)).
 
+- **Layout views.** A tool names a layout its server publishes, and the host draws it inline with the result: a chart, a table and the standard A2UI components, from the result's `structuredContent`. The model gets the result's text, not the data. This is the A2UI MCP extension (`org.a2ui/ui`, ADR-0087), which the runtime claims to every server with the catalogs it draws. A view is drawn in a sandboxed frame that loads nothing from the network, and it sends nothing back to its server. See [Layout views](https://docs.nimblebrain.ai/apps/layout-views/).
+
 ### Changed
 
 - A connector sign-in identifies the instance by its client metadata document (`/v1/mcp-auth/client-metadata.json` on an `https` public origin) at a vendor that accepts one, and registers a client dynamically everywhere else. Connections that already hold a registered client keep it. `NB_OAUTH_CLIENT_METADATA_DOCUMENT=false` turns the document off ([docs](https://docs.nimblebrain.ai/config/environment/#public-origin-and-callbacks)).

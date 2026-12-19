@@ -9,7 +9,7 @@
  */
 
 import type { ContentBlock } from "@agentclientprotocol/sdk/unstable";
-import type { LanguageModelV4Message } from "@ai-sdk/provider";
+import type { Message } from "../../conversation/message.ts";
 import { wrapContained } from "../../prompt/containment.ts";
 import type { ResolvedRun } from "../types.ts";
 
@@ -37,11 +37,11 @@ function promptWith(run: ResolvedRun, context: string[]): ContentBlock[] {
 }
 
 /** Each message as labelled lines; tool results by name, binary parts by type. */
-export function transcriptOf(messages: LanguageModelV4Message[]): string {
+export function transcriptOf(messages: Message[]): string {
   return messages.flatMap(linesOf).join("\n");
 }
 
-function linesOf(m: LanguageModelV4Message): string[] {
+function linesOf(m: Message): string[] {
   switch (m.role) {
     case "system":
       return [];
@@ -58,7 +58,7 @@ function linesOf(m: LanguageModelV4Message): string[] {
   }
 }
 
-type ContentPart = Exclude<LanguageModelV4Message, { role: "system" | "tool" }>["content"][number];
+type ContentPart = Exclude<Message, { role: "system" | "tool" }>["content"][number];
 
 function partLine(label: string, part: ContentPart): string[] {
   switch (part.type) {
@@ -74,7 +74,7 @@ function partLine(label: string, part: ContentPart): string[] {
 }
 
 type ToolResultOutput = Extract<
-  Extract<LanguageModelV4Message, { role: "tool" }>["content"][number],
+  Extract<Message, { role: "tool" }>["content"][number],
   { type: "tool-result" }
 >["output"];
 
@@ -82,7 +82,7 @@ function resultText(out: ToolResultOutput): string {
   return out.type === "text" || out.type === "error-text" ? out.value : JSON.stringify(out);
 }
 
-type UserMessage = Extract<LanguageModelV4Message, { role: "user" }>;
+type UserMessage = Extract<Message, { role: "user" }>;
 
 /**
  * A user message as ACP prompt content. Text is text; inline image bytes are an

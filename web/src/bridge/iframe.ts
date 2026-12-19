@@ -40,6 +40,13 @@ export interface CreateIframeOptions {
    * gesture-gated by the browser; not a device-access permission.
    */
   honorServerPermissions?: boolean;
+  /**
+   * Whether the frame may load an image from any https origin. Defaults to `true`,
+   * which an app's frame gets. The layout renderer's frame sets `false`: it draws
+   * data its server did not write, and an image URL built from that data would
+   * carry it out.
+   */
+  remoteImages?: boolean;
   /** App wants a visible border/background around its frame. */
   prefersBorder?: boolean;
   /** Theme mode override. Defaults to the host page's current mode. */
@@ -118,7 +125,7 @@ export function buildCSP(options?: CreateIframeOptions): string {
     "default-src 'none'",
     `script-src 'self' 'unsafe-inline'${resourceExtras}`,
     `style-src 'self' 'unsafe-inline'${resourceExtras}`,
-    `img-src 'self' data: blob: https:${resourceExtras}`,
+    `img-src 'self' data: blob:${options?.remoteImages === false ? "" : " https:"}${resourceExtras}`,
     // `'self'` matches NOTHING here: the frame is `srcdoc` without
     // `allow-same-origin`, so it has an opaque origin. Naming the host origin
     // explicitly is what lets the app load the `styles.css.fonts` files the

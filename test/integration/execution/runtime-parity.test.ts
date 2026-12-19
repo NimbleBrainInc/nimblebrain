@@ -2,8 +2,8 @@ import { describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { LanguageModelV4Message } from "@ai-sdk/provider";
 import { StaticToolRouter } from "../../../src/adapters/static-router.ts";
+import type { Message } from "../../../src/conversation/message.ts";
 import type { StoredMessage } from "../../../src/conversation/types.ts";
 import type {
   EngineEvent,
@@ -77,7 +77,7 @@ function io(tools: RunIO["tools"], events: RunIO["events"]): RunIO {
 }
 
 function resolvedRun(signal?: AbortSignal): ResolvedRun {
-  const messages: LanguageModelV4Message[] = [
+  const messages: Message[] = [
     { role: "user", content: [{ type: "text", text: "What is the answer?" }] },
   ];
   return {
@@ -640,11 +640,11 @@ describe("how the agent reaches the projection", () => {
 // rolling cache breakpoint at the end of turn 1, and the provider's cache holds.
 
 /** A message list as sent, without cache markers: those move every call by design. */
-const wire = (messages: LanguageModelV4Message[]) =>
+const wire = (messages: Message[]) =>
   JSON.stringify(messages, (key, value) => (key === "providerOptions" ? undefined : value));
 
 /** The text of every leading `<runtime-context>` part, one per user message that has one. */
-const headsOf = (messages: LanguageModelV4Message[]) =>
+const headsOf = (messages: Message[]) =>
   messages.flatMap((m) =>
     m.role === "user" &&
     m.content[0]?.type === "text" &&
@@ -712,7 +712,7 @@ describe("a later turn sends each earlier head back unchanged", () => {
       scriptedDriver(),
       scriptedConnection({ script: () => [{ text: "ok" }], log }),
     );
-    const runs: LanguageModelV4Message[][] = [];
+    const runs: Message[][] = [];
     const recorded: AgentRuntime = {
       ...scripted,
       execute(run, runIo) {
@@ -800,7 +800,7 @@ describe("reasoning the agent closes with its metadata", () => {
       scriptedDriver(),
       scriptedConnection({ script: () => turns.shift() ?? [] }),
     );
-    const runs: LanguageModelV4Message[][] = [];
+    const runs: Message[][] = [];
     await twoTurnsThroughTheDoor({
       languageModel: createEchoModel(),
       execution: { default: "scripted-acp" },
@@ -816,7 +816,7 @@ describe("reasoning the agent closes with its metadata", () => {
       ],
     });
 
-    const assistantOf = (messages: LanguageModelV4Message[]) =>
+    const assistantOf = (messages: Message[]) =>
       messages.filter((m) => m.role === "assistant").map((m) => m.content);
     const native = assistantOf(recorder.calls.at(-1)?.prompt ?? []);
     const acp = assistantOf(runs[1] ?? []);
@@ -986,7 +986,7 @@ describe("an attachment keeps files__read within reach", () => {
       scriptedDriver(),
       scriptedConnection({ script: () => [{ text: "ok" }] }),
     );
-    const runs: { messages: LanguageModelV4Message[]; tools: string[] }[] = [];
+    const runs: { messages: Message[]; tools: string[] }[] = [];
     const recorded: AgentRuntime = {
       ...scripted,
       execute(run, runIo) {
@@ -1077,7 +1077,7 @@ const UNRUN_CALLS: Record<string, UnrunCase> = {
 };
 
 /** The tool results in a message list, in order. */
-const toolResultsOf = (messages: LanguageModelV4Message[]) =>
+const toolResultsOf = (messages: Message[]) =>
   messages.flatMap((m) =>
     m.role === "tool" ? m.content.flatMap((p) => (p.type === "tool-result" ? [p.output] : [])) : [],
   );
@@ -1110,7 +1110,7 @@ describe.each(Object.entries(UNRUN_CALLS))(
           scriptedDriver(),
           scriptedConnection({ script: () => turns.shift() ?? [], log }),
         );
-        const runs: LanguageModelV4Message[][] = [];
+        const runs: Message[][] = [];
         await twoTurnsThroughTheDoor({
           languageModel: createEchoModel(),
           execution: { default: "scripted-acp" },
@@ -1144,7 +1144,7 @@ describe.each(Object.entries(UNRUN_CALLS))(
           scriptedDriver(),
           scriptedConnection({ script: () => turns.shift() ?? [], log, sendToolCallIds: true }),
         );
-        const runs: LanguageModelV4Message[][] = [];
+        const runs: Message[][] = [];
         await twoTurnsThroughTheDoor({
           languageModel: createEchoModel(),
           execution: { default: "scripted-acp" },
@@ -1172,7 +1172,7 @@ describe.each(Object.entries(UNRUN_CALLS))(
 );
 
 /** The ids of a message list's tool calls or tool results, in order. */
-const toolCallIdsOf = (messages: LanguageModelV4Message[], type: "tool-call" | "tool-result") =>
+const toolCallIdsOf = (messages: Message[], type: "tool-call" | "tool-result") =>
   messages.flatMap((m) =>
     m.role === "assistant" || m.role === "tool"
       ? m.content.flatMap((p) => (p.type === type ? [p.toolCallId] : []))
@@ -1180,7 +1180,7 @@ const toolCallIdsOf = (messages: LanguageModelV4Message[], type: "tool-call" | "
   );
 
 /** The tool names of a message list's tool calls, in order. */
-const toolCallNamesOf = (messages: LanguageModelV4Message[]) =>
+const toolCallNamesOf = (messages: Message[]) =>
   messages.flatMap((m) =>
     m.role === "assistant"
       ? m.content.flatMap((p) => (p.type === "tool-call" ? [p.toolName] : []))

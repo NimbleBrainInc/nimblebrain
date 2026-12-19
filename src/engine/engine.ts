@@ -40,6 +40,7 @@ import {
   type SchemaReads,
   unavailableInner,
 } from "./call-tool.ts";
+import { callView, startViewUri, viewUri } from "./call-view.ts";
 import {
   boundToolResultForModel,
   extractResourceLinks,
@@ -2422,7 +2423,7 @@ export class AgentEngine {
         id: gatedCall.id,
         finalResult: result,
         ms: 0,
-        resourceUri: undefined,
+        view: undefined,
         outputText,
         bounded: false,
         modelOutput: outputText,
@@ -2477,7 +2478,7 @@ export class AgentEngine {
         id: gatedCall.id,
         finalResult: result,
         ms: 0,
-        resourceUri: undefined,
+        view: undefined,
         outputText,
         bounded: modelOutput !== outputText,
         modelOutput,
@@ -2660,10 +2661,7 @@ export class AgentEngine {
     const { gatedCall } = checked;
     let result = checked.result;
 
-    // Extract UI resourceUri from the tool's `_meta` if present
     const meta = ctx.toolMeta.get(gatedCall.name);
-    const uiMeta = meta?.ui as Record<string, unknown> | undefined;
-    const resourceUri = typeof uiMeta?.resourceUri === "string" ? uiMeta.resourceUri : undefined;
 
     // tool.start fires with the model's raw input on purpose: audit and
     // telemetry should see what the model emitted, so we can observe when
@@ -2675,7 +2673,7 @@ export class AgentEngine {
         runId: ctx.runId,
         name: gatedCall.name,
         id: gatedCall.id,
-        resourceUri,
+        resourceUri: startViewUri(meta),
         input: parsedInput,
         ...unwrappedField(toolCall),
       },
@@ -2721,9 +2719,11 @@ export class AgentEngine {
     const verdict = ctx.supervisor.observe(gatedCall, hookedResult);
     const finalResult = verdict.type === "synth" ? verdict.replacement : hookedResult;
 
-    // Extract text output for persistence. The full structured result
-    // is only attached when there's a resourceUri (inline UI), but the
-    // text output is always needed for conversation history reconstruction.
+    // The call's view, from its tool and its result (`callView`). The full
+    // structured result is only attached for a call with one, but the text
+    // output is always needed for conversation history reconstruction.
+    const view = callView(meta, finalResult);
+    const resourceUri = viewUri(view);
     const outputText = extractTextForModel(finalResult.content);
 
     // Bound the text the MODEL sees. `outputText` (full) is persisted
@@ -2732,7 +2732,7 @@ export class AgentEngine {
     // it once here and persisting it keeps the live view and the
     // replayed view byte-identical. See boundToolResultForModel.
     const modelOutput = boundToolResultForModel(outputText, {
-      hasUiResource: !!resourceUri,
+      hasUiResource: view !== undefined,
     });
     const bounded = modelOutput !== outputText;
     this.emitToolResultBoundedProgress(
@@ -2761,7 +2761,7 @@ export class AgentEngine {
         finalResult,
         reported: result,
         ms,
-        resourceUri,
+        view,
         outputText,
         bounded,
         modelOutput,

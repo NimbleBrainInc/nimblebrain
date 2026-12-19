@@ -2,7 +2,7 @@ import { copyFileSync, existsSync, mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { LanguageModelV4, LanguageModelV4Message } from "@ai-sdk/provider";
+import type { LanguageModelV4 } from "@ai-sdk/provider";
 import { MetricsEventSink } from "../adapters/metrics-events.ts";
 import { NoopEventSink } from "../adapters/noop-events.ts";
 import { WorkspaceLogSink } from "../adapters/workspace-log-sink.ts";
@@ -70,6 +70,7 @@ import {
   createContractConversations,
   withRestHostFacts,
 } from "../conversation/contract-store.ts";
+import type { Message } from "../conversation/message.ts";
 import {
   CONVERSATION_ID_RE,
   type Conversation,
@@ -6862,7 +6863,7 @@ export class Runtime {
   private async summarizeForMidTurnFold(
     store: ConversationEventStore,
     conversationId: string,
-    messages: LanguageModelV4Message[],
+    messages: Message[],
     signal?: AbortSignal,
   ): Promise<string> {
     const fastSlot = this.getModelSlot("fast");
@@ -8801,10 +8802,7 @@ function buildSurfaceOptions(
 export function buildTransformContext(
   budgetBase: number,
   replayProvider: ReturnType<typeof getProviderFromModel>,
-): (
-  historyMessages: LanguageModelV4Message[],
-  opts?: { overflowAttempt?: number },
-) => WindowMessagesResult {
+): (historyMessages: Message[], opts?: { overflowAttempt?: number }) => WindowMessagesResult {
   return (historyMessages, opts) => {
     // `overflowAttempt > 0` means the provider rejected the prior call for
     // exceeding the model's context window; halve the composed budget per
@@ -8824,7 +8822,7 @@ export function buildTransformContext(
 export function buildContextAssembledPayload(input: {
   systemPrompt: string;
   activeTools: ToolSchema[];
-  messages: LanguageModelV4Message[];
+  messages: Message[];
   skillsLoaded: SkillsLoadedPayload;
 }): ContextAssembledPayload {
   const promptTokens = approxTokens(input.systemPrompt);

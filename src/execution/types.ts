@@ -14,7 +14,7 @@
  * `nimblebrain.json`), never the task author's or the model's choice.
  */
 
-import type { LanguageModelV4Message } from "@ai-sdk/provider";
+import type { Message } from "../conversation/message.ts";
 import type {
   EngineConfig,
   EngineResult,
@@ -97,7 +97,7 @@ export interface ResolvedRun {
    * that opened this run. The door owns it: it is read back from the
    * conversation log, windowed and compacted before any runtime sees it.
    */
-  messages: LanguageModelV4Message[];
+  messages: Message[];
   /**
    * The tools the model is sent at the start of the run: the surfaced set when
    * the runtime promotes, else the fixed list with `nb__call_tool`.

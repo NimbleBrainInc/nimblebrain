@@ -18,8 +18,8 @@
 
 import { describe, expect, test } from "bun:test";
 import { createAnthropic } from "@ai-sdk/anthropic";
-import type { LanguageModelV4Message } from "@ai-sdk/provider";
 import { StaticToolRouter } from "../../src/adapters/static-router.ts";
+import type { Message } from "../../src/conversation/message.ts";
 import type { EngineEvent, ToolCall, ToolSchema } from "../../src/engine/types.ts";
 import { createAcpRuntime } from "../../src/execution/acp/acp-runtime.ts";
 import { createNimbleBrainAgentDriver } from "../../src/execution/acp/drivers/nimblebrain-agent.ts";
@@ -75,7 +75,7 @@ const LOOKUP_ORDER: ToolSchema = {
 /** A run as the door resolves it: the tools it surfaces are the ones its router serves. */
 function resolvedRun(
   text: string,
-  opts: { tools?: ToolSchema[]; history?: LanguageModelV4Message[]; signal?: AbortSignal } = {},
+  opts: { tools?: ToolSchema[]; history?: Message[]; signal?: AbortSignal } = {},
 ): ResolvedRun {
   return {
     runId: "run_eval",

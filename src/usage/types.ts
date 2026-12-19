@@ -2,7 +2,7 @@
  * Canonical token-usage shape — used by engine, runtime, conversation
  * events, storage, and cost computation.
  *
- * Provider-aligned with AI SDK V4 (LanguageModelV4Usage):
+ * Aligned with what a model call reports (`ModelUsage`):
  *   inputTokens  = grand total of input-side tokens
  *                = noCache + cacheRead + cacheWrite
  *   outputTokens = grand total of output-side tokens
@@ -16,7 +16,7 @@
  * compiler enforces that callers supply the full struct, which is what
  * keeps cost computation from silently dropping a field.
  */
-import type { LanguageModelV4Usage } from "@ai-sdk/provider";
+import type { ModelUsage } from "../conversation/message.ts";
 
 /**
  * Who a priced LLM call was made on behalf of, as distinct from *which slot*
@@ -314,7 +314,7 @@ export interface TokenUsage {
  * issue raw `doGenerate` with no breakpoints, so `cacheWriteTokens` is ~0); the
  * engine layers the 1h split on top of this for the main loop.
  */
-export function tokenUsageFromV4(usage: LanguageModelV4Usage): TokenUsage {
+export function tokenUsageFromV4(usage: ModelUsage): TokenUsage {
   return {
     inputTokens: usage.inputTokens.total ?? 0,
     outputTokens: usage.outputTokens.total ?? 0,
