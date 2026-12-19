@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ConnectorLifecycleManager } from "../../../src/connectors/runtime/lifecycle.ts";
 import type { ConnectorRef, PlacementDeclaration } from "../../../src/connectors/runtime/types.ts";
-import type { EngineEvent, EventSink } from "../../../src/engine/types.ts";
+import type { EngineEvent, EventSink } from "../../../src/run/types.ts";
 import { PlacementRegistry } from "../../../src/runtime/placement-registry.ts";
 import { ToolRegistry } from "../../../src/tools/registry.ts";
 import {

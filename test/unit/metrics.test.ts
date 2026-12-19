@@ -16,8 +16,8 @@ import {
   toolCallsTotal,
   toolPromotionsTotal,
 } from "../../src/api/metrics.ts";
-import { CUT_OFF_FINISH_RAW } from "../../src/engine/types.ts";
 import { log } from "../../src/observability/log.ts";
+import { CUT_OFF_FINISH_RAW } from "../../src/run/types.ts";
 import { runWithRequestContext } from "../../src/runtime/request-context.ts";
 import type { ConnectorHealth } from "../../src/tools/health-monitor.ts";
 import {

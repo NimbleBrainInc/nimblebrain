@@ -14,7 +14,7 @@ import {
   isAppCallable,
   isModelVisible,
   toolVisibility,
-} from "../../../src/engine/types.ts";
+} from "../../../src/run/types.ts";
 import { McpSource } from "../../../src/tools/mcp-source.ts";
 import { ToolRegistry } from "../../../src/tools/registry.ts";
 import { surfaceTools } from "../../../src/tools/surfacing.ts";

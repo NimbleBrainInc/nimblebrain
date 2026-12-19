@@ -1,6 +1,6 @@
 import { describe, expect, it, spyOn } from "bun:test";
 import { ConsoleEventSink } from "../../src/adapters/console-events.ts";
-import type { LlmDonePayload } from "../../src/engine/schemas/events.ts";
+import type { LlmDonePayload } from "../../src/run/events.ts";
 import { engineEvent, llmDonePayload } from "../helpers/engine-events.ts";
 
 /** Capture the console channel the sink writes to. */

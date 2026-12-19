@@ -18,7 +18,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { NoopEventSink } from "../../../../src/adapters/noop-events.ts";
 import type { ConnectorLifecycleManager } from "../../../../src/connectors/runtime/lifecycle.ts";
-import type { ToolResult } from "../../../../src/engine/types.ts";
 import { parseNotificationEnvelope } from "../../../../src/notifications/envelope.ts";
 import { resolvePollConfig } from "../../../../src/notifications/poll-config.ts";
 import { NotificationStore } from "../../../../src/notifications/store.ts";
@@ -29,6 +28,7 @@ import {
   NotificationsMarkReadInput,
   type NotificationsMarkReadOutput,
 } from "../../../../src/platform/schemas/notifications.ts";
+import type { ToolResult } from "../../../../src/run/types.ts";
 import { runWithRequestContext } from "../../../../src/runtime/request-context.ts";
 import type { Runtime } from "../../../../src/runtime/runtime.ts";
 import type { McpSource } from "../../../../src/tools/mcp-source.ts";

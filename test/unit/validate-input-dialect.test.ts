@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { validateToolInput } from "../../src/tools/validate-input.ts";
+import { validateToolInput } from "../../src/util/validate-input.ts";
 
 const DRAFT_2020 = "https://json-schema.org/draft/2020-12/schema";
 

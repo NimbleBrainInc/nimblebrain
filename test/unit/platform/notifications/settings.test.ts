@@ -21,8 +21,6 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ConnectorLifecycleManager } from "../../../../src/connectors/runtime/lifecycle.ts";
-import type { EventSink } from "../../../../src/engine/types.ts";
-import { isModelVisible } from "../../../../src/engine/types.ts";
 import { resolvePollConfig } from "../../../../src/notifications/poll-config.ts";
 import { NotificationStore } from "../../../../src/notifications/store.ts";
 import { createNotificationsSource } from "../../../../src/platform/notifications/source.ts";
@@ -33,6 +31,8 @@ import {
   type NotificationsSendTestOutput,
   type NotificationsSettingsOutput,
 } from "../../../../src/platform/schemas/notifications.ts";
+import type { EventSink } from "../../../../src/run/types.ts";
+import { isModelVisible } from "../../../../src/run/types.ts";
 import { runWithRequestContext } from "../../../../src/runtime/request-context.ts";
 import type { Runtime } from "../../../../src/runtime/runtime.ts";
 import type { McpSource } from "../../../../src/tools/mcp-source.ts";

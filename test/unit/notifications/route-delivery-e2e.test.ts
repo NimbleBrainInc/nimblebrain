@@ -18,7 +18,6 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { NoopEventSink } from "../../../src/adapters/noop-events.ts";
-import type { EngineEvent, EventSink, ToolResult } from "../../../src/engine/types.ts";
 import { IdentityContext } from "../../../src/identity/context.ts";
 import { resolvePollConfig } from "../../../src/notifications/poll-config.ts";
 import { NotificationPoller, type PollTarget } from "../../../src/notifications/poller.ts";
@@ -33,6 +32,7 @@ import {
   dispatchUnattended,
   type UnattendedDispatchRuntime,
 } from "../../../src/orchestrator/unattended-dispatch.ts";
+import type { EngineEvent, EventSink, ToolResult } from "../../../src/run/types.ts";
 import type { ToolRegistry } from "../../../src/tools/registry.ts";
 import type { Tool, ToolSource } from "../../../src/tools/types.ts";
 import { WorkspaceContext } from "../../../src/workspace/context.ts";

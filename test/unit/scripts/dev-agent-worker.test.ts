@@ -21,12 +21,12 @@ import { agentRuntimeFromEnv } from "../../../src/config/agent-runtime.ts";
 
 describe("planAgentWorker", () => {
   test("starts the worker when nothing chose a runtime", () => {
-    expect(planAgentWorker({}, undefined, false)).toEqual({ start: true });
+    expect(planAgentWorker({}, undefined)).toEqual({ start: true });
   });
 
   test("an exported NB_AGENT_RUNTIME keeps its runtime and starts no worker", () => {
-    for (const runtime of ["native", "claude-code", "nimblebrain-agent"]) {
-      expect(planAgentWorker({ NB_AGENT_RUNTIME: runtime }, undefined, false)).toEqual({
+    for (const runtime of ["claude-code", "nimblebrain-agent"]) {
+      expect(planAgentWorker({ NB_AGENT_RUNTIME: runtime }, undefined)).toEqual({
         start: false,
         reason: expect.stringContaining(`NB_AGENT_RUNTIME=${runtime}`),
         apiEnv: {},
@@ -35,30 +35,14 @@ describe("planAgentWorker", () => {
   });
 
   test("a blank NB_AGENT_RUNTIME is not a choice", () => {
-    expect(planAgentWorker({ NB_AGENT_RUNTIME: "  " }, undefined, false)).toEqual({ start: true });
+    expect(planAgentWorker({ NB_AGENT_RUNTIME: "  " }, undefined)).toEqual({ start: true });
   });
 
   test("an execution block in nimblebrain.json keeps its runtime and starts no worker", () => {
-    expect(planAgentWorker({}, { default: "native" }, false)).toEqual({
+    expect(planAgentWorker({}, { default: "remote" })).toEqual({
       start: false,
       reason: expect.stringContaining("execution"),
       apiEnv: {},
-    });
-  });
-
-  test("an execution block in nimblebrain.json wins over --native, and the launcher says so", () => {
-    expect(planAgentWorker({}, { default: "remote" }, true)).toEqual({
-      start: false,
-      reason: expect.stringContaining("wins over --native"),
-      apiEnv: {},
-    });
-  });
-
-  test("--native starts no worker and runs the API on the native engine", () => {
-    expect(planAgentWorker({ NB_AGENT_RUNTIME: "claude-code" }, undefined, true)).toEqual({
-      start: false,
-      reason: expect.stringContaining("--native"),
-      apiEnv: { NB_AGENT_RUNTIME: "native" },
     });
   });
 });
@@ -83,43 +67,38 @@ describe("the launcher's plan through the workdir config", () => {
     }
   }
 
-  function plan(configPath: string, native: boolean) {
-    return planAgentWorker(
-      process.env,
-      loadLauncherConfig({ config: configPath }).execution,
-      native,
-    );
+  function plan(configPath: string) {
+    return planAgentWorker(process.env, loadLauncherConfig({ config: configPath }).execution);
   }
 
   afterEach(() => setRuntimeEnv(saved.runtime, saved.url));
   afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
-  test("execution in the file wins, and --native is reported as not applying", () => {
-    setRuntimeEnv(undefined, undefined);
-    const config = writeConfig("with-execution.json", { execution: { default: "native" } });
-    expect(plan(config, true)).toEqual({
+  test("execution in the file wins over a runtime the environment names, and no worker starts", () => {
+    setRuntimeEnv("nimblebrain-agent", "http://127.0.0.1:27347/acp");
+    const config = writeConfig("with-execution.json", { execution: { default: "remote" } });
+    expect(plan(config)).toEqual({
       start: false,
-      reason: expect.stringContaining("wins over --native"),
+      reason: expect.stringContaining("execution"),
       apiEnv: {},
     });
   });
 
-  test("--native overrides a runtime the environment names, and no worker starts", () => {
+  test("a runtime the environment names starts no worker, read apart from the file", () => {
     setRuntimeEnv("nimblebrain-agent", "http://127.0.0.1:27347/acp");
     const config = writeConfig("no-execution.json", {});
     // The merged config folds the environment in; the launcher must not read it as the file's.
     expect(loadConfig({ config }).execution?.default).toBe("nimblebrain-agent");
-    expect(plan(config, true)).toEqual({
+    expect(plan(config)).toEqual({
       start: false,
-      reason: expect.stringContaining("--native"),
-      apiEnv: { NB_AGENT_RUNTIME: "native" },
+      reason: expect.stringContaining("NB_AGENT_RUNTIME=nimblebrain-agent"),
+      apiEnv: {},
     });
-    expect(process.env.NB_AGENT_RUNTIME).toBe("nimblebrain-agent");
   });
 
   test("with neither a file execution nor a runtime in the environment, the worker starts", () => {
     setRuntimeEnv(undefined, undefined);
-    expect(plan(writeConfig("empty.json", {}), false)).toEqual({ start: true });
+    expect(plan(writeConfig("empty.json", {}))).toEqual({ start: true });
   });
 });
 

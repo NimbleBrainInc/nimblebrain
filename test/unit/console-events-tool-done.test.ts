@@ -1,6 +1,6 @@
 import { describe, expect, it, spyOn } from "bun:test";
 import { ConsoleEventSink } from "../../src/adapters/console-events.ts";
-import type { ToolDonePayload } from "../../src/engine/schemas/events.ts";
+import type { ToolDonePayload } from "../../src/run/events.ts";
 import { engineEvent, toolDonePayload } from "../helpers/engine-events.ts";
 
 function emitToolDone(overrides: Partial<ToolDonePayload>): string {

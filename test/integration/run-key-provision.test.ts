@@ -1,9 +1,9 @@
 /**
- * An installation that runs its own worker, under any identity provider, and
- * was given no run key, gets one: made at the first boot, stored as the
- * instance secret through the configured credential store, served at the run
- * key set path, and reused on every later boot. A named `secrets.runKeyEnv`
- * always wins, and an installation with no worker gets none.
+ * An installation given no run key gets one, under any identity provider and
+ * whatever worker it runs: made at the first boot, stored as the instance
+ * secret through the configured credential store, served at the run key set
+ * path, and reused on every later boot. A named `secrets.runKeyEnv` always
+ * wins.
  */
 
 import { afterEach, expect, test } from "bun:test";
@@ -134,10 +134,10 @@ test("a named runKeyEnv wins: nothing is made, and the variable's key is used", 
   expect(await storedRing(runtime)).toBeNull();
 });
 
-test("no external runtime: nothing is made", async () => {
+test("an injected runtime gets one too: every installation runs a worker", async () => {
   const runtime = await boot(workDir());
-  expect(runtime.getRunKey()).toBeNull();
-  expect(await storedRing(runtime)).toBeNull();
+  expect(kids(runtime)).toHaveLength(1);
+  expect(await storedRing(runtime)).not.toBeNull();
 });
 
 test("under the dev identity provider a worker still gets a key, as a Compose install's does", async () => {
@@ -146,7 +146,7 @@ test("under the dev identity provider a worker still gets a key, as a Compose in
   expect(await storedRing(runtime)).not.toBeNull();
 });
 
-test("under the dev identity provider a subscription CLI's worker gets none", async () => {
+test("under the dev identity provider a subscription CLI's worker gets one it does not use", async () => {
   const runtime = await boot(workDir(), {
     execution: {
       default: "claude-code",
@@ -154,6 +154,6 @@ test("under the dev identity provider a subscription CLI's worker gets none", as
     },
     identityProvider: devProvider,
   });
-  expect(runtime.getRunKey()).toBeNull();
-  expect(await storedRing(runtime)).toBeNull();
+  expect(kids(runtime)).toHaveLength(1);
+  expect(await storedRing(runtime)).not.toBeNull();
 });

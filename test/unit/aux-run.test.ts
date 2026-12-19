@@ -1,16 +1,16 @@
 import { describe, expect, test } from "bun:test";
 import type { LanguageModelV4CallOptions } from "@ai-sdk/provider";
 import { agentRuntimeFailuresTotal } from "../../src/api/metrics.ts";
-import type { EngineEvent } from "../../src/engine/types.ts";
-import { createNativeRuntime } from "../../src/execution/native-runtime.ts";
 import type { AgentRuntime, ResolvedRun, RunIO } from "../../src/execution/types.ts";
 import type { CompletionRequest } from "../../src/history/completion.ts";
+import type { EngineEvent } from "../../src/run/types.ts";
 import {
   completeOnRuntime,
   type InternalRunCredential,
   internalRunId,
 } from "../../src/runtime/aux-run.ts";
 import { getRequestContext, runWithRequestContext } from "../../src/runtime/request-context.ts";
+import { scriptedAgentRuntime } from "../helpers/acp/scripted-model-agent.ts";
 import { createMockModel } from "../helpers/mock-model.ts";
 
 /** A runtime that answers every run with `answer`, reporting one model call as `reported`. */
@@ -22,7 +22,6 @@ function answering(
   const runtime: AgentRuntime = {
     id: "worker",
     capabilities: {
-      spendGate: false,
       usage: opts.usage ?? "reported",
       promotesTools: false,
       ...(opts.ownModel ? { ownModel: opts.ownModel } : {}),
@@ -210,7 +209,7 @@ describe("a failed internal run", () => {
   test("counts in nb_agent_runtime_failures_total under its source", async () => {
     const runtime: AgentRuntime = {
       id: "worker",
-      capabilities: { spendGate: false, usage: "reported", promotesTools: false },
+      capabilities: { usage: "reported", promotesTools: false },
       async execute(run, io) {
         io.events.emit({
           type: "run.error",
@@ -233,7 +232,7 @@ describe("a failed internal run", () => {
   });
 });
 
-describe("an internal run on the native engine", () => {
+describe("an internal run on the scripted agent", () => {
   test("is one plain call: no tools, no skill delivery, one iteration, no thinking", async () => {
     const calls: LanguageModelV4CallOptions[] = [];
     const model = createMockModel(
@@ -243,16 +242,15 @@ describe("an internal run on the native engine", () => {
       },
       { scriptTitles: true },
     );
-    const native = createNativeRuntime(() => model);
     const out = await completeOnRuntime({
-      runtime: native,
+      runtime: scriptedAgentRuntime(model),
       model: "anthropic:claude-haiku-4-5",
       source: "title",
     })(request());
 
     expect(out.text).toBe("Quarterly Plan Review");
-    // NimbleBrain measured it: no runtime on its usage line.
-    expect(out.runtime).toBeUndefined();
+    // The agent reported it: its runtime names the usage line.
+    expect(out.runtime).toBe("scripted-agent");
     expect(calls).toHaveLength(1);
     const [call] = calls;
     expect(call?.tools ?? []).toEqual([]);

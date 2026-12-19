@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import type { ToolResult } from "../../../src/engine/types.ts";
+import type { ToolResult } from "../../../src/run/types.ts";
 import { promoteHiddenErrors } from "../../../src/tools/promote-hidden-errors.ts";
 
 function textResult(text: string, isError = false): ToolResult {

@@ -10,7 +10,7 @@ import type {
 } from "../../src/api/schemas/responses.ts";
 import type { ServerHandle } from "../../src/api/server.ts";
 import { startServer } from "../../src/api/server.ts";
-import { textContent } from "../../src/engine/content-helpers.ts";
+import { textContent } from "../../src/run/content-helpers.ts";
 import { Runtime } from "../../src/runtime/runtime.ts";
 import { onScriptedAgent } from "../helpers/acp/scripted-model-agent.ts";
 import { postChatTurn } from "../helpers/chat-turn.ts";

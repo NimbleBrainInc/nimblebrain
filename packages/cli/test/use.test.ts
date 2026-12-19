@@ -594,7 +594,7 @@ describe("the worker across the install's life", () => {
     expect(body.agent_runtime.worker.running).toBe(true);
   });
 
-  test("up leaves a running worker, and starts none on native", async () => {
+  test("up leaves a running worker, and starts none when .env names none", async () => {
     const m = mac();
     await json(["up"], m);
     expect(m.spawned).toEqual([]);

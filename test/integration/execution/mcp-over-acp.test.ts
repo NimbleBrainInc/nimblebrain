@@ -1,7 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import * as acp from "@agentclientprotocol/sdk/unstable";
 import { StaticToolRouter } from "../../../src/adapters/static-router.ts";
-import type { EngineEvent } from "../../../src/engine/types.ts";
 import {
   createAcpMcpServers,
   MCP_MESSAGE,
@@ -11,6 +10,7 @@ import {
   openToolProjection,
   type ToolProjectionOptions,
 } from "../../../src/execution/tool-projection.ts";
+import type { EngineEvent } from "../../../src/run/types.ts";
 import { rejectionOf } from "../../helpers/acp/rejection.ts";
 
 /** A projection that serves every tool its router lists, as a run whose list is the whole router. */

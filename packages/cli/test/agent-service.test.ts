@@ -197,7 +197,7 @@ describe("status", () => {
     m.healthy = true;
     const { body } = await json(["status"], m);
     expect(body.agent_service).toBeNull();
-    expect(body.agent_runtime).toEqual({ name: "native", worker: null });
+    expect(body.agent_runtime).toEqual({ name: "none", worker: null });
     expect(psCalls(m)).toEqual([]);
     expect((await run(["status"], m.deps)).stdout).not.toContain("agent service");
   });

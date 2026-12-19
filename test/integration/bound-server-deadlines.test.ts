@@ -19,7 +19,6 @@ import { afterAll, afterEach, beforeAll, describe, expect, spyOn, test } from "b
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import type { EventSink } from "../../src/engine/types.ts";
 import { withSpan } from "../../src/observability/index.ts";
 import { log } from "../../src/observability/log.ts";
 import {
@@ -33,6 +32,7 @@ import {
   TIMEOUTS_BEFORE_RESTART,
 } from "../../src/plugins/contract-calls.ts";
 import { checkConfiguredPlugins, type ResolvedPlugins } from "../../src/plugins/index.ts";
+import type { EventSink } from "../../src/run/types.ts";
 import type { RunConsentLedger } from "../../src/runtime/run-consent.ts";
 import { DeadlineExceededError, SchedulerStoppedError } from "../../src/scheduling/types.ts";
 import {

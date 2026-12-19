@@ -13,7 +13,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { RemoteTransportConfig } from "../../src/connectors/runtime/types.ts";
-import type { EngineEvent } from "../../src/engine/types.ts";
+import type { EngineEvent } from "../../src/run/types.ts";
 import { _resetCredentialProvidersForTest } from "../../src/tools/credential-provider.ts";
 import {
   _resetCredentialStoreForTest,

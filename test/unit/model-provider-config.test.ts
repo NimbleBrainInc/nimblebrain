@@ -3,8 +3,8 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { localCatalogModels } from "../../src/model/catalog.ts";
 import {
-  buildRegistry,
   type ProvidersConfig,
+  providerEndpoints,
   providerModelAllowlists,
 } from "../../src/model/registry.ts";
 
@@ -12,7 +12,7 @@ import {
  * Every field the config schema declares under `providers.<id>` is read by the
  * runtime.
  *
- * A provider's config has three readers: `buildRegistry` (credentials and
+ * A provider's config has three readers: `providerEndpoints` (credentials and
  * endpoint), `providerModelAllowlists` (the model allowlist), and, for a local
  * server, `localCatalogModels` (its models' limits). This test
  * hands them a config carrying every declared field, records which fields they
@@ -65,7 +65,7 @@ describe("config schema ↔ provider config readers", () => {
         providers: { [id]: recordingConfig(fields, reads) },
       } as unknown as ProvidersConfig;
 
-      buildRegistry(config);
+      providerEndpoints(config, {});
       providerModelAllowlists(config);
       localCatalogModels(config.providers?.local ?? {});
 

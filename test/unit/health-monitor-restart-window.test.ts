@@ -2,7 +2,7 @@ import { describe, expect, it, spyOn } from "bun:test";
 import type { Client, Transport } from "@modelcontextprotocol/client";
 import { InMemoryTransport, Server } from "@modelcontextprotocol/server";
 import { NoopEventSink } from "../../src/adapters/noop-events.ts";
-import type { EngineEvent, EventSink } from "../../src/engine/types.ts";
+import type { EngineEvent, EventSink } from "../../src/run/types.ts";
 import { HealthMonitor } from "../../src/tools/health-monitor.ts";
 import { McpSource } from "../../src/tools/mcp-source.ts";
 import { payloadsOf } from "../helpers/engine-events.ts";

@@ -18,10 +18,9 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-
-import type { ToolCall, ToolResult, ToolSchema } from "../../../src/engine/types.ts";
 import { IdentityContext } from "../../../src/identity/context.ts";
 import type { OrchestratorRuntime } from "../../../src/orchestrator/index.ts";
+import type { ToolCall, ToolResult, ToolSchema } from "../../../src/run/types.ts";
 import type { WorkspaceDispatchHook } from "../../../src/runtime/identity-tool-router.ts";
 import { IdentityToolRouter } from "../../../src/runtime/identity-tool-router.ts";
 import {

@@ -13,9 +13,8 @@
  * stop reason and every model call's usage. A model call that fails with an
  * HTTP status fails the turn with the contract's model error.
  *
- * Two things a model on a worker does differently from a model on the
- * in-process engine are the agent's, so a script written for either plays the
- * same:
+ * Two things a model on a worker does that a script need not know about are
+ * the agent's:
  * - The projection lists the kernel tools and `nb__call_tool` (ADR-0080). A
  *   scripted call to any other tool goes through `nb__call_tool`, reading the
  *   tool's instructions first the first time the run uses it, as the call
@@ -35,16 +34,10 @@ import type {
   LanguageModelV4Usage,
 } from "@ai-sdk/provider";
 import type { Message, ProviderMetadata } from "../../../src/conversation/message.ts";
-import { CALL_TOOL_NAME, unwrapCall } from "../../../src/engine/call-tool.ts";
-import { estimateMessageTokens } from "../../../src/engine/token-estimate.ts";
 import {
-  MODEL_MESSAGE_ID_META_KEY,
-  PROVIDER_METADATA_META_KEY,
-  TOOL_CALL_ID_META_KEY,
-  type ToolResult,
-  type ToolSchema,
-} from "../../../src/engine/types.ts";
-import { createAcpRuntime } from "../../../src/execution/acp/acp-runtime.ts";
+  type AcpRuntimeOptions,
+  createAcpRuntime,
+} from "../../../src/execution/acp/acp-runtime.ts";
 import type { AcpConnection } from "../../../src/execution/acp/driver.ts";
 import {
   AGENT_MODEL_ERROR_KEY,
@@ -57,10 +50,20 @@ import {
   AGENT_CONTRACT_MAJOR,
   AGENT_CONTRACT_META_KEY,
 } from "../../../src/execution/acp/drivers/nimblebrain-agent-contract.ts";
+import { CALL_TOOL_NAME, unwrapCall } from "../../../src/execution/call-tool.ts";
 import type { AgentRuntime } from "../../../src/execution/types.ts";
+import { estimateMessageTokens } from "../../../src/history/token-estimate.ts";
+import {
+  MODEL_MESSAGE_ID_META_KEY,
+  PROVIDER_METADATA_META_KEY,
+  TOOL_CALL_ID_META_KEY,
+  type ToolResult,
+  type ToolSchema,
+} from "../../../src/run/types.ts";
 import type { RuntimeConfig } from "../../../src/runtime/types.ts";
 import { type TokenUsage, tokenUsageFromV4 } from "../../../src/usage/types.ts";
 import { createEchoModel } from "../echo-model.ts";
+import type { GrantGate } from "../fake-model-gateway.ts";
 import { isTitleCall } from "../mock-model.ts";
 import { acpMcpClientTransport } from "./acp-mcp-client-transport.ts";
 import { connectMcpToolRouter, type McpToolRouter } from "./mcp-tool-router.ts";
@@ -85,6 +88,13 @@ interface ScriptedSession {
   compaction: unknown;
 }
 
+/** The protocol a provider speaks, as nimblebrain-agent lists it. */
+function providerProtocol(providerId: string): acp.LlmProtocol {
+  if (providerId === "anthropic") return "anthropic";
+  if (providerId === "google") return "gemini";
+  return "openai";
+}
+
 /** One model call the agent reports, in the contract's shape. */
 interface ReportedCall {
   model: string;
@@ -99,6 +109,16 @@ export interface ScriptedModelAgentOptions {
   /** Where the agent records what it saw. */
   log?: ScriptedModelAgentLog;
   /**
+   * Take model access over ACP's `providers/*`, listing these providers, and
+   * have the runtime route them as it routes a worker's
+   * (`AcpRuntimeOptions`: the installation's own endpoints, or its gateway).
+   * The model is still the script. With `gate`, a gateway that enforces grants
+   * (`test/helpers/fake-model-gateway.ts`), each model call is admitted under
+   * the credential the runtime routed and its tokens counted, and a refused
+   * call fails as the gateway refuses it (429, `rate limit exceeded`).
+   */
+  providers?: { list: string[]; access: AcpRuntimeOptions; gate?: GrantGate };
+  /**
    * Answer a scripted call to an unlisted tool with the read of its
    * instructions alone, as a model on a worker sees them, so the script calls
    * it again to run it. Default: the read and the call go out together, so a
@@ -109,18 +129,15 @@ export interface ScriptedModelAgentOptions {
 
 /**
  * Boot a runtime whose turns run on the scripted agent, with `model` as its
- * script (default: the echo model). Spread it into a `RuntimeConfig`.
- *
- * The runtime keeps `model` for its own model work (titles, folds between
- * turns) while that work runs on its model client; the agent answers it once
- * the door runs it on the default runtime (ADR-0088).
+ * script (default: the echo model). Spread it into a `RuntimeConfig`. The
+ * door's own model work (titles, folds between turns) runs on it too, as an
+ * internal run on the default runtime (ADR-0088).
  */
 export function onScriptedAgent(
   model: LanguageModelV4 = createEchoModel(),
   opts: ScriptedModelAgentOptions = {},
-): Pick<RuntimeConfig, "languageModel" | "agentRuntimes" | "execution"> {
+): Pick<RuntimeConfig, "agentRuntimes" | "execution"> {
   return {
-    languageModel: model,
     agentRuntimes: [scriptedAgentRuntime(model, opts)],
     execution: { default: SCRIPTED_AGENT_RUNTIME_ID },
   };
@@ -132,7 +149,12 @@ export function scriptedAgentRuntime(
   opts: ScriptedModelAgentOptions = {},
   id = SCRIPTED_AGENT_RUNTIME_ID,
 ): AgentRuntime {
-  return createAcpRuntime(id, createNimbleBrainAgentDriver(), scriptedModelConnection(model, opts));
+  return createAcpRuntime(
+    id,
+    createNimbleBrainAgentDriver(),
+    scriptedModelConnection(model, opts),
+    opts.providers?.access ?? {},
+  );
 }
 
 /** A connection to the scripted agent, in this process. */
@@ -161,14 +183,17 @@ interface Session extends ScriptedSession {
 
 export function createScriptedModelAgent(
   model: LanguageModelV4,
-  { log, readsAnswer = false }: ScriptedModelAgentOptions = {},
+  { log, readsAnswer = false, providers }: ScriptedModelAgentOptions = {},
 ): acp.AgentApp {
   const sessions = new Map<string, Session>();
+  // The credential the runtime routed with the provider, as a gateway reads it.
+  let authorization: string | undefined;
   return acp
     .agent({ name: "scripted-model" })
     .onRequest(acp.methods.agent.initialize, () => ({
       protocolVersion: acp.PROTOCOL_VERSION,
       agentCapabilities: {
+        ...(providers ? { providers: {} } : {}),
         loadSession: false,
         promptCapabilities: { image: true, embeddedContext: true },
         mcpCapabilities: { acp: true },
@@ -177,6 +202,19 @@ export function createScriptedModelAgent(
       agentInfo: { name: "scripted-model", version: "1" },
       _meta: { [AGENT_CONTRACT_META_KEY]: `${AGENT_CONTRACT_MAJOR}.0` },
     }))
+    .onRequest(acp.methods.agent.providers.list, () => ({
+      providers: (providers?.list ?? []).map((providerId) => ({
+        providerId,
+        supported: [providerProtocol(providerId)],
+        required: false,
+        current: null,
+      })),
+    }))
+    .onRequest(acp.methods.agent.providers.set, (ctx) => {
+      authorization = ctx.params.headers?.Authorization ?? authorization;
+      return {};
+    })
+    .onRequest(acp.methods.agent.providers.disable, () => ({}))
     .onRequest(acp.methods.agent.session.new, async (ctx) => {
       const options = (ctx.params._meta?.[AGENT_SESSION_META_KEY] ?? {}) as Record<string, unknown>;
       const router = await connectMcpToolRouter(
@@ -246,7 +284,15 @@ export function createScriptedModelAgent(
       try {
         for (let iteration = 0; iteration < session.maxIterations; iteration++) {
           await foldIfOver(model, session, messages, turn.signal, calls);
+          const gate = providers?.gate;
+          if (gate && !gate.admit(authorization)) {
+            throw Object.assign(new Error("rate limit exceeded"), { statusCode: 429 });
+          }
           const step = await callModel(model, session, messages, turn.signal, send, calls);
+          const last = calls.at(-1);
+          if (gate && last) {
+            gate.charge(authorization, last.usage.inputTokens + last.usage.outputTokens);
+          }
           messages.push({ role: "assistant", content: step.content });
           if (turn.signal.aborted) return answer("cancelled", "cancelled");
           if (step.finish === "length") return answer("length", "max_tokens");

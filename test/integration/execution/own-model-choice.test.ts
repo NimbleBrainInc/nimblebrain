@@ -19,7 +19,6 @@ import { Runtime } from "../../../src/runtime/runtime.ts";
 import { rejectionOf } from "../../helpers/acp/rejection.ts";
 import { emptyLog, scriptedConnection } from "../../helpers/acp/scripted-agent.ts";
 import { devProvider } from "../../helpers/dev-provider.ts";
-import { createEchoModel } from "../../helpers/echo-model.ts";
 import { makeIdentity } from "../../helpers/identity.ts";
 import { provisionTestWorkspace, TEST_WORKSPACE_ID } from "../../helpers/test-workspace.ts";
 
@@ -43,7 +42,6 @@ beforeAll(async () => {
   mkdirSync(workDir, { recursive: true });
   runtime = await Runtime.start({
     identityProvider: devProvider,
-    languageModel: createEchoModel(),
     // A key kept from an API setup: the agent, not this provider, runs the models.
     providers: { openai: { apiKey: "sk-test" } },
     // No default named, and Sonnet 5.5 not allowed, so the default is Opus.
@@ -156,7 +154,6 @@ describe("a default model the agent's provider does not cover", () => {
     mkdirSync(dir, { recursive: true });
     const rt = await Runtime.start({
       identityProvider: devProvider,
-      languageModel: createEchoModel(),
       providers: { openai: { apiKey: "sk-test" } },
       // Set while the install ran on an API key, before `use claude`.
       models: { default: "openai:gpt-5", fast: "openai:gpt-5" },

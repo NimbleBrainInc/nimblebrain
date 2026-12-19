@@ -1,12 +1,12 @@
 import { describe, expect, it, mock, spyOn } from "bun:test";
 import { type Client, ProtocolError, UnauthorizedError } from "@modelcontextprotocol/client";
 import { NoopEventSink } from "../../src/adapters/noop-events.ts";
-import type { EngineEvent, EventSink } from "../../src/engine/types.ts";
+import type { EngineEvent, EventSink } from "../../src/run/types.ts";
 import {
   INFRA_ERROR_META_KEY,
   SKILL_ACTIVATED_META_KEY,
   TOOL_SCHEMA_READ_META_KEY,
-} from "../../src/engine/types.ts";
+} from "../../src/run/types.ts";
 import { McpSource, type McpTransportMode, policyFor } from "../../src/tools/mcp-source.ts";
 import {
   TASKS_EXTENSION_ID,

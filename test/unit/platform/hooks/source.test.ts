@@ -6,12 +6,12 @@
  */
 
 import { beforeEach, describe, expect, test } from "bun:test";
-import type { EventSink } from "../../../../src/engine/types.ts";
-import { isModelVisible } from "../../../../src/engine/types.ts";
 import { buildHookUrl } from "../../../../src/hooks/token.ts";
 import type { HookDeclaration, HookRegistration } from "../../../../src/hooks/types.ts";
 import { createHooksSource } from "../../../../src/platform/hooks/source.ts";
 import type { HooksListOutput, HooksRotateOutput } from "../../../../src/platform/schemas/hooks.ts";
+import type { EventSink } from "../../../../src/run/types.ts";
+import { isModelVisible } from "../../../../src/run/types.ts";
 import type { Runtime } from "../../../../src/runtime/runtime.ts";
 import type { ConnectorPort } from "../../../../src/tools/connector-surface.ts";
 import type { McpSource } from "../../../../src/tools/mcp-source.ts";

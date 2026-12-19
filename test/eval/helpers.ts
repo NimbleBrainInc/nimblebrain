@@ -12,9 +12,13 @@
 import { existsSync, mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createAcpRuntime } from "../../src/execution/acp/acp-runtime.ts";
+import { createNimbleBrainAgentDriver } from "../../src/execution/acp/drivers/nimblebrain-agent.ts";
 import { DEV_IDENTITY } from "../../src/identity/providers/dev.ts";
+import { providerEndpoints } from "../../src/model/registry.ts";
 import { Runtime } from "../../src/runtime/runtime.ts";
 import type { ChatResult } from "../../src/runtime/types.ts";
+import { agentConnection } from "../helpers/acp/nimblebrain-agent-driver.ts";
 import { devProvider, devWorkspace } from "../helpers/dev-provider.ts";
 
 // ---------------------------------------------------------------------------
@@ -49,9 +53,23 @@ export async function getEvalRuntime(): Promise<Runtime> {
   _workDir = join(tmpdir(), `nimblebrain-eval-${Date.now()}`);
   mkdirSync(_workDir, { recursive: true });
 
+  // The pinned nimblebrain-agent, one per run over stdio, routed the
+  // installation's Anthropic key as a worker is (`providers/set`).
+  const providers = { anthropic: { apiKey } };
   _runtime = await Runtime.start({
     identityProvider: devProvider,
-    providers: { anthropic: { apiKey } },
+    providers,
+    execution: { default: "nimblebrain-agent" },
+    agentRuntimes: [
+      createAcpRuntime(
+        "nimblebrain-agent",
+        createNimbleBrainAgentDriver(),
+        agentConnection({ routed: true }),
+        {
+          providerEndpoints: providerEndpoints({ providers }, {}),
+        },
+      ),
+    ],
     models: { default: DEFAULT_MODEL, fast: DEFAULT_MODEL },
     workDir: _workDir,
     maxIterations: DEFAULT_MAX_ITERATIONS,

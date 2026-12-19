@@ -8,8 +8,8 @@ import {
   accountLabelFrom,
 } from "../../../src/connectors/runtime/account-lookups.ts";
 import { ConnectorLifecycleManager } from "../../../src/connectors/runtime/lifecycle.ts";
-import type { EngineEvent, EventSink, ToolResult } from "../../../src/engine/types.ts";
 import type { ConnectorOwner } from "../../../src/identity/connector-owner.ts";
+import type { EngineEvent, EventSink, ToolResult } from "../../../src/run/types.ts";
 import { McpSource } from "../../../src/tools/mcp-source.ts";
 import { ToolRegistry } from "../../../src/tools/registry.ts";
 import type { ToolSource } from "../../../src/tools/types.ts";

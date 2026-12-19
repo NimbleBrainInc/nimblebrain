@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
-import { extractText } from "../../../src/engine/content-helpers.ts";
-import type { ToolPromotionControls, ToolPromotionResult } from "../../../src/engine/types.ts";
+import { extractText } from "../../../src/run/content-helpers.ts";
+import type { ToolPromotionControls, ToolPromotionResult } from "../../../src/run/types.ts";
 import { createManageToolsToolDefs } from "../../../src/tools/manage-tools.ts";
 
 describe("nb__manage_tools", () => {

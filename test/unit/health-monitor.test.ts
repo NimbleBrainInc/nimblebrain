@@ -1,5 +1,5 @@
 import { describe, expect, it, spyOn } from "bun:test";
-import type { EngineEvent, EventSink } from "../../src/engine/types.ts";
+import type { EngineEvent, EventSink } from "../../src/run/types.ts";
 import { createFakeClock } from "../../src/scheduling/fake-clock.ts";
 import { createScheduler } from "../../src/scheduling/scheduler.ts";
 import { HealthMonitor } from "../../src/tools/health-monitor.ts";

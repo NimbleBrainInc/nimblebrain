@@ -1,7 +1,13 @@
 import { describe, expect, spyOn, test } from "bun:test";
 import { Client } from "@modelcontextprotocol/client";
 import { StaticToolRouter } from "../../../src/adapters/static-router.ts";
-import { estimateToolDescriptionTokens } from "../../../src/engine/token-estimate.ts";
+import {
+  collectToolCallIds,
+  openToolProjection,
+  type ToolProjectionOptions,
+} from "../../../src/execution/tool-projection.ts";
+import { estimateToolDescriptionTokens } from "../../../src/history/token-estimate.ts";
+import { log } from "../../../src/observability/log.ts";
 import {
   type ConnectorSkillCandidate,
   type EngineEvent,
@@ -9,13 +15,7 @@ import {
   TOOL_CALL_ID_META_KEY,
   type ToolCall,
   type ToolSchema,
-} from "../../../src/engine/types.ts";
-import {
-  collectToolCallIds,
-  openToolProjection,
-  type ToolProjectionOptions,
-} from "../../../src/execution/tool-projection.ts";
-import { log } from "../../../src/observability/log.ts";
+} from "../../../src/run/types.ts";
 import type { Runtime } from "../../../src/runtime/runtime.ts";
 import { ToolRegistry } from "../../../src/tools/registry.ts";
 import { createSystemTools } from "../../../src/tools/system-tools.ts";

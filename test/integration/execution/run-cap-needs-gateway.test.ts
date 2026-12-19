@@ -1,8 +1,9 @@
 /**
- * `runs.maxRunInputTokens` caps every task, and a default agent runtime with no
- * spend gate holds a cap only through the model gateway's grant. Without a
- * gateway every task would be refused at the door, so the boot fails instead,
- * naming the fix (ADR-0086). With a gateway, or on a native default, it boots.
+ * `runs.maxRunInputTokens` caps every task, and an agent runtime holds a cap
+ * only through the model gateway's grant. Without a gateway every task would be
+ * refused at the door, so the boot fails instead, naming the fix (ADR-0086).
+ * With a gateway it boots: whether the gateway enforces grants is learned after
+ * boot (ADR-0088).
  */
 
 import { afterEach, describe, expect, test } from "bun:test";
@@ -15,7 +16,6 @@ import type { RuntimeConfig } from "../../../src/runtime/types.ts";
 import { rejectionOf } from "../../helpers/acp/rejection.ts";
 import { scriptedConnection, scriptedDriver } from "../../helpers/acp/scripted-agent.ts";
 import { devProvider } from "../../helpers/dev-provider.ts";
-import { createEchoModel } from "../../helpers/echo-model.ts";
 
 let runtime: Runtime | undefined;
 let workDir: string | undefined;
@@ -33,7 +33,6 @@ async function boot(execution: RuntimeConfig["execution"]): Promise<Runtime> {
   mkdirSync(workDir, { recursive: true });
   runtime = await Runtime.start({
     identityProvider: devProvider,
-    languageModel: createEchoModel(),
     logging: { disabled: true },
     workDir,
     runs: { maxRunInputTokens: 1_000_000 },
@@ -55,11 +54,6 @@ describe("runs.maxRunInputTokens at boot", () => {
 
   test("boots on a worker default with a model gateway", async () => {
     const rt = await boot({ default: "worker", modelGateway: "http://model-gateway.invalid" });
-    expect(rt).toBeInstanceOf(Runtime);
-  });
-
-  test("boots on a native default with no model gateway", async () => {
-    const rt = await boot({});
     expect(rt).toBeInstanceOf(Runtime);
   });
 });

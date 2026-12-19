@@ -5,7 +5,7 @@ import { join } from "node:path";
 import type { ChatResponse } from "../../src/api/schemas/responses.ts";
 import { conversationKey } from "../../src/conversation/contract-store.ts";
 import { DEV_IDENTITY } from "../../src/identity/providers/dev.ts";
-import { ModelAuthError } from "../../src/model/model-auth.ts";
+import { providerEndpoints } from "../../src/model/registry.ts";
 import { ConversationNotFoundError, RunInProgressError } from "../../src/runtime/errors.ts";
 import type { BufferedRunEvent, RunStatus } from "../../src/runtime/run-bus.ts";
 import { Runtime } from "../../src/runtime/runtime.ts";
@@ -385,14 +385,27 @@ describe("a missing or rejected model key ends the turn with a structured error 
 
   beforeAll(async () => {
     mkdirSync(dir, { recursive: true });
-    // `model_auth_failed` is the native engine calling a provider with no valid
-    // key; an agent reports its own model failures. This goes with the engine
-    // (ADR-0088).
+    // The agent calls the installation's own anthropic provider with the key
+    // the runtime routed to it, and the provider answers 401.
     rt = await Runtime.start({
       identityProvider: devProvider,
-      languageModel: createMockModel(() => {
-        throw new ModelAuthError("anthropic");
-      }),
+      providers: { anthropic: { apiKey: "sk-ant-rejected" } },
+      ...onScriptedAgent(
+        createMockModel(() => {
+          throw Object.assign(new Error("invalid x-api-key"), { statusCode: 401 });
+        }),
+        {
+          providers: {
+            list: ["anthropic"],
+            access: {
+              providerEndpoints: providerEndpoints(
+                { providers: { anthropic: { apiKey: "sk-ant-rejected" } } },
+                {},
+              ),
+            },
+          },
+        },
+      ),
       logging: { disabled: true },
       workDir: dir,
     });
@@ -431,8 +444,12 @@ describe("a runtime with no model provider configured", () => {
     prevKey = process.env.ANTHROPIC_API_KEY;
     process.env.ANTHROPIC_API_KEY = "sk-ant-stray";
     mkdirSync(dir, { recursive: true });
+    // The worker is routed the installation's providers, of which there are none.
     rt = await Runtime.start({
       identityProvider: devProvider,
+      ...onScriptedAgent(undefined, {
+        providers: { list: ["anthropic", "openai"], access: { providerEndpoints: {} } },
+      }),
       logging: { disabled: true },
       workDir: dir,
     });

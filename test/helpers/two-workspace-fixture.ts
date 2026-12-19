@@ -21,9 +21,9 @@
 import { mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { textContent } from "../../src/engine/content-helpers.ts";
-import type { EventSink } from "../../src/engine/types.ts";
 import type { UserIdentity } from "../../src/identity/provider.ts";
+import { textContent } from "../../src/run/content-helpers.ts";
+import type { EventSink } from "../../src/run/types.ts";
 import { getRequestContext } from "../../src/runtime/request-context.ts";
 import { Runtime } from "../../src/runtime/runtime.ts";
 import type { ChatRequest } from "../../src/runtime/types.ts";

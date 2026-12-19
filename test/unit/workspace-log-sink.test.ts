@@ -3,8 +3,8 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { WorkspaceLogSink } from "../../src/adapters/workspace-log-sink.ts";
-import type { EngineEvent } from "../../src/engine/types.ts";
 import { log } from "../../src/observability/log.ts";
+import type { EngineEvent } from "../../src/run/types.ts";
 import { engineEvent, llmDonePayload, runStartPayload } from "../helpers/engine-events.ts";
 
 const connectorFields = {

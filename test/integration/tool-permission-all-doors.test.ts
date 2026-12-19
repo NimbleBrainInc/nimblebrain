@@ -2,25 +2,22 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { NoopEventSink } from "../../src/adapters/noop-events.ts";
-import { textContent } from "../../src/engine/content-helpers.ts";
-import { AgentEngine } from "../../src/engine/engine.ts";
-import type { EngineConfig, ToolResult, ToolSchema } from "../../src/engine/types.ts";
 import { IdentityContext } from "../../src/identity/context.ts";
 import type { OrchestratorRuntime } from "../../src/orchestrator/index.ts";
 import { PermissionStore } from "../../src/permissions/permission-store.ts";
+import { textContent } from "../../src/run/content-helpers.ts";
+import type { ToolResult, ToolSchema } from "../../src/run/types.ts";
 import { IdentityToolRouter } from "../../src/runtime/identity-tool-router.ts";
 import { ToolRegistry } from "../../src/tools/registry.ts";
 import type { Tool, ToolSource } from "../../src/tools/types.ts";
 import { WorkspaceContext } from "../../src/workspace/context.ts";
-import { createEchoModel } from "../helpers/echo-model.ts";
 import { seedWorkspaceRoot } from "../helpers/test-workspace.ts";
 
 /**
  * The connector permission policy (`disallow`) must be enforced on EVERY
  * door that dispatches a workspace tool — not only the REST door that routes
- * through `ToolRegistry.execute`. This drives the highest-traffic door (the
- * chat engine → `IdentityToolRouter` → `routed.source.execute`) and asserts a
+ * through `ToolRegistry.execute`. This drives the highest-traffic door (a run's
+ * call → `IdentityToolRouter` → `routed.source.execute`) and asserts a
  * `disallow`ed tool is blocked BEFORE the source runs, with the same
  * `tool_permission_denied` envelope the registry gate returns.
  *
@@ -28,7 +25,7 @@ import { seedWorkspaceRoot } from "../helpers/test-workspace.ts";
  * provably in agreement. The external `/mcp` door shares the same
  * `assertToolAllowed` gate (wired in `mcp-server.ts` before task negotiation);
  * an HTTP-level `/mcp` parity case is left as a follow-up — it needs the full
- * `startServer()` transport, which this engine-path test deliberately avoids.
+ * `startServer()` transport, which this router-level test deliberately avoids.
  */
 
 const WS_ID = "ws_000f7ed6658f9d30";
@@ -62,13 +59,6 @@ const ACTIVE_TOOLS: ToolSchema[] = [
   { name: "mock__safe_read", description: "Safe read.", inputSchema: {} },
   { name: "mock__destructive_write", description: "Destructive write.", inputSchema: {} },
 ];
-
-const ENGINE_CONFIG: EngineConfig = {
-  model: "test-model",
-  maxIterations: 4,
-  maxInputTokens: 500_000,
-  maxOutputTokens: 16_384,
-};
 
 /**
  * Minimal `OrchestratorRuntime` that resolves one workspace source and exposes
@@ -116,34 +106,20 @@ function buildHarness(): Harness {
   return { workDir, store, source, router };
 }
 
-/** Run one chat turn whose model emits a single tool call by namespaced name. */
+/**
+ * One tool call through the chat door's router, as the tool projection sends a
+ * run's call (`src/execution/tool-projection.ts`): every runtime's tool calls
+ * reach the platform through it.
+ */
 async function runTurnCalling(
   router: IdentityToolRouter,
   toolName: string,
 ): Promise<{ captured: ToolResult | null }> {
-  let captured: ToolResult | null = null;
-  const model = createEchoModel({
-    responses: [{ toolCalls: [{ toolCallId: "call_1", toolName, input: "{}" }] }],
-  });
-  const engine = new AgentEngine(model, router, new NoopEventSink());
-  await engine.run(
-    {
-      ...ENGINE_CONFIG,
-      hooks: {
-        afterToolCall: (_call, result) => {
-          captured = result;
-          return result;
-        },
-      },
-    },
-    "You are a test.",
-    [{ role: "user", content: [{ type: "text", text: "do it" }] }],
-    ACTIVE_TOOLS,
-  );
+  const captured = await router.execute({ id: "call_1", name: toolName, input: {} });
   return { captured };
 }
 
-describe("connector permission gate — enforced on the engine door", () => {
+describe("connector permission gate — enforced on the chat door", () => {
   let h: Harness;
 
   beforeEach(() => {
@@ -173,7 +149,7 @@ describe("connector permission gate — enforced on the engine door", () => {
     expect(h.source.callLog).toEqual([]);
   });
 
-  test("a tool without a disallow policy still runs through the engine door", async () => {
+  test("a tool without a disallow policy still runs through the chat door", async () => {
     await h.store.setConnector({ scope: "workspace", wsId: WS_ID }, "mock", {
       destructive_write: "disallow",
     });

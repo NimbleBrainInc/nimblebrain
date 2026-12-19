@@ -8,7 +8,7 @@ import { existsSync, mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { LanguageModelV4CallOptions } from "@ai-sdk/provider";
-import type { EngineEvent, EngineEventOf } from "../../../src/engine/types.ts";
+import type { EngineEvent, EngineEventOf } from "../../../src/run/types.ts";
 import { Runtime } from "../../../src/runtime/runtime.ts";
 import { onScriptedAgent } from "../../helpers/acp/scripted-model-agent.ts";
 import { devProvider } from "../../helpers/dev-provider.ts";

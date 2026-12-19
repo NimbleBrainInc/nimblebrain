@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
-import type { ConnectorHealthPayload } from "../../src/engine/schemas/events.ts";
-import type { EngineEvent, EventSink } from "../../src/engine/types.ts";
+import type { ConnectorHealthPayload } from "../../src/run/events.ts";
+import type { EngineEvent, EventSink } from "../../src/run/types.ts";
 import { HealthMonitor } from "../../src/tools/health-monitor.ts";
 import type { McpSource } from "../../src/tools/mcp-source.ts";
 import { payloadsOf } from "../helpers/engine-events.ts";

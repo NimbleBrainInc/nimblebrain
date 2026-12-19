@@ -23,9 +23,9 @@ import type {
   ConversationEvent,
   ConversationEventStore,
 } from "../../../../src/conversation/types.ts";
-import { SKILL_ACTIVATED_META_KEY } from "../../../../src/engine/types.ts";
 import type { UserIdentity } from "../../../../src/identity/provider.ts";
 import { createUseSkillToolDef } from "../../../../src/platform/skills/source.ts";
+import { SKILL_ACTIVATED_META_KEY } from "../../../../src/run/types.ts";
 import { runWithRequestContext } from "../../../../src/runtime/request-context.ts";
 import type { Runtime } from "../../../../src/runtime/runtime.ts";
 import type { ActivatableSkill } from "../../../../src/skills/catalog.ts";

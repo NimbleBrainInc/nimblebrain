@@ -5,7 +5,7 @@ import type {
   LlmResponseEvent,
   RunStartEvent,
 } from "../../src/conversation/types.ts";
-import { CUT_OFF_FINISH_RAW } from "../../src/engine/types.ts";
+import { CUT_OFF_FINISH_RAW } from "../../src/run/types.ts";
 import { tokenEstimateCorrection } from "../../src/runtime/token-estimate-correction.ts";
 
 const MODEL = "anthropic:claude-sonnet-4-6";

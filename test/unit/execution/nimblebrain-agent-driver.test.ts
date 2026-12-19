@@ -91,7 +91,7 @@ describe("nimblebrain-agent driver", () => {
 
   test("takes the turn's model credential per session, and leaves it and the system prompt to ACP's fields", () => {
     const driver = createNimbleBrainAgentDriver();
-    expect(driver.capabilities).toEqual({ spendGate: false, modelCredential: "session" });
+    expect(driver.capabilities).toEqual({ modelCredential: "session" });
     const minted = { ...run(), modelCredential: "turn-jwt" };
     const options = driver.sessionMeta?.(minted, {
       mcpServers: [],

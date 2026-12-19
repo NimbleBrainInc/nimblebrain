@@ -9,12 +9,11 @@ const env = {
 };
 
 describe("agentRuntimeFromEnv", () => {
-  it("changes nothing when the environment names no runtime, or native", () => {
+  it("changes nothing when the environment names no runtime", () => {
     expect(agentRuntimeFromEnv(undefined, {})).toEqual({});
     expect(
       agentRuntimeFromEnv(undefined, { NB_AGENT_RUNTIME: "", NB_AGENT_RUNTIME_URL: "" }),
     ).toEqual({});
-    expect(agentRuntimeFromEnv(undefined, { ...env, NB_AGENT_RUNTIME: "native" })).toEqual({});
   });
 
   it("adds the named runtime and makes it the default", () => {
@@ -35,7 +34,7 @@ describe("agentRuntimeFromEnv", () => {
   });
 
   it("leaves an execution block the file sets alone, and says why", () => {
-    const file = { default: "native" };
+    const file = { default: "remote" };
     const result = agentRuntimeFromEnv(file, env);
     expect(result.execution).toBeUndefined();
     expect(result.ignored).toContain("nimblebrain.json sets execution");
@@ -49,7 +48,11 @@ describe("agentRuntimeFromEnv", () => {
       agentRuntimeFromEnv(undefined, { NB_AGENT_RUNTIME_URL: env.NB_AGENT_RUNTIME_URL }),
     ).toThrow(/NB_AGENT_RUNTIME is not/);
     expect(() => agentRuntimeFromEnv(undefined, { ...env, NB_AGENT_RUNTIME: "gemini" })).toThrow(
-      /must be nimblebrain-agent, claude-code, codex or native, got "gemini"/,
+      /must be one of nimblebrain-agent, claude-code, codex, got "gemini"/,
+    );
+    // The in-process engine is removed: naming it is an unknown runtime.
+    expect(() => agentRuntimeFromEnv(undefined, { ...env, NB_AGENT_RUNTIME: "native" })).toThrow(
+      /got "native"/,
     );
   });
 });
@@ -87,14 +90,9 @@ describe("agentRuntimeFromEnv with nimblebrain-agent", () => {
     expect(result.ignored).toContain("nimblebrain.json sets execution");
   });
 
-  it("changes nothing for native, which keeps the in-process engine", () => {
-    expect(agentRuntimeFromEnv(undefined, { ...agentEnv, NB_AGENT_RUNTIME: "native" })).toEqual({});
-  });
-
   it("boots without a model gateway, under the dev identity provider or with a run key", () => {
     const execution = agentRuntimeFromEnv(undefined, agentEnv).execution;
     const deps = (dev: boolean, runKey: boolean) => ({
-      resolveModel: () => createEchoModel(),
       connectionCredential: runKey ? () => "connection-jwt" : null,
       dev,
     });

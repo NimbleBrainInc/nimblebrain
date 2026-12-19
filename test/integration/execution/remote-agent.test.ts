@@ -3,7 +3,6 @@ import { mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { StaticToolRouter } from "../../../src/adapters/static-router.ts";
-import type { EngineEvent, ToolCall, ToolSchema } from "../../../src/engine/types.ts";
 import { createAcpRuntime } from "../../../src/execution/acp/acp-runtime.ts";
 import { createNimbleBrainAgentDriver } from "../../../src/execution/acp/drivers/nimblebrain-agent.ts";
 import { createHttpConnection } from "../../../src/execution/acp/http-connection.ts";
@@ -11,7 +10,8 @@ import type { ResolvedRun } from "../../../src/execution/types.ts";
 import { DEV_IDENTITY } from "../../../src/identity/providers/dev.ts";
 import { MODEL_GATEWAY_BUDGET_ACCOUNT } from "../../../src/model/gateway-refusal.ts";
 import { publicOrigin } from "../../../src/oauth/public-origin.ts";
-import { RunDeadlineExceededError } from "../../../src/runtime/errors.ts";
+import type { EngineEvent, ToolCall, ToolSchema } from "../../../src/run/types.ts";
+import { BudgetNeedsGrantsError, RunDeadlineExceededError } from "../../../src/runtime/errors.ts";
 import { createRunKey, parseRunKeyRing, type RunKey } from "../../../src/runtime/run-key.ts";
 import { Runtime } from "../../../src/runtime/runtime.ts";
 import { rejectionOf } from "../../helpers/acp/rejection.ts";
@@ -337,9 +337,28 @@ describe("the door, with the worker configured in execution", () => {
     expect(result.conversationId).toBeTruthy();
   });
 
-  test("leaves a capped run on the native engine when the gateway does not say it enforces grants", async () => {
-    const { bound } = await runTask(runtime, { maxRunInputTokens: 50_000 });
-    expect(bound).toEqual(["native"]);
+  test("refuses a capped run when the gateway does not say it enforces grants", async () => {
+    const refusal = await runTask(runtime, { maxRunInputTokens: 50_000 }).catch((err) => err);
+    expect(refusal).toBeInstanceOf(BudgetNeedsGrantsError);
+    expect((refusal as BudgetNeedsGrantsError).code).toBe("budget_needs_grants");
+  });
+
+  test("offers the providers the gateway says it serves, with no provider config of its own", async () => {
+    const deadline = Date.now() + 5_000;
+    while (runtime.getGatewayProviders()?.served() === undefined && Date.now() < deadline) {
+      await Bun.sleep(10);
+    }
+    expect(runtime.getConfiguredProviders()).toEqual(["anthropic"]);
+    expect(runtime.getProviderConfigs()).toEqual({ anthropic: {} });
+    expect(runtime.isModelPermitted(MODEL)).toBe(true);
+    expect(runtime.isModelPermitted("openai:gpt-5")).toBe(false);
+    // The gateway was asked with a model credential of its own, outside any run.
+    const [listing] = gateway.providerListings;
+    const claims = JSON.parse(
+      Buffer.from(listing?.replace(/^Bearer /, "").split(".")[1] ?? "", "base64url").toString(),
+    );
+    expect(claims).toMatchObject({ aud: "model-gateway", iss: publicOrigin() });
+    expect(claims.sub).toMatch(/^call_/);
   });
 
   test("mints a task run's credential to the run's own duration cap", async () => {
@@ -430,83 +449,6 @@ describe("the door, holding a credentialed chat turn to the installation's longe
     } finally {
       ceiling.mockRestore();
     }
-  });
-});
-
-describe("the native engine, every provider reached through the gateway", () => {
-  const workDir = join(tmpdir(), `nb-native-gateway-${Date.now()}`);
-  let runtime: Runtime;
-
-  beforeAll(async () => {
-    mkdirSync(workDir, { recursive: true });
-    process.env[RUN_KEY_ENV] = ring;
-    runtime = await Runtime.start({
-      identityProvider: devProvider,
-      models: { default: MODEL },
-      logging: { disabled: true },
-      workDir,
-      secrets: { runKeyEnv: RUN_KEY_ENV },
-      execution: { modelGateway: gateway.rootUrl },
-    });
-    await provisionTestWorkspace(runtime);
-  });
-
-  afterAll(async () => {
-    await runtime?.shutdown();
-    delete process.env[RUN_KEY_ENV];
-    rmSync(workDir, { recursive: true, force: true });
-  });
-
-  /** The claims of each credential the gateway saw since `before`. */
-  const claimsSince = (before: number) =>
-    gateway.authorizations.slice(before).map((a) => {
-      const token = a?.replace(/^Bearer /, "") ?? "";
-      return JSON.parse(Buffer.from(token.split(".")[1] ?? "", "base64url").toString());
-    });
-
-  test("calls the provider at its path on the gateway, with a credential per call and no key", async () => {
-    const turn = async () => {
-      const before = gateway.authorizations.length;
-      const result = await runtime.chat({
-        message: "hello",
-        workspaceId: TEST_WORKSPACE_ID,
-        identity: DEV_IDENTITY,
-      });
-      expect(result.response.length).toBeGreaterThan(0);
-      expect(new Set(gateway.paths.slice(before))).toEqual(new Set(["/anthropic/v1/messages"]));
-      expect(new Set(gateway.apiKeys.slice(before))).toEqual(new Set([null]));
-      return claimsSince(before);
-    };
-    const firstTurn = await turn();
-    expect(firstTurn[0]).toMatchObject({
-      iss: publicOrigin(),
-      aud: "model-gateway",
-      workspace: TEST_WORKSPACE_ID,
-    });
-    // The subject is the turn's run, so the gateway budgets per turn. (A
-    // conversation's title is written after its first turn, inside it, so the
-    // second turn's window may also hold a call charged to the first.)
-    const firstSubjects = new Set(firstTurn.map((c) => c.sub));
-    const secondTurn = await turn();
-    expect(secondTurn.some((c) => !firstSubjects.has(c.sub))).toBe(true);
-  });
-
-  test("offers the providers the gateway says it serves, with no provider config of its own", async () => {
-    const deadline = Date.now() + 5_000;
-    while (runtime.getGatewayProviders()?.served() === undefined && Date.now() < deadline) {
-      await Bun.sleep(10);
-    }
-    expect(runtime.getConfiguredProviders()).toEqual(["anthropic"]);
-    expect(runtime.getProviderConfigs()).toEqual({ anthropic: {} });
-    expect(runtime.isModelPermitted(MODEL)).toBe(true);
-    expect(runtime.isModelPermitted("openai:gpt-5")).toBe(false);
-    // The gateway was asked with a model credential of its own, like any call outside a run.
-    const [listing] = gateway.providerListings;
-    const claims = JSON.parse(
-      Buffer.from(listing?.replace(/^Bearer /, "").split(".")[1] ?? "", "base64url").toString(),
-    );
-    expect(claims).toMatchObject({ aud: "model-gateway", iss: publicOrigin() });
-    expect(claims.sub).toMatch(/^call_/);
   });
 });
 

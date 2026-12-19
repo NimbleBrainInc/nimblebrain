@@ -11,13 +11,13 @@
 import { describe, expect, it } from "bun:test";
 import type { AuthMiddlewareOptions } from "../../../src/api/auth-middleware.ts";
 import { authenticateRequest, isAuthError } from "../../../src/api/auth-middleware.ts";
-import type { EngineEvent, EventSink } from "../../../src/engine/types.ts";
 import type {
   IdentityProvider,
   UserIdentity,
   VerifiedIdentity,
 } from "../../../src/identity/provider.ts";
 import { FIRST_PARTY_GRANT, TransientAuthError } from "../../../src/identity/provider.ts";
+import type { EngineEvent, EventSink } from "../../../src/run/types.ts";
 import { stub } from "../../helpers/stub.ts";
 
 const IDENTITY: UserIdentity = {

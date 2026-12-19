@@ -20,7 +20,7 @@ import { SseEventManager } from "../../../src/api/events.ts";
 import type { ServerHandle } from "../../../src/api/server.ts";
 import { startServer } from "../../../src/api/server.ts";
 import type { ConnectorRef, ConnectorUiMeta } from "../../../src/connectors/runtime/types.ts";
-import type { ToolResult } from "../../../src/engine/types.ts";
+import type { ToolResult } from "../../../src/run/types.ts";
 import { Runtime } from "../../../src/runtime/runtime.ts";
 import type { Tool, ToolSource } from "../../../src/tools/types.ts";
 import { onScriptedAgent } from "../../helpers/acp/scripted-model-agent.ts";

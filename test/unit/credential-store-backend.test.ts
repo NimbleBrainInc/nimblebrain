@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DEFAULT_CREDENTIAL_STORE_BACKEND } from "../../src/config/secrets.ts";
-import type { EngineEvent } from "../../src/engine/types.ts";
+import type { EngineEvent } from "../../src/run/types.ts";
 import type { CredentialStore } from "../../src/tools/credential-store.ts";
 import {
   _resetCredentialStoreBackendsForTest,

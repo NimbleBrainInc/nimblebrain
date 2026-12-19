@@ -20,8 +20,8 @@
  */
 
 import { afterEach, describe, expect, test } from "bun:test";
-import { textContent } from "../../../src/engine/content-helpers.ts";
-import { isModelVisible } from "../../../src/engine/types.ts";
+import { textContent } from "../../../src/run/content-helpers.ts";
+import { isModelVisible } from "../../../src/run/types.ts";
 import type { InProcessTool } from "../../../src/tools/in-process-app.ts";
 import type { McpSource } from "../../../src/tools/mcp-source.ts";
 import { ToolRegistry } from "../../../src/tools/registry.ts";

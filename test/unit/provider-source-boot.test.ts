@@ -8,7 +8,7 @@ import { WORKSPACE_PRINCIPAL_ID } from "../../src/connectors/runtime/connection.
 import { connectorHasStaticAuth } from "../../src/connectors/runtime/connector-auth.ts";
 import { ConnectorLifecycleManager } from "../../src/connectors/runtime/lifecycle.ts";
 import type { ConnectorRef } from "../../src/connectors/runtime/types.ts";
-import type { EngineEvent, EventSink } from "../../src/engine/types.ts";
+import type { EngineEvent, EventSink } from "../../src/run/types.ts";
 import {
   installTestCredentialStore,
   resetTestCredentialStore,

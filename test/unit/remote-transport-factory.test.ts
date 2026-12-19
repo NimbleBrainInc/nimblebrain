@@ -18,8 +18,8 @@ import {
   SSEClientTransport,
   StreamableHTTPClientTransport,
 } from "@modelcontextprotocol/client";
-import type { EngineEvent } from "../../src/engine/types.ts";
 import { registerBuiltinCredentialProviders } from "../../src/oauth/minted-credential-provider.ts";
+import type { EngineEvent } from "../../src/run/types.ts";
 import { registerCredentialProvider } from "../../src/tools/credential-provider.ts";
 import {
   _resetCredentialStoreForTest,

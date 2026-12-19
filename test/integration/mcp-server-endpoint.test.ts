@@ -6,9 +6,9 @@ import { type Client, StreamableHTTPClientTransport } from "@modelcontextprotoco
 import type { JsonRpcErrorBody } from "../../src/api/schemas/responses.ts";
 import type { ServerHandle } from "../../src/api/server.ts";
 import { startServer } from "../../src/api/server.ts";
-import { textContent } from "../../src/engine/content-helpers.ts";
-import type { ToolResult } from "../../src/engine/types.ts";
 import { log } from "../../src/observability/log.ts";
+import { textContent } from "../../src/run/content-helpers.ts";
+import type { ToolResult } from "../../src/run/types.ts";
 import { Runtime } from "../../src/runtime/runtime.ts";
 import type { Tool, ToolSource } from "../../src/tools/types.ts";
 import { onScriptedAgent } from "../helpers/acp/scripted-model-agent.ts";

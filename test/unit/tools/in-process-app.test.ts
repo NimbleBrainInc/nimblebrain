@@ -17,8 +17,8 @@
 
 import { afterEach, describe, expect, test } from "bun:test";
 import { NoopEventSink } from "../../../src/adapters/noop-events.ts";
-import { textContent } from "../../../src/engine/content-helpers.ts";
-import type { ToolResult } from "../../../src/engine/types.ts";
+import { textContent } from "../../../src/run/content-helpers.ts";
+import type { ToolResult } from "../../../src/run/types.ts";
 import {
   defineInProcessApp,
   type InProcessResource,

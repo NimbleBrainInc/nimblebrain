@@ -5,13 +5,13 @@ import { join } from "node:path";
 import { MetricsEventSink } from "../../../src/adapters/metrics-events.ts";
 import { llmCallsTotal } from "../../../src/api/metrics.ts";
 import type { Message } from "../../../src/conversation/message.ts";
-import { type EngineEvent, PROVIDER_METADATA_META_KEY } from "../../../src/engine/types.ts";
 import {
   createAcpRunRecorder,
   MAX_PROVIDER_METADATA_BYTES,
 } from "../../../src/execution/acp/run-recorder.ts";
 import { transcriptPrompt, userMessageToPrompt } from "../../../src/execution/acp/transcript.ts";
 import type { ResolvedRun } from "../../../src/execution/types.ts";
+import { type EngineEvent, PROVIDER_METADATA_META_KEY } from "../../../src/run/types.ts";
 import { TelemetryManager } from "../../../src/telemetry/manager.ts";
 import { PostHogEventSink } from "../../../src/telemetry/posthog-sink.ts";
 import { costBreakdown } from "../../../src/usage/cost.ts";

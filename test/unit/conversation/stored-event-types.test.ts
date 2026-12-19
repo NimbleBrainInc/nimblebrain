@@ -15,7 +15,7 @@ import {
   isStorableEventType,
   MODEL_BOUND,
 } from "../../../src/conversation/types.ts";
-import type { EngineEvent } from "../../../src/engine/types.ts";
+import type { EngineEvent } from "../../../src/run/types.ts";
 import { conversationStore } from "../../helpers/conversation-store.ts";
 
 const RUN = "run_1";

@@ -1,5 +1,5 @@
 import type { ToolCallResponse } from "../../src/api/schemas/responses.ts";
-import type { ToolResult } from "../../src/engine/types.ts";
+import type { ToolResult } from "../../src/run/types.ts";
 
 /** The text of a tool result's first content block, or `""` when it is not text. */
 export function resultText(result: Pick<ToolResult, "content"> | ToolCallResponse): string {

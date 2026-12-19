@@ -16,7 +16,7 @@
 
 import { describe, expect, test } from "bun:test";
 import type { PlacementEntry } from "../../src/connectors/runtime/types.ts";
-import type { ToolResult } from "../../src/engine/types.ts";
+import type { ToolResult } from "../../src/run/types.ts";
 import type { PlacementRegistry } from "../../src/runtime/placement-registry.ts";
 import type { Runtime } from "../../src/runtime/runtime.ts";
 import {

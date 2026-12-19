@@ -2,7 +2,7 @@
  * A default runtime that brings its own model (`RuntimeCapabilities.ownModel`,
  * a coding agent's CLI on a person's subscription) executes the door's own
  * model work too: the conversation's title and the between-turn history fold
- * run on it as internal runs, and nothing reaches the native model. Its runs
+ * run on it as internal runs. Its runs
  * are recorded under its own model, not the run's slot.
  */
 
@@ -11,7 +11,6 @@ import { mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as acp from "@agentclientprotocol/sdk/unstable";
-import type { LanguageModelV4 } from "@ai-sdk/provider";
 import type { ConversationEvent } from "../../../src/conversation/types.ts";
 import { createAcpRuntime } from "../../../src/execution/acp/acp-runtime.ts";
 import {
@@ -26,7 +25,6 @@ import { Runtime } from "../../../src/runtime/runtime.ts";
 import type { RuntimeConfig } from "../../../src/runtime/types.ts";
 import { emptyLog, scriptedConnection, scriptedDriver } from "../../helpers/acp/scripted-agent.ts";
 import { devProvider } from "../../helpers/dev-provider.ts";
-import { createEchoModel } from "../../helpers/echo-model.ts";
 import { makeIdentity } from "../../helpers/identity.ts";
 import { provisionTestWorkspace, TEST_WORKSPACE_ID } from "../../helpers/test-workspace.ts";
 
@@ -41,29 +39,10 @@ const OWN_MODEL = "scripted-subscription";
 const SUMMARY_NEEDLE = "OWN_RUNTIME_SUMMARY_7f3a";
 const TITLE = "Own Runtime Title";
 
-/** Every call that reached the native model. The test expects none. */
-const nativeCalls: string[] = [];
-
-function refusingModel(): LanguageModelV4 {
-  const echo = createEchoModel();
-  return {
-    ...echo,
-    doGenerate(options) {
-      nativeCalls.push("doGenerate");
-      return echo.doGenerate(options);
-    },
-    doStream(options) {
-      nativeCalls.push("doStream");
-      return echo.doStream(options);
-    },
-  };
-}
-
 const agentLog = emptyLog();
 const workDir = join(tmpdir(), `nimblebrain-own-model-${Date.now()}`);
 const config: RuntimeConfig = {
   identityProvider: devProvider,
-  languageModel: refusingModel(),
   models: { default: "anthropic:claude-sonnet-4-6", fast: "anthropic:claude-haiku-4-5" },
   logging: { disabled: true },
   workDir,
@@ -75,7 +54,7 @@ const config: RuntimeConfig = {
   agentRuntimes: [
     createAcpRuntime(
       "own",
-      { ...scriptedDriver(), capabilities: { spendGate: false, ownModel: OWN_MODEL } },
+      { ...scriptedDriver(), capabilities: { ownModel: OWN_MODEL } },
       scriptedConnection({
         script: (prompt) => {
           if (prompt.includes("compacting the older portion")) {
@@ -120,7 +99,7 @@ async function until<T>(read: () => Promise<T | undefined>, ms = 5000): Promise<
 }
 
 describe("a default runtime that brings its own model", () => {
-  test("runs the turn, the title and the history fold, and the native model is never called", async () => {
+  test("runs the turn, the title and the history fold", async () => {
     const first = await runtime.chat({
       message: "turn 1",
       workspaceId: TEST_WORKSPACE_ID,
@@ -163,8 +142,6 @@ describe("a default runtime that brings its own model", () => {
     const foldUsage = events.filter((e) => e.type === "aux.usage" && e.source !== "title");
     expect(foldUsage.length).toBeGreaterThan(0);
     for (const usage of foldUsage) expect((usage as { model: string }).model).toBe(OWN_MODEL);
-
-    expect(nativeCalls).toEqual([]);
   });
 
   test("bootstrap names the runtime instead of offering models, and finds it answering", async () => {

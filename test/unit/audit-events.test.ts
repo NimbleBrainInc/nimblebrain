@@ -6,7 +6,7 @@ import { WorkspaceLogSink } from "../../src/adapters/workspace-log-sink.ts";
 import { resolveFeatures } from "../../src/config/features.ts";
 import type { ConfirmationGate } from "../../src/config/privilege.ts";
 import { createPrivilegeHook, NoopConfirmationGate } from "../../src/config/privilege.ts";
-import type { EngineEvent, EventSink } from "../../src/engine/types.ts";
+import type { EngineEvent, EventSink } from "../../src/run/types.ts";
 import { firstPayloadOf } from "../helpers/engine-events.ts";
 
 function makeLogDir(): string {
