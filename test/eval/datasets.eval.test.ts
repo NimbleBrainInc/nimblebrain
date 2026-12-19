@@ -5,11 +5,12 @@
  * forward, a subtotal under each month, a grand total, amounts with thousands separators) sits
  * in the person's Files as a workbook, with a budget beside it. The model is asked what a
  * person would ask, and each answer is held to the figure added up from the ledger's own
- * records. It falsifies three assumptions:
+ * records. It falsifies four assumptions:
  *
  *   A1. The model finds `datasets__describe` and `datasets__query` from the question alone.
  *   A2. It reads the layout from `describe` and leaves the total and balance rows out.
  *   A3. It joins two files whose site names differ in case.
+ *   A4. Asked for a chart, it calls `datasets__chart` with a result already grouped and cast.
  *
  * Run:
  *   ANTHROPIC_API_KEY=sk-ant-... bun test test/eval/datasets.eval.test.ts
@@ -25,6 +26,7 @@ import {
   asXlsx,
   budgetCsv,
   budgets,
+  byMonth,
   bySite,
   entries,
   ledgerRows,
@@ -130,6 +132,23 @@ describe("questions about a ledger in Files", () => {
         throw new Error(
           `expected ${over.has(site) ? site : `no ${site}`} in the answer:\n${result.response}\n\n${calls(result)}`,
         );
+      }
+    }
+  }, 180_000);
+
+  it("a chart by month, drawn from the right figures", async () => {
+    const result = await ask(
+      "Draw me a bar chart of net expense (debits minus credits) by month from my 2026 general ledger. Count journal entries only: leave out the opening balance, the subtotals and the total.",
+    );
+    const chart = result.toolCalls.find((c) => c.name === "datasets__chart" && c.ok);
+    if (!chart) throw new Error(`no datasets__chart call succeeded:\n${calls(result)}`);
+    // The call's text is the rows the chart drew: a row a month, each with that month's net.
+    const drawn = JSON.parse(chart.output) as { rows: Array<Array<string | null>> };
+    expect(drawn.rows).toHaveLength(byMonth.length);
+    const figures = new Set(drawn.rows.flat().map((cell) => Math.round(Number(cell) * 100)));
+    for (const { month, cents } of byMonth) {
+      if (!figures.has(cents)) {
+        throw new Error(`month ${month} is not ${money(cents)} in the chart:\n${chart.output}`);
       }
     }
   }, 180_000);

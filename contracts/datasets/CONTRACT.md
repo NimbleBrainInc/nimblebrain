@@ -1,4 +1,4 @@
-# The datasets contract, `ai.nimblebrain.datasets` 1.0
+# The datasets contract, `ai.nimblebrain.datasets` 1.1
 
 The tools, their markings, schemas and errors are the published document,
 [`schemas/contracts/datasets/v1/contract.json`](../../schemas/contracts/datasets/v1/contract.json);
@@ -6,7 +6,7 @@ this file is the rules a schema cannot state. The decision behind it is
 [ADR-0085](../../adr/0085-a-dataset-is-a-view-over-files-and-a-plugin-answers-it-with-sql.md).
 
 An implementation answers questions about tables held in files: what a table contains, and
-the result of one read-only query over one or more of them. **It owns no file.** The **host**
+the result of one read-only query over one or more of them, as rows or drawn as a chart. **It owns no file.** The **host**
 (the NimbleBrain runtime) decides through the files contract which files a caller may read,
 and streams their bytes in (§5). What the implementation keeps of them is a cache (§6).
 
@@ -14,13 +14,14 @@ The key words MUST, MUST NOT, SHOULD and MAY are as in RFC 2119.
 
 ## 1. Identity and tools
 
-`contract` is `ai.nimblebrain.datasets`, `version` `1.0`, `cardinality` `singleton`. An
+`contract` is `ai.nimblebrain.datasets`, `version` `1.1`, `cardinality` `singleton`. An
 implementation is one MCP server serving every tool below.
 
 | Tool | Visibility | Unattended | Annotations | Loads | Operation |
 |---|---|---|---|---|---|
 | `describe` | public | allowed | `readOnlyHint: true` | `/file` | What one table holds |
 | `query` | public | allowed | `readOnlyHint: true` | `/tables/*/file` | One `SELECT` over named tables |
+| `chart` | public | allowed | `readOnlyHint: true` | `/tables/*/file` | One `SELECT` over named tables, drawn |
 | `begin_load` | private | — | — | — | Whether a file's bytes are held; if not, an upload URL for them |
 | `complete_load` | private | — | — | — | Accept the uploaded bytes |
 | `delete_workspace` | private | — | — | — | Drop everything held for a workspace |
@@ -34,7 +35,7 @@ own, as it reads `consent`.
 
 Every call carries the host context
 ([`contracts/host-context/CONTEXT.md`](../host-context/CONTEXT.md)). `describe`, `query`,
-`begin_load` and `complete_load` are walled to one workspace and one owner;
+`chart`, `begin_load` and `complete_load` are walled to one workspace and one owner;
 `delete_workspace` to one workspace. A call missing what it is walled to, or missing `now`,
 fails `scope_missing` and does nothing. Private tools accept only `host`: any other
 principal fails `forbidden`, checked before the input and the scope.
@@ -81,7 +82,7 @@ same file id.
 | `columns[]` | `name`; `looksLike` (`number`, `date`, `text`, `empty`) and, for a date, its `formats`; `filled`; `distinct`; `examples` |
 | `firstRows`, `lastRows` | A few rows from each end, each `{ row, cells }` |
 | `oddRows` | Rows that look like headings or totals, bounded, with `oddRowCount` |
-| `dialect` | The SQL dialect `query` accepts; `duckdb` in 1.0 |
+| `dialect` | The SQL dialect `query` and `chart` accept: `duckdb` |
 
 `looksLike` is advice from the values, not a type. **`formats` holds every format that reads the
 values equally well**, so dates that do not say whether the day or the month comes first answer
@@ -139,15 +140,59 @@ and `tables` (each name with the `rows` it was read with).
   `limit_exceeded`, and the server keeps serving. The limits, and how many queries run at
   once, are the implementation's configuration. A call that cannot start soon fails `busy`.
 
+**`chart({ tables, sql, mark, x, y, series?, title? })`**. `tables` and `sql` are `query`'s,
+and so is the result, under every rule above: one `SELECT`, the same wall, limits and bound. The result is what is
+drawn, a row per mark in the result's order, so the SQL does the grouping, the sorting and the
+casting:
+
+```json
+{ "tables": [ { "name": "ledger", "file": "files://fl_abc123" } ],
+  "sql": "SELECT site, sum(try_cast(replace(amount, ',', '') AS decimal(18,2))) AS spent FROM ledger GROUP BY site ORDER BY spent DESC",
+  "mark": "bar", "x": "site", "y": ["spent"] }
+```
+
+- **`mark`** is `bar`, `line` or `point`. **`x`**, each of **`y`** (1 to 4) and **`series`**
+  name columns of the result. Several `y` draw a series each, named by their columns; `series`
+  splits one `y` by the column's values, and is refused beside several `y`.
+- **A column is named by the name the result gives it**, which is any text (`sum(amount)`,
+  `Acct. No.`), so an implementation MUST draw a column whatever its name, and shows the name as
+  the axis or legend title.
+- **A `y` value is a number or nothing.** An empty or null cell is a gap. Any other value
+  that is not a plain decimal number, or is one too large for the implementation to draw, fails
+  `invalid_input`, naming the column, the row and the value, and nothing is drawn: a chart that
+  left a value out would look complete. The implementation never strips a separator or a
+  currency sign; the SQL casts.
+- **These fail `invalid_input`**, each saying how to correct the call: a name that is not a
+  column of the result (`error` lists the columns), a name the result has twice, one name used
+  twice among `x`, `y` and `series`, and `series` beside several `y`.
+
+It answers `title` (the caller's, else one made from the column names), `columns`, `rowCount`,
+`truncated` and `tables` as `query` does, and `view`, what the layout draws. `view`'s shape is
+the implementation's own and holds the rows; a caller that draws nothing ignores it.
+
+- **The tool names a layout, and serves it.** Its `tools/list` entry carries
+  `_meta["org.a2ui/ui"].resourceUri`, an `a2ui://` URI (the A2UI MCP extension, 1.0), and
+  `resources/read` of that URI answers the layout as `application/a2ui+json`. The layout draws the
+  call's structured output, bound as its data, and needs nothing else: no second call, and nothing
+  loaded by address. A host that draws no layouts loses nothing but the drawing.
+- **The answer's text is JSON holding the result as `query` answers it** (`columns`, `rows`,
+  `rowCount`, `truncated`, `tables`) and what was drawn (`chart`: its `mark` and `title`),
+  because the text is all an agent reads of a drawn answer, and it speaks to the figures. The structured output holds the
+  rows once, inside `view`.
+- **A cut result is said where the person sees it.** When `truncated` is true the drawing says
+  that it shows the first rows of a larger result.
+
 **The guide** tells an agent to describe before querying, to leave heading and total rows out
 of a sum and check the sum against the file's own total, to read from `examples` how a column
 writes its numbers before stripping a separator, to cast money to a decimal and not a
 float, to count the values a cast did not read before trusting a sum, to aggregate each table
-before a join, to say how many rows an answer rests on and what it filtered, and to query
-before explaining why a figure moved. It ships as the plugin's skill, and the server serves
+before a join, to say how many rows an answer rests on and what it filtered, to query
+before explaining why a figure moved, and to chart a result the SQL has already grouped,
+sorted and cast, saying the figures that matter in words beside it. It ships as the plugin's skill, and the server serves
 the same body as its `instructions`.
 
-**Descriptions carry the words people use** (spreadsheet, CSV, Excel, export, rows, total),
+**Descriptions carry the words people use** (spreadsheet, CSV, Excel, export, rows, total,
+chart, graph, plot, trend),
 because an agent finds these tools by searching.
 
 ## 5. Loading: the host's side
@@ -214,7 +259,8 @@ is free text.
 | `limit_exceeded` | Stopped at the time or memory limit |
 | `busy` | Too many queries running; try again |
 | `not_loaded` | The bytes are not held. Answered to the host, which never passes it on |
-| `scope_missing`, `invalid_input`, `unknown_tool` | As in the files contract |
+| `scope_missing`, `unknown_tool` | As in the files contract |
+| `invalid_input` | As in the files contract. Also a chart that cannot be drawn from its result (§4) |
 
 Private codes: `forbidden`, `invalid_input`, `scope_missing`, `unsupported_type`, `too_large`,
 `load_not_found`, `load_incomplete`, `internal_error`. No error names a path or carries an
@@ -229,8 +275,11 @@ accepting the one it answered before.
 **Changing an existing tool's `loads` needs a new major**: a host that read the earlier document
 would send a call without its file.
 
-Not in 1.0, and each able to arrive as a minor: saved datasets, a chart of a result, a
-result saved as a file, and sharing.
+**A layout's URI and the shape of `view` are not the contract's**: an implementation changes
+both together, and a host reads the layout it is named on every call.
+
+Not in this version, and each able to arrive as a minor: saved datasets, a result saved as a
+file, and sharing.
 
 ## 9. Acceptance
 
@@ -242,7 +291,10 @@ principal rules, the load sequence, the bounds and every error, and:
   extension, changing a setting;
 - a cross join that never ends fails `limit_exceeded` within the limit, and so does a query
   that allocates without bound;
-- bytes loaded for one owner answer `not_loaded` to another.
+- bytes loaded for one owner answer `not_loaded` to another;
+- `chart` names a layout that `resources/read` answers, draws a column whose name holds
+  quotes, dots and brackets, answers its rows in its text, and refuses a column the result
+  lacks and a `y` value that is not a number.
 
 **The host's tests** check that a file deleted between two calls fails the second, that
 another owner's file answers as absent, that no URL reaches a log or an answer, and each
@@ -267,8 +319,9 @@ differently cased names. The questions:
 10. one quarter against another
 11. sites with no activity in some month
 12. sites over budget by more than 10%, across two files
+13. the net by month as a chart, drawn from the months' figures
 
-It also checks the way in: the agent starts with neither datasets tool in its list, once with
+It also checks the way in: the agent starts with no datasets tool in its list, once with
 the file in Files and once with it attached, and has to find them.
 
 **A load test in the production image** sets the memory, time and concurrency defaults: chat

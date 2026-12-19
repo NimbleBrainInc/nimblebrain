@@ -859,7 +859,7 @@ Files are on exactly when an enabled plugin implements the files contract (`ai.n
 
 ### Datasets
 
-Questions about spreadsheets and CSV files are answered by whatever enabled plugin implements the datasets contract (`ai.nimblebrain.datasets`). By default that is the built-in `datasets` plugin: the runtime starts its server at boot, with its data directory at `<workDir>/plugin-data/datasets`. Its public tools are `datasets__describe` and `datasets__query` ([Spreadsheets and CSV files](/using/spreadsheets/)); it has no page, and its private tools are never listed or callable by agents, MCP clients or apps.
+Questions about spreadsheets and CSV files are answered by whatever enabled plugin implements the datasets contract (`ai.nimblebrain.datasets`). By default that is the built-in `datasets` plugin: the runtime starts its server at boot, with its data directory at `<workDir>/plugin-data/datasets`. Its public tools are `datasets__describe`, `datasets__query` and `datasets__chart` ([Spreadsheets and CSV files](/using/spreadsheets/)); it has no page, and its private tools are never listed or callable by agents, MCP clients or apps.
 
 - **The plugin owns no file.** Before a call reaches it, the runtime resolves each file the call names through the files plugin, as the caller, and streams the body in by a short-lived URL on loopback. A file its owner deleted, or another person's, is refused whatever the plugin still holds.
 - **What it holds is a cache**: emptied when it starts, dropped after 24 hours unused or to make room (1 GiB in all), and removed with a deleted workspace's data. A file is brought in again when next asked about.

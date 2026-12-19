@@ -7,7 +7,7 @@ import { Aside } from '@astrojs/starlight/components';
 
 A layout view is a view your server describes and the host draws. Your tool names a layout, a JSON list of components bound to paths in a data model, and its result's `structuredContent` is the data. No code of yours runs in the browser.
 
-It is the [A2UI MCP extension](https://github.com/google/A2UI) (`org.a2ui/ui`), version 1.0. The other kind of view, an [MCP App](/concepts/mcp-apps/), is a document your server ships. Use a layout when the view is a chart, a table, or text and controls laid out; use an MCP App when it needs behavior of its own.
+It is the [A2UI MCP extension](https://github.com/google/A2UI) (`org.a2ui/ui`), version 1.0. The other kind of view, an [MCP App](/concepts/mcp-apps/), is a document your server ships. Use a layout when the view is a chart, a table, or text and controls laid out; use an MCP App when it needs behavior of its own. The built-in datasets plugin's [`datasets__chart`](/using/spreadsheets/#charts) is a layout view.
 
 ## What your server returns
 

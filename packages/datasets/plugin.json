@@ -10,7 +10,7 @@
     "ai.nimblebrain": {
       "$schema": "https://schemas.nimblebrain.ai/plugin-extension/v1/plugin-extension.schema.json",
       "implements": [
-        { "contract": "ai.nimblebrain.datasets", "version": "1.0", "server": "datasets" }
+        { "contract": "ai.nimblebrain.datasets", "version": "1.1", "server": "datasets" }
       ]
     }
   }
