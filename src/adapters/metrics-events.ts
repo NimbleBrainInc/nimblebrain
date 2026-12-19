@@ -204,7 +204,7 @@ export class MetricsEventSink implements EventSink {
    * cancelled by its own signal emits no `run.error` at all.
    */
   private onRunError(data: RunErrorPayload): void {
-    if (data.code !== undefined) recordAgentRuntimeFailure(data.code);
+    if (data.code !== undefined) recordAgentRuntimeFailure(data.code, "turn");
     this.finalizeRun(data.runId);
   }
 

@@ -1299,6 +1299,10 @@ export class AgentEngine {
     };
 
     const directTools = [...tools];
+    // A run offered no tools, with none to promote (the door's own model work,
+    // `ResolvedRun.internal`), is one plain call: its one step needs no
+    // wrap-up reminder, which speaks of tools and would change the work's prompt.
+    const toolless = tools.length === 0 && !config.toolPromotion;
     const directToolNames = new Set(directTools.map((t) => t.name));
     // The tools the agent promoted this run. The cap counts only these: the
     // initial tools are the operator's set and never compete with promotions.
@@ -1517,7 +1521,7 @@ export class AgentEngine {
               modelTools,
             ),
         });
-        const finalStep = finalStepLimit !== undefined;
+        const finalStep = finalStepLimit !== undefined && !toolless;
         callMessages = appendFinalStepReminder(callMessages, finalStep);
         const messagesForRetry = (attempt: number) =>
           appendFinalStepReminder(sanitizeMessages(runTransform(attempt).messages), finalStep);

@@ -239,7 +239,7 @@ describe("runtime selection", () => {
     expect(nativeLines.every((l) => l.runtime === undefined)).toBe(true);
   });
 
-  test("a call NimbleBrain makes inside an external runtime's run is not recorded as the agent's", async () => {
+  test("the title an external runtime's turn causes runs on it, and its line names it", async () => {
     config.execution = { ...config.execution, default: "scripted-acp" };
     const external = await runtime.chat({
       message: "title me",
@@ -247,7 +247,7 @@ describe("runtime selection", () => {
       identity: USER,
     });
 
-    // The title call is forked after the turn returns.
+    // The title runs beside the turn as an internal run on the default runtime.
     let title: ModelUsageLedgerEntry | undefined;
     for (let i = 0; i < 50 && !title; i++) {
       title = ledgerLines(external.conversationId).find((l) => l.source === "title");
@@ -255,10 +255,10 @@ describe("runtime selection", () => {
     }
     const main = ledgerLines(external.conversationId).find((l) => l.source === "main");
     expect(main?.runtime).toBe("scripted-acp");
-    // The run's call, measured by NimbleBrain on its own model client.
+    // Counted by the agent that ran it, under the turn's run.
     expect(title).toBeDefined();
     expect(title?.runId).toBe(main?.runId);
-    expect(title?.runtime).toBeUndefined();
+    expect(title?.runtime).toBe("scripted-acp");
   });
 
   test("with a gateway that holds no grant, a run that names spend accounts executes on the native runtime", async () => {

@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { McpServer as AcpMcpServer } from "@agentclientprotocol/sdk/unstable";
@@ -19,10 +19,16 @@ import type { AgentRuntime, ResolvedRun } from "../../../src/execution/types.ts"
 import { DEV_IDENTITY } from "../../../src/identity/providers/dev.ts";
 import { providerEndpoints } from "../../../src/model/registry.ts";
 import { Runtime } from "../../../src/runtime/runtime.ts";
+import { usageMonthDir, usageMonthOf } from "../../../src/usage/paths.ts";
+import type { ModelUsageLedgerEntry } from "../../../src/usage/types.ts";
 import { agentCommand, agentConnection } from "../../helpers/acp/nimblebrain-agent-driver.ts";
 import { devProvider } from "../../helpers/dev-provider.ts";
 import { createEchoModel } from "../../helpers/echo-model.ts";
-import { type FakeAnthropic, startFakeAnthropic } from "../../helpers/fake-anthropic.ts";
+import {
+  type FakeAnthropic,
+  isTitleRequest,
+  startFakeAnthropic,
+} from "../../helpers/fake-anthropic.ts";
 import { FAKE_GEMINI_USAGE, startFakeGemini } from "../../helpers/fake-gemini.ts";
 import {
   FAKE_OPENAI_USAGE,
@@ -205,6 +211,7 @@ interface ScriptedStep {
 }
 
 interface ScriptedRequest {
+  system?: string | { type: string; text?: string }[];
   messages: unknown[];
 }
 
@@ -224,9 +231,15 @@ function startScriptedAnthropic(steps: ScriptedStep[]) {
       if (!new URL(req.url).pathname.endsWith("/messages")) {
         return new Response(null, { status: 404 });
       }
-      requests.push((await req.json()) as ScriptedRequest);
-      n++;
-      const step = steps[n - 1] ?? { text: "Done." };
+      const request = (await req.json()) as ScriptedRequest;
+      // The first turn's title runs beside it: answered apart from the script,
+      // which it would otherwise consume, and not one of the turn's requests.
+      const title = isTitleRequest(request);
+      if (!title) {
+        requests.push(request);
+        n++;
+      }
+      const step = title ? { text: "Scripted Title" } : (steps[n - 1] ?? { text: "Done." });
       let body = sse("message_start", {
         type: "message_start",
         message: {
@@ -350,7 +363,9 @@ describe("nimblebrain-agent through the door", () => {
         workspaceId: TEST_WORKSPACE_ID,
         message: "What is the status?",
       });
-      const turnOneCalls = model.requests.length;
+      // The first turn's title runs beside it on the same model: not one of its calls.
+      const turnRequests = () => model.requests.filter((r) => !isTitleRequest(r));
+      const turnOneCalls = turnRequests().length;
       await runtime.chat({
         identity: DEV_IDENTITY,
         workspaceId: TEST_WORKSPACE_ID,
@@ -360,8 +375,8 @@ describe("nimblebrain-agent through the door", () => {
 
       // Turn 1: the tool call, then the answer to its result.
       expect(turnOneCalls).toBe(2);
-      const turnOneLast = model.requests[turnOneCalls - 1];
-      const turnTwoFirst = model.requests[turnOneCalls];
+      const turnOneLast = turnRequests()[turnOneCalls - 1];
+      const turnTwoFirst = turnRequests()[turnOneCalls];
       if (!turnOneLast || !turnTwoFirst) throw new Error("a turn made no model request");
       expect(
         turnOneLast.messages.some(
@@ -778,6 +793,94 @@ const ROUTED: Record<string, RoutedCase> = {
     }),
   },
 };
+
+// The runtime never calls a model (ADR-0088): a conversation's title is an
+// internal run on the default runtime. Here that is the pinned agent, with no
+// gateway: the runtime hands it the installation's Anthropic endpoint and key
+// over `providers/set`, and the fake Anthropic API writes the title.
+describe("the door's own model work on nimblebrain-agent, without a gateway", () => {
+  test("the first turn's title is written on the worker, from the installation's provider", async () => {
+    const model = startFakeAnthropic({ toolInput: '{"name":"nb__status","arguments":{}}' });
+    const FAST = "anthropic:claude-haiku-4-5";
+    const agent = createAcpRuntime(
+      "nimblebrain-agent",
+      createNimbleBrainAgentDriver(),
+      // No key and no endpoint of the agent's own: only what the runtime routes.
+      agentConnection({ routed: true }, {}),
+      {
+        providerEndpoints: routedTo(
+          { providers: { anthropic: { apiKey: ANTHROPIC_KEY } } },
+          "anthropic",
+          model.baseUrl,
+        ),
+      },
+    );
+    const workDir = mkdtempSync(join(tmpdir(), "agent-title-"));
+    const runtime = await Runtime.start({
+      identityProvider: devProvider,
+      logging: { disabled: true },
+      workDir,
+      telemetry: { enabled: false },
+      // Answers nothing here: every model call this test sees is the worker's.
+      languageModel: createEchoModel(),
+      models: { default: MODEL, fast: FAST },
+      execution: { default: "nimblebrain-agent" },
+      agentRuntimes: [agent],
+    });
+    try {
+      await provisionTestWorkspace(runtime);
+      const message = "Where does the quarterly review stand?";
+      const { conversationId } = await runtime.chat({
+        identity: DEV_IDENTITY,
+        workspaceId: TEST_WORKSPACE_ID,
+        message,
+      });
+
+      // The title runs beside the turn and is not awaited.
+      let title: string | null | undefined;
+      for (let i = 0; i < 200 && !title; i++) {
+        title = (
+          await runtime.findConversation(TEST_WORKSPACE_ID, conversationId, {
+            userId: DEV_IDENTITY.id,
+          })
+        )?.title;
+        if (!title) await Bun.sleep(25);
+      }
+      // The fake model's answer, not the fallback cut from the message.
+      expect(title).toBe("Hello from the fake model.");
+      expect(title).not.toBe(message);
+
+      const titleRequests = model.requests.filter((r) => isTitleRequest(r));
+      expect(titleRequests).toHaveLength(1);
+      const [request] = titleRequests;
+      // On the fast slot's model, with no tools and no thinking requested.
+      expect(request?.model).toBe("claude-haiku-4-5");
+      expect(request?.tools ?? []).toEqual([]);
+      expect(request?.thinking).toBeUndefined();
+      // With the installation's key, routed by the runtime.
+      const at = model.requests.indexOf(request as (typeof model.requests)[number]);
+      expect(model.apiKeys[at]).toBe(ANTHROPIC_KEY);
+
+      // Billed as the door's title, naming the agent runtime that counted it.
+      const dir = usageMonthDir(workDir, usageMonthOf(new Date()));
+      let line: ModelUsageLedgerEntry | undefined;
+      for (let i = 0; i < 100 && !line; i++) {
+        line = readdirSync(dir)
+          .filter((f) => f.endsWith(".jsonl"))
+          .flatMap((f) => readFileSync(join(dir, f), "utf-8").split("\n").filter(Boolean))
+          .map((l) => JSON.parse(l) as ModelUsageLedgerEntry)
+          .find((l) => l.conversationId === conversationId && l.source === "title");
+        if (!line) await Bun.sleep(25);
+      }
+      expect(line?.runtime).toBe("nimblebrain-agent");
+      expect(line?.usage.inputTokens).toBe(12);
+    } finally {
+      await runtime.shutdown();
+      await model.close();
+      rmSync(workDir, { recursive: true, force: true });
+    }
+  }, 60_000);
+});
 
 describe("nimblebrain-agent on a hosted provider, without a gateway", () => {
   for (const [providerId, c] of Object.entries(ROUTED)) {

@@ -28,7 +28,8 @@
  *   waits with backoff and tries the pool again, for up to
  *   `AGENT_BUSY_BUDGET_MS`, then marks itself busy (`busy()`), which ends the
  *   run as `AgentRuntimeError` `agent_busy`. Nothing ran on the worker, so this
- *   is the run's own first attempt, not a retry of a refused run.
+ *   is the run's own first attempt, not a retry of a refused run. An internal
+ *   run (`ResolvedRun.internal`) tries the pool once and does not wait.
  */
 
 import { createHttpStream } from "@agentclientprotocol/sdk/experimental/http-client";
@@ -98,8 +99,16 @@ export function createHttpConnection(opts: HttpConnectionOptions): AcpConnection
         ? { authorization: `Bearer ${opts.credential()}` }
         : {};
       // A probe asks one worker once: it is bounded to well under the budget,
-      // and a busy worker still says nothing about the agent.
-      const backoff = run ? { ...AGENT_BUSY_BACKOFF, ...opts.busyBackoff } : undefined;
+      // and a busy worker still says nothing about the agent. An internal run
+      // (the door's own model work) tries each worker once and never waits:
+      // its caller falls back, and a turn is never delayed for it.
+      const backoff = run
+        ? {
+            ...AGENT_BUSY_BACKOFF,
+            ...opts.busyBackoff,
+            ...(run.internal ? { budgetMs: 0 } : {}),
+          }
+        : undefined;
       const admitted = routeToWorker(opts.fetch ?? fetch, pool, backoff);
       const watched = watchForLoss(admitted.fetch);
       // The worker keeps nothing on disk for a session, so its cwd names nothing.

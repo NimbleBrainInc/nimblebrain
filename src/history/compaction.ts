@@ -1,9 +1,8 @@
-import type { LanguageModelV4 } from "@ai-sdk/provider";
 import { escapeClosingTags } from "../conversation/escape-closing-tags.ts";
 import type { HistoryCompactedEvent, StoredMessage } from "../conversation/types.ts";
 import { unwrapCall } from "../engine/call-tool.ts";
 import type { TokenUsage } from "../usage/types.ts";
-import { type Complete, completeWithModel } from "./completion.ts";
+import type { Complete } from "./completion.ts";
 
 /**
  * History compaction — bound context growth on long conversations without
@@ -26,8 +25,9 @@ import { type Complete, completeWithModel } from "./completion.ts";
  * - `planCompaction` (pure) decides WHETHER to compact and WHERE the boundary
  *   sits — always at a user-message turn start, so whole turns (and their
  *   tool-call/result pairs) stay intact on both sides.
- * - `summarizeMessages` makes the actual model call (inject the `fast`-slot
- *   model; it's a cheap forked call that never touches the main loop's cache).
+ * - `summarizeMessages` makes the actual model call (inject the door's
+ *   completion on the `fast` slot, `./completion.ts`; it's a cheap forked call
+ *   that never touches the main loop's cache).
  * - `runCompaction` ties them together and returns the outcome the caller
  *   persists as a `history.compacted` event.
  * - `compactionSummaryMessages` renders the summary as the replay seed — used
@@ -87,7 +87,7 @@ export interface CompactionOptions {
    * agentic loop, so it emits no `llm.response`). The runtime uses this to
    * persist an `aux.usage` event so the fold's cost isn't invisible.
    */
-  onUsage?: (usage: TokenUsage, llmMs: number, model?: string) => void;
+  onUsage?: (usage: TokenUsage, llmMs: number, model?: string, runtime?: string) => void;
 }
 
 /**
@@ -402,7 +402,7 @@ const SUMMARIZER_CTX_FALLBACK_TOKENS = 32_000;
 const SUMMARY_MAX_OUTPUT_TOKENS = 8_192;
 const SUMMARIZER_SYSTEM_RESERVE_TOKENS = 512;
 
-/** Bound the (non-streaming) summarizer call so a stalled provider can't hang a
+/** Bound the summarizer's run so a stalled model can't hang a
  *  chat turn: compaction is awaited in the run, on a path with no wall clock.
  *  A timeout throws, which the best-effort caller treats as "skip compaction,
  *  keep the full history". */
@@ -502,19 +502,19 @@ const SUMMARIZE_SYSTEM =
   "mention yourself, apologize, or refuse. Output only the summary.";
 
 /**
- * Summarize the given messages with the injected model (the `fast` slot). The
+ * Summarize the given messages with the injected completion (the `fast` slot). The
  * transcript is bounded to the summarizer's context (`summarizerContextTokens`)
  * so the fold — sized by the larger main-model window — can't overflow the
  * summarizer and silently fail. Throws on model failure; the caller treats
  * compaction as best-effort and falls back to the un-compacted history.
  */
 export async function summarizeMessages(
-  model: LanguageModelV4 | Complete,
+  complete: Complete,
   messages: readonly SummarizableMessage[],
   opts: {
     maxOutputTokens?: number;
     summarizerContextTokens?: number;
-    onUsage?: (usage: TokenUsage, llmMs: number, model?: string) => void;
+    onUsage?: (usage: TokenUsage, llmMs: number, model?: string, runtime?: string) => void;
     /**
      * Cancel the summarizer call. Composed with the timeout below, so a fold
      * running inside a live turn stops when the turn is cancelled instead of
@@ -528,18 +528,18 @@ export async function summarizeMessages(
     summarizerTranscriptBudgetTokens(opts.summarizerContextTokens),
   );
   const startedAt = Date.now();
-  const complete = typeof model === "function" ? model : completeWithModel(model);
   const result = await complete({
     system: SUMMARIZE_SYSTEM,
     text: transcript,
     maxOutputTokens: opts.maxOutputTokens ?? SUMMARY_MAX_OUTPUT_TOKENS,
+    boundMs: SUMMARY_TIMEOUT_MS,
     signal: opts.signal
       ? AbortSignal.any([opts.signal, AbortSignal.timeout(SUMMARY_TIMEOUT_MS)])
       : AbortSignal.timeout(SUMMARY_TIMEOUT_MS),
   });
   // Report usage before the empty-summary guard — the call was billed
   // regardless of whether its output is usable.
-  opts.onUsage?.(result.usage, Date.now() - startedAt, result.model);
+  opts.onUsage?.(result.usage, Date.now() - startedAt, result.model, result.runtime);
   const summary = result.text.trim();
   if (!summary) throw new Error("compaction summary was empty");
   return summary;
@@ -551,13 +551,13 @@ export async function summarizeMessages(
  * caller catches and proceeds with the un-compacted history.
  */
 export async function runCompaction(
-  model: LanguageModelV4 | Complete,
+  complete: Complete,
   messages: readonly StoredMessage[],
   opts: CompactionOptions,
 ): Promise<CompactionOutcome | null> {
   const plan = planCompaction(messages, opts);
   if (!plan.shouldCompact) return null;
-  const summary = await summarizeMessages(model, messages.slice(0, plan.boundaryIndex), {
+  const summary = await summarizeMessages(complete, messages.slice(0, plan.boundaryIndex), {
     summarizerContextTokens: opts.summarizerContextTokens,
     onUsage: opts.onUsage,
   });
@@ -580,7 +580,7 @@ export async function runCompaction(
  * pre-existing overflow path's job, not a hard error here.
  */
 export async function compactConversationMessages(
-  model: LanguageModelV4 | Complete,
+  complete: Complete,
   messages: StoredMessage[],
   opts: CompactionOptions & {
     now: string;
@@ -590,7 +590,7 @@ export async function compactConversationMessages(
   },
 ): Promise<StoredMessage[]> {
   try {
-    const outcome = await runCompaction(model, messages, opts);
+    const outcome = await runCompaction(complete, messages, opts);
     if (!outcome) return messages;
     opts.onEvent({
       ts: opts.now,

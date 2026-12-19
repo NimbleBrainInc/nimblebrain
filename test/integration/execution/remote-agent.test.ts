@@ -74,7 +74,9 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
-  worker?.kill("SIGTERM");
+  // Killed, not drained: a title the stalled gateway below never answers holds
+  // a session on the worker until its own bound, which a drain would wait out.
+  worker?.kill("SIGKILL");
   await worker?.exited;
   await keySet?.stop(true);
   await gateway?.close();
@@ -272,9 +274,9 @@ describe("the door, with the worker configured in execution", () => {
     });
     expect(result.response.length).toBeGreaterThan(0);
 
-    // The turn's credential, not the per-call one the first turn's title
-    // (which runs beside it on the native engine) is minted: the turn's lasts
-    // the run's longest allowed duration.
+    // The turn's credential, not the one the first turn's title (an internal
+    // run beside it on the worker) is minted: the turn's lasts the run's
+    // longest allowed duration.
     const decoded = gateway.authorizations.slice(before).map((authorization) => {
       const token = authorization.replace(/^Bearer /, "");
       return JSON.parse(Buffer.from(token.split(".")[1] ?? "", "base64url").toString());
@@ -290,6 +292,49 @@ describe("the door, with the worker configured in execution", () => {
     // installation's longest run (600s by default) and mints to that.
     expect(claims.exp - claims.iat).toBeGreaterThanOrEqual(660);
     expect(claims.exp - claims.iat).toBeLessThanOrEqual(661);
+  });
+
+  test("runs the first turn's title on the worker, on a credential naming the turn, bounded by the title's own work", async () => {
+    const before = gateway.requests.length;
+    const result = await runtime.chat({
+      message: "Plan the quarterly review with finance",
+      workspaceId: TEST_WORKSPACE_ID,
+      identity: makeIdentity({ id: "usr_dev", email: "dev@example.com", orgRole: "admin" }),
+    });
+    const isTitle = (i: number) =>
+      JSON.stringify((gateway.requests[i] as { system?: unknown }).system ?? "").includes(
+        "Generate a 3-6 word title",
+      );
+    // The title runs beside the turn and is not awaited: wait for its call.
+    const deadline = Date.now() + 10_000;
+    let titleAt = -1;
+    while (titleAt < 0 && Date.now() < deadline) {
+      for (let i = before; i < gateway.requests.length; i++) if (isTitle(i)) titleAt = i;
+      if (titleAt < 0) await Bun.sleep(25);
+    }
+    expect(titleAt).toBeGreaterThanOrEqual(before);
+
+    const decode = (a: string | null | undefined) =>
+      JSON.parse(
+        Buffer.from(a?.replace(/^Bearer /, "").split(".")[1] ?? "", "base64url").toString(),
+      );
+    const title = decode(gateway.authorizations[titleAt]);
+    const turn = gateway.authorizations
+      .slice(before)
+      .map(decode)
+      .find((c) => c.exp - c.iat >= 600);
+    // The turn's subject, so the gateway counts one turn's cost as one.
+    expect(title.sub).toBe(turn.sub);
+    expect(title).toMatchObject({ aud: "model-gateway", workspace: TEST_WORKSPACE_ID });
+    // No grant: the door's own work is not checked against a run's accounts.
+    expect(title.grant).toBeUndefined();
+    // The title's own bound (45 s) plus the gateway's leeway, not the turn's deadline.
+    expect(title.exp - title.iat).toBeGreaterThanOrEqual(105);
+    expect(title.exp - title.iat).toBeLessThanOrEqual(106);
+    // Thinking off, at the gateway's Anthropic path, from the worker.
+    expect(gateway.paths[titleAt]).toBe("/anthropic/v1/messages");
+    expect((gateway.requests[titleAt] as { thinking?: unknown }).thinking).toBeUndefined();
+    expect(result.conversationId).toBeTruthy();
   });
 
   test("leaves a capped run on the native engine when the gateway does not say it enforces grants", async () => {

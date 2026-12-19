@@ -20,6 +20,7 @@ import {
 } from "../../../src/engine/types.ts";
 import type { AcpConnection, AcpDriver } from "../../../src/execution/acp/driver.ts";
 import type { EchoModelResponse } from "../echo-model.ts";
+import { TEST_TITLE, TITLE_PROMPT_PREFIX } from "../mock-model.ts";
 import { acpMcpClientTransport } from "./acp-mcp-client-transport.ts";
 import {
   connectMcpToolRouter,
@@ -63,6 +64,11 @@ export interface ScriptedAgentOptions {
   script(prompt: string): ScriptStep[];
   /** Refuse `session/new`, as an agent that cannot run the session would. */
   refuseSession?: boolean;
+  /**
+   * Pass a conversation's title to `script` instead of answering it with
+   * `TEST_TITLE` apart from the script, as a scripted model does.
+   */
+  scriptTitles?: boolean;
   /** Answer no prompt and ignore `session/cancel`, as a hung agent would. */
   unresponsive?: boolean;
   /**
@@ -154,7 +160,10 @@ function modelOption(values: string[], current = values[0] ?? ""): acp.SessionCo
 }
 
 export function createScriptedAgent(opts: ScriptedAgentOptions): acp.AgentApp {
-  const sessions = new Map<string, { router: McpToolRouter; turn?: AbortController }>();
+  const sessions = new Map<
+    string,
+    { router: McpToolRouter; turn?: AbortController; logSession?: () => void }
+  >();
   return acp
     .agent({ name: "scripted" })
     .onRequest(acp.methods.agent.initialize, () => ({
@@ -186,9 +195,15 @@ export function createScriptedAgent(opts: ScriptedAgentOptions): acp.AgentApp {
     })
     .onRequest(acp.methods.agent.session.new, async (ctx) => {
       if (opts.refuseSession) throw acp.RequestError.invalidParams(undefined, "no session");
-      opts.log?.sessionMeta.push(ctx.params._meta ?? undefined);
-      opts.log?.mcpServers.push(ctx.params.mcpServers);
-      opts.log?.systemPrompts.push(ctx.params.systemPrompt ?? undefined);
+      // Logged with the session's first prompt, so a title's session is left out.
+      const logSession = () => {
+        opts.log?.sessionMeta.push(ctx.params._meta ?? undefined);
+        opts.log?.mcpServers.push(ctx.params.mcpServers);
+        opts.log?.systemPrompts.push(ctx.params.systemPrompt ?? undefined);
+      };
+      const systemText = ctx.params.systemPrompt?.content
+        .map((b) => (b.type === "text" ? b.text : ""))
+        .join("");
       const router = await connectMcpToolRouter(
         ctx.params.mcpServers.flatMap((s): ReachableMcpServer[] => {
           if (!("type" in s)) return [];
@@ -201,7 +216,10 @@ export function createScriptedAgent(opts: ScriptedAgentOptions): acp.AgentApp {
         }),
       );
       const sessionId = crypto.randomUUID();
-      sessions.set(sessionId, { router });
+      sessions.set(sessionId, {
+        router,
+        logSession: systemText?.startsWith(TITLE_PROMPT_PREFIX) ? undefined : logSession,
+      });
       return opts.modelOption
         ? { sessionId, configOptions: modelOption(opts.modelOption) }
         : { sessionId };
@@ -223,6 +241,21 @@ export function createScriptedAgent(opts: ScriptedAgentOptions): acp.AgentApp {
       const turn = new AbortController();
       session.turn = turn;
       const prompt = ctx.params.prompt.map((b) => (b.type === "text" ? b.text : "")).join("\n");
+      // A conversation's title, the door's own model work, runs beside the
+      // first turn: answered apart from the script, which it would otherwise
+      // consume, and left out of the log, as a scripted model answers it.
+      if (!opts.scriptTitles && (!session.logSession || prompt.includes(TITLE_PROMPT_PREFIX))) {
+        await ctx.client.notify(acp.methods.client.session.update, {
+          sessionId: ctx.params.sessionId,
+          update: {
+            sessionUpdate: "agent_message_chunk",
+            content: { type: "text", text: TEST_TITLE },
+          },
+        });
+        return { stopReason: "end_turn" as const };
+      }
+      session.logSession?.();
+      session.logSession = () => {};
       opts.log?.prompts.push(prompt);
       const send = (update: acp.SessionUpdate) =>
         ctx.client.notify(acp.methods.client.session.update, {

@@ -104,7 +104,10 @@ export function createMockModel(callFn: MockCallFn, opts: MockModelOptions = {})
     },
 
     async doStream(options) {
-      const resp = await callFn(options);
+      const resp =
+        !opts.scriptTitles && isTitleCall(options)
+          ? { content: [{ type: "text" as const, text: TEST_TITLE }] }
+          : await callFn(options);
       const parts: LanguageModelV4StreamPart[] = [];
 
       parts.push({ type: "stream-start", warnings: [] });

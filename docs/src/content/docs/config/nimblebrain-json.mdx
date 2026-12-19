@@ -250,7 +250,9 @@ the change; conversations already under way keep running on the model they began
 on. Start a new conversation to pick up the new slot.
 
 The binding is the main chat model only. Auxiliary work always follows the
-current slots: title generation and history compaction take `fast`.
+current slots: title generation and history compaction take `fast`. That work
+runs on the default runtime ([`execution`](#execution)), as a turn does, with
+thinking off; the runtime makes no model call of its own.
 
 Precedence for a chat turn, highest first:
 
@@ -776,7 +778,7 @@ To check what runs turns, open **About** in organization settings. When it opens
 
 A worker holds a turn's connection in memory, so a worker that stops mid-turn (a rollout drains it, it restarts) cuts the turn, as a runtime restart cuts a native one. The run ends with the error `The agent restarted mid-turn, so this turn was cut off. Try again; tool calls made before the cut may already have run.` (type `AgentConnectionLostError`). It is not retried mid-turn, because the tools it called already ran; a task records it as a transient failure.
 
-A worker started with a session cap (`NB_AGENT_MAX_SESSIONS`) refuses a new connection once it holds that many sessions, before anything starts. The runtime then tries the next worker in the pool at once, as it does past a draining worker or one it cannot reach, and only when every worker has refused, at least one at its cap, waits, with jittered backoff that honours the worker's `Retry-After`, and tries the pool again, for up to 15 seconds; a run that finds room runs as usual. One that never does fails with the error code `agent_busy` and the message `The agents are busy. Try again in a moment.`, and a task records it as a transient failure. A worker without a cap never refuses for load.
+A worker started with a session cap (`NB_AGENT_MAX_SESSIONS`) refuses a new connection once it holds that many sessions, before anything starts. The runtime then tries the next worker in the pool at once, as it does past a draining worker or one it cannot reach, and only when every worker has refused, at least one at its cap, waits, with jittered backoff that honours the worker's `Retry-After`, and tries the pool again, for up to 15 seconds; a run that finds room runs as usual. One that never does fails with the error code `agent_busy` and the message `The agents are busy. Try again in a moment.`, and a task records it as a transient failure. A conversation's title and the summary that folds a long history run on the same workers but never wait: when every worker refuses, the title is cut from the first message and the history is not folded that turn. A worker without a cap never refuses for load.
 
 ## plugins
 

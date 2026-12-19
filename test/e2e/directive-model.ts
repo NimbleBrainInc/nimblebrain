@@ -175,6 +175,14 @@ function plan(options: LanguageModelV4CallOptions): {
   planned: Planned;
   usage: Directive["usage"];
 } {
+  // A conversation's title is the door's own model work, run as a call of its
+  // own (on a native default, through the stream): it is answered apart.
+  if (isTitleCall(options)) {
+    return {
+      planned: { kind: "text", text: E2E_TITLE, delayMs: 0, chunks: 1 },
+      usage: undefined,
+    };
+  }
   const prompt = options.prompt;
   const userAt = lastUserIndex(prompt);
   const d = readDirective(prompt, userAt);
