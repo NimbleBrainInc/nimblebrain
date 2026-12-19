@@ -278,9 +278,14 @@ describe("init", () => {
   });
 
   test("the download line is printed only when a release image is missing", async () => {
+    // The agent's tag is the one the Compose file pins, not the runtime's.
+    const agent = REPO_COMPOSE.match(
+      /image: (ghcr\.io\/nimblebraininc\/nimblebrain-agent:\S+)/,
+    )?.[1];
+    expect(agent).toBeDefined();
     const images = [
       "ghcr.io/nimblebraininc/nimblebrain-runtime:v0.74.0",
-      "ghcr.io/nimblebraininc/nimblebrain-agent:v0.7.0",
+      agent,
       "ghcr.io/nimblebraininc/nimblebrain-web:v0.74.0",
     ];
     const inspect = `docker image inspect ${images.join(" ")}`;

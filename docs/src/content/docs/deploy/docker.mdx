@@ -54,12 +54,10 @@ services:
       - internal
 
   agent:
-    image: ghcr.io/nimblebraininc/nimblebrain-agent:v0.7.0
+    image: ghcr.io/nimblebraininc/nimblebrain-agent:v0.8.0
     restart: unless-stopped
     environment:
       - NB_AGENT_AUTH_JWKS_URL=http://platform:27247/.well-known/run-keys.json
-      # The issuer the runtime signs with: the platform's NB_PUBLIC_ORIGIN, exactly.
-      - NB_AGENT_AUTH_ISSUER=${NB_PUBLIC_ORIGIN:-http://127.0.0.1:27246}
     healthcheck:
       interval: 5s
       timeout: 5s
@@ -107,8 +105,8 @@ Every turn runs on the `agent` service, a [nimblebrain-agent](https://github.com
 - **Keys stay in the platform.** The worker's environment holds no model key or provider URL. For each session the platform sends it the providers to call, with this installation's keys, over its connection, and keeps them in memory only.
 - **It reaches this machine as `host.docker.internal`,** mapped as for the platform, since the worker makes the model calls: a [local model](/config/local-models/) server's URL works unchanged.
 - **Only the platform can drive it.** The platform signs every request with its run key, which it makes on first boot and stores in the `workspace` volume (see [The run key](/config/secrets/#the-run-key)). The worker checks each request against the key set the platform serves at `http://platform:27247/.well-known/run-keys.json`, and refuses anything else with `401`.
-- **Its issuer is the platform's public origin.** `NB_AGENT_AUTH_ISSUER` must equal what the platform reads from `NB_PUBLIC_ORIGIN`: scheme, host and port, with no trailing slash. The Compose file sets both from the same variable.
-- **Its tag is the release this runtime was tested with.** The image is pinned (`v0.7.0` here); a NimbleBrain release that moves it ships a Compose file with the new tag.
+- **It needs no settings of its own.** It trusts the key set at that fixed internal URL, and the platform sends it the providers for each run, so nothing about it changes with `NB_PUBLIC_ORIGIN` or the host port.
+- **Its tag is the release this runtime was tested with.** The image is pinned (`v0.8.0` here); a NimbleBrain release that moves it ships a Compose file with the new tag.
 
 To run turns on your own Claude or ChatGPT subscription instead, `npx nimblebrain use claude` (or `use codex`) names that worker in `.env`, which wins over the default; `use api` returns to the `agent` service.
 
@@ -359,7 +357,6 @@ Check the worker's logs:
 docker compose logs agent
 ```
 
-- `wrong issuer`: `NB_PUBLIC_ORIGIN` is written differently from what the platform reads (a trailing slash, an uppercase host, a default port). Write it as scheme, host and port only, and run `docker compose up -d`.
 - `key set unreachable`: the worker cannot read `http://platform:27247/.well-known/run-keys.json`. Check that the `platform` service is running and healthy (`docker compose ps`).
 
 ### Web container won't start

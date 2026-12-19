@@ -66,12 +66,10 @@ One command does all of this: `npx nimblebrain` checks your machine, starts Nimb
          - internal
 
      agent:
-       image: ghcr.io/nimblebraininc/nimblebrain-agent:v0.7.0
+       image: ghcr.io/nimblebraininc/nimblebrain-agent:v0.8.0
        restart: unless-stopped
        environment:
          - NB_AGENT_AUTH_JWKS_URL=http://platform:27247/.well-known/run-keys.json
-         # The issuer the runtime signs with: the platform's NB_PUBLIC_ORIGIN, exactly.
-         - NB_AGENT_AUTH_ISSUER=${NB_PUBLIC_ORIGIN:-http://127.0.0.1:27246}
        healthcheck:
          interval: 5s
          timeout: 5s
