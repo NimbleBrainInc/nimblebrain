@@ -25,9 +25,8 @@
  *
  * ## Why it resolves at boot rather than at each read
  *
- * The readers are synchronous and cached by construction — `buildRegistry`
- * instantiates provider SDKs eagerly, `validateComposioConfig` memoizes on first
- * call — so a per-read async dereference would mean rewriting each of them
+ * The readers are synchronous and cached by construction — `validateComposioConfig`
+ * memoizes on first call — so a per-read async dereference would mean rewriting each of them
  * around a store. Resolving once, at the composition root, leaves every reader
  * untouched. The cost is honest and stated in the docs: rotating an
  * instance-scope secret takes a restart. Instance scope is CLI-or-config only
@@ -44,8 +43,8 @@ const INSTANCE_SCOPE: CredentialScope = { kind: "instance" };
  * A JSON object literal — not a class instance.
  *
  * The walk descends only into these (and arrays). `RuntimeConfig` carries live
- * objects alongside its JSON — `events: EventSink[]`, `confirmationGate`, a
- * `languageModel` — and descending into one would rebuild it as a plain
+ * objects alongside its JSON — `events: EventSink[]`, `confirmationGate`,
+ * `agentRuntimes` — and descending into one would rebuild it as a plain
  * object and strip its prototype. Nothing secret hides behind a class here, so
  * refusing to enter one costs nothing.
  */

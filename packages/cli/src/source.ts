@@ -297,7 +297,7 @@ export function noSourceNamed(): CliError {
  * checks the vendor CLI's sign-in, starts the worker, and points `.env` at it.
  * Its turns run on `model`, else the runtime's default (`DEFAULT_TURN_MODELS`:
  * Sonnet for Claude Code, Codex's own for Codex). A saved key or local model
- * stays, for the runs that need NimbleBrain's own engine. The caller
+ * stays, for the agent service when the install leaves the subscription. The caller
  * recreates the runtime's container.
  */
 export async function startSubscription(

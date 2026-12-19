@@ -1,6 +1,6 @@
 import type { ErrorObject, ValidateFunction } from "ajv";
 import { log } from "../observability/log.ts";
-import { compileJsonSchema } from "../util/json-schema-dialect.ts";
+import { compileJsonSchema } from "./json-schema-dialect.ts";
 
 /** Cache compiled validators by schema reference (schemas are stable at runtime). */
 const cache = new WeakMap<object, ValidateFunction | { uncompilable: string }>();

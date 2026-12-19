@@ -299,7 +299,7 @@ Rules for an output schema:
   because a stored entry may lack it.
 - **Enums use `StringEnum` / `NumberEnum`**, since the schema goes out over the
   wire (`schemas/_shared.ts`).
-- **The engine never sends it to the model.** The model reads `content`, so
+- **The runtime never sends it to the model.** The model reads `content`, so
   `content` must carry what the model needs (`renderRead` in the skills app).
 
 `test/unit/platform/schema-shape.test.ts` requires an output schema on every

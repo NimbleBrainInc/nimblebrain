@@ -1,4 +1,4 @@
-import type { EngineEventPayloads } from "./schemas/events.ts";
+import type { EngineEventPayloads } from "./events.ts";
 import type { EngineEvent, EngineEventType } from "./types.ts";
 
 /** Handlers for some event types, each given its own type's payload. */

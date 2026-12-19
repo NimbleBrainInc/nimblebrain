@@ -20,12 +20,12 @@ import type {
   UserMessageEvent,
 } from "../conversation/types.ts";
 import { TURN_CONTEXT } from "../conversation/types.ts";
-import { unwrapCall } from "../engine/call-tool.ts";
-import { boundToolResultForModel } from "../engine/content-helpers.ts";
-import { guidanceByToolCall, withGuidance } from "../engine/skill-delivery.ts";
-import { CONNECTOR_SKILL_SYNTHETIC, SKILL_ACTIVATED_SYNTHETIC } from "../engine/types.ts";
+import { unwrapCall } from "../execution/call-tool.ts";
+import { guidanceByToolCall, withGuidance } from "../execution/skill-delivery.ts";
 import { normalizeForReplay } from "../model/inbound-fit.ts";
 import { formatConnectorSkillBlock } from "../prompt/containment.ts";
+import { boundToolResultForModel } from "../run/content-helpers.ts";
+import { CONNECTOR_SKILL_SYNTHETIC, SKILL_ACTIVATED_SYNTHETIC } from "../run/types.ts";
 import { estimateCost } from "../usage/cost.ts";
 import {
   compactionSummaryMessages,

@@ -24,11 +24,11 @@ A read is attributable: `get(scope, key, { caller, purpose })` returns a `Redact
 
 ## A call's view
 
-- **`callView` (`src/engine/call-view.ts`) is the one answer to "which view does this call have"** (ADR-0087): an MCP App (`_meta.ui.resourceUri`, a `ui://` document its server ships) or a layout (the A2UI MCP extension, `_meta["org.a2ui/ui"].resourceUri`, `a2ui://` resources the host's own renderer draws). Never read either key anywhere else. What a result names replaces what its tool names, a tool with both draws the layout, and a failed call draws no layout.
+- **`callView` (`src/run/call-view.ts`) is the one answer to "which view does this call have"** (ADR-0087): an MCP App (`_meta.ui.resourceUri`, a `ui://` document its server ships) or a layout (the A2UI MCP extension, `_meta["org.a2ui/ui"].resourceUri`, `a2ui://` resources the host's own renderer draws). Never read either key anywhere else. What a result names replaces what its tool names, a tool with both draws the layout, and a failed call draws no layout.
 - **Everything done for a call with a view follows from that answer, whichever kind it is**: the result's `structuredContent` is not carried to the model as text (`McpSource.forAgent`), a result over the model's bound becomes the pointer to the view, `tool.done` carries the result, and the stored call keeps the view's data. A new consequence of having a view keys on `callView`, not on a `ui://` check.
 - **`tool.start` names an app and never a layout** (`startViewUri`). A layout is known only once the result is, because the result may replace or withhold it.
 - **A stored call names a layout only when the stored record draws it again** (`storedView` in `src/conversation/events.ts`): one layout and the result's `structuredContent`. The contract stores no result `_meta` and no content blocks, so a result that carries its view's data in either is drawn live and is text when reopened.
-- **The extension's four reserved tool names are app-only whatever their server declares** (`toolVisibility` in `src/engine/types.ts`, the one visibility decider).
+- **The extension's four reserved tool names are app-only whatever their server declares** (`toolVisibility` in `src/run/types.ts`, the one visibility decider).
 
 ## Long-Running Tools (MCP Tasks)
 
@@ -59,7 +59,7 @@ async def start_research(query: str, ctx: Context) -> dict:
 - `mode="required"` refuses a client that does not opt in. On a 2025-era connection the runtime refuses such a tool before dispatch, so it is uncallable there.
 - `mode="forbidden"` (the default) never runs as a task. Use for fast tools.
 
-### What the engine does
+### What the runtime does
 
 1. **2026-07-28, server advertises the extension:** every call takes the task path, one made for a `/mcp` client included (its `ToolExecuteOptions.caller` applies only on the inline path). The `tools/call` names the extension in its own `_meta` client capabilities; the server decides per call and may answer outright (accepted as a synthetic `nb-inline-*` task, already completed). (`src/tools/mcp-source.ts::execute`, `mcp-task-client.ts`)
 2. **2025-era connection:** no task is ever attached and no `tasks` capability is claimed. A tool with `execution.taskSupport: "optional"` is called inline. One with `"required"` is refused before dispatch with an `isError` result naming the reason (`McpSource.taskRequiredRefusal`), never sent to fail at the server. `startToolAsTask` (the `/mcp` endpoint's entry) applies the same refusal and runs any other call inline through `inlineTaskClient`, reported as an already-completed task. A connection also lands here when the server answers the `server/discover` probe with a 500 (`connectOrFallBackToLegacy`). That falls back at once, without retrying the probe: a strict 2025 server answers 500 every time, a gateway's 502–504 does not fall back, and every reconnect probes again.
@@ -70,7 +70,7 @@ async def start_research(query: str, ctx: Context) -> dict:
 
 A task call does not hold the request open for the work: `tools/call` returns a task in milliseconds and the task wire polls it.
 
-### Dual-channel contract (engine + entity)
+### Dual-channel contract (task + entity)
 
 The task channel is how the **agent** awaits the result. Apps that have UIs should also update a **persistent entity** on each phase transition (via the connector's state store, typically Upjack). This gives the UI a live view that survives:
 - The LLM losing interest mid-run
@@ -80,7 +80,7 @@ The task channel is how the **agent** awaits the result. Apps that have UIs shou
 Both channels are sources of truth for different consumers. They must be kept in lockstep by the worker:
 
 ```
-ctx.report_progress(...)  ─► task status (tasks/get)      ─► engine ─► chat UI
+ctx.report_progress(...)  ─► task status (tasks/get)      ─► runtime ─► chat UI
 app.update_entity(...)    ─► resources/list_changed       ─► relay  ─► Synapse UI (useDataSync)
 ```
 

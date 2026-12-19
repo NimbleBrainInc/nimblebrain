@@ -524,21 +524,20 @@
       "additionalProperties": false
     },
     "execution": {
-      "description": "Which agent runtime executes a run. Absent, every run executes on the native engine. An external runtime is an ACP agent served as a worker the runtime dials (nimblebrain-agent serve); it runs no spend gate, so a run that names spend accounts or caps its input tokens is refused on it. Outside the dev identity provider, external runtimes need the installation's run key.",
+      "description": "Which agent runtime executes a run. A runtime is an ACP agent served as a worker the runtime dials (nimblebrain-agent serve); the runtime runs no model itself, so a boot that names no worker here or in NB_AGENT_RUNTIME is refused. A run that names spend accounts or caps its input tokens is held by a model gateway that enforces grants, and refused without one. Outside the dev identity provider, workers need the installation's run key.",
       "type": "object",
       "properties": {
         "default": {
           "type": "string",
-          "description": "The runtime every run executes on: native, or a name under runtimes. Default: native.",
-          "default": "native"
+          "description": "The runtime every run executes on: a name under runtimes."
         },
         "modelGateway": {
           "type": "string",
-          "description": "The installation's model gateway, by its root URL: each provider is served at <gateway>/<provider>. Every external agent's model endpoint, reached with a per-turn credential the runtime mints, and the native engine's for every provider: the runtime asks the gateway which providers it serves (GET <gateway>/providers) and holds no provider config, so providers.<id>.apiKey, baseURL and models refuse the boot beside it (narrow models with modelPolicy). Optional. Absent, the runtime routes a worker's agent to the providers this installation configures, with this installation's keys, and turns off the rest."
+          "description": "The installation's model gateway, by its root URL: each provider is served at <gateway>/<provider>. Every agent's model endpoint, reached with a per-turn credential the runtime mints: the runtime asks the gateway which providers it serves (GET <gateway>/providers) and holds no provider config, so providers.<id>.apiKey, baseURL and models refuse the boot beside it (narrow models with modelPolicy). Optional. Absent, the runtime routes a worker's agent to the providers this installation configures, with this installation's keys, and turns off the rest."
         },
         "runtimes": {
           "type": "object",
-          "description": "Runtimes beside the native engine, keyed by the name default refers to.",
+          "description": "The agent workers, keyed by the name default refers to.",
           "additionalProperties": {
             "type": "object",
             "properties": {

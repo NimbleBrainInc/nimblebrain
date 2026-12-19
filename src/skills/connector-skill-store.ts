@@ -16,7 +16,7 @@
 
 import { type Dirent, existsSync, readdirSync, rmdirSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
-import type { ConnectorSkillCandidate } from "../engine/types.ts";
+import type { ConnectorSkillCandidate } from "../run/types.ts";
 import { connectorToolAffinity } from "./connector-skills.ts";
 import { parseFrontmatter } from "./frontmatter.ts";
 import { parseSkillFile, parseSkillParts } from "./loader.ts";

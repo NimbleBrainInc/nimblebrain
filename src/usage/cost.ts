@@ -42,9 +42,9 @@ const ZERO_BREAKDOWN: CostBreakdownUsd = {
 
 /**
  * Anthropic cache-WRITE multipliers over base input, by TTL: a 5-minute write
- * is 1.25x base, a 1-hour write is 2x. The engine tiers TTL by breakpoint
- * stability (1h on system+tools, 5m on the rolling history — see
- * `model/cache-policy.ts`), so writes must be costed per-bucket. Empirically
+ * is 1.25x base, a 1-hour write is 2x. An agent tiers TTL by breakpoint
+ * stability (1h on system+tools, 5m on the rolling history), so writes must be
+ * costed per-bucket. Empirically
  * confirmed against the live API (`cache_creation.ephemeral_{1h,5m}_input_tokens`).
  * The catalog's `cacheWrite` field is the 5-minute rate (synced from upstream);
  * we use it for the 5m bucket and derive the 1h rate as 2x base input.

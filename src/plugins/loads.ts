@@ -5,8 +5,8 @@
  * names a contract: the pointers come from the document, and the loader from whoever consumes it.
  */
 
-import type { ToolResult } from "../engine/types.ts";
 import { log } from "../observability/log.ts";
+import type { ToolResult } from "../run/types.ts";
 import type { BoundServer } from "./bound-servers.ts";
 import type { ResolvedPlugins } from "./index.ts";
 

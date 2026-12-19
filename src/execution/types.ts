@@ -8,8 +8,8 @@
  * the run allows and never widens it, so the door stays the only place a run's
  * reach is decided (ADR-0021, ADR-0056).
  *
- * Nothing here names a protocol or a vendor. The native engine, an agent
- * reached over ACP, and a runtime that runs elsewhere are all implementations;
+ * Nothing here names a protocol or a vendor. An agent reached over ACP, and a
+ * runtime that runs elsewhere, are implementations;
  * which one runs a run is installation configuration (`execution` in
  * `nimblebrain.json`), never the task author's or the model's choice.
  */
@@ -21,7 +21,7 @@ import type {
   EventSink,
   ToolRouter,
   ToolSchema,
-} from "../engine/types.ts";
+} from "../run/types.ts";
 import type { TokenUsage } from "../usage/types.ts";
 
 /**
@@ -29,13 +29,6 @@ import type { TokenUsage } from "../usage/types.ts";
  * to its limits instead of running it on weaker terms.
  */
 export interface RuntimeCapabilities {
-  /**
-   * The runtime checks every model call against the run's spend accounts
-   * (`EngineConfig.spend`) and its run-wide input cap
-   * (`EngineConfig.maxRunInputTokens`) before it is sent. A run that names
-   * accounts or sets the cap is refused by a runtime without it.
-   */
-  spendGate: boolean;
   /**
    * Which model credential the runtime's agent takes (ADR-0057). `session`:
    * the door mints the turn's credential as the run starts
@@ -104,9 +97,9 @@ export interface ResolvedRun {
    */
   tools: ToolSchema[];
   /**
-   * The run's model, limits, thinking and cancellation signal, plus the native
-   * loop's policy (`hooks`, `toolPromotion`, the supervisor, bound skills). A
-   * runtime that runs its own loop reads `model`, `maxIterations`,
+   * The run's model, limits, thinking and cancellation signal, plus its tool
+   * policy (`hooks`, `toolPromotion`, the supervisor, bound skills). A runtime
+   * reads `model`, `maxIterations`,
    * `maxInputTokens`, `maxOutputTokens`, `thinking` and `signal`; of the
    * policy, only what applies at the tool boundary reaches it
    * (`src/execution/tool-projection.ts`).

@@ -44,7 +44,7 @@ import type {
   ResourceListChangedNotification,
 } from "@modelcontextprotocol/client";
 import { serverNotificationsRelayedTotal } from "../api/metrics.ts";
-import type { EventSink } from "../engine/types.ts";
+import type { EventSink } from "../run/types.ts";
 import { isIdentitySource, isPersonalConnectorName } from "./identity-sources.ts";
 import type { ToolSource } from "./types.ts";
 

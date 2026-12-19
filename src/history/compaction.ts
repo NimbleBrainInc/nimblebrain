@@ -1,6 +1,6 @@
 import { escapeClosingTags } from "../conversation/escape-closing-tags.ts";
 import type { HistoryCompactedEvent, StoredMessage } from "../conversation/types.ts";
-import { unwrapCall } from "../engine/call-tool.ts";
+import { unwrapCall } from "../execution/call-tool.ts";
 import type { TokenUsage } from "../usage/types.ts";
 import type { Complete } from "./completion.ts";
 
@@ -10,7 +10,7 @@ import type { Complete } from "./completion.ts";
  *
  * ## Why
  *
- * With the rolling cache anchor (`model/cache-policy.ts`) a long run caches
+ * With a rolling cache anchor a long run caches
  * cheaply, but the conversation's message history still grows unbounded across
  * runs and eventually approaches the model's context window. Naive per-turn
  * windowing (drop the oldest messages every turn) busts the cache every turn —
@@ -42,9 +42,8 @@ import type { Complete } from "./completion.ts";
  * the boundary has to be a point the event log can be replayed from, which
  * means a message that carries a timestamp and starts a whole turn. That is
  * what makes this planner unusable inside a turn, where the region that grows
- * is assistant/tool messages with no timestamps of their own — see
- * `runtime/mid-turn-compaction.ts`, which folds the same way against a
- * different constraint.
+ * is assistant/tool messages with no timestamps of their own, which the agent
+ * running the turn folds on its own (`ResolvedRun.compaction`).
  */
 
 /**
@@ -91,10 +90,7 @@ export interface CompactionOptions {
 }
 
 /**
- * The thresholds a fold is decided on, shared by every caller that decides one
- * — so "when is a history too big" has one answer regardless of whether the
- * question is asked between turns (`planCompaction`, here) or inside one
- * (`runtime/mid-turn-compaction.ts`).
+ * The thresholds a fold between turns is decided on (`planCompaction`).
  */
 export const COMPACTION_DEFAULTS = {
   triggerRatio: 0.7,

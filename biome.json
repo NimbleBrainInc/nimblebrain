@@ -347,7 +347,7 @@
       }
     },
     {
-      "includes": ["src/engine/**/*.ts"],
+      "includes": ["src/run/**/*.ts"],
       "linter": {
         "rules": {
           "style": {
@@ -365,7 +365,7 @@
                   },
                   {
                     "group": ["{../,../../,../../../}runtime/**"],
-                    "message": "engine/ must not import runtime/; put a helper both need in util/ (AGENTS.md, Layering)."
+                    "message": "run/ must not import runtime/; put a helper both need in util/ (AGENTS.md, Layering)."
                   }
                 ]
               }

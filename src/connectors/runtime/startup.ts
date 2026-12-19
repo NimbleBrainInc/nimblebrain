@@ -1,5 +1,4 @@
 import { oauthClientIdentity } from "../../brand/index.ts";
-import type { EventSink } from "../../engine/types.ts";
 import type {
   HostResourcesRateLimit,
   HostResourcesResolver,
@@ -10,6 +9,7 @@ import { mcpClientMetadataUrl } from "../../oauth/client-metadata.ts";
 import { mcpAuthCallbackUrl } from "../../oauth/mcp-callback-url.ts";
 import { isMintedFleetSource } from "../../oauth/minted-credential-provider.ts";
 import { log } from "../../observability/log.ts";
+import type { EventSink } from "../../run/types.ts";
 import { personalConnectorWireName } from "../../tools/identity-sources.ts";
 import { type ConnectorMcpContext, McpSource } from "../../tools/mcp-source.ts";
 import type { ToolRegistry } from "../../tools/registry.ts";

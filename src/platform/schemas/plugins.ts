@@ -124,8 +124,8 @@ export type PluginsListOutput = Static<typeof PluginsListOutput>;
 /**
  * `nb__request_plugin`: a model asks the caller to turn on one of their own
  * plugins in the workspace its run is in (ADR-0070). Its own tool, not a field
- * of `nb__manage_tools`: promotion is the native engine's state, which an
- * external agent runtime does not have, while a request touches none of it.
+ * of `nb__manage_tools`: promotion is a promoting runtime's state, which an
+ * agent runtime over ACP does not have, while a request touches none of it.
  */
 export const RequestPluginInput = Type.Object(
   {

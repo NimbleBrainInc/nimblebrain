@@ -15,19 +15,19 @@
  * never as a message of its own after the tool results.
  */
 
-import type { LanguageModelV4ToolResultPart } from "@ai-sdk/provider";
+import type { ToolResultPart } from "../conversation/message.ts";
 import { formatConnectorSkillBlock } from "../prompt/containment.ts";
-import { toolMatches } from "../skills/select.ts";
-import { MAX_SKILL_BODY_CHARS } from "../skills/truncate.ts";
-import { textContent } from "./content-helpers.ts";
-import type { ConnectorSkillInjectedPayload, SkillNotDeliveredPayload } from "./schemas/events.ts";
+import { textContent } from "../run/content-helpers.ts";
+import type { ConnectorSkillInjectedPayload, SkillNotDeliveredPayload } from "../run/events.ts";
 import {
   type ConnectorSkillCandidate,
   type EventSink,
   SKILL_GUIDANCE_PENDING,
   type ToolCall,
   type ToolResult,
-} from "./types.ts";
+} from "../run/types.ts";
+import { toolMatches } from "../skills/select.ts";
+import { MAX_SKILL_BODY_CHARS } from "../skills/truncate.ts";
 
 /**
  * Most characters of skill guidance one delivery carries, whether a held call
@@ -348,9 +348,9 @@ export function guidanceByToolCall(
  * as is.
  */
 export function withGuidance(
-  part: LanguageModelV4ToolResultPart,
+  part: ToolResultPart,
   guidance: CarriedGuidance | undefined,
-): LanguageModelV4ToolResultPart {
+): ToolResultPart {
   const blocks = guidance?.blocks ?? [];
   if (blocks.length === 0) return part;
   const { output } = part;

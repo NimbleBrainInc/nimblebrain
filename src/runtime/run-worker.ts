@@ -79,6 +79,7 @@ import { deliveryRetryDelayMs, MAX_DELIVERY_ATTEMPTS } from "../util/delivery-at
 import type { AdmissionLease, RunAdmission } from "./admission.ts";
 import {
   BudgetNeedsGatewayError,
+  BudgetNeedsGrantsError,
   DeclaredSkillsUnavailableError,
   DeclaredToolsUnavailableError,
   ModelNotAllowedError,
@@ -549,8 +550,8 @@ function thrownOutcome(err: unknown, cause: StopCause | undefined, startedAt: Da
   if (err instanceof AgentRuntimeError && err.code === "agent_busy") {
     return notStarted("internal", true, err.message, startedAt);
   }
-  // The agent's worker went away mid-turn, as a runtime restart cuts a native
-  // run: the next run reaches a worker that is up.
+  // The agent's worker went away mid-turn: the next run reaches a worker that
+  // is up.
   if (err instanceof AgentConnectionLostError) {
     return {
       ...notStarted("interrupted", true, err.message, startedAt),
@@ -561,6 +562,11 @@ function thrownOutcome(err: unknown, cause: StopCause | undefined, startedAt: Da
   // run is refused the same way until the operator configures one.
   if (err instanceof BudgetNeedsGatewayError) {
     return notStarted("internal", false, err.message, startedAt);
+  }
+  // A gateway that holds no grant for the default: refused the same way until
+  // the operator changes it, unless the gateway has not answered yet.
+  if (err instanceof BudgetNeedsGrantsError) {
+    return notStarted("internal", !err.gatewayAnswered, err.message, startedAt);
   }
   if (err instanceof DeclaredToolsUnavailableError) {
     return notStarted("tools_unavailable", false, err.message, startedAt);

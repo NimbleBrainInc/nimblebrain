@@ -12,7 +12,7 @@
  * its tool twice. Bounding the attempts is the mitigation.
  */
 
-import type { ToolResult } from "../engine/types.ts";
+import type { ToolResult } from "../run/types.ts";
 
 export const MAX_DELIVERY_ATTEMPTS = 3;
 const DELIVERY_RETRY_DELAYS_MS = [60_000, 240_000] as const;

@@ -1,5 +1,3 @@
-import { textContent } from "../../engine/content-helpers.ts";
-import type { EventSink } from "../../engine/types.ts";
 import {
   DEFAULT_SOURCE_MAX_LEVEL,
   ROUTES_EXECUTE,
@@ -21,6 +19,8 @@ import { collectPollTargets } from "../../notifications/targets.ts";
 import { notificationId, parseNotificationId } from "../../notifications/types.ts";
 import { toNotificationView } from "../../notifications/view.ts";
 import { log } from "../../observability/log.ts";
+import { textContent } from "../../run/content-helpers.ts";
+import type { EventSink } from "../../run/types.ts";
 import { getRequestContext } from "../../runtime/request-context.ts";
 import type { Runtime } from "../../runtime/runtime.ts";
 import {

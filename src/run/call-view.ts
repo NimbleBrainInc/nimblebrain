@@ -5,8 +5,8 @@
  * from the result's data). {@link callView} is the one answer to which of the two a
  * call has, and everything the host does for a call with a view follows from it.
  *
- * It lives in `engine/` because the engine, the tool projection and the tool sources
- * all read it, and `execution/` imports no further down than here.
+ * It lives in `run/` because the tool projection, the recorder and the tool
+ * sources all read it.
  */
 
 /** Extension identifier: the key in `capabilities.extensions` and in `_meta`. */

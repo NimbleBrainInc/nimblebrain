@@ -1,4 +1,4 @@
-import { dispatchEngineEvent, type EngineEventHandlers } from "../engine/event-dispatch.ts";
+import { dispatchEngineEvent, type EngineEventHandlers } from "../run/event-dispatch.ts";
 import type {
   ConnectorHealthPayload,
   LlmDonePayload,
@@ -6,8 +6,8 @@ import type {
   RunErrorPayload,
   ToolDonePayload,
   ToolStartPayload,
-} from "../engine/schemas/events.ts";
-import type { EngineEvent, EventSink } from "../engine/types.ts";
+} from "../run/events.ts";
+import type { EngineEvent, EventSink } from "../run/types.ts";
 
 /** Logs the start of an engine run. */
 function logRunStart(): void {

@@ -28,8 +28,6 @@
  * identity at execute time — that would defeat the membership gate.
  */
 
-import { textContent } from "../engine/content-helpers.ts";
-import type { ToolCall, ToolResult, ToolRouter, ToolSchema } from "../engine/types.ts";
 // Imported from the two modules rather than from `../orchestrator/index.ts`:
 // the barrel also exports `dispatchUnattended`, which composes THIS router, and
 // going through it would close a cycle for no gain.
@@ -44,6 +42,8 @@ import {
 import type { AdminToolCaller } from "../permissions/admin-tools.ts";
 import { assertToolAllowed } from "../permissions/assert-tool-allowed.ts";
 import type { PermissionOwner } from "../permissions/permission-store.ts";
+import { textContent } from "../run/content-helpers.ts";
+import type { ToolCall, ToolResult, ToolRouter, ToolSchema } from "../run/types.ts";
 import { splitInnerToolName } from "../util/tool-name.ts";
 import {
   getRequestContext,

@@ -2,11 +2,10 @@ import { copyFileSync, existsSync, mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { LanguageModelV4 } from "@ai-sdk/provider";
 import { MetricsEventSink } from "../adapters/metrics-events.ts";
 import { NoopEventSink } from "../adapters/noop-events.ts";
 import { WorkspaceLogSink } from "../adapters/workspace-log-sink.ts";
-import { nativeFallbackTotal, registerJobNextRunGauge } from "../api/metrics.ts";
+import { registerJobNextRunGauge } from "../api/metrics.ts";
 import type { ConversationStreamEvents, TurnFrame } from "../api/schemas/events.ts";
 import { loadBrand } from "../brand/index.ts";
 import { listedServerRecords } from "../catalogs/listed-records.ts";
@@ -84,33 +83,12 @@ import {
 } from "../conversation/types.ts";
 import { DATASETS_CONTRACT, TABLE_PREVIEW_BYTES } from "../datasets/contract.ts";
 import { createDatasetsLoader } from "../datasets/loader.ts";
-import { collectSchemaReads } from "../engine/call-tool.ts";
-import { textContent } from "../engine/content-helpers.ts";
-import type { AdminToolCallPayload } from "../engine/schemas/events.ts";
-import { estimateMessageTokens, estimateToolDescriptionTokens } from "../engine/token-estimate.ts";
-import type {
-  ConnectorSkillCandidate,
-  ContextAssembledPayload,
-  ContextAssembledSource,
-  EngineConfig,
-  EngineEvent,
-  EngineHooks,
-  EngineResult,
-  EventSink,
-  SkillsLoadedPayload,
-  ThinkingEffort,
-  ToolPromotionResult,
-  ToolResult,
-  ToolRouter,
-  ToolSchema,
-} from "../engine/types.ts";
-import { CONNECTOR_SKILL_SYNTHETIC, SKILL_ACTIVATED_SYNTHETIC } from "../engine/types.ts";
 import { AgentRuntimeError } from "../execution/agent-runtime-error.ts";
-import { NATIVE_RUNTIME_ID } from "../execution/native-runtime.ts";
+import { collectSchemaReads } from "../execution/call-tool.ts";
 import {
   type AgentRuntimes,
+  assertDefaultRuntimeNamed,
   createAgentRuntimes,
-  needsConnectionCredential,
 } from "../execution/registry.ts";
 import type { AgentRuntime, RuntimeDescription } from "../execution/types.ts";
 import { FILES_CONTRACT, filesServerEnv } from "../files/contract.ts";
@@ -120,17 +98,14 @@ import { type RehydrateFiles, rehydrateUserResources } from "../files/rehydrate.
 import { DEFAULT_FILE_CONFIG, type FileConfig, READ_TEXT_BOUND } from "../files/types.ts";
 import { fileIdToUri } from "../files/uri.ts";
 import { generateTitle } from "../history/auto-title.ts";
-import {
-  compactConversationMessages,
-  planCompaction,
-  summarizeMessages,
-} from "../history/compaction.ts";
+import { compactConversationMessages, planCompaction } from "../history/compaction.ts";
 import type { Complete, CompletionSource } from "../history/completion.ts";
 import {
   collectSuppressedSkillNames,
   extractOperatorTurns,
   reconstructMessages,
 } from "../history/event-reconstructor.ts";
+import { estimateMessageTokens, estimateToolDescriptionTokens } from "../history/token-estimate.ts";
 import {
   applyReasoningReplayPolicy,
   type WindowMessagesResult,
@@ -185,10 +160,9 @@ import { MODEL_GATEWAY_BUDGET_ACCOUNT } from "../model/gateway-refusal.ts";
 import { ModelAuthError } from "../model/model-auth.ts";
 import { isQualifiedModelId, requireQualifiedModelId } from "../model/model-id.ts";
 import {
-  buildModelResolver,
+  assertProvidersConfig,
   MODEL_PROVIDER_KEY_ENV,
   MODEL_PROVIDERS,
-  type ModelGatewayAccess,
   type ProviderEndpoint,
   providerEndpoints,
   providerModelAllowlists,
@@ -258,6 +232,25 @@ import { appInstructionsBody, composeSystemSegments } from "../prompt/compose.ts
 import { renderUnattendedPrompt } from "../prompt/unattended-work.ts";
 import type { RunConsents } from "../providers/consent/types.ts";
 import type { WorkQueue } from "../providers/queue/types.ts";
+import { textContent } from "../run/content-helpers.ts";
+import type { AdminToolCallPayload } from "../run/events.ts";
+import type {
+  ConnectorSkillCandidate,
+  ContextAssembledPayload,
+  ContextAssembledSource,
+  EngineConfig,
+  EngineEvent,
+  EngineHooks,
+  EngineResult,
+  EventSink,
+  SkillsLoadedPayload,
+  ThinkingEffort,
+  ToolPromotionResult,
+  ToolResult,
+  ToolRouter,
+  ToolSchema,
+} from "../run/types.ts";
+import { CONNECTOR_SKILL_SYNTHETIC, SKILL_ACTIVATED_SYNTHETIC } from "../run/types.ts";
 import { createScheduler } from "../scheduling/scheduler.ts";
 import type { Scheduler } from "../scheduling/types.ts";
 import {
@@ -394,6 +387,7 @@ import {
 } from "./conversation-carry.ts";
 import {
   BudgetNeedsGatewayError,
+  BudgetNeedsGrantsError,
   type BudgetTerm,
   ChatDisabledError,
   ConversationAccessDeniedError,
@@ -408,8 +402,11 @@ import {
 import { IdentityToolRouter } from "./identity-tool-router.ts";
 import { assertRunLabels } from "./labels.ts";
 import { warnOfLegacyData } from "./legacy-data.ts";
-import { modelGatewayFetch } from "./model-gateway-fetch.ts";
-import { type GatewayProviders, watchGatewayProviders } from "./model-gateway-providers.ts";
+import {
+  type GatewayProviders,
+  type ModelGatewayAccess,
+  watchGatewayProviders,
+} from "./model-gateway-providers.ts";
 import { PlacementRegistry } from "./placement-registry.ts";
 import {
   callMayUseTool,
@@ -469,7 +466,6 @@ const DEFAULT_WORK_DIR = join(homedir(), ".nimblebrain");
 
 import { DEFAULT_MAX_INPUT_TOKENS, DEFAULT_MAX_ITERATIONS } from "../limits.ts";
 import { completeOnRuntime } from "./aux-run.ts";
-import { buildMidTurnCompaction } from "./mid-turn-compaction.ts";
 import { resolveMaxOutputTokens } from "./resolve-max-output-tokens.ts";
 import { resolveMessageBudget } from "./resolve-message-budget.ts";
 import { resolveThinking } from "./resolve-thinking.ts";
@@ -646,18 +642,16 @@ function runKeyFromRing(ringJson: string, config: Pick<RuntimeConfig, "runs">): 
 }
 
 /**
- * The run key {@link loadRunKey} found, or else, for an installation that runs a
- * worker and was given none, a run key made now and stored as the instance
- * secret {@link RUN_KEY_CREDENTIAL}.
+ * The run key {@link loadRunKey} found, or else a run key made now and stored as
+ * the instance secret {@link RUN_KEY_CREDENTIAL}.
  *
  * Only when nothing else supplies one: no `secrets.runKeyEnv` (a named variable
- * is the only source, and the operator rotates it), no stored key (read by
- * {@link loadRunKey}, so a later boot reuses this one), and a configured runtime
- * that needs a connection credential (`needsConnectionCredential`). A local
- * install with a worker beside it then starts under any identity provider, the
- * dev one included, and the worker verifies against the set the runtime
- * serves. An installation with no worker, or one whose only worker is a
- * subscription CLI, gets none.
+ * is the only source, and the operator rotates it) and no stored key (read by
+ * {@link loadRunKey}, so a later boot reuses this one). Every installation runs
+ * a worker, so a local install with one beside it starts under any identity
+ * provider, the dev one included, and the worker verifies against the set the
+ * runtime serves. An install whose only worker is a subscription CLI holds a
+ * key it does not use, which costs nothing.
  *
  * The key goes through the configured store, so a sealing backend holds it
  * sealed. Only the `kid` is logged.
@@ -665,11 +659,10 @@ function runKeyFromRing(ringJson: string, config: Pick<RuntimeConfig, "runs">): 
 async function provisionRunKey(
   loaded: RunKey | null,
   store: CredentialStore,
-  config: Pick<RuntimeConfig, "runs" | "secrets" | "execution">,
+  config: Pick<RuntimeConfig, "runs" | "secrets">,
 ): Promise<RunKey | null> {
   if (loaded) return loaded;
   if (config.secrets?.runKeyEnv !== undefined) return null;
-  if (!needsConnectionCredential(config.execution)) return null;
   const { value, kid } = generateRunKeyRing();
   await store.put({ kind: "instance" }, RUN_KEY_CREDENTIAL, value);
   log.info("[run-key] made and stored the installation's run key for its worker", { kid });
@@ -902,7 +895,6 @@ function loadUserTierSkills(workDir: string, userId: string, wsId: string | null
 }
 
 export class Runtime {
-  private resolveModelFn: (modelString: string) => LanguageModelV4;
   /** The agent runtimes runs execute on (`execution` in `nimblebrain.json`). */
   private agentRuntimes: AgentRuntimes;
   private skillMatcher: SkillMatcher;
@@ -1107,7 +1099,6 @@ export class Runtime {
   private _workQueue?: WorkQueue;
 
   private constructor(
-    resolveModelFn: (modelString: string) => LanguageModelV4,
     agentRuntimes: AgentRuntimes,
     skillMatcher: SkillMatcher,
     config: RuntimeConfig,
@@ -1126,7 +1117,6 @@ export class Runtime {
     systemSource: ToolSource | null,
     currentWorkspaceId: () => string | null,
   ) {
-    this.resolveModelFn = resolveModelFn;
     this.agentRuntimes = agentRuntimes;
     this.skillMatcher = skillMatcher;
     this.config = config;
@@ -1148,11 +1138,14 @@ export class Runtime {
 
   /** Create and start a runtime from config. */
   static async start(declaredConfig: DeclaredRuntimeConfig): Promise<Runtime> {
+    // Every run executes on an agent worker (ADR-0088): with none named as the
+    // default, refuse before anything is read, made or stored.
+    assertDefaultRuntimeNamed(declaredConfig.execution);
     // The secrets door, opened before anything reads config, because config is
     // read THROUGH it. `nimblebrain.json` may point at an instance-scope secret
     // rather than carry one (`{ ref: "credential", key }`), and the readers of
-    // those fields are synchronous and cache on first call — `buildRegistry`
-    // instantiates provider SDKs eagerly, the managed-provider configs memoize.
+    // those fields are synchronous and cache on first call — the managed-provider
+    // configs memoize.
     // So every reference is dereferenced once, here, into the `config` every
     // later line reads; `declaredConfig` is the raw form and nothing below
     // should reach for it.
@@ -1220,7 +1213,13 @@ export class Runtime {
     await credentialStore.reconcile?.();
     let config = await resolveInstanceCredentialRefs(declaredConfig);
     assertQualifiedModelConfig(config);
-    const loadedRunKey = await loadRunKey(credentialStore, config);
+    // Every installation runs a worker, which checks a connection credential
+    // signed with the run key; one is made and stored when none is supplied.
+    const runKey = await provisionRunKey(
+      await loadRunKey(credentialStore, config),
+      credentialStore,
+      config,
+    );
     // `loadConfig` already did this for a file-backed boot; a config built in
     // code reaches here without it, and the brand is process state every
     // reader below shares, so the composition root installs it too.
@@ -1279,8 +1278,11 @@ export class Runtime {
     // result yet; every plugin turned off reads nothing.
     const resolvedPlugins = instancePlugins(config, workDir);
 
-    const gateway = modelGatewayAccess(config, loadedRunKey);
-    const resolveModelFn = resolveModel(config, gateway);
+    const gateway = modelGatewayAccess(config, runKey);
+    // A local model server's models enter the catalog from config, with the
+    // limits the operator gave, so every reader of the catalog sees them.
+    setConfiguredModels("local", "Local", localCatalogModels(config.providers?.local ?? {}));
+    assertProvidersConfig({ providers: config.providers }, gateway !== undefined);
     // The process's one scheduler, started here so the gateway watch asks at
     // once; a job registered later in the boot starts from its registration.
     const scheduler = createScheduler();
@@ -1510,9 +1512,7 @@ export class Runtime {
     // Built here, where the run key and the identity provider are known, so a
     // runtime entry that cannot run as configured fails the boot.
     const dev = identityProvider instanceof DevIdentityProvider;
-    const runKey = await provisionRunKey(loadedRunKey, credentialStore, config);
     const agentRuntimes = createAgentRuntimes(config.execution, config.agentRuntimes ?? [], {
-      resolveModel: resolveModelFn,
       connectionCredential: runKey ? () => runKey.mintConnectionCredential() : null,
       dev,
       providerEndpoints: workerProviderEndpoints(config, gateway),
@@ -1521,7 +1521,6 @@ export class Runtime {
     assertRunCapIsHeld(config, agentRuntimes.select(config.execution?.default));
     warnOfLegacyData(workDir);
     const rt = new Runtime(
-      resolveModelFn,
       agentRuntimes,
       skillMatcher,
       config,
@@ -2242,7 +2241,8 @@ export class Runtime {
             error:
               err instanceof ModelAuthError ||
               err instanceof AgentRuntimeError ||
-              err instanceof BudgetNeedsGatewayError
+              err instanceof BudgetNeedsGatewayError ||
+              err instanceof BudgetNeedsGrantsError
                 ? err.code
                 : "engine_error",
             message: err instanceof Error ? err.message : String(err),
@@ -2667,7 +2667,7 @@ export class Runtime {
     // and file correlation and returned to the caller. A caller that handed out
     // a handle for the run before it started names the id it minted.
     const runId = spec.runId ?? `run_${crypto.randomUUID().slice(0, 12)}`;
-    const agentRuntime = this.agentRuntimeFor(spec, runId);
+    const agentRuntime = this.agentRuntimeFor(spec);
 
     const { workWorkspace, activeWorkspace } = await this.resolveRunWorkspaces(spec);
     const briefingWsId = spec.briefingWorkspaceId;
@@ -2749,8 +2749,6 @@ export class Runtime {
       { model: spec.model, maxExtractedTextSize: this.getFileReadMaxBytes() },
     );
 
-    const perRequestHooks = this.buildRunHooks(spec, binding, messageBudget.budget);
-
     // Build pre-emit run telemetry tied to the engine's runId. The engine fires
     // these immediately after `run.start` and before any LLM call so the log
     // records what the prompt looked like for this run — even if the LLM call
@@ -2808,7 +2806,7 @@ export class Runtime {
       maxRunInputTokens: spec.budget.maxRunInputTokens,
       maxOutputTokens: resolvedMaxOutputTokens,
       thinking: resolvedThinking,
-      hooks: perRequestHooks,
+      hooks: this.hooks,
       skillsLoaded,
       contextAssembled,
       connectorSkillCandidates: composed.connectorSkillCandidates,
@@ -2878,7 +2876,7 @@ export class Runtime {
     // ── The spend accounts ──────────────────────────────────────────────────
     // Held open for exactly as long as the engine runs, so a balance shared
     // with other runs in flight lives until the last of them ends.
-    const spend = this.openSpendAccounts(spec, engineConfig, agentRuntime);
+    const spend = this.openSpendAccounts(spec);
     settle = spend.settle;
 
     // Tell the client its conversation id (and the model it is bound to)
@@ -2892,7 +2890,7 @@ export class Runtime {
 
     // Root span for the run — the common chokepoint for every entry point.
     // Opened inside runWithRequestContext so the verified identity is in scope;
-    // the llm.call and tool.dispatch spans nest under it.
+    // the tool.dispatch spans nest under it.
     let result: EngineResult;
     try {
       result = await runWithRequestContext(agentExecutionContext(runCtx, agentRuntime), () =>
@@ -2913,7 +2911,10 @@ export class Runtime {
                 messages,
                 tools,
                 config: engineConfig,
-                ...(engineConfig.hooks?.rewriteHistory
+                // The agent folds its own history mid-turn, as the door folds
+                // between turns: only with compaction on and a conversation to
+                // bill the summary to.
+                ...(this.config.features?.compaction && binding
                   ? { compaction: { model: this.getModelSlot("fast") } }
                   : {}),
                 ...this.runModelCredential(
@@ -2993,14 +2994,11 @@ export class Runtime {
   /**
    * Whether a run on this runtime is held to its terms by the model gateway: its
    * model calls carry a credential the door mints per run, and the gateway said
-   * it enforces the grant that credential carries (ADR-0063). A runtime with its
-   * own spend gate is held by it instead.
+   * it enforces the grant that credential carries (ADR-0063).
    */
   private holdsByGrant(agentRuntime: AgentRuntime): boolean {
     return (
-      !agentRuntime.capabilities.spendGate &&
-      this.mintsModelCredential(agentRuntime) &&
-      this._gatewayProviders?.enforcesGrants() === true
+      this.mintsModelCredential(agentRuntime) && this._gatewayProviders?.enforcesGrants() === true
     );
   }
 
@@ -3064,33 +3062,26 @@ export class Runtime {
   }
 
   /**
-   * The agent runtime a run executes on: `execution.default` unless the run has
-   * a spend budget (spend accounts or an input-token cap) the default cannot
-   * hold (`budgetHolder`). Without a model gateway such a run is refused with
-   * `BudgetNeedsGatewayError` (ADR-0086); with one that does not hold it to its
-   * grant, it runs on the native runtime, which checks every model call, and
-   * counts in `nb_native_fallback_total`. Running it on the default would spend
-   * unchecked. The choice is made here, before the run starts, never as a retry
-   * after a refusal.
+   * The agent runtime a run executes on: `execution.default`, which must hold
+   * the run's spend budget (spend accounts or an input-token cap) when it has
+   * one (`budgetHolder`). Only the model gateway's grant holds one (ADR-0063):
+   * without a gateway such a run is refused with `BudgetNeedsGatewayError`
+   * (ADR-0086), and with one that does not hold the default to a grant with
+   * `BudgetNeedsGrantsError`, since running it would spend unchecked. The
+   * choice is made here, before the run starts, never as a retry after a
+   * refusal.
    */
-  private agentRuntimeFor(spec: RunSpec, runId: string): AgentRuntime {
+  private agentRuntimeFor(spec: RunSpec): AgentRuntime {
     const preferred = this.agentRuntimes.select(this.config.execution?.default);
     const term = budgetTermOf(spec);
     if (!term) return preferred;
     const holder = budgetHolder(
-      preferred,
       this.holdsByGrant(preferred),
       Boolean(this.config.execution?.modelGateway),
     );
-    if (holder === "runtime" || holder === "gateway") return preferred;
+    if (holder === "gateway") return preferred;
     if (holder === "refused") throw new BudgetNeedsGatewayError(term);
-    log.info("[runtime] run executes on the native runtime: the default cannot hold its terms", {
-      runId,
-      default: preferred.id,
-      term,
-    });
-    nativeFallbackTotal.inc({ term });
-    return this.agentRuntimes.select(NATIVE_RUNTIME_ID);
+    throw new BudgetNeedsGrantsError(term, this._gatewayProviders?.served() !== undefined);
   }
 
   /**
@@ -3099,20 +3090,15 @@ export class Runtime {
    * run model's rates. A run that names none and caps nothing (every chat) gets
    * nothing.
    *
-   * - On a runtime with a spend gate, the accounts become `engineConfig.spend`
-   *   and the engine checks each call.
-   * - On a runtime held by the gateway's grant (`holdsByGrant`), the door never
-   *   sees a call, so the run's share of each account is reserved as a whole and
-   *   the least of those shares and its input-token cap becomes `grant`, which
-   *   its model credential carries. The calls the runtime reports are debited as
-   *   they arrive (`settle`, an event sink), drawing the reservation down;
-   *   `boundBy` is the account that set the grant, or absent when the cap did.
+   * A budgeted run reaches here only on a runtime held by the gateway's grant
+   * (`agentRuntimeFor` refused every other). The door never sees its calls, so
+   * the run's share of each account is reserved as a whole and the least of
+   * those shares and its input-token cap becomes `grant`, which its model
+   * credential carries. The calls the runtime reports are debited as they arrive
+   * (`settle`, an event sink), drawing the reservation down; `boundBy` is the
+   * account that set the grant, or absent when the cap did.
    */
-  private openSpendAccounts(
-    spec: RunSpec,
-    engineConfig: EngineConfig,
-    agentRuntime: AgentRuntime,
-  ): {
+  private openSpendAccounts(spec: RunSpec): {
     release: () => void;
     grant?: number;
     boundBy?: string;
@@ -3121,15 +3107,6 @@ export class Runtime {
   } {
     const accounts = spec.budget.spendAccounts ?? [];
     const cap = spec.budget.maxRunInputTokens;
-    if (!this.holdsByGrant(agentRuntime)) {
-      if (!accounts.length) return { release: () => {} };
-      const hold = this.getSpendBalances().open(accounts, {
-        model: spec.model,
-        rates: resolveRates(spec.model),
-      });
-      engineConfig.spend = hold;
-      return { release: () => hold.release(), stopOf: hold.stopOf };
-    }
     if (!accounts.length) {
       return cap === undefined ? { release: () => {} } : { release: () => {}, grant: cap };
     }
@@ -3589,39 +3566,6 @@ export class Runtime {
       this.maybeCompactHistory(binding.store, binding.conversation.id, history, budget),
     );
     return compacted ?? history;
-  }
-
-  /**
-   * Per-run engine hooks: `beforeToolCall` inherited from the runtime-level
-   * hooks, `transformContext` composed here so the windowing budget is the one
-   * resolved for THIS run.
-   *
-   * `rewriteHistory` folds the history the loop itself grows, against the same
-   * budget — but in memory, for this run only, because the region a run grows
-   * carries no timestamps to key a persisted fold on. Installed only when
-   * compaction is on AND there is a conversation to bill the summarizer to:
-   * `transformContext` walks the history every iteration regardless, so what the
-   * gate saves is the second walk, not the estimate itself. See
-   * `runtime/mid-turn-compaction.ts`.
-   */
-  private buildRunHooks(
-    spec: RunSpec,
-    binding: RunConversationBinding | undefined,
-    budget: number,
-  ): EngineHooks {
-    const base: EngineHooks = {
-      ...this.hooks,
-      transformContext: buildTransformContext(budget, getProviderFromModel(spec.model)),
-    };
-    if (!this.config.features?.compaction || !binding) return base;
-    return {
-      ...base,
-      rewriteHistory: buildMidTurnCompaction({
-        budget,
-        summarize: (folded, signal) =>
-          this.summarizeForMidTurnFold(binding.store, binding.conversation.id, folded, signal),
-      }),
-    };
   }
 
   /**
@@ -6661,9 +6605,9 @@ export class Runtime {
    *
    * False only where a policy exists and excludes it. Absence of policy is not
    * denial: with no provider configured, `getProviderConfigs()` is empty, and
-   * consulting it would refuse every model on a deployment that serves them
-   * through an injected `languageModel`, and turn a missing provider into "not
-   * permitted" where the resolver says how to configure one.
+   * consulting it would refuse every model on a deployment whose agent reaches
+   * models on its own, and turn a missing provider into "not permitted" where
+   * the boot warning says how to configure one.
    *
    * Operator config is not a caller's choice and never passes through here —
    * a configured slot value is governed where it is written.
@@ -6748,7 +6692,6 @@ export class Runtime {
       ? { configured: true, enforcesGrants: gateway.enforcesGrants() }
       : { configured: false };
     const budgetedRuns = budgetHolder(
-      runtime,
       this.holdsByGrant(runtime),
       Boolean(this.config.execution?.modelGateway),
     );
@@ -6847,41 +6790,6 @@ export class Runtime {
       usage,
       llmMs,
     });
-  }
-
-  /**
-   * Summarize the messages a mid-turn fold drops, billed like any other
-   * compaction call. Throws on failure — `buildMidTurnCompaction` treats a
-   * throw as "skip the fold and stop asking", so a summarizer outage costs the
-   * turn nothing but the full history it already had.
-   */
-  private async summarizeForMidTurnFold(
-    store: ConversationEventStore,
-    conversationId: string,
-    messages: Message[],
-    signal?: AbortSignal,
-  ): Promise<string> {
-    const fastSlot = this.getModelSlot("fast");
-    try {
-      return await summarizeMessages(this.auxCompletion(fastSlot, "compaction"), messages, {
-        summarizerContextTokens: getModelByString(fastSlot)?.limits.context,
-        onUsage: (usage, llmMs, answeredBy, runtime) =>
-          this.billCompactionUsage(
-            store,
-            conversationId,
-            answeredBy ?? fastSlot,
-            usage,
-            llmMs,
-            runtime,
-          ),
-        ...(signal ? { signal } : {}),
-      });
-    } catch (err) {
-      log.error("[runtime] mid-turn history compaction failed", {
-        error: err instanceof Error ? err.message : String(err),
-      });
-      throw err;
-    }
   }
 
   /** The watch on which providers the model gateway serves, when there is a gateway. */
@@ -7438,11 +7346,6 @@ export class Runtime {
     };
   }
 
-  /** Resolve a model string to a LanguageModelV4 instance. */
-  resolveModel(modelString: string): LanguageModelV4 {
-    return this.resolveModelFn(modelString);
-  }
-
   /** Get the structured log directory path. */
   getLogDir(): string {
     return this.config.logging?.dir ?? join(resolveWorkDir(this.config), "logs");
@@ -7821,16 +7724,15 @@ async function seedWorkspaceConnectorInstances(
 }
 
 /**
- * The installation's model gateway, when it has one: every provider is then
- * reached through it with a credential minted per call, which needs the run key.
- * A gateway without the run key refuses the boot, since building the providers
- * without it would call them directly, around the gateway.
+ * The installation's model gateway, when it has one: the runtime asks it which
+ * providers it serves with a single-use credential minted with the run key, and
+ * a worker's model calls carry the turn's. A gateway without the run key
+ * refuses the boot, since nothing could reach it.
  */
 function modelGatewayAccess(
   config: RuntimeConfig,
   runKey: RunKey | null,
 ): ModelGatewayAccess | undefined {
-  if (config.languageModel) return undefined;
   const gatewayUrl = config.execution?.modelGateway;
   if (!gatewayUrl) return undefined;
   if (!runKey) {
@@ -7838,7 +7740,15 @@ function modelGatewayAccess(
       "execution.modelGateway needs the installation's run key, which mints each model call's credential",
     );
   }
-  return { url: gatewayUrl, fetch: modelGatewayFetch(runKey) };
+  return {
+    url: gatewayUrl,
+    credential: () =>
+      runKey.mintModelCredential({
+        runId: `call_${crypto.randomUUID()}`,
+        workspaceId: GATEWAY_ASK_WORKSPACE,
+        maxRunDurationMs: GATEWAY_ASK_CREDENTIAL_MS,
+      }),
+  };
 }
 
 /**
@@ -7853,20 +7763,11 @@ function workerProviderEndpoints(
   return gateway ? {} : providerEndpoints(config, process.env);
 }
 
-function resolveModel(
-  config: RuntimeConfig,
-  gateway: ModelGatewayAccess | undefined,
-): (modelString: string) => LanguageModelV4 {
-  // A local model server's models enter the catalog from config, with the
-  // limits the operator gave, so every reader of the catalog sees them.
-  setConfiguredModels("local", "Local", localCatalogModels(config.providers?.local ?? {}));
-  const adapter = config.languageModel;
-  if (adapter) return () => adapter;
-  // Only the providers the config names are built; with none, every model
-  // fails naming the settings that configure one. The runtime still starts, so
-  // an install can come up first and be given its key afterwards.
-  return buildModelResolver({ providers: config.providers }, gateway);
-}
+/** How long the credential for one ask of the gateway lasts, before its leeway. */
+const GATEWAY_ASK_CREDENTIAL_MS = 60_000;
+
+/** The workspace an ask of the gateway names: it belongs to no workspace. */
+const GATEWAY_ASK_WORKSPACE = "none";
 
 /**
  * Say at boot when no model provider is configured, and what fails because of
@@ -7880,7 +7781,7 @@ function warnIfNoModelProvider(
   gateway: ModelGatewayAccess | undefined,
   defaultRuntime: AgentRuntime,
 ): void {
-  if (config.languageModel || gateway || Object.keys(config.providers ?? {}).length > 0) return;
+  if (gateway || Object.keys(config.providers ?? {}).length > 0) return;
   const settings = `nimblebrain.json sets providers (providers.local for a model server you run) or the environment holds a provider key (${Object.values(MODEL_PROVIDER_KEY_ENV).join(", ")})`;
   if (defaultRuntime.capabilities.ownModel) {
     log.info(
@@ -8882,32 +8783,26 @@ function budgetTermOf(spec: RunSpec): BudgetTerm | undefined {
 }
 
 /**
- * Who holds a budgeted run on the default runtime `runtime` (ADR-0086):
- * `runtime`, its own spend gate, which checks each model call; `gateway`, the
- * model gateway, to the grant the run's credential carries (ADR-0063);
- * `native`, the native runtime the door sends the run to, where a gateway
- * exists but does not hold it; `refused`, where there is no gateway, so the
- * door refuses the run before it starts.
+ * Who holds a budgeted run on the default runtime (ADR-0086, ADR-0088):
+ * `gateway`, the model gateway, to the grant the run's credential carries
+ * (ADR-0063); `no_grants`, nothing, where a gateway exists but does not hold the
+ * default's runs to a grant; `refused`, nothing, where there is no gateway. A
+ * run that only the gateway could hold is refused at the door in both last cases.
  */
-function budgetHolder(
-  runtime: AgentRuntime,
-  heldByGrant: boolean,
-  hasGateway: boolean,
-): AboutBudgetedRuns {
-  if (runtime.capabilities.spendGate) return "runtime";
+function budgetHolder(heldByGrant: boolean, hasGateway: boolean): AboutBudgetedRuns {
   if (heldByGrant) return "gateway";
-  return hasGateway ? "native" : "refused";
+  return hasGateway ? "no_grants" : "refused";
 }
 
 /**
  * Refuse a boot whose every task would be refused at the door: `runs.maxRunInputTokens`
- * caps every task, and the default runtime cannot hold a cap without a model gateway.
+ * caps every task, and only a model gateway can hold that cap. Whether a gateway
+ * enforces grants is its `GET /providers` answer, learned after boot, so the boot
+ * reads every gateway as one that may.
  */
 function assertRunCapIsHeld(config: RuntimeConfig, defaultRuntime: AgentRuntime): void {
   if (resolveRunsConfig(config.runs).maxRunInputTokens === undefined) return;
-  if (budgetHolder(defaultRuntime, false, Boolean(config.execution?.modelGateway)) !== "refused") {
-    return;
-  }
+  if (config.execution?.modelGateway) return;
   throw new Error(
     `runs.maxRunInputTokens caps every task, and the default agent runtime (${defaultRuntime.id}) can hold that cap only through a model gateway. Configure execution.modelGateway, or remove runs.maxRunInputTokens.`,
   );

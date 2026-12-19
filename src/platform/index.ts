@@ -1,4 +1,4 @@
-import type { EventSink } from "../engine/types.ts";
+import type { EventSink } from "../run/types.ts";
 import type { Runtime } from "../runtime/runtime.ts";
 import type { ToolSource } from "../tools/types.ts";
 import { createComposeSource } from "./compose/source.ts";

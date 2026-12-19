@@ -161,8 +161,7 @@ export interface BreakdownEntry {
  * `cacheRead / (input + cacheRead + cacheWrite)`, 0 when there were no input
  * tokens. A healthy long conversation trends high (the growing prefix is read
  * back each turn); a thrashing one trends low (the prefix is re-written every
- * turn). This is the standing signal the prompt-cache work keeps high — see
- * `model/cache-policy.ts`. `input` here is the NON-cached portion (the
+ * turn). This is the standing signal the prompt-cache work keeps high. `input` here is the NON-cached portion (the
  * aggregator's `tokens.input`), so the three terms sum to the input-side total.
  */
 export function computeCacheHitRate(t: {

@@ -4,7 +4,8 @@
  * contract (`contract-store.ts`), and these are the events it appends.
  */
 
-import { A2UI_URI_PREFIX, drawsFromStructuredContent } from "../engine/call-view.ts";
+import { log } from "../observability/log.ts";
+import { A2UI_URI_PREFIX, drawsFromStructuredContent } from "../run/call-view.ts";
 import type {
   ConnectorSkillInjectedPayload,
   EngineEventPayloads,
@@ -17,9 +18,8 @@ import type {
   ToolDonePayload,
   ToolProgressPayload,
   ToolStartPayload,
-} from "../engine/schemas/events.ts";
-import type { EngineEvent } from "../engine/types.ts";
-import { log } from "../observability/log.ts";
+} from "../run/events.ts";
+import type { EngineEvent } from "../run/types.ts";
 import { assertNoBinaryPayloads } from "./binary-guard.ts";
 import type {
   ConnectorSkillInjectedEvent,

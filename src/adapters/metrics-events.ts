@@ -12,7 +12,8 @@ import {
   toolPromotionsTotal,
 } from "../api/metrics.ts";
 import type { ConnectorCatalogIds } from "../connectors/catalog/connector-identity.ts";
-import { dispatchEngineEvent, type EngineEventHandlers } from "../engine/event-dispatch.ts";
+import { log } from "../observability/log.ts";
+import { dispatchEngineEvent, type EngineEventHandlers } from "../run/event-dispatch.ts";
 import type {
   BridgeToolDonePayload,
   ConnectorHealthPayload,
@@ -24,9 +25,8 @@ import type {
   RunErrorPayload,
   ToolDonePayload,
   ToolPromotionChangedPayload,
-} from "../engine/schemas/events.ts";
-import { CUT_OFF_FINISH_RAW, type EngineEvent, type EventSink } from "../engine/types.ts";
-import { log } from "../observability/log.ts";
+} from "../run/events.ts";
+import { CUT_OFF_FINISH_RAW, type EngineEvent, type EventSink } from "../run/types.ts";
 import { type BuiltinSources, createBuiltinSources } from "../tools/builtin-sources.ts";
 import { isSealFailureReason } from "../tools/credential-store.ts";
 import { originOf, recordLlmCall, recordToolCall, recordToolUsage } from "../usage/record.ts";

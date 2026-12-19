@@ -43,9 +43,9 @@
 
 import type { CatalogSnapshot } from "../catalogs/reader.ts";
 import type { CatalogPolicy } from "../config/catalogs.ts";
-import type { ToolResult } from "../engine/types.ts";
 import { log } from "../observability/log.ts";
 import type { InstalledPluginRecord, PluginOwner } from "../plugins/installed/record.ts";
+import type { ToolResult } from "../run/types.ts";
 import type { JobHandle, Scheduler } from "../scheduling/types.ts";
 import {
   installPlugin,

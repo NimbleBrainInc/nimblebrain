@@ -11,7 +11,7 @@
  */
 
 import type * as acp from "@agentclientprotocol/sdk/unstable";
-import type { StopReason } from "../../engine/types.ts";
+import type { StopReason } from "../../run/types.ts";
 import type { TokenUsage } from "../../usage/types.ts";
 import type { ResolvedRun, RuntimeCapabilities } from "../types.ts";
 
@@ -155,10 +155,10 @@ export interface AcpDriver {
    */
   agentFailure?(err: unknown): AcpAgentFailure | undefined;
   /**
-   * What the agent holds a run to on its own, and which model credential it
-   * takes (`RuntimeCapabilities`). Absent, nothing: an agent reached over ACP
-   * is given no spend gate, so only one whose model calls pass through a
-   * gateway that enforces the run's budget may claim it.
+   * Which model credential the agent takes and which model access it brings
+   * of its own (`RuntimeCapabilities`). Absent, none: a run with a spend
+   * budget is held only by a gateway that enforces the grant the run's
+   * credential carries.
    */
   readonly capabilities?: Omit<RuntimeCapabilities, "usage" | "promotesTools">;
   /**

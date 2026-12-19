@@ -1,4 +1,3 @@
-import type { LanguageModelV4Message } from "@ai-sdk/provider";
 import type { McpUiToolVisibility } from "@modelcontextprotocol/ext-apps";
 import type {
   ContentBlock,
@@ -8,7 +7,7 @@ import type {
 } from "@modelcontextprotocol/server";
 import type { TokenUsage } from "../usage/types.ts";
 import { a2uiMeta, isReservedA2uiTool } from "./call-view.ts";
-import type { EngineEventPayloads, SchemaRead } from "./schemas/events.ts";
+import type { EngineEventPayloads, SchemaRead } from "./events.ts";
 
 export type { ContentBlock, TextContent };
 
@@ -19,9 +18,9 @@ export type { ContentBlock, TextContent };
  * engine reads it on replay
  * (`history.some(m => m.metadata?.synthetic === CONNECTOR_SKILL_SYNTHETIC)`) to
  * detect an already-surfaced connector overlay and never re-inject it. Lives
- * here — the dependency-safe shared home — because both the engine (producer of
- * the dedup contract) and the conversation reconstructor (which stamps it) need
- * it, and `engine/` must not import `conversation/`.
+ * here — the dependency-safe shared home — because both the run's tool path
+ * (producer of the dedup contract) and the conversation reconstructor (which
+ * stamps it) need it.
  */
 export const CONNECTOR_SKILL_SYNTHETIC = "connector_skill_injected";
 
@@ -60,7 +59,7 @@ export const SKILL_GUIDANCE_PENDING = "skill_guidance_pending";
 
 /**
  * `heldReason` of a call that was not run because it asked for, or needed, its
- * tool's instructions (`src/engine/call-tool.ts`). Nothing failed: the result
+ * tool's instructions (`src/execution/call-tool.ts`). Nothing failed: the result
  * is a success that carries them.
  */
 export const TOOL_SCHEMA_PENDING = "tool_schema_pending";
@@ -379,55 +378,8 @@ export type EngineEvent = {
 /** The event of one type. */
 export type EngineEventOf<K extends EngineEventType> = Extract<EngineEvent, { type: K }>;
 
-/** A per-call context transform, with an optional windowing diagnostic. */
-export type TransformContextResult =
-  | LanguageModelV4Message[]
-  | { messages: LanguageModelV4Message[]; mandatoryOverBudget: boolean };
-
-/** Hooks for intercepting the engine loop at 5 strategic points. */
+/** Hooks the tool projection runs around each of a run's tool calls. */
 export interface EngineHooks {
-  /**
-   * Replace the run's accumulated history between iterations. Called with the
-   * messages the engine is about to send; returning `null` leaves the history
-   * untouched, returning an array replaces it for the rest of the run.
-   *
-   * Distinct from `transformContext`, which shapes ONE call and is discarded
-   * afterwards — a rewrite here is durable, so what the caller drops is gone
-   * from every later iteration of this run. The engine is deliberately
-   * incurious about why: it owns the loop, the caller owns context policy (the
-   * runtime folds an over-budget history into a summary through this seam).
-   *
-   * Two properties the engine does rely on. The returned array must be a valid
-   * message sequence — no tool call left without its result — because it is
-   * sent as-is. And a rewrite changes the cached prefix, so a caller that
-   * rewrites every iteration pays a full cache write every iteration; rewrites
-   * are expected to be rare and deliberate.
-   *
-   * `opts.signal` is the run's own signal. The engine awaits this hook, so a
-   * hook that makes a network call has to honor it or a cancelled turn waits
-   * for that call to finish.
-   */
-  rewriteHistory?: (
-    messages: LanguageModelV4Message[],
-    opts: { iteration: number; signal?: AbortSignal },
-  ) => Promise<LanguageModelV4Message[] | null>;
-
-  /**
-   * Modify messages before LLM call (e.g., windowing, context injection).
-   *
-   * `opts.overflowAttempt` is set by the engine when re-invoking after a
-   * provider-reported context-overflow error. `0` (or undefined) is the
-   * first attempt; positive values are recovery retries — the hook is
-   * expected to return more aggressively trimmed messages each step.
-   * Hooks that don't care about recovery can ignore the second argument.
-   * A hook that windows the history can return `mandatoryOverBudget` to tell
-   * the engine that a tighter budget cannot shrink the required messages.
-   */
-  transformContext?: (
-    messages: LanguageModelV4Message[],
-    opts?: { overflowAttempt?: number },
-  ) => TransformContextResult;
-
   /**
    * Gate or modify a model tool call before execution. Return null to skip the
    * tool. Called only with a call the engine has already coerced and validated
@@ -438,9 +390,6 @@ export interface EngineHooks {
 
   /** Modify or log tool results after execution. */
   afterToolCall?: (call: ToolCall, result: ToolResult) => ToolResult | Promise<ToolResult>;
-
-  /** Transform system prompt before LLM call. */
-  transformPrompt?: (prompt: string) => string;
 }
 
 /**
@@ -514,23 +463,6 @@ export type ResolvedThinking =
   | { mode: "effort"; effort: ThinkingEffort; source: EffortSource }
   | { mode: "enabled"; budgetTokens: number; effort: ThinkingEffort; source: EffortSource };
 
-/** How the engine reaches a run's spend accounts. See `EngineConfig.spend`. */
-export interface SpendGate {
-  /**
-   * Before a model call: the largest output, at most `maxOutputTokens`, the
-   * accounts can pay for alongside `inputTokens`, reserved against them until
-   * the call's `debit`. Refused, naming the account, when the input alone does
-   * not fit or the output allowed falls below `minOutputTokens`.
-   */
-  check(call: {
-    inputTokens: number;
-    maxOutputTokens: number;
-    minOutputTokens: number;
-  }): { maxOutputTokens: number } | { accountId: string };
-  /** After the call: release its reservation and debit its actual usage from every account. */
-  debit(actual: TokenUsage): void;
-}
-
 /** Engine configuration per run. */
 export interface EngineConfig {
   /**
@@ -547,24 +479,11 @@ export interface EngineConfig {
    * Cap on the input tokens the whole run may spend, summed over every model
    * call, as the provider reports them (cache reads and writes included, so
    * it is a token cap, not a cost cap). `maxInputTokens` bounds one call's
-   * context; this bounds the run. Before each call the engine projects that
-   * call's input as the larger of its estimate of the prompt about to be sent
-   * and the previous call's reported input, and ends the run with stopReason
-   * `max_input_tokens` when the tokens already spent plus the projection would
-   * pass the cap. The run ends within the cap unless the estimate undercounts
-   * the prompt. Absent means no cap.
+   * context; this bounds the run. The model gateway holds a run to it through
+   * the grant its credential carries (ADR-0063), and the door reports the stop
+   * as `max_input_tokens` (`attributeGrantStop`). Absent means no cap.
    */
   maxRunInputTokens?: number;
-  /**
-   * The run's spend accounts, as the runtime holds them. Before each model call
-   * the engine asks `check` with the call's projected input (as for
-   * `maxRunInputTokens`) and its output ceiling, and sends the call with its
-   * `maxOutputTokens` clamped to what the accounts allow; a refusal ends the
-   * run with stopReason `spend_limit`, naming the account, before the call is
-   * sent. After each call the engine passes its actual usage to `debit`. The
-   * engine never reads what an account is. Absent means no account.
-   */
-  spend?: SpendGate;
   /**
    * Resolved thinking option for this call. Optional; absent means the
    * engine doesn't request thinking (provider default behavior).
@@ -773,15 +692,15 @@ export type FinishReason = "stop" | "length" | "content-filter" | "tool-calls" |
  *
  *   - `complete`         — model said done (finish=stop) with no pending tools
  *   - `max_iterations`   — agent loop hit its iteration cap
- *   - `max_input_tokens` — the next model call would take the run past
- *                          `EngineConfig.maxRunInputTokens`
- *   - `spend_limit`      — the run's spend accounts (`EngineConfig.spend`)
- *                          cannot pay for the next model call's input and a
- *                          minimal output; the account is
- *                          `EngineResult.spendAccountId`. The model gateway's
- *                          refusal for a spent run budget stops the run the
- *                          same way, naming `MODEL_GATEWAY_BUDGET_ACCOUNT`
- *                          (`src/model/gateway-refusal.ts`)
+ *   - `max_input_tokens` — the gateway refused the run's next call at the grant
+ *                          its input-token cap set
+ *                          (`EngineConfig.maxRunInputTokens`)
+ *   - `spend_limit`      — the gateway refused the run's next call at the grant
+ *                          a spend account set; the account is
+ *                          `EngineResult.spendAccountId`, or
+ *                          `MODEL_GATEWAY_BUDGET_ACCOUNT`
+ *                          (`src/model/gateway-refusal.ts`) when nothing
+ *                          names one
  *   - `length`           — last LLM call hit `maxOutputTokens` mid-turn
  *   - `content_filter`   — last LLM call was blocked by provider moderation
  *   - `error`            — last LLM call's finish reason was `error`

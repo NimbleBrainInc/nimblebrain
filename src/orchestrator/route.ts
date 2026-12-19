@@ -33,10 +33,10 @@
  * unit tests can stub without a full `Runtime`.
  */
 
-import type { ToolResult, ToolSchema } from "../engine/types.ts";
 import type { IdentityContext } from "../identity/context.ts";
 import type { AdminToolCall } from "../permissions/admin-tools.ts";
 import type { PermissionOwner, PermissionStore } from "../permissions/permission-store.ts";
+import type { ToolResult, ToolSchema } from "../run/types.ts";
 import {
   isIdentitySource,
   isPersonalConnectorName,

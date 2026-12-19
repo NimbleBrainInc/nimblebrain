@@ -13,13 +13,13 @@ import {
 } from "@modelcontextprotocol/server";
 import type { Static, TSchema } from "@sinclair/typebox";
 import type { PlacementDeclaration } from "../connectors/runtime/types.ts";
-import type { EventSink, ToolResult } from "../engine/types.ts";
+import type { EventSink, ToolResult } from "../run/types.ts";
 import { bytesToBase64 } from "../util/base64.ts";
+import { coerceInputForSchema } from "../util/coerce-input.ts";
+import { validateToolInput } from "../util/validate-input.ts";
 import { toWireJson } from "../util/wire-json.ts";
 import { MCP_APP_MIME_TYPE } from "./apps-extension.ts";
-import { coerceInputForSchema } from "./coerce-input.ts";
 import { McpSource } from "./mcp-source.ts";
-import { validateToolInput } from "./validate-input.ts";
 
 /**
  * Tool definition for an in-process MCP server. Authoring stays a function and
@@ -333,7 +333,7 @@ export function defineInProcessApp(
           }
 
           // Coerce nested string-encoded object/array values before
-          // validating — see src/tools/coerce-input.ts for rationale. The
+          // validating — see src/util/coerce-input.ts for rationale. The
           // engine performs the same step, but external `/mcp` clients
           // bypass the engine and enter directly here.
           const rawInput = (request.params.arguments ?? {}) as Record<string, unknown>;

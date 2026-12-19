@@ -1,5 +1,3 @@
-import { textContent } from "../engine/content-helpers.ts";
-import type { ToolResult } from "../engine/types.ts";
 import {
   type CreateUserResult,
   type IdentityProvider,
@@ -10,6 +8,8 @@ import {
 } from "../identity/provider.ts";
 import { ORG_ADMIN_ROLES, type OrgRole } from "../identity/types.ts";
 import { type User, UserConflictError, type UserStore } from "../identity/user.ts";
+import { textContent } from "../run/content-helpers.ts";
+import type { ToolResult } from "../run/types.ts";
 import type { InProcessTool } from "./in-process-app.ts";
 import { WORKSPACE_OPTIONAL_META } from "./workspace-optional.ts";
 

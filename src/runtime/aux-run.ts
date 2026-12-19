@@ -26,10 +26,10 @@
  */
 
 import { recordAgentRuntimeFailure } from "../api/metrics.ts";
-import type { ToolRouter } from "../engine/types.ts";
 import type { AgentRuntime } from "../execution/types.ts";
 import type { Complete, CompletionSource } from "../history/completion.ts";
 import { DEFAULT_MAX_INPUT_TOKENS } from "../limits.ts";
+import type { ToolRouter } from "../run/types.ts";
 import { getRequestContext, runWithRequestContext } from "./request-context.ts";
 
 /** A run's router with no tools: an internal run calls none. */

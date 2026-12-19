@@ -1,5 +1,5 @@
 import type { ControlFrame, ConversationStreamEvents, TurnFrame } from "../api/schemas/events.ts";
-import type { EngineEvent } from "../engine/types.ts";
+import type { EngineEvent } from "../run/types.ts";
 
 /** The engine events a turn's viewers receive: the conversation stream catalog's engine entries. */
 type StreamedRunEvent = Exclude<keyof ConversationStreamEvents, TurnFrame | ControlFrame>;

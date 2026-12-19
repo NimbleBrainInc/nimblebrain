@@ -3,7 +3,7 @@ import {
   DEFAULT_CREDENTIAL_STORE_BACKEND,
   type SecretsConfig,
 } from "../config/secrets.ts";
-import type { EventSink } from "../engine/types.ts";
+import type { EventSink } from "../run/types.ts";
 import {
   type CredentialSealer,
   createCredentialSealer,

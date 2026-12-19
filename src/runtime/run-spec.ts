@@ -20,15 +20,15 @@ import type {
   ConversationEventStore,
   PluginRequestAnswer,
 } from "../conversation/types.ts";
+import type { FileReference } from "../files/types.ts";
+import type { UserIdentity } from "../identity/provider.ts";
 import type {
   ConnectorSkillCandidate,
   EventSink,
   ThinkingEffort,
   ToolSchema,
   WrapUpLimit,
-} from "../engine/types.ts";
-import type { FileReference } from "../files/types.ts";
-import type { UserIdentity } from "../identity/provider.ts";
+} from "../run/types.ts";
 import type { SkillMatch } from "../skills/matcher.ts";
 import type { Skill } from "../skills/types.ts";
 import type { RunToolUsage } from "../usage/types.ts";

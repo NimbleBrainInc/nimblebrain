@@ -26,18 +26,18 @@ import { dirname, join, relative, resolve, sep } from "node:path";
 import { Value } from "@sinclair/typebox/value";
 import { isToolEnabled, type ResolvedFeatures } from "../../config/features.ts";
 import type { ConversationEvent } from "../../conversation/types.ts";
-import { textContent } from "../../engine/content-helpers.ts";
-import {
-  type EventSink,
-  SKILL_ACTIVATED_META_KEY,
-  SKILL_SUPPRESSION_META_KEY,
-  type ToolResult,
-} from "../../engine/types.ts";
 import { collectDeliveredSkillNames } from "../../history/event-reconstructor.ts";
 import { clearSkillOffs, setSkillOnIn, skillsOffIn } from "../../identity/skills-off-store.ts";
 import { ORG_ADMIN_ROLES } from "../../identity/types.ts";
 import { log } from "../../observability/log.ts";
 import { formatActivatedSkillBlock } from "../../prompt/containment.ts";
+import { textContent } from "../../run/content-helpers.ts";
+import {
+  type EventSink,
+  SKILL_ACTIVATED_META_KEY,
+  SKILL_SUPPRESSION_META_KEY,
+  type ToolResult,
+} from "../../run/types.ts";
 import { getRequestContext } from "../../runtime/request-context.ts";
 import type { Runtime } from "../../runtime/runtime.ts";
 import {

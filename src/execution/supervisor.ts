@@ -1,11 +1,11 @@
 import { createHash } from "node:crypto";
-import { extractTextForModel, textContent } from "./content-helpers.ts";
+import { extractTextForModel, textContent } from "../run/content-helpers.ts";
 import {
   INFRA_ERROR_META_KEY,
   NON_ADVANCING_META_KEY,
   type ToolCall,
   type ToolResult,
-} from "./types.ts";
+} from "../run/types.ts";
 
 /**
  * Per-run loop supervisor.

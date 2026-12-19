@@ -19,8 +19,8 @@
  *    one `llm.done` holding the message's text and reasoning, then the
  *    `tool-call`s that end it. That is the shape history replays from
  *    (`reconstructMessages`): one assistant message with every call, then the
- *    calls' results, so a later turn on any runtime, the native engine
- *    included, reads this one back as the model wrote it. A segment cut at a
+ *    calls' results, so a later turn on any runtime reads this one back as
+ *    the model wrote it. A segment cut at a
  *    tool call is `transcriptOnly`: usage is known only when the turn ends, so
  *    it is not a model call and nothing counts or prices it.
  *  - Calls that name the same model message (`callStarting`'s `messageId`,
@@ -49,6 +49,7 @@
 
 import type * as acp from "@agentclientprotocol/sdk/unstable";
 import type { ProviderMetadata, ResponseContent } from "../../conversation/message.ts";
+import { log } from "../../observability/log.ts";
 import {
   type EngineResult,
   type EventSink,
@@ -57,8 +58,7 @@ import {
   type StopReason,
   type ToolCall,
   type ToolCallRecord,
-} from "../../engine/types.ts";
-import { log } from "../../observability/log.ts";
+} from "../../run/types.ts";
 import { addUsage, emptyUsage, type TokenUsage } from "../../usage/types.ts";
 import { AgentRuntimeError } from "../agent-runtime-error.ts";
 import type { ResolvedRun, RunIO } from "../types.ts";

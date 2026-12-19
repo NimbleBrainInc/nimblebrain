@@ -45,8 +45,8 @@
  * here would be a copy that drifts from the door it describes.
  */
 
-import type { EventSink, ToolResult } from "../engine/types.ts";
 import type { UserIdentity } from "../identity/provider.ts";
+import type { EventSink, ToolResult } from "../run/types.ts";
 import { IdentityToolRouter } from "../runtime/identity-tool-router.ts";
 import { runWithRequestContext } from "../runtime/request-context.ts";
 import { isUnattendedForbiddenTool } from "../tools/unattended-policy.ts";

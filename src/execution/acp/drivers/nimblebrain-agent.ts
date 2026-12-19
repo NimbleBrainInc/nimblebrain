@@ -44,7 +44,7 @@ export const AGENT_MODEL_ERROR_KEY = "nimblebrain-agent/modelError";
 
 export function createNimbleBrainAgentDriver(): AcpDriver {
   return {
-    capabilities: { spendGate: false, modelCredential: "session" },
+    capabilities: { modelCredential: "session" },
     toolSurface: "projection",
     admit: (init) => contractRefusal(init._meta?.[AGENT_CONTRACT_META_KEY]),
     describe: (init) => announcedContract(init._meta?.[AGENT_CONTRACT_META_KEY]),

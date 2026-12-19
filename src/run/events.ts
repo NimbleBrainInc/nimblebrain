@@ -2,7 +2,7 @@
 // Engine event payloads — one named schema per event type.
 //
 // `EngineEventPayloads` at the bottom maps every event type to its payload, and
-// `EngineEvent` (`src/engine/types.ts`) is derived from it: an emit whose `data`
+// `EngineEvent` (`src/run/types.ts`) is derived from it: an emit whose `data`
 // does not match its `type`'s schema fails the build, and a consumer that
 // narrows on `event.type` reads a typed payload. A type means one shape; an
 // event that reports something different is a different type.
@@ -15,16 +15,16 @@
 // we own, and the bug class is a wrong shape, which the compiler catches.
 // ---------------------------------------------------------------------------
 
-import type { LanguageModelV4Content, LanguageModelV4Message } from "@ai-sdk/provider";
 import { type Static, type TSchema, Type } from "@sinclair/typebox";
-import type { ConnectionState } from "../../connectors/runtime/connection.ts";
-import type { ConnectorUiMeta, PlacementDeclaration } from "../../connectors/runtime/types.ts";
-import type { UnattendedDispatchClassification } from "../../orchestrator/unattended-dispatch.ts";
-import type { SealFailureReason } from "../../tools/credential-store.ts";
-import type { RelayedServerNotificationMethod } from "../../tools/server-notifications.ts";
-import type { TokenUsage, ToolUsageItem } from "../../usage/types.ts";
-import type { ResourceLinkInfo } from "../content-helpers.ts";
-import type { FinishReason, StopReason, ToolResult } from "../types.ts";
+import type { ConnectionState } from "../connectors/runtime/connection.ts";
+import type { ConnectorUiMeta, PlacementDeclaration } from "../connectors/runtime/types.ts";
+import type { Message, ResponseContent } from "../conversation/message.ts";
+import type { UnattendedDispatchClassification } from "../orchestrator/unattended-dispatch.ts";
+import type { SealFailureReason } from "../tools/credential-store.ts";
+import type { RelayedServerNotificationMethod } from "../tools/server-notifications.ts";
+import type { TokenUsage, ToolUsageItem } from "../usage/types.ts";
+import type { ResourceLinkInfo } from "./content-helpers.ts";
+import type { FinishReason, StopReason, ToolResult } from "./types.ts";
 
 /**
  * A field whose type another module owns. The static type is `T`; the JSON
@@ -309,7 +309,7 @@ export const RunStartPayload = Type.Object({
   systemPromptLength: Type.Number(),
   systemPrompt: Type.String(),
   messageCount: Type.Number(),
-  messageRoles: opaque<LanguageModelV4Message["role"][]>("The role of each message sent."),
+  messageRoles: opaque<Message["role"][]>("The role of each message sent."),
   estimatedMessageTokens: Type.Number(),
 });
 export type RunStartPayload = Static<typeof RunStartPayload>;
@@ -330,7 +330,9 @@ export type RunDonePayload = Static<typeof RunDonePayload>;
  */
 export const ExecutionBoundPayload = Type.Object({
   runId: Type.String(),
-  runtime: Type.String({ description: "The runtime's name in `execution.runtimes`, or `native`." }),
+  runtime: Type.String({
+    description: "The runtime's name in `execution.runtimes`, or one an embedder hands in.",
+  }),
   runtimeSessionId: Type.Optional(
     Type.String({
       description:
@@ -473,7 +475,7 @@ export type ToolTaskStatusPayload = Static<typeof ToolTaskStatusPayload>;
 export const LlmDonePayload = Type.Object({
   runId: Type.String(),
   model: Type.String(),
-  content: opaque<LanguageModelV4Content[]>("AI SDK V4 content blocks."),
+  content: opaque<ResponseContent[]>("AI SDK V4 content blocks."),
   usage: opaque<TokenUsage>("Token usage for this call (`TokenUsage`)."),
   llmMs: Type.Number({
     description:
@@ -758,7 +760,7 @@ export type CredentialStoreReconciledPayload = Static<typeof CredentialStoreReco
 
 /**
  * Every engine event type and its payload. `EngineEventType` and `EngineEvent`
- * (`src/engine/types.ts`) are derived from this map, so adding an event is one
+ * (`src/run/types.ts`) are derived from this map, so adding an event is one
  * entry here.
  */
 export interface EngineEventPayloads {

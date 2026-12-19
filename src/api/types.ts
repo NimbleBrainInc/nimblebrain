@@ -1,6 +1,6 @@
 import type { ResolvedFeatures } from "../config/features.ts";
-import type { EventSink } from "../engine/types.ts";
 import type { IdentityProvider, UserIdentity } from "../identity/provider.ts";
+import type { EventSink } from "../run/types.ts";
 import type { Runtime } from "../runtime/runtime.ts";
 import type { WorkspaceStore } from "../workspace/workspace-store.ts";
 import type { AuthMiddlewareOptions } from "./auth-middleware.ts";

@@ -14,15 +14,15 @@
 
 import { createHash } from "node:crypto";
 import { MAX_TOOL_RESULT_CHARS } from "../limits.ts";
-import { textContent } from "./content-helpers.ts";
-import type { SchemaRead } from "./schemas/events.ts";
-import { coerceAndValidateToolInput } from "./tool-call.ts";
+import { textContent } from "../run/content-helpers.ts";
+import type { SchemaRead } from "../run/events.ts";
 import {
   TOOL_SCHEMA_READ_META_KEY,
   TOOL_SCHEMA_TOO_LARGE,
   type ToolResult,
   type ToolSchema,
-} from "./types.ts";
+} from "../run/types.ts";
+import { coerceAndValidateToolInput } from "./tool-call.ts";
 
 export const CALL_TOOL_NAME = "nb__call_tool";
 

@@ -42,7 +42,7 @@ export interface AgentRuntimeFromEnv {
  * The `execution` block the environment implies. Throws when it names a
  * runtime without a URL, a URL without a runtime, or a driver it does not
  * know, so a half-set install fails at boot rather than on the
- * first chat. `native`, or neither set, changes nothing.
+ * first chat. Neither set changes nothing.
  */
 export function agentRuntimeFromEnv(
   execution: ExecutionConfig | undefined,
@@ -50,7 +50,7 @@ export function agentRuntimeFromEnv(
 ): AgentRuntimeFromEnv {
   const runtime = env[AGENT_RUNTIME_ENV.runtime]?.trim() ?? "";
   const url = env[AGENT_RUNTIME_ENV.url]?.trim() ?? "";
-  if (runtime === "native" || (runtime === "" && url === "")) return {};
+  if (runtime === "" && url === "") return {};
   if (runtime === "") {
     throw new Error(
       `${AGENT_RUNTIME_ENV.url} is set but ${AGENT_RUNTIME_ENV.runtime} is not; name its driver`,
@@ -58,7 +58,7 @@ export function agentRuntimeFromEnv(
   }
   if (!isEnvDriver(runtime)) {
     throw new Error(
-      `${AGENT_RUNTIME_ENV.runtime} must be ${ENV_DRIVERS.join(", ")} or native, got "${runtime}"`,
+      `${AGENT_RUNTIME_ENV.runtime} must be one of ${ENV_DRIVERS.join(", ")}, got "${runtime}"`,
     );
   }
   if (url === "") {

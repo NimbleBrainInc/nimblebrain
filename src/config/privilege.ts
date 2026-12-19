@@ -1,4 +1,4 @@
-import type { EngineHooks, EventSink, ToolCall } from "../engine/types.ts";
+import type { EngineHooks, EventSink, ToolCall } from "../run/types.ts";
 import type { ResolvedFeatures } from "./features.ts";
 
 /** Gate for confirming privileged tool calls. */

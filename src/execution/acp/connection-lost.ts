@@ -1,8 +1,8 @@
 /**
  * A run whose agent lost its connection mid-turn: the worker that held the
  * connection went away (a rollout drained it, it restarted, it crashed) after
- * the connection was established. The turn cannot finish, the same as a native
- * run cut by a runtime restart, so the run fails naming the cut, and whoever
+ * the connection was established. The turn cannot finish, so the run fails
+ * naming the cut, and whoever
  * started it (the person, or the task's source) decides whether to run it
  * again. It is never retried mid-turn: the tools the turn already called ran.
  *

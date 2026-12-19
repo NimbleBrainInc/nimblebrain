@@ -26,13 +26,13 @@
  */
 
 import type {
-  LanguageModelV4FilePart,
-  LanguageModelV4Message,
-  LanguageModelV4ReasoningPart,
-  LanguageModelV4TextPart,
-  LanguageModelV4ToolCallPart,
-  LanguageModelV4ToolResultPart,
-} from "@ai-sdk/provider";
+  FilePart,
+  Message,
+  ReasoningPart,
+  TextPart,
+  ToolCallPart,
+  ToolResultPart,
+} from "../conversation/message.ts";
 
 /** Anthropic vision tokens-per-pixel divisor and clamp bounds. */
 const IMAGE_TOKENS_PER_PIXEL_DIVISOR = 750;
@@ -192,7 +192,7 @@ export function imageTokensFromDimensions(width: number, height: number): number
   return raw;
 }
 
-function tokensForImageFilePart(part: LanguageModelV4FilePart): number {
+function tokensForImageFilePart(part: FilePart): number {
   // `data` is the tagged `SharedV4FileData` union: the `data` variant carries
   // either raw bytes or a base64 string, and `url` / `reference` / `text` carry
   // no bytes at all. Only raw bytes are decoded — everything else takes the
@@ -207,7 +207,7 @@ function tokensForImageFilePart(part: LanguageModelV4FilePart): number {
   return IMAGE_TOKEN_FALLBACK;
 }
 
-function tokensForFilePart(part: LanguageModelV4FilePart): number {
+function tokensForFilePart(part: FilePart): number {
   if (part.mediaType.startsWith("image/")) {
     return tokensForImageFilePart(part);
   }
@@ -218,7 +218,7 @@ function tokensForFilePart(part: LanguageModelV4FilePart): number {
   return tokensForChars(metaLen) + FILE_METADATA_OVERHEAD_TOKENS;
 }
 
-function tokensForToolCallPart(part: LanguageModelV4ToolCallPart): number {
+function tokensForToolCallPart(part: ToolCallPart): number {
   // `JSON.stringify(undefined)` returns undefined; default to "{}" for
   // shape-only calls. Args are JSON-encoded by the provider — chars/4 is the
   // same heuristic the provider's tokenizer approximates.
@@ -228,10 +228,7 @@ function tokensForToolCallPart(part: LanguageModelV4ToolCallPart): number {
 }
 
 /** Elements of a tool-result `content` output's `value` array. */
-type ToolResultContentValue = Extract<
-  LanguageModelV4ToolResultPart["output"],
-  { type: "content" }
->["value"];
+type ToolResultContentValue = Extract<ToolResultPart["output"], { type: "content" }>["value"];
 type ToolResultContentItem = ToolResultContentValue[number];
 
 /** Tokens for one tool-result content item, walking file shapes without `JSON.stringify`-ing bytes. */
@@ -281,7 +278,7 @@ function tokensForToolResultContent(items: ToolResultContentValue): number {
   return sum;
 }
 
-function tokensForToolResultPart(part: LanguageModelV4ToolResultPart): number {
+function tokensForToolResultPart(part: ToolResultPart): number {
   const output = part.output;
   switch (output.type) {
     case "text":
@@ -299,11 +296,11 @@ function tokensForToolResultPart(part: LanguageModelV4ToolResultPart): number {
   }
 }
 
-function tokensForTextPart(part: LanguageModelV4TextPart): number {
+function tokensForTextPart(part: TextPart): number {
   return tokensForText(part.text);
 }
 
-function tokensForReasoningPart(part: LanguageModelV4ReasoningPart): number {
+function tokensForReasoningPart(part: ReasoningPart): number {
   return tokensForText(part.text);
 }
 
@@ -319,7 +316,7 @@ function tokensForReasoningPart(part: LanguageModelV4ReasoningPart): number {
  * try to model here. The conversation-store still has the truth from
  * `usage` after the call.
  */
-export function estimateMessageTokens(message: LanguageModelV4Message): number {
+export function estimateMessageTokens(message: Message): number {
   if (message.role === "system") {
     return tokensForText(message.content);
   }

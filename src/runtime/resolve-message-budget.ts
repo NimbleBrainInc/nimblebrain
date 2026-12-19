@@ -1,7 +1,7 @@
-import { estimateToolDescriptionTokens } from "../engine/token-estimate.ts";
-import type { ToolSchema } from "../engine/types.ts";
+import { estimateToolDescriptionTokens } from "../history/token-estimate.ts";
 import { getModelByString } from "../model/catalog.ts";
 import { log } from "../observability/log.ts";
+import type { ToolSchema } from "../run/types.ts";
 import { MAX_TOKEN_ESTIMATE_CORRECTION } from "./token-estimate-correction.ts";
 
 /**
@@ -99,7 +99,7 @@ export interface ResolveMessageBudgetResult {
  * Estimators are intentionally cheap and conservative:
  *   - System prompt: chars/4 (text-only, matches `approxTokens` elsewhere).
  *   - Tool schemas: `estimateToolDescriptionTokens` from
- *     `src/engine/token-estimate.ts` — same estimator the `context.assembled`
+ *     `src/history/token-estimate.ts` — same estimator the `context.assembled`
  *     telemetry uses, so the reported and enforced budgets agree.
  *
  * The reactive-recovery path (engine-side, on a provider-reported overflow)

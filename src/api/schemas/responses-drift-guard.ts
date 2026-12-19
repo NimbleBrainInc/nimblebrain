@@ -14,11 +14,11 @@
 
 import type { ResolvedBrand } from "../../brand/index.ts";
 import type { PlacementEntry } from "../../connectors/runtime/types.ts";
-import type { ContentBlock } from "../../engine/types.ts";
 import type { FileRecord } from "../../files/types.ts";
 import type { OrgRole } from "../../identity/types.ts";
 import type { UserPreferences } from "../../identity/user.ts";
 import type { CatalogModel } from "../../model/catalog.ts";
+import type { ContentBlock } from "../../run/types.ts";
 import type { RunKeySet, RunPublicJwk } from "../../runtime/run-key.ts";
 import type { ChatResult, ModelSlots, TurnUsage } from "../../runtime/types.ts";
 import type { TokenUsage } from "../../usage/types.ts";

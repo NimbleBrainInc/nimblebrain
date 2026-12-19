@@ -1,4 +1,4 @@
-import type { EngineEvent, EventSink } from "../engine/types.ts";
+import type { EngineEvent, EventSink } from "../run/types.ts";
 
 /**
  * Verbose event sink that logs full details to stderr.

@@ -1,5 +1,5 @@
-import type { ConnectorHealthPayload } from "../engine/schemas/events.ts";
-import type { EventSink } from "../engine/types.ts";
+import type { ConnectorHealthPayload } from "../run/events.ts";
+import type { EventSink } from "../run/types.ts";
 import type { JobHandle, Scheduler } from "../scheduling/types.ts";
 import type { McpSource } from "./mcp-source.ts";
 

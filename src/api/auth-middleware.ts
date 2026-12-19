@@ -1,4 +1,3 @@
-import type { EventSink } from "../engine/types.ts";
 import type {
   IdentityProvider,
   TokenGrant,
@@ -7,6 +6,7 @@ import type {
 } from "../identity/provider.ts";
 import { TransientAuthError } from "../identity/provider.ts";
 import { log } from "../observability/log.ts";
+import type { EventSink } from "../run/types.ts";
 
 // ── Middleware ─────────────────────────────────────────────────────
 
