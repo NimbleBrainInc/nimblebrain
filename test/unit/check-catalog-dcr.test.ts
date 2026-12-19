@@ -139,6 +139,93 @@ describe("check-catalog-dcr checkEntry at /authorize", () => {
   });
 });
 
+describe("check-catalog-dcr checkEntry with a client metadata document", () => {
+  const origFetch = globalThis.fetch;
+  afterEach(() => {
+    globalThis.fetch = origFetch;
+  });
+
+  const REDIRECT = "https://nb.example.com/v1/mcp-auth/callback";
+  const DOCUMENT = "https://nb.example.com/v1/mcp-auth/client-metadata.json";
+  const entry = {
+    name: "com.example/mcp",
+    description: "vendor",
+    version: "1.0.0",
+    remotes: [{ type: "streamable-http", url: "https://mcp.example.com/mcp" }],
+    _meta: { "ai.nimblebrain/connector": { auth: "dcr" } },
+  } as Parameters<typeof checkEntry>[0];
+
+  /** A vendor whose registration is closed; `documents` says whether it takes a document. */
+  function vendor(documents: boolean, authorize: (url: URL) => Response) {
+    const seen = { register: 0, clientIds: [] as string[] };
+    const fetchImpl = (async (input: string | URL | Request) => {
+      const url = new URL(input instanceof Request ? input.url : input.toString());
+      if (url.pathname === "/.well-known/oauth-authorization-server") {
+        return Response.json({
+          ...asMetadata("https://mcp.example.com"),
+          ...(documents ? { client_id_metadata_document_supported: true } : {}),
+        });
+      }
+      if (url.pathname === "/register") {
+        seen.register++;
+        return new Response("Maximum number of registered clients reached", { status: 503 });
+      }
+      if (url.pathname === "/authorize") {
+        seen.clientIds.push(url.searchParams.get("client_id") ?? "");
+        return authorize(url);
+      }
+      if (url.pathname === "/mcp") return new Response(null, { status: 401 });
+      return new Response("not found", { status: 404 });
+    }) as typeof fetch;
+    return { fetchImpl, seen };
+  }
+
+  test("a vendor that takes one is probed with the document as client_id, without registering", async () => {
+    const v = vendor(true, () => new Response("consent", { status: 200 }));
+    globalThis.fetch = v.fetchImpl;
+    const r = await checkEntry(entry, REDIRECT, DOCUMENT);
+    expect(formatStatus(r)).toBe("✓ ok (client metadata document + authorize)");
+    expect(v.seen).toEqual({ register: 0, clientIds: [DOCUMENT] });
+  });
+
+  test("a vendor that refuses the document fails", async () => {
+    const v = vendor(true, () => new Response("Unknown client_id", { status: 400 }));
+    globalThis.fetch = v.fetchImpl;
+    const r = await checkEntry(entry, REDIRECT, DOCUMENT);
+    expect(formatStatus(r)).toBe(
+      "✗ FAIL — /authorize rejected our client metadata document: HTTP 400: Unknown client_id",
+    );
+  });
+
+  test("a bot challenge passes, marked unverified", async () => {
+    const v = vendor(
+      true,
+      () => new Response("challenge", { status: 403, headers: { "cf-mitigated": "challenge" } }),
+    );
+    globalThis.fetch = v.fetchImpl;
+    const r = await checkEntry(entry, REDIRECT, DOCUMENT);
+    expect(r.pass).toBe(true);
+    expect(formatStatus(r)).toStartWith("⚠ ok (client metadata document; ");
+  });
+
+  test("with no document given, the same vendor registers, and its closed registration fails", async () => {
+    const v = vendor(true, () => new Response("consent", { status: 200 }));
+    globalThis.fetch = v.fetchImpl;
+    const r = await checkEntry(entry, REDIRECT);
+    expect(r.pass).toBe(false);
+    expect(r.failureReason).toContain("DCR /register rejected");
+    expect(v.seen.register).toBe(1);
+  });
+
+  test("a vendor that does not advertise support registers even when a document is given", async () => {
+    const v = vendor(false, () => new Response("consent", { status: 200 }));
+    globalThis.fetch = v.fetchImpl;
+    const r = await checkEntry(entry, REDIRECT, DOCUMENT);
+    expect(r.pass).toBe(false);
+    expect(v.seen).toEqual({ register: 1, clientIds: [] });
+  });
+});
+
 describe("check-catalog-dcr checkEntry reachability", () => {
   const origFetch = globalThis.fetch;
   afterEach(() => {
