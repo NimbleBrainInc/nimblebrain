@@ -837,6 +837,81 @@ describe("a batch's budget stops", () => {
   });
 });
 
+describe("tool usage (CONTRACT.md §8)", () => {
+  const usd = (amount: string) => ({ amount, unit: "USD" });
+  const searches = (quantity: string, amount: string) => ({
+    server: "acme-search",
+    meter: "search.request",
+    unit: "request",
+    quantity,
+    cost: usd(amount),
+    entries: 1,
+    unpricedEntries: 0,
+  });
+  const pages = (quantity: string) => ({
+    server: "acme-search",
+    meter: "page.render",
+    unit: "page",
+    quantity,
+    entries: 1,
+    unpricedEntries: 1,
+  });
+
+  test("a run keeps the outcome's tool usage, apart from its model cost, on every read", async () => {
+    await ok("create", { manifest: { name: "Digest" }, body: "p" });
+    const { runId } = await ok("run", { taskId: "digest" });
+    const begun = await begin(`r:${runId}`, T0);
+    const toolUsage = [searches("3", "0.0042"), pages("2")];
+    await end(begun, outcome(T0, { costUsd: 0.25, toolUsage }));
+    const read = await ok("run_result", { runId });
+    expect(read.run.toolUsage).toEqual(toolUsage);
+    expect(read.run.costUsd).toBe(0.25);
+    const listed = await ok("runs", { taskId: "digest" });
+    expect(listed.runs[0].toolUsage).toEqual(toolUsage);
+    const status = await ok("status", { taskId: "digest" });
+    expect(status.recentRuns[0].toolUsage).toEqual(toolUsage);
+  });
+
+  test("a run whose outcome reports none carries no tool usage", async () => {
+    await ok("create", { manifest: { name: "Quiet" }, body: "p" });
+    const { runId } = await ok("run", { taskId: "quiet" });
+    await end(await begin(`r:${runId}`, T0), outcome(T0));
+    const read = await ok("run_result", { runId });
+    expect(read.run).not.toHaveProperty("toolUsage");
+  });
+
+  test("a batch item sums its runs' across reruns, and the batch sums its items', exactly", async () => {
+    await ok("create", { manifest: { name: "Bulk" }, body: "p" });
+    const { batch } = await ok("run_batch", {
+      taskId: "bulk",
+      items: [{ i: 0 }, { i: 1 }],
+      concurrency: 2,
+    });
+    const batchId = batch.id as string;
+    const occurrences = (await due(T0)).occurrences;
+    const begunA = { ...(await begin(occurrences[0].ref, T0)), __token: token - 1 };
+    const begunB = { ...(await begin(occurrences[1].ref, T0)), __token: token - 1 };
+    // One item fails, having used something; the other completes.
+    await end(begunA, { ...failed(T0), toolUsage: [searches("0.1", "0.1")] });
+    await end(begunB, outcome(T0, { toolUsage: [searches("0.2", "0.2"), pages("1")] }));
+    await ok("batch_control", { batchId, action: "rerun_failed" });
+    const [again] = (await due(T0 + HOUR)).occurrences;
+    const rerun = { ...(await begin(again.ref, T0 + HOUR)), __token: token - 1 };
+    await end(rerun, outcome(T0 + HOUR, { toolUsage: [searches("0.7", "0.0000001")] }));
+
+    const page = await ok("batch", { batchId, results: true });
+    const rerunItem = page.results.find((r: Answer) => r.previousRunIds?.length === 1);
+    const onceItem = page.results.find((r: Answer) => !r.previousRunIds);
+    expect(rerunItem.toolUsage).toEqual([{ ...searches("0.8", "0.1000001"), entries: 2 }]);
+    expect(onceItem.toolUsage).toEqual([searches("0.2", "0.2"), pages("1")]);
+    expect(page.batch.toolUsage).toEqual([
+      { ...searches("1", "0.3000001"), entries: 3 },
+      pages("1"),
+    ]);
+    expect(page.batch.costUsd).toBeCloseTo(0.03);
+  });
+});
+
 describe("delete_runs", () => {
   test("is the only thing that removes a run: due removes nothing however old", async () => {
     await ok("create", { manifest: { name: "Aged" }, body: "p" });

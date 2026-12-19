@@ -185,15 +185,14 @@ describe("a subscription CLI worker", () => {
 describe("needsConnectionCredential", () => {
   const only = (entry: AgentRuntimeConfig): ExecutionConfig => ({ runtimes: { w: entry } });
 
-  test("a worker outside dev needs one", () => {
-    expect(needsConnectionCredential(only(worker()), false)).toBe(true);
+  test("a worker needs one, under any identity provider", () => {
+    expect(needsConnectionCredential(only(worker()))).toBe(true);
   });
 
-  test("no worker, dev, or only a subscription CLI needs none", () => {
-    expect(needsConnectionCredential(undefined, false)).toBe(false);
-    expect(needsConnectionCredential({}, false)).toBe(false);
-    expect(needsConnectionCredential(only(worker()), true)).toBe(false);
-    expect(needsConnectionCredential(only(worker({ driver: "claude-code" })), false)).toBe(false);
-    expect(needsConnectionCredential(only(worker({ driver: "codex" })), false)).toBe(false);
+  test("no worker, or only a subscription CLI, needs none", () => {
+    expect(needsConnectionCredential(undefined)).toBe(false);
+    expect(needsConnectionCredential({})).toBe(false);
+    expect(needsConnectionCredential(only(worker({ driver: "claude-code" })))).toBe(false);
+    expect(needsConnectionCredential(only(worker({ driver: "codex" })))).toBe(false);
   });
 });

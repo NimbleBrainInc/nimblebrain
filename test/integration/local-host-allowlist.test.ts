@@ -5,16 +5,20 @@
  * A page served under another hostname that resolves to this machine is
  * same-origin to the browser, and its GETs carry no `Origin`, so the route's
  * own checks see nothing unusual; its `Host` names that other hostname. A
- * provider that checks a credential is unaffected.
+ * provider that checks a credential is unaffected. A public, credential-free
+ * route (the run key set, which a worker fetches as `platform`) answers a `GET`
+ * under any host.
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { ApiErrorBody } from "../../src/api/schemas/responses.ts";
+import type { ApiErrorBody, RunKeySetResponse } from "../../src/api/schemas/responses.ts";
 import { type ServerHandle, startServer } from "../../src/api/server.ts";
+import type { ExecutionConfig } from "../../src/config/execution.ts";
 import { DEV_IDENTITY } from "../../src/identity/providers/dev.ts";
+import { RUN_KEY_SET_PATH } from "../../src/runtime/run-key.ts";
 import { Runtime } from "../../src/runtime/runtime.ts";
 import { devProvider } from "../helpers/dev-provider.ts";
 import { createEchoModel } from "../helpers/echo-model.ts";
@@ -24,6 +28,13 @@ import { TEST_IDENTITY, testAuthAdapter } from "../helpers/test-auth-adapter.ts"
 const OTHER_HOST = "other-site.example";
 /** A LAN name an operator lists in `ALLOWED_ORIGINS`. */
 const LAN_ORIGIN = "http://nimblebrain.lan:27246";
+/** A worker beside the runtime, so the dev install makes a run key and serves its set. */
+const WORKER: ExecutionConfig = {
+  default: "nimblebrain-agent",
+  runtimes: {
+    "nimblebrain-agent": { driver: "nimblebrain-agent", url: "http://agent.test:8080/acp" },
+  },
+};
 
 interface Served {
   runtime: Runtime;
@@ -36,6 +47,7 @@ async function serve(
   name: string,
   identityProvider: Parameters<typeof Runtime.start>[0]["identityProvider"],
   member: string,
+  execution?: ExecutionConfig,
 ): Promise<Served> {
   const dir = join(tmpdir(), `nb-host-allowlist-${name}-${Date.now()}`);
   mkdirSync(dir, { recursive: true });
@@ -44,6 +56,7 @@ async function serve(
     languageModel: createEchoModel(),
     logging: { disabled: true },
     workDir: dir,
+    ...(execution ? { execution } : {}),
   });
   const wsId = (await runtime.getWorkspaceStore().create("Acme Corp")).id;
   await runtime.getWorkspaceStore().addMember(wsId, member, "admin");
@@ -113,6 +126,38 @@ describe("without sign-in, requests must address a loopback or configured host",
   it("answers a host named in ALLOWED_ORIGINS", async () => {
     const res = await get(dev, "/v1/bootstrap", { Host: new URL(LAN_ORIGIN).host });
     expect(res.status).toBe(200);
+  });
+});
+
+describe("without sign-in, a public route answers any host", () => {
+  let dev: Served;
+
+  beforeAll(async () => {
+    dev = await serve("public", devProvider, DEV_IDENTITY.id, WORKER);
+  });
+
+  afterAll(async () => {
+    await close(dev);
+  });
+
+  it("serves the run key set to a worker that names the runtime by another host", async () => {
+    const host = { Host: `platform:${dev.handle.port}` };
+    const res = await get(dev, RUN_KEY_SET_PATH, host);
+    expect(res.status).toBe(200);
+    expect((await readJson<RunKeySetResponse>(res)).keys.length).toBeGreaterThan(0);
+
+    const admin = await get(dev, "/v1/bootstrap", host);
+    expect(admin.status).toBe(403);
+    expect((await readJson<ApiErrorBody>(admin)).error).toBe("untrusted_host");
+  });
+
+  it("guards a write to the key set path", async () => {
+    const res = await fetch(`http://127.0.0.1:${dev.handle.port}${RUN_KEY_SET_PATH}`, {
+      method: "POST",
+      headers: { Host: `${OTHER_HOST}:${dev.handle.port}` },
+    });
+    expect(res.status).toBe(403);
+    expect((await readJson<ApiErrorBody>(res)).error).toBe("untrusted_host");
   });
 });
 

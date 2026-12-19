@@ -5,8 +5,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Hono } from "hono";
 import { mcpAuthRoutes } from "../../../src/api/routes/mcp-auth.ts";
-import type { ApiErrorBody, OAuthInitiateResponse } from "../../../src/api/schemas/responses.ts";
+import type {
+  ApiErrorBody,
+  OAuthClientMetadataDocumentResponse,
+  OAuthInitiateResponse,
+} from "../../../src/api/schemas/responses.ts";
 import type { AppContext, AppEnv } from "../../../src/api/types.ts";
+import { oauthClientIdentity } from "../../../src/brand/index.ts";
 import {
   ConnectorAlreadyConnectedError,
   ConnectorBusyError,
@@ -16,6 +21,8 @@ import type { ConnectorInstance } from "../../../src/connectors/runtime/types.ts
 import { IdentityConnectorStore } from "../../../src/identity/connector-store.ts";
 import { FIRST_PARTY_GRANT, type IdentityProvider } from "../../../src/identity/provider.ts";
 import { DEV_IDENTITY } from "../../../src/identity/providers/dev.ts";
+import { _resetBouncerModeForTest } from "../../../src/oauth/bouncer-config.ts";
+import { MCP_CLIENT_METADATA_PATH } from "../../../src/oauth/client-metadata.ts";
 import { mintBrowserBinding } from "../../../src/oauth/flow-binding.ts";
 import { log } from "../../../src/observability/log.ts";
 import type { Runtime } from "../../../src/runtime/runtime.ts";
@@ -1446,6 +1453,78 @@ describe("GET /v1/mcp-auth/callback — owner-aware redirect", () => {
     // Never a workspace-scoped page for a personal connector.
     expect(location).not.toContain("/w/");
     await expect(flowPromise).resolves.toEqual({ code: "code-1" });
+  });
+});
+
+describe("GET /v1/mcp-auth/client-metadata.json", () => {
+  // Every fact the document's URL and callback are resolved from.
+  const ORIGIN_ENV_VARS = [
+    "NB_OAUTH_BOUNCER_CALLBACK_URL",
+    "NB_OAUTH_BOUNCER_TENANT_KEY",
+    "NB_TENANT_ID",
+    "NB_PUBLIC_ORIGIN",
+    "NB_PLATFORM_HOST",
+    "NB_CUSTOM_DOMAIN",
+    "NB_CUSTOM_DOMAIN_CANONICAL",
+    "NB_OAUTH_CLIENT_METADATA_DOCUMENT",
+  ] as const;
+  const DOCUMENT_URL = `https://nb.example.com${MCP_CLIENT_METADATA_PATH}`;
+
+  let savedEnv: Record<string, string | undefined>;
+  let app: Hono<AppEnv>;
+
+  beforeEach(() => {
+    savedEnv = Object.fromEntries(ORIGIN_ENV_VARS.map((k) => [k, process.env[k]]));
+    for (const k of ORIGIN_ENV_VARS) delete process.env[k];
+    _resetBouncerModeForTest();
+    app = makeApp(makeStubLifecycle());
+  });
+
+  afterEach(() => {
+    for (const k of ORIGIN_ENV_VARS) {
+      const v = savedEnv[k];
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+    _resetBouncerModeForTest();
+  });
+
+  test("answers the document as cacheable JSON, with no credential", async () => {
+    process.env.NB_PLATFORM_HOST = "nb.example.com";
+
+    const res = await app.request(DOCUMENT_URL);
+
+    expect(res.status).toBe(200);
+    expect(res.headers.get("Content-Type")).toContain("application/json");
+    expect(res.headers.get("Cache-Control")).toBe("public, max-age=300");
+    const identity = oauthClientIdentity();
+    expect(await readJson<OAuthClientMetadataDocumentResponse>(res)).toEqual({
+      client_id: DOCUMENT_URL,
+      client_name: identity.name,
+      ...(identity.clientUri ? { client_uri: identity.clientUri } : {}),
+      ...(identity.logoUri ? { logo_uri: identity.logoUri } : {}),
+      redirect_uris: ["https://nb.example.com/v1/mcp-auth/callback"],
+      grant_types: ["authorization_code", "refresh_token"],
+      response_types: ["code"],
+      token_endpoint_auth_method: "none",
+    });
+  });
+
+  test("404 when the operator turns the document off", async () => {
+    process.env.NB_PLATFORM_HOST = "nb.example.com";
+    process.env.NB_OAUTH_CLIENT_METADATA_DOCUMENT = "false";
+
+    const res = await app.request(DOCUMENT_URL);
+
+    expect(res.status).toBe(404);
+  });
+
+  test("404 on an http origin: a client_id URL must be https", async () => {
+    process.env.NB_PUBLIC_ORIGIN = "http://localhost:27246";
+
+    const res = await app.request(`http://localhost:27246${MCP_CLIENT_METADATA_PATH}`);
+
+    expect(res.status).toBe(404);
   });
 });
 

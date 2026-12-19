@@ -17,7 +17,7 @@ import type { IdentityProvider, UserIdentity } from "../identity/provider.ts";
 import type { UserStore } from "../identity/user.ts";
 import type { ProvidersConfig } from "../model/registry.ts";
 import type { NotificationsPollConfig } from "../notifications/poll-config.ts";
-import type { TokenUsage } from "../usage/types.ts";
+import type { RunToolUsage, TokenUsage } from "../usage/types.ts";
 import type { WorkspaceStore } from "../workspace/workspace-store.ts";
 import type { AdmissionLease } from "./admission.ts";
 import type { RunTrigger } from "./run-spec.ts";
@@ -651,6 +651,8 @@ export interface TaskResult {
   costUsd: number;
   /** See `RunHandle.unpricedCalls`. */
   unpricedCalls?: number;
+  /** See `RunHandle.toolUsage`. */
+  toolUsage?: RunToolUsage[];
   /**
    * Every skill the run was given, or that missed it, in order: the ones it
    * declared, the ones delivered before a held call or after a promotion, and

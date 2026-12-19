@@ -14,6 +14,7 @@
 
 ### Changed
 
+- A connector sign-in identifies the instance by its client metadata document (`/v1/mcp-auth/client-metadata.json` on an `https` public origin) at a vendor that accepts one, and registers a client dynamically everywhere else. Connections that already hold a registered client keep it. `NB_OAUTH_CLIENT_METADATA_DOCUMENT=false` turns the document off ([docs](https://docs.nimblebrain.ai/config/environment/#public-origin-and-callbacks)).
 - While the datasets plugin is on, a CSV, TSV or Excel sheet over 8 KB reaches the model as its first rows and a note to query the rest, as an attachment and from `files__read`, in place of up to 200 KB of text ([docs](https://docs.nimblebrain.ai/using/spreadsheets/#what-the-model-sees-of-a-table)).
 - A CSV or TSV a tool links to shows in chat as a chip that opens in the Artifacts panel, not as its rows printed in the conversation.
 - Files accepts TSV (`text/tab-separated-values`), and `files.allowedTypes` lists it by default.

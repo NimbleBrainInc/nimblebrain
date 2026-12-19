@@ -22,10 +22,12 @@ export ANTHROPIC_API_KEY=sk-ant-...
 echo '{"auth":{"adapter":"dev"}}' > instance.json
 
 docker compose up
-# Pulls ghcr.io/nimblebraininc/nimblebrain-runtime + nimblebrain-web
+# Pulls ghcr.io/nimblebraininc/nimblebrain-runtime, nimblebrain-agent + nimblebrain-web
 # Web UI:  http://localhost:27246
 # API:     http://localhost:27246/v1/health
 ```
+
+Every turn runs on the `agent` service, a [nimblebrain-agent](https://github.com/NimbleBrainInc/nimblebrain-agent) worker beside the runtime on Compose's internal network. Your model keys stay in the runtime's environment: the worker holds none, and the runtime hands each session the providers to call over its connection, which the worker accepts only when signed with the run key the runtime makes on first boot.
 
 Open `http://localhost:27246` in your browser. The runtime does not start without `instance.json`; for a real identity provider (`oidc` or `workos`), see [instance.json](https://docs.nimblebrain.ai/config/instance-json/).
 

@@ -371,7 +371,8 @@ import { ledgerUsageByRun } from "../usage/aggregate.ts";
 import { callCostUsd, resolveRates } from "../usage/cost.ts";
 import { createProcessLedger, type UsageLedger } from "../usage/ledger.ts";
 import { clearUsageLedger, recordLlmCall, setUsageLedger } from "../usage/record.ts";
-import type { TokenUsage } from "../usage/types.ts";
+import { createToolUsageTally } from "../usage/tool-report.ts";
+import type { RunToolUsage, TokenUsage } from "../usage/types.ts";
 import { canWriteWorkspaceScoped } from "../workspace/authz.ts";
 import { assertWorkspaceRootExists, WorkspaceContext } from "../workspace/context.ts";
 import { schedulePurgeReconcile } from "../workspace/purge-reconcile.ts";
@@ -652,9 +653,10 @@ function runKeyFromRing(ringJson: string, config: Pick<RuntimeConfig, "runs">): 
  * is the only source, and the operator rotates it), no stored key (read by
  * {@link loadRunKey}, so a later boot reuses this one), and a configured runtime
  * that needs a connection credential (`needsConnectionCredential`). A local
- * install with a worker beside it then starts under any identity provider, and
- * the worker verifies against the set the runtime serves. An installation with
- * no worker, or one whose only worker is a subscription CLI, gets none.
+ * install with a worker beside it then starts under any identity provider, the
+ * dev one included, and the worker verifies against the set the runtime
+ * serves. An installation with no worker, or one whose only worker is a
+ * subscription CLI, gets none.
  *
  * The key goes through the configured store, so a sealing backend holds it
  * sealed. Only the `kid` is logged.
@@ -663,11 +665,10 @@ async function provisionRunKey(
   loaded: RunKey | null,
   store: CredentialStore,
   config: Pick<RuntimeConfig, "runs" | "secrets" | "execution">,
-  dev: boolean,
 ): Promise<RunKey | null> {
   if (loaded) return loaded;
   if (config.secrets?.runKeyEnv !== undefined) return null;
-  if (!needsConnectionCredential(config.execution, dev)) return null;
+  if (!needsConnectionCredential(config.execution)) return null;
   const { value, kid } = generateRunKeyRing();
   await store.put({ kind: "instance" }, RUN_KEY_CREDENTIAL, value);
   log.info("[run-key] made and stored the installation's run key for its worker", { kid });
@@ -1499,7 +1500,7 @@ export class Runtime {
     // Built here, where the run key and the identity provider are known, so a
     // runtime entry that cannot run as configured fails the boot.
     const dev = identityProvider instanceof DevIdentityProvider;
-    const runKey = await provisionRunKey(loadedRunKey, credentialStore, config, dev);
+    const runKey = await provisionRunKey(loadedRunKey, credentialStore, config);
     const agentRuntimes = createAgentRuntimes(config.execution, config.agentRuntimes ?? [], {
       resolveModel: resolveModelFn,
       connectionCredential: runKey ? () => runKey.mintConnectionCredential() : null,
@@ -2550,6 +2551,7 @@ export class Runtime {
       usage: handle.usage,
       costUsd: handle.costUsd,
       ...(handle.unpricedCalls ? { unpricedCalls: handle.unpricedCalls } : {}),
+      ...(handle.toolUsage ? { toolUsage: handle.toolUsage } : {}),
       skillsDelivered: handle.skillsDelivered,
       filesWritten: this.takeFilesWritten(handle.runId),
     };
@@ -2961,6 +2963,7 @@ export class Runtime {
         usage: partial.usage(spec.model),
         costUsd: partial.costUsd(),
         ...unpricedOf(partial),
+        ...toolUsageOf(partial),
         skillsDelivered: deliveries.list,
       };
     } finally {
@@ -2984,6 +2987,7 @@ export class Runtime {
       },
       costUsd: partial.costUsd(),
       ...unpricedOf(partial),
+      ...toolUsageOf(partial),
       skillsDelivered: deliveries.list,
     };
   }
@@ -8315,6 +8319,7 @@ function createPartialRunAccumulator(): {
   usage: (model: string) => TurnUsage;
   costUsd: () => number;
   unpricedCalls: () => number;
+  toolUsage: () => RunToolUsage[];
 } {
   const totals = {
     inputTokens: 0,
@@ -8325,6 +8330,7 @@ function createPartialRunAccumulator(): {
     unpricedCalls: 0,
   };
   const toolCalls: RunHandle["toolCalls"] = [];
+  const tally = createToolUsageTally();
   const sink: EventSink = {
     emit(event: EngineEvent): void {
       if (event.type === "llm.done") {
@@ -8359,6 +8365,7 @@ function createPartialRunAccumulator(): {
           ms: data.ms,
           ...(data.held ? { held: data.held } : {}),
         });
+        tally.addCall(data);
       }
     },
   };
@@ -8377,6 +8384,7 @@ function createPartialRunAccumulator(): {
     }),
     costUsd: () => totals.costUsd,
     unpricedCalls: () => totals.unpricedCalls,
+    toolUsage: () => tally.list(),
   };
 }
 
@@ -8384,6 +8392,12 @@ function createPartialRunAccumulator(): {
 function unpricedOf(partial: { unpricedCalls: () => number }): { unpricedCalls?: number } {
   const n = partial.unpricedCalls();
   return n > 0 ? { unpricedCalls: n } : {};
+}
+
+/** A run's tool usage, present only when a call reported any. */
+function toolUsageOf(partial: { toolUsage: () => RunToolUsage[] }): { toolUsage?: RunToolUsage[] } {
+  const rows = partial.toolUsage();
+  return rows.length > 0 ? { toolUsage: rows } : {};
 }
 
 /**

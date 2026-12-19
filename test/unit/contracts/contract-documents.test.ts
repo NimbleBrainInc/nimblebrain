@@ -632,6 +632,79 @@ describe("the tasks contract document", () => {
       const other = { code: "consent_missing", transient: false };
       expect(outcome({ ...notStarted, error: other, ...spend })).toBe(false);
     });
+
+    describe("its tool usage", () => {
+      const row = {
+        server: "acme-search",
+        meter: "search.request",
+        unit: "request",
+        quantity: "3",
+        cost: { amount: "0.0042", unit: "USD" },
+        entries: 3,
+        unpricedEntries: 0,
+      };
+      const usage = (rows: unknown[]) => ({ ...base, toolUsage: rows });
+
+      test("takes rows within the usage report's bounds, at most 64, with or without a cost", () => {
+        expect(outcome(usage([row]))).toBe(true);
+        const { cost: _, ...unpriced } = row;
+        expect(outcome(usage([{ ...unpriced, entries: 2, unpricedEntries: 2 }]))).toBe(true);
+        expect(outcome(usage(Array.from({ length: 64 }, () => row)))).toBe(true);
+        expect(outcome(usage(Array.from({ length: 65 }, () => row)))).toBe(false);
+        expect(outcome(usage([]))).toBe(true);
+      });
+
+      test("refuses a bad decimal, a unit or currency it does not know, and any other field", () => {
+        for (const quantity of ["-1", "1e3", ".5", "01", "1.", "1".repeat(33)]) {
+          expect({ quantity, ok: outcome(usage([{ ...row, quantity }])) }).toEqual({
+            quantity,
+            ok: false,
+          });
+        }
+        expect(outcome(usage([{ ...row, cost: { amount: "0,5", unit: "USD" } }]))).toBe(false);
+        expect(outcome(usage([{ ...row, unit: "credit" }]))).toBe(false);
+        expect(outcome(usage([{ ...row, cost: { amount: "1", unit: "usd" } }]))).toBe(false);
+        expect(outcome(usage([{ ...row, meter: "Search Request" }]))).toBe(false);
+        expect(outcome(usage([{ ...row, server: "" }]))).toBe(false);
+        expect(outcome(usage([{ ...row, status: "final" }]))).toBe(false);
+        expect(outcome(usage([{ ...row, entries: 0 }]))).toBe(false);
+        const { entries: _, ...noEntries } = row;
+        expect(outcome(usage([noEntries]))).toBe(false);
+      });
+
+      test("states the usage report schema's bounds", () => {
+        const report = JSON.parse(
+          readFileSync(resolve(ROOT, "schemas/usage/v1/usage.schema.json"), "utf-8"),
+        ) as {
+          $defs: {
+            decimal: Record<string, unknown>;
+            item: { properties: Record<string, Record<string, unknown>> };
+          };
+        };
+        const item = report.$defs.item.properties;
+        const toolUsage = (
+          doc.$defs.run_outcome as {
+            properties: { toolUsage: { maxItems: number; items: Record<string, unknown> } };
+          }
+        ).properties.toolUsage;
+        expect(toolUsage.maxItems).toBe(64);
+        const props = toolUsage.items.properties as Record<string, Record<string, unknown>>;
+        const bounds = (schema: Record<string, unknown> | undefined) => ({
+          maxLength: schema?.maxLength,
+          pattern: schema?.pattern,
+        });
+        const decimal = bounds(report.$defs.decimal);
+        expect(bounds(props.quantity)).toEqual(decimal);
+        const cost = props.cost?.properties as Record<string, Record<string, unknown>>;
+        expect(bounds(cost.amount)).toEqual(decimal);
+        expect(cost.unit?.pattern).toBe(
+          (item.cost?.properties as Record<string, Record<string, unknown>> | undefined)?.unit
+            ?.pattern,
+        );
+        expect(props.unit?.enum).toEqual(item.unit?.enum);
+        expect(bounds(props.meter)).toEqual(bounds(item.meter));
+      });
+    });
   });
 
   test("end_run takes the outcome by reference and answers closed notices", () => {

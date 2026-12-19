@@ -80,4 +80,30 @@ describe("build inputs are pinned", () => {
     );
     expect(pins).toEqual(Object.fromEntries(manifests.map((path) => [path, `bun@${ci}`])));
   });
+
+  // The release's Compose file runs the agent worker beside the runtime, and
+  // the parity test runs the nimblebrain-agent pin against this runtime, so the
+  // two are one release: Renovate moves them in one PR (its nimblebrain-agent
+  // group).
+  // The docs pages that print a Compose file are held to the same tag.
+  test("the Compose file's agent image is the nimblebrain-agent pin", () => {
+    const pin = JSON.parse(read("package.json")).devDependencies["nimblebrain-agent"];
+    const tag = String(pin).match(/#(v\d+\.\d+\.\d+)$/)?.[1];
+    expect(tag).toBeDefined();
+    const files = [
+      "docker-compose.yml",
+      "docs/src/content/docs/quickstart.mdx",
+      "docs/src/content/docs/installation.mdx",
+      "docs/src/content/docs/deploy/docker.mdx",
+    ];
+    const tags = Object.fromEntries(
+      files.map((path) => [
+        path,
+        read(path).match(
+          /^\s*image:\s*ghcr\.io\/nimblebraininc\/nimblebrain-agent:(\S+)\s*$/m,
+        )?.[1],
+      ]),
+    );
+    expect(tags).toEqual(Object.fromEntries(files.map((path) => [path, tag])));
+  });
 });

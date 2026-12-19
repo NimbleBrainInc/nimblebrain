@@ -6,6 +6,7 @@ import type {
   ResourceArgumentsResolver,
 } from "../../host-resources/index.ts";
 import { resolveUserDisplayName } from "../../identity/user.ts";
+import { mcpClientMetadataUrl } from "../../oauth/client-metadata.ts";
 import { mcpAuthCallbackUrl } from "../../oauth/mcp-callback-url.ts";
 import { isMintedFleetSource } from "../../oauth/minted-credential-provider.ts";
 import { log } from "../../observability/log.ts";
@@ -192,6 +193,7 @@ async function buildUserOAuthProvider(
     ...(ownerDisplayName ? { ownerDisplayName } : {}),
     serverName,
     callbackUrl: mcpAuthCallbackUrl(),
+    clientMetadataUrl: mcpClientMetadataUrl(),
     allowInsecureRemotes: opts?.allowInsecureRemotes === true,
     headlessAuthProbe: ref.headlessAuthProbe === true,
     onInteractiveAuthRequired,
@@ -287,6 +289,7 @@ export async function buildUrlOAuthProvider(
     serverName,
     workspaceContext: wsContext,
     callbackUrl,
+    clientMetadataUrl: mcpClientMetadataUrl(),
     allowInsecureRemotes: opts?.allowInsecureRemotes === true,
     headlessAuthProbe: ref.headlessAuthProbe === true,
     onInteractiveAuthRequired,

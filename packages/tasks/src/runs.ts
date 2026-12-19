@@ -15,6 +15,7 @@ import type {
   RunStatus,
   ToolFailure,
 } from "./model.ts";
+import { sumToolUsage, type ToolUsageRow } from "./tool-usage.ts";
 
 /** How much of the deliverable a run list carries. */
 export const RESULT_PREVIEW_CHARS = 500;
@@ -36,6 +37,7 @@ export interface Outcome {
   toolCalls: Array<{ name: string; ok: boolean; errorReason?: string; ms: number }>;
   filesWritten: Array<{ uri: string; name?: string }>;
   skillsDelivered?: Array<{ name: string; loadedBy: string; status?: string }>;
+  toolUsage?: ToolUsageRow[];
 }
 
 /** A run's whole result, as `run_result` returns it. */
@@ -136,6 +138,7 @@ export function runView(run: RunRecord, input?: unknown): Record<string, unknown
     toolFailures: run.toolFailures,
     costUsd: run.costUsd,
     unpricedCalls: run.unpricedCalls,
+    toolUsage: run.toolUsage,
     spendAccountId: run.spendAccountId,
     input,
     idempotencyKey: run.idempotencyKey,
@@ -359,6 +362,7 @@ export function recordOutcome(
     "spendAccountId",
     "spendStop",
     "unpricedCalls",
+    "toolUsage",
   ] as const) {
     delete record[field];
   }
@@ -375,6 +379,8 @@ export function recordOutcome(
   if (outcome.spendAccountId) record.spendAccountId = outcome.spendAccountId;
   if (outcome.spendStop) record.spendStop = outcome.spendStop;
   if (outcome.unpricedCalls) record.unpricedCalls = outcome.unpricedCalls;
+  const toolUsage = sumToolUsage(outcome.toolUsage);
+  if (toolUsage) record.toolUsage = toolUsage;
   let structured: unknown;
   if (isAssessable(record)) {
     const assessed = assess(outputSchema, outcome.output, outcome.endedAt);

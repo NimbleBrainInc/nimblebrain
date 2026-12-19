@@ -717,6 +717,17 @@ interface Outcome {
   extra?: Obj;
 }
 
+/** One row of an outcome's tool usage, within the usage report schema's bounds. */
+const TOOL_USAGE_ROW: Obj = {
+  server: "acme-search",
+  meter: "search.request",
+  unit: "request",
+  quantity: "3",
+  cost: { amount: "0.0042", unit: "USD" },
+  entries: 3,
+  unpricedEntries: 0,
+};
+
 /** A `run_outcome`, every instant from the fake clock. */
 function outcome(o: Outcome): Obj {
   return {
@@ -2007,6 +2018,9 @@ async function outcomeValidationCase(c: FullCtx, host: Host, person: Conn): Prom
       outcome({ start: t, extra: { spendStop: "exhausted" } }),
       outcome({ start: t, stop: "timeout", extra: { wrapUpLimit: "max_iterations" } }),
       { ...outcome({ start: t }), surprise: 1 },
+      outcome({ start: t, extra: { toolUsage: Array.from({ length: 65 }, () => TOOL_USAGE_ROW) } }),
+      outcome({ start: t, extra: { toolUsage: [{ ...TOOL_USAGE_ROW, quantity: "1e3" }] } }),
+      outcome({ start: t, extra: { toolUsage: [{ ...TOOL_USAGE_ROW, unit: "credit" }] } }),
     ];
     for (const o of bad) {
       const r = await host.conn.call("end_run", { runId, token: 1, outcome: o });
@@ -2135,6 +2149,26 @@ async function runOutcomeCases(
       }),
     );
     assert((await execution(person, runId)) !== "running", "the run did not end");
+  });
+  await h.run("an outcome's tool usage reads back on the run in run_result and runs", async () => {
+    const start = t + 3 * MINUTE;
+    const { runId, occ } = await requestRun(host, person, taskId, start);
+    await beginRun(host, occ, 1, start);
+    const { cost: _, ...unpriced } = TOOL_USAGE_ROW;
+    const rows = [
+      TOOL_USAGE_ROW,
+      { ...unpriced, meter: "page.render", unit: "page", unpricedEntries: 3 },
+    ];
+    await host.end(
+      runId,
+      1,
+      outcome({ start, output: "used", cost: 0.02, extra: { toolUsage: rows } }),
+    );
+    const read = obj((await runResult(person, runId)).run, "run");
+    eq(read.toolUsage, rows, "run_result's run.toolUsage");
+    eq(read.costUsd, 0.02, "run_result's run.costUsd");
+    const listed = list((await okCall(person, "runs", { taskId, limit: 10 })).runs, "runs");
+    eq(listed.find((r) => r.id === runId)?.toolUsage, rows, "runs' toolUsage");
   });
 }
 
@@ -2405,6 +2439,7 @@ async function batchCases(c: FullCtx): Promise<void> {
   const taskId = await createTask(person, { name: taskName(audit, "batch"), inputSchema }, "each");
   await batchValidationCases(c, person, taskId);
   let batchId = "";
+  let firstBatchRun = "";
   await h.run(
     "concurrency bounds the batch's runs, and its budget is a spend account",
     async () => {
@@ -2434,7 +2469,12 @@ async function batchCases(c: FullCtx): Promise<void> {
       );
       assert(Number(usd.sharedBy ?? 1) >= 1, "sharedBy");
       eq((await host.dueAll(t, t + DAY)).occurrences, [], "occurrences while one runs");
-      await host.end(String(answer.runId), 1, outcome({ start: t, output: "done", cost: 0.4 }));
+      firstBatchRun = String(answer.runId);
+      await host.end(
+        firstBatchRun,
+        1,
+        outcome({ start: t, output: "done", cost: 0.4, extra: { toolUsage: [TOOL_USAGE_ROW] } }),
+      );
       const [next] = (await host.dueAll(t + MINUTE, t + DAY)).occurrences;
       assert(next, "no next item");
       const nextWork = obj((await beginRun(host, next, 1, t + MINUTE)).work, "work");
@@ -2470,6 +2510,13 @@ async function batchCases(c: FullCtx): Promise<void> {
       batches.some((b) => b.id === batchId),
       "not listed",
     );
+  });
+  await h.run("batch shows its items' tool usage, and each item its runs'", async () => {
+    const out = await okCall(person, "batch", { batchId, results: true, limit: 10 });
+    eq(obj(out.batch, "batch").toolUsage, [TOOL_USAGE_ROW], "the batch's toolUsage");
+    const item = list(out.results, "results").find((r) => r.runId === firstBatchRun);
+    assert(item, "no item for the ended run");
+    eq(item.toolUsage, [TOOL_USAGE_ROW], "the item's toolUsage");
   });
   await batchControlCases(c, host, person, taskId, batchId);
 }

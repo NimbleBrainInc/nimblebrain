@@ -31,6 +31,7 @@ import type { FileReference } from "../files/types.ts";
 import type { UserIdentity } from "../identity/provider.ts";
 import type { SkillMatch } from "../skills/matcher.ts";
 import type { Skill } from "../skills/types.ts";
+import type { RunToolUsage } from "../usage/types.ts";
 import type { RunLabels } from "./labels.ts";
 import type { RequestContext } from "./request-context.ts";
 import type { SpendAccount } from "./spend.ts";
@@ -304,6 +305,12 @@ export interface RunHandle {
    * non-zero. Their cost is not in `costUsd`, so the cost is incomplete.
    */
   unpricedCalls?: number;
+  /**
+   * What the run's tool calls reported using, one row per (server, meter, unit,
+   * cost currency), present only when a call reported any. Its cost is the
+   * servers', never in `costUsd`.
+   */
+  toolUsage?: RunToolUsage[];
   /** Every skill the run was given, or that missed it, in order. */
   skillsDelivered: SkillDelivery[];
 }

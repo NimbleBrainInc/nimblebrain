@@ -322,6 +322,10 @@ fieldset.filter-bar { border: none; min-width: 0; }
 .tool-io { padding: 4px 0 10px 16px; }
 
 /* Structured deliverable */
+.tool-usage-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 3px; }
+.tool-usage-list li { display: flex; justify-content: space-between; gap: 12px; overflow-wrap: anywhere; }
+.tool-usage-cost { color: var(--color-text-secondary); white-space: nowrap; }
+.tool-usage-compact .sub-heading { margin-top: 10px; }
 .sv-dl { display: grid; grid-template-columns: minmax(110px, max-content) minmax(0, 1fr); gap: 6px 18px; }
 .sv-pair { display: contents; }
 .sv-dl dt { color: var(--color-text-secondary); }

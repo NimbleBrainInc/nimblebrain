@@ -98,9 +98,10 @@
       "groupName": "acp sdk"
     },
     {
-      "description": "nimblebrain-agent is pinned to a release tag (a test-only dev dependency the hosted parity test runs), the release a deployment runs beside this runtime (ADR-0082), so its updates are new releases. No cooldown: it is our own repo.",
+      "description": "nimblebrain-agent is pinned to a release tag (a test-only dev dependency the hosted parity test runs), the release a deployment runs beside this runtime (ADR-0082), so its updates are new releases. The Compose file runs the same release's image, and test/unit/build-pins.test.ts requires the two equal, so they move in one PR. No cooldown: it is our own repo.",
       "matchPackageNames": [
-        "nimblebrain-agent"
+        "nimblebrain-agent",
+        "ghcr.io/nimblebraininc/nimblebrain-agent"
       ],
       "minimumReleaseAge": null,
       "groupName": "nimblebrain-agent"

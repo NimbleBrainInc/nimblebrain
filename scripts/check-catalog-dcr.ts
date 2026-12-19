@@ -42,7 +42,16 @@
  * Intercom, Vercel) that broke at install time. See #200 for the
  * vendor outreach to re-add them.
  *
- * Each entry passes only if all 5 steps succeed. Per-entry pass/fail
+ * **A server that takes a client metadata document** — given the optional
+ * third argument, the URL of a deployment's Client ID Metadata Document, an
+ * entry whose authorization server advertises
+ * `client_id_metadata_document_supported` skips step 4 and runs step 5 with
+ * that URL as the `client_id`, as sign-in on that deployment does. The vendor
+ * fetches the document, so it must be live and list the redirect URI. Without
+ * the argument every entry registers, as sign-in does on a deployment that
+ * offers no document.
+ *
+ * Each entry passes only if every step it runs succeeds. Per-entry pass/fail
  * report; exit 1 if any DCR entry fails.
  *
  * Network-dependent by design — NOT part of `bun run verify` (which is
@@ -63,6 +72,7 @@ import {
   extractWWWAuthenticateParams,
   type FetchLike,
   startAuthorization,
+  validateClientMetadataUrl,
 } from "@modelcontextprotocol/client";
 import { readCatalogServers } from "../src/connectors/catalog/read.ts";
 import {
@@ -73,10 +83,13 @@ import {
 const REQUEST_TIMEOUT_MS = 10_000;
 
 const USAGE =
-  "Usage: bun run scripts/check-catalog-dcr.ts <catalog-file-or-dir> <redirect-uri>\n" +
+  "Usage: bun run scripts/check-catalog-dcr.ts <catalog-file-or-dir> <redirect-uri> [client-metadata-url]\n" +
   "Probe DCR connector entries in the given catalog for install-time rot.\n\n" +
-  "  <redirect-uri>  the https callback the deployment registers with vendors,\n" +
-  "                  e.g. https://nb.example.com/v1/mcp-auth/callback";
+  "  <redirect-uri>         the https callback the deployment registers with vendors,\n" +
+  "                         e.g. https://nb.example.com/v1/mcp-auth/callback\n" +
+  "  [client-metadata-url]  the deployment's live client metadata document,\n" +
+  "                         e.g. https://nb.example.com/v1/mcp-auth/client-metadata.json;\n" +
+  "                         used in place of registration where a vendor takes one";
 
 /**
  * Parse the probe's redirect URI. It is a REQUIRED argument, not a default:
@@ -95,6 +108,22 @@ function parseRedirectUri(raw: string | undefined): string | null {
   }
 }
 
+/**
+ * Parse the optional client metadata document URL by the rule sign-in applies
+ * (`validateClientMetadataUrl`): https with a path. `null` means it was given
+ * and is unusable, which is a usage error, not a silent fall back to
+ * registration.
+ */
+function parseClientMetadataUrl(raw: string | undefined): string | undefined | null {
+  if (!raw) return undefined;
+  try {
+    validateClientMetadataUrl(raw);
+    return raw;
+  } catch {
+    return null;
+  }
+}
+
 export interface CheckResult {
   name: string;
   url: string;
@@ -105,6 +134,8 @@ export interface CheckResult {
   failureReason?: string;
   /** Set on a pass whose last step could not be observed, with the reason. */
   unverified?: string;
+  /** How the entry identified itself at /authorize. */
+  client?: "registered" | "metadata-document";
 }
 
 /**
@@ -130,7 +161,8 @@ async function main(): Promise<void> {
   // the mounted/checked-out catalog you actually want to probe.
   const catalogPath = process.argv[2];
   const redirectUri = parseRedirectUri(process.argv[3]);
-  if (!catalogPath || !redirectUri) {
+  const clientMetadataUrl = parseClientMetadataUrl(process.argv[4]);
+  if (!catalogPath || !redirectUri || clientMetadataUrl === null) {
     console.error(USAGE);
     process.exit(2);
   }
@@ -145,7 +177,9 @@ async function main(): Promise<void> {
     `Probing ${dcrEntries.length} DCR catalog entries (reachability + DCR registration + authorize)…\n`,
   );
 
-  const results = await Promise.all(dcrEntries.map((s) => checkEntry(s, redirectUri)));
+  const results = await Promise.all(
+    dcrEntries.map((s) => checkEntry(s, redirectUri, clientMetadataUrl)),
+  );
 
   // Tabular report. Sort fails first so the eye lands on them.
   results.sort((a, b) => Number(a.pass) - Number(b.pass));
@@ -174,12 +208,21 @@ async function main(): Promise<void> {
 /** The report's STATUS column for one entry. Exported for the offline unit test. */
 export function formatStatus(r: CheckResult): string {
   if (!r.pass) return `✗ FAIL — ${r.failureReason}`;
+  if (r.client === "metadata-document") {
+    return r.unverified
+      ? `⚠ ok (client metadata document; ${r.unverified})`
+      : "✓ ok (client metadata document + authorize)";
+  }
   if (r.unverified) return `⚠ ok (DCR registered; ${r.unverified})`;
   return "✓ ok (DCR + authorize end-to-end)";
 }
 
-/** Run the five probe steps against one entry. Exported for the offline unit test. */
-export async function checkEntry(s: ServerDetail, redirectUri: string): Promise<CheckResult> {
+/** Run the probe steps against one entry. Exported for the offline unit test. */
+export async function checkEntry(
+  s: ServerDetail,
+  redirectUri: string,
+  clientMetadataUrl?: string,
+): Promise<CheckResult> {
   const url = s.remotes![0]!.url;
   const result: CheckResult = {
     name: s.name,
@@ -198,10 +241,36 @@ export async function checkEntry(s: ServerDetail, redirectUri: string): Promise<
   // 2 + 3. OAuth discovery, as sign-in does it.
   const discovered = await discoverAuthServer(url);
   const asMetadata = discovered?.metadata;
+
+  // A server that takes a client metadata document: no registration, as
+  // sign-in skips it. The authorize step is the whole check, so a bot
+  // challenge there leaves nothing verified.
+  if (
+    discovered &&
+    clientMetadataUrl &&
+    asMetadata?.client_id_metadata_document_supported === true &&
+    asMetadata.authorization_endpoint
+  ) {
+    result.client = "metadata-document";
+    result.authorizationEndpoint = asMetadata.authorization_endpoint;
+    const authResult = await probeAuthorize(discovered, clientMetadataUrl, redirectUri);
+    if (!authResult.ok) {
+      result.failureReason = `/authorize rejected our client metadata document: ${authResult.message}`;
+      return result;
+    }
+    result.pass = true;
+    if (authResult.challenged) {
+      result.unverified =
+        "/authorize is behind a bot challenge, so the document and redirect check is unverified";
+    }
+    return result;
+  }
+
   if (!discovered || typeof asMetadata?.registration_endpoint !== "string") {
     result.failureReason = "no AS metadata advertised registration_endpoint (RFC 7591)";
     return result;
   }
+  result.client = "registered";
   result.registrationEndpoint = asMetadata.registration_endpoint;
   if (asMetadata.authorization_endpoint) {
     result.authorizationEndpoint = asMetadata.authorization_endpoint;
@@ -452,8 +521,9 @@ async function probeAuthorize(
     });
     // 2xx (login page) or 3xx (redirect to vendor login) = pass.
     if (res.status < 400) return { ok: true };
-    // The vendor never saw the request, so this is not a rejection. Registration
-    // already accepted the redirect URI, which is the step most allowlists check.
+    // The vendor never saw the request, so this is not a rejection. For a
+    // registered client, registration already accepted the redirect URI, which
+    // is the step most allowlists check.
     if (isBotChallenge(res)) return { ok: true, challenged: true };
     const body = (await res.text()).slice(0, 200).replace(/\s+/g, " ").trim();
     return { ok: false, message: `HTTP ${res.status}: ${body}` };

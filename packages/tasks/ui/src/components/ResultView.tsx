@@ -24,6 +24,7 @@ import { RunBadge } from "./RunBadge.tsx";
 import { Elapsed, RunSteps } from "./RunSteps.tsx";
 import { Section, Sections, SummaryStrip, type Tile } from "./Section.tsx";
 import { asJson, ResultPreview } from "./StructuredView.tsx";
+import { ToolUsageList } from "./ToolUsage.tsx";
 import { RunDeliveries } from "./Deliveries.tsx";
 import { useOffers } from "../useOffers.ts";
 
@@ -157,10 +158,11 @@ function OutcomeDetail({ run }: { run?: TaskRun }) {
   );
 }
 
-/** What the run cost: its model calls, and the tokens. */
-function CostDetail({ run, result }: { run?: TaskRun; result: TaskRunResult | null }) {
+/** What the run cost: its model calls, the tokens, and what its tool calls reported using. */
+export function CostDetail({ run, result }: { run?: TaskRun; result: TaskRunResult | null }) {
   return (
-    <dl className="sv-dl">
+    <>
+      <dl className="sv-dl">
       <div className="sv-pair">
         <dt>Run</dt>
         <dd>{run?.costUsd !== undefined ? formatUsd(run.costUsd) : "Not recorded"}</dd>
@@ -182,7 +184,9 @@ function CostDetail({ run, result }: { run?: TaskRun; result: TaskRunResult | nu
         <dt>Steps</dt>
         <dd>{run?.iterations ?? result?.usage?.iterations ?? "—"}</dd>
       </div>
-    </dl>
+      </dl>
+      <ToolUsageList rows={run?.toolUsage} />
+    </>
   );
 }
 

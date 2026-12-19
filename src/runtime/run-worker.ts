@@ -74,6 +74,7 @@ import {
 } from "../providers/queue/types.ts";
 import type { JobHandle, JobResult, Scheduler } from "../scheduling/types.ts";
 import type { MeteredRun } from "../usage/aggregate.ts";
+import type { RunToolUsage } from "../usage/types.ts";
 import { deliveryRetryDelayMs, MAX_DELIVERY_ATTEMPTS } from "../util/delivery-attempts.ts";
 import type { AdmissionLease, RunAdmission } from "./admission.ts";
 import {
@@ -184,6 +185,8 @@ export interface RunOutcome {
   spendStop?: "exhausted" | "reserved";
   limits?: { maxIterations?: number; maxInputTokens?: number; maxRunDurationMs?: number };
   skillsDelivered?: Array<{ name: string; loadedBy: string; status?: string }>;
+  /** What its tool calls reported using, summed per server, meter, unit and currency. */
+  toolUsage?: RunToolUsage[];
 }
 
 /** The work spec of a run answer (`work_spec`, kind `agent`). */
@@ -339,6 +342,21 @@ function loadOutcomeValidator(): ValidateFunction<RunOutcome> {
   ) as Record<string, unknown>;
   return contractSchemas(doc).def<RunOutcome>("run_outcome");
 }
+
+/**
+ * One row of the outcome's `toolUsage`, as the document states it. The rows are summed from
+ * reports the host validated, yet a sum can outgrow the decimal bound and a ledger line read
+ * back can be anything, so each row is held to it before it joins the outcome.
+ */
+function loadToolUsageRowValidator(): ValidateFunction<RunToolUsage> {
+  const doc = JSON.parse(
+    readFileSync(join(CONTRACTS_DIR, "tasks", "v1", "contract.json"), "utf-8"),
+  ) as Record<string, unknown>;
+  return contractSchemas(doc).def<RunToolUsage>("run_outcome/properties/toolUsage/items");
+}
+
+/** The most rows the outcome's `toolUsage` carries (`run_outcome`'s `maxItems`). */
+export const MAX_OUTCOME_TOOL_USAGE = 64;
 
 /**
  * The most a work spec's `input` and its `outputSchema` may each be, in serialized size
@@ -623,6 +641,30 @@ function doorRequest(
 /** Create the worker. Nothing runs until {@link RunWorker.start}. */
 export function createRunWorker(deps: RunWorkerDeps): RunWorker {
   const outcomeValid = loadOutcomeValidator();
+  const toolUsageRowValid = loadToolUsageRowValidator();
+
+  /**
+   * A run's tool usage as the outcome carries it: the rows that fit the document, at most
+   * {@link MAX_OUTCOME_TOOL_USAGE}, the first ones kept. Anything left out is logged once;
+   * it never fails the outcome. Absent when no row is left.
+   */
+  function outcomeToolUsage(
+    runId: string,
+    rows: readonly RunToolUsage[] | undefined,
+  ): { toolUsage?: RunToolUsage[] } {
+    if (!rows?.length) return {};
+    const fit = rows.filter((row) => toolUsageRowValid(row));
+    const kept = fit.slice(0, MAX_OUTCOME_TOOL_USAGE);
+    if (kept.length < rows.length) {
+      log.warn("[run-worker] a run's tool usage was cut to what its outcome carries", {
+        runId,
+        rows: rows.length,
+        outOfBounds: rows.length - fit.length,
+        overCap: fit.length - kept.length,
+      });
+    }
+    return kept.length > 0 ? { toolUsage: kept } : {};
+  }
   const workerId = deps.workerId ?? `worker_${crypto.randomUUID().slice(0, 12)}`;
 
   const now = deps.now ?? Date.now;
@@ -1352,6 +1394,7 @@ export function createRunWorker(deps: RunWorkerDeps): RunWorker {
       toolCalls: contractToolCalls(result.toolCalls),
       filesWritten: result.filesWritten.slice(0, MAX_FILES),
       limits: limitsOf(limits),
+      ...outcomeToolUsage(result.runId, result.toolUsage),
     };
     return { ...outcome, ...outcomeDetail(result, stop.stopReason) };
   }
@@ -1463,6 +1506,7 @@ export function createRunWorker(deps: RunWorkerDeps): RunWorker {
       },
       usage: { inputTokens: metered?.inputTokens ?? 0, outputTokens: metered?.outputTokens ?? 0 },
       costUsd: Math.max(0, metered?.costUsd ?? 0),
+      ...outcomeToolUsage(interrupted.runId, metered?.toolUsage),
       toolCalls: [],
       filesWritten: [],
     };

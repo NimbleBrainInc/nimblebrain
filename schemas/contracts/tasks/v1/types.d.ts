@@ -594,6 +594,30 @@ export type StatusOutput = {
     toolCalls?: number;
     costUsd?: number;
     unpricedCalls?: number;
+    /** What its tool calls reported using, one row per server, meter, unit and currency; absent when none reported. */
+    toolUsage?: {
+      /** The connector's server name the calls went to. */
+      server: string;
+      /** The server's dotted meter name, shown as text. */
+      meter: string;
+      /** What one of quantity is. Known values: request, result, page, token, check, second, byte. Any other is unknown (CONTRACT.md §4). */
+      unit: string;
+      /** A non-negative decimal string: the exact sum of the entries' quantities. */
+      quantity: string;
+      /** What the provider said the entries cost, in one currency. Never converted, and never in costUsd. */
+      cost?: {
+        /** A non-negative decimal string, summed exactly. */
+        amount: string;
+        /** An ISO 4217 currency code. */
+        unit: string;
+        [key: string]: unknown;
+      };
+      /** Report entries summed. */
+      entries?: number;
+      /** Of those, the entries with no cost. */
+      unpricedEntries?: number;
+      [key: string]: unknown;
+    }[];
     spendAccountId?: string;
     input?: unknown;
     idempotencyKey?: string;
@@ -733,6 +757,30 @@ export type RunResultOutput = {
     toolCalls?: number;
     costUsd?: number;
     unpricedCalls?: number;
+    /** What its tool calls reported using, one row per server, meter, unit and currency; absent when none reported. */
+    toolUsage?: {
+      /** The connector's server name the calls went to. */
+      server: string;
+      /** The server's dotted meter name, shown as text. */
+      meter: string;
+      /** What one of quantity is. Known values: request, result, page, token, check, second, byte. Any other is unknown (CONTRACT.md §4). */
+      unit: string;
+      /** A non-negative decimal string: the exact sum of the entries' quantities. */
+      quantity: string;
+      /** What the provider said the entries cost, in one currency. Never converted, and never in costUsd. */
+      cost?: {
+        /** A non-negative decimal string, summed exactly. */
+        amount: string;
+        /** An ISO 4217 currency code. */
+        unit: string;
+        [key: string]: unknown;
+      };
+      /** Report entries summed. */
+      entries?: number;
+      /** Of those, the entries with no cost. */
+      unpricedEntries?: number;
+      [key: string]: unknown;
+    }[];
     spendAccountId?: string;
     input?: unknown;
     idempotencyKey?: string;
@@ -853,6 +901,30 @@ export type RunsOutput = {
     toolCalls?: number;
     costUsd?: number;
     unpricedCalls?: number;
+    /** What its tool calls reported using, one row per server, meter, unit and currency; absent when none reported. */
+    toolUsage?: {
+      /** The connector's server name the calls went to. */
+      server: string;
+      /** The server's dotted meter name, shown as text. */
+      meter: string;
+      /** What one of quantity is. Known values: request, result, page, token, check, second, byte. Any other is unknown (CONTRACT.md §4). */
+      unit: string;
+      /** A non-negative decimal string: the exact sum of the entries' quantities. */
+      quantity: string;
+      /** What the provider said the entries cost, in one currency. Never converted, and never in costUsd. */
+      cost?: {
+        /** A non-negative decimal string, summed exactly. */
+        amount: string;
+        /** An ISO 4217 currency code. */
+        unit: string;
+        [key: string]: unknown;
+      };
+      /** Report entries summed. */
+      entries?: number;
+      /** Of those, the entries with no cost. */
+      unpricedEntries?: number;
+      [key: string]: unknown;
+    }[];
     spendAccountId?: string;
     input?: unknown;
     idempotencyKey?: string;
@@ -1103,6 +1175,30 @@ export type RunBatchOutput = {
     sharing?: number;
     budgetUsd?: number;
     costUsd?: number;
+    /** What its items' runs' tool calls reported using, summed; absent when none reported. */
+    toolUsage?: {
+      /** The connector's server name the calls went to. */
+      server: string;
+      /** The server's dotted meter name, shown as text. */
+      meter: string;
+      /** What one of quantity is. Known values: request, result, page, token, check, second, byte. Any other is unknown (CONTRACT.md §4). */
+      unit: string;
+      /** A non-negative decimal string: the exact sum of the entries' quantities. */
+      quantity: string;
+      /** What the provider said the entries cost, in one currency. Never converted, and never in costUsd. */
+      cost?: {
+        /** A non-negative decimal string, summed exactly. */
+        amount: string;
+        /** An ISO 4217 currency code. */
+        unit: string;
+        [key: string]: unknown;
+      };
+      /** Report entries summed. */
+      entries?: number;
+      /** Of those, the entries with no cost. */
+      unpricedEntries?: number;
+      [key: string]: unknown;
+    }[];
     stopWhen?: {
       minPassRate: number;
       afterItems: number;
@@ -1180,6 +1276,30 @@ export type BatchOutput = {
     sharing?: number;
     budgetUsd?: number;
     costUsd?: number;
+    /** What its items' runs' tool calls reported using, summed; absent when none reported. */
+    toolUsage?: {
+      /** The connector's server name the calls went to. */
+      server: string;
+      /** The server's dotted meter name, shown as text. */
+      meter: string;
+      /** What one of quantity is. Known values: request, result, page, token, check, second, byte. Any other is unknown (CONTRACT.md §4). */
+      unit: string;
+      /** A non-negative decimal string: the exact sum of the entries' quantities. */
+      quantity: string;
+      /** What the provider said the entries cost, in one currency. Never converted, and never in costUsd. */
+      cost?: {
+        /** A non-negative decimal string, summed exactly. */
+        amount: string;
+        /** An ISO 4217 currency code. */
+        unit: string;
+        [key: string]: unknown;
+      };
+      /** Report entries summed. */
+      entries?: number;
+      /** Of those, the entries with no cost. */
+      unpricedEntries?: number;
+      [key: string]: unknown;
+    }[];
     stopWhen?: {
       minPassRate: number;
       afterItems: number;
@@ -1215,6 +1335,30 @@ export type BatchOutput = {
     degraded?: boolean;
     inputSummary?: string;
     costUsd?: number;
+    /** What its runs' tool calls reported using, summed across reruns; absent when none reported. */
+    toolUsage?: {
+      /** The connector's server name the calls went to. */
+      server: string;
+      /** The server's dotted meter name, shown as text. */
+      meter: string;
+      /** What one of quantity is. Known values: request, result, page, token, check, second, byte. Any other is unknown (CONTRACT.md §4). */
+      unit: string;
+      /** A non-negative decimal string: the exact sum of the entries' quantities. */
+      quantity: string;
+      /** What the provider said the entries cost, in one currency. Never converted, and never in costUsd. */
+      cost?: {
+        /** A non-negative decimal string, summed exactly. */
+        amount: string;
+        /** An ISO 4217 currency code. */
+        unit: string;
+        [key: string]: unknown;
+      };
+      /** Report entries summed. */
+      entries?: number;
+      /** Of those, the entries with no cost. */
+      unpricedEntries?: number;
+      [key: string]: unknown;
+    }[];
     error?: string;
     /** A run of the item with what was left of the batch's budget to itself could not pay for it (its outcome's spendStop was exhausted), so it was settled rather than run again. Known values: exceeds_share. Any other is unknown (CONTRACT.md §4). */
     errorCode?: string;
@@ -1267,6 +1411,30 @@ export type BatchesOutput = {
     sharing?: number;
     budgetUsd?: number;
     costUsd?: number;
+    /** What its items' runs' tool calls reported using, summed; absent when none reported. */
+    toolUsage?: {
+      /** The connector's server name the calls went to. */
+      server: string;
+      /** The server's dotted meter name, shown as text. */
+      meter: string;
+      /** What one of quantity is. Known values: request, result, page, token, check, second, byte. Any other is unknown (CONTRACT.md §4). */
+      unit: string;
+      /** A non-negative decimal string: the exact sum of the entries' quantities. */
+      quantity: string;
+      /** What the provider said the entries cost, in one currency. Never converted, and never in costUsd. */
+      cost?: {
+        /** A non-negative decimal string, summed exactly. */
+        amount: string;
+        /** An ISO 4217 currency code. */
+        unit: string;
+        [key: string]: unknown;
+      };
+      /** Report entries summed. */
+      entries?: number;
+      /** Of those, the entries with no cost. */
+      unpricedEntries?: number;
+      [key: string]: unknown;
+    }[];
     stopWhen?: {
       minPassRate: number;
       afterItems: number;
@@ -1329,6 +1497,30 @@ export type BatchControlOutput = {
     sharing?: number;
     budgetUsd?: number;
     costUsd?: number;
+    /** What its items' runs' tool calls reported using, summed; absent when none reported. */
+    toolUsage?: {
+      /** The connector's server name the calls went to. */
+      server: string;
+      /** The server's dotted meter name, shown as text. */
+      meter: string;
+      /** What one of quantity is. Known values: request, result, page, token, check, second, byte. Any other is unknown (CONTRACT.md §4). */
+      unit: string;
+      /** A non-negative decimal string: the exact sum of the entries' quantities. */
+      quantity: string;
+      /** What the provider said the entries cost, in one currency. Never converted, and never in costUsd. */
+      cost?: {
+        /** A non-negative decimal string, summed exactly. */
+        amount: string;
+        /** An ISO 4217 currency code. */
+        unit: string;
+        [key: string]: unknown;
+      };
+      /** Report entries summed. */
+      entries?: number;
+      /** Of those, the entries with no cost. */
+      unpricedEntries?: number;
+      [key: string]: unknown;
+    }[];
     stopWhen?: {
       minPassRate: number;
       afterItems: number;
@@ -1590,6 +1782,28 @@ export type RunOutcome = {
   costUsd: number;
   /** Model calls with no known rates, not in costUsd. */
   unpricedCalls?: number;
+  /** What the run's tool calls reported using, one row per (server, meter, unit, cost currency or none). Its cost is the servers' and stays out of costUsd. */
+  toolUsage?: {
+    /** The connector's server name the calls went to. */
+    server: string;
+    /** The server's dotted meter name. */
+    meter: string;
+    /** What one of quantity is. */
+    unit: "request" | "result" | "page" | "token" | "check" | "second" | "byte";
+    /** The exact sum of the entries' quantities. */
+    quantity: string;
+    /** What the provider said the entries cost. Never in costUsd. */
+    cost?: {
+      /** The exact sum of the entries' costs. */
+      amount: string;
+      /** An ISO 4217 code. */
+      unit: string;
+    };
+    /** Report entries summed into the row. */
+    entries: number;
+    /** Of those, the entries with no cost. */
+    unpricedEntries: number;
+  }[];
   /** With spend_limit, or not_started with error.code spend_limit: the account that stopped it, one the spec named or one the host holds. */
   spendAccountId?: string;
   /** With spend_limit, or not_started with error.code spend_limit: exhausted, the account's balance could not pay for another call; reserved, other runs' reservations held what was left. */

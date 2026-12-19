@@ -8,6 +8,7 @@ import { PageHeader } from "./Chrome.tsx";
 import { RunBadge } from "./RunBadge.tsx";
 import { Section, Sections } from "./Section.tsx";
 import { ResultPreview, readsStructured } from "./StructuredView.tsx";
+import { ToolUsageList } from "./ToolUsage.tsx";
 
 /** Rows per page of results. */
 const PAGE = 50;
@@ -109,6 +110,7 @@ export function BatchPane({
           <Section title="Progress">
             <BatchProgress batch={batch} />
             {batch.pause && <div className="batch-note">{batch.pause.message}</div>}
+            <ToolUsageList rows={batch.toolUsage} compact />
           </Section>
           {error && <div className="error-banner">{error}</div>}
           <Section
