@@ -84,7 +84,8 @@ Cursor, or any other MCP client. That's a regression.
 Every tool's `inputSchema` is a fully typed JSON Schema. The lint enforces:
 
 - Top-level `inputSchema.type === "object"` with `properties` declared.
-- Every nested property of type `"object"` declares `properties`.
+- Every nested property of type `"object"` declares `properties`, or is a
+  map with typed values (`Type.Record`, which compiles to `patternProperties`).
 - Every property of type `"array"` declares `items`.
 
 Beyond what the lint catches, you SHOULD also:

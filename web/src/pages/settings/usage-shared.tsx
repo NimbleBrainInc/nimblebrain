@@ -81,8 +81,13 @@ export function resolveRangePreset(preset: RangePreset, now: Date = new Date()):
 
 // ── Dimensions ─────────────────────────────────────────────────────
 
-/** The dimensions the page can chart and tabulate by. */
-export type UsageDimension = "model" | "workspace" | "user" | "origin";
+/**
+ * The dimensions the page can chart and tabulate by: the fixed ones, and one
+ * per run label key the report lists (`label:<key>`), which the report is asked
+ * for as the `label` dimension with that key.
+ */
+export type LabelDimension = `label:${string}`;
+export type UsageDimension = "model" | "workspace" | "user" | "origin" | LabelDimension;
 
 export const DIMENSION_OPTIONS: { value: UsageDimension; label: string }[] = [
   { value: "model", label: "Model" },
@@ -99,8 +104,10 @@ export const ORIGIN_LABELS: Record<string, string> = {
   direct: "Direct",
 };
 
-/** The dimensions the tool usage table can be grouped by (`toolGroupBy`). */
-export type ToolDimension = NonNullable<UsageReportInput["toolGroupBy"]>;
+/** The dimensions the tool usage table can be grouped by (`toolGroupBy`), a label key's included. */
+export type ToolDimension =
+  | Exclude<NonNullable<UsageReportInput["toolGroupBy"]>, "label">
+  | LabelDimension;
 
 export const TOOL_DIMENSION_OPTIONS: { value: ToolDimension; label: string }[] = [
   { value: "server", label: "Server" },
@@ -110,6 +117,45 @@ export const TOOL_DIMENSION_OPTIONS: { value: ToolDimension; label: string }[] =
   { value: "client", label: "Client" },
   { value: "origin", label: "Origin" },
 ];
+
+/** The dimension that groups by the run label `key`. */
+export function labelDimension(key: string): LabelDimension {
+  return `label:${key}`;
+}
+
+/** The label key a dimension groups by, or undefined for a fixed dimension. */
+export function labelKeyOf(dimension: UsageDimension | ToolDimension): string | undefined {
+  return dimension.startsWith("label:") ? dimension.slice("label:".length) : undefined;
+}
+
+/**
+ * The options a picker offers: its fixed dimensions, then one per label key,
+ * shown as `Label: <key>`. The selected label dimension stays offered when the
+ * report no longer lists its key, as the model filter keeps its selection.
+ */
+export function withLabelOptions<D extends UsageDimension | ToolDimension>(
+  fixed: { value: D; label: string }[],
+  labelKeys: readonly string[],
+  selected: D,
+): { value: D | LabelDimension; label: string }[] {
+  const selectedKey = labelKeyOf(selected);
+  const keys =
+    selectedKey !== undefined && !labelKeys.includes(selectedKey)
+      ? [...labelKeys, selectedKey]
+      : labelKeys;
+  return [...fixed, ...keys.map((key) => ({ value: labelDimension(key), label: `Label: ${key}` }))];
+}
+
+/** A dimension's name in a heading or column: a label dimension is named by its key. */
+export function dimensionName(
+  dimension: UsageDimension | ToolDimension,
+  fixed: { value: string; label: string }[],
+): string {
+  return labelKeyOf(dimension) ?? fixed.find((o) => o.value === dimension)?.label ?? dimension;
+}
+
+/** How a row of lines without the grouped label reads. */
+export const UNLABELLED = "Unlabelled";
 
 // ── Tool usage decimals ────────────────────────────────────────────
 //

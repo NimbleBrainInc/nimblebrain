@@ -211,17 +211,30 @@ produces, model and tool alike, without interpreting them.** This is the shape
 spend accounts already have: the source names ids, and the door never reads their
 meaning.
 
-The source that knows what a run is about sets them. A task names its task and its
-batch, and a task definition may map fields of its input to labels, so every run
-over one customer record carries the same value, and that record's usage is one
-filtered read of the ledger across any number of runs and tasks. A definition that
-maps fields is refused when it is written unless each mapped key meets the key
-rule, the mapped keys and the labels the task sets itself fit within the count, and
-each field's input schema bounds it to a string within the value limit, so no input
-that passes the task's schema can produce a run the door refuses. A conversation
-names none, and a call at the MCP endpoint, which belongs to no run, carries none.
-Totals are computed on read by filtering and grouping on labels; nothing is rolled
-up in advance.
+The work splits along that line:
+
+- **The kernel's part.** The door checks a description's labels against the bounds
+  and refuses one out of them before the run starts. It carries the labels in the
+  run's context and stamps them on every ledger line the run produces: its model
+  calls, its tool calls' usage reports, and its connector calls. It branches on no
+  key, parses no value, and derives no label of its own.
+- **The source's part.** A source derives its runs' labels, because only the source
+  knows what a run is about. For tasks that is the tasks contract's work spec, which
+  the plugin fills from the task, its batch, and the input fields the task
+  definition maps to labels. The plugin checks the mapping when the definition is
+  written: it refuses a definition unless each mapped key meets the key rule, the
+  mapped keys and the labels the task sets itself fit within the count, and each
+  mapped field's input schema bounds it to a string within the value limit, so no
+  input that passes the task's schema produces a run the door refuses.
+
+So every run over one customer record carries the same value, and that record's
+usage is one filtered read of the ledger across any number of runs and tasks. A
+conversation names none, and a call at the MCP endpoint, which belongs to no run,
+carries none. Totals are computed on read by filtering and grouping on labels;
+nothing is rolled up in advance. Labels are stamped when a line is written, not
+joined from run records when it is read: run records are pruned on their own
+retention, shorter than the ledger's, and the ledger reads without a tasks plugin
+bound.
 
 A call made on a run's behalf after it ends, such as the assessment of its
 deliverable, carries that run's labels.

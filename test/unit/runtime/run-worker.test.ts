@@ -17,7 +17,7 @@ import type {
 } from "../../../src/providers/consent/types.ts";
 import type { Claim, EnqueueRequest, WorkQueue } from "../../../src/providers/queue/types.ts";
 import { createRunAdmission } from "../../../src/runtime/admission.ts";
-import { BudgetNeedsGatewayError } from "../../../src/runtime/errors.ts";
+import { BudgetNeedsGatewayError, RunLabelsInvalidError } from "../../../src/runtime/errors.ts";
 import { createRunConsentLedger } from "../../../src/runtime/run-consent.ts";
 import {
   createRunWorker,
@@ -830,6 +830,21 @@ describe("run worker — run consent", () => {
     expect(end?.outcome.stopReason).toBe("not_started");
     expect(end?.outcome.error).toEqual({
       code: "internal",
+      transient: false,
+      message: refusal.message,
+    });
+  });
+
+  it("labels the door refuses end the run not_started, work_invalid, a lasting failure", async () => {
+    const refusal = new RunLabelsInvalidError('label "Campaign" has a key outside [a-z0-9._-]');
+    const { end } = await runAnswered(run(), {
+      execute: async () => {
+        throw refusal;
+      },
+    });
+    expect(end?.outcome.stopReason).toBe("not_started");
+    expect(end?.outcome.error).toEqual({
+      code: "work_invalid",
       transient: false,
       message: refusal.message,
     });

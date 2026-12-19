@@ -400,6 +400,7 @@ import {
   WorkspaceMembershipRevokedError,
 } from "./errors.ts";
 import { IdentityToolRouter } from "./identity-tool-router.ts";
+import { assertRunLabels } from "./labels.ts";
 import { warnOfLegacyData } from "./legacy-data.ts";
 import { modelGatewayFetch } from "./model-gateway-fetch.ts";
 import { type GatewayProviders, watchGatewayProviders } from "./model-gateway-providers.ts";
@@ -2474,6 +2475,7 @@ export class Runtime {
           : {}),
         ...(request.spendAccounts ? { spendAccounts: request.spendAccounts } : {}),
       },
+      ...(request.labels !== undefined ? { labels: request.labels } : {}),
       model: this.resolveRequestModelString(request.model),
       ...(request.thinkingEffort ? { thinkingEffort: request.thinkingEffort } : {}),
       ...(request.signal ? { signal: request.signal } : {}),
@@ -2562,6 +2564,10 @@ export class Runtime {
     // No run is composed over a runtime still assembling its registries. See
     // `_bootReady`. Optional because a prototype-built test double has no fields.
     await this._bootReady?.promise;
+    // The description's own bounds first: labels out of bounds refuse the run
+    // before anything is checked, appended, or started. The door reads no key
+    // and parses no value (`src/runtime/labels.ts`).
+    assertRunLabels(spec.labels);
     const { ownerId } = spec.principal;
     const binding = spec.conversation;
     // A run with a person in the loop. The only axis `trigger` decides: it
@@ -8053,6 +8059,8 @@ function buildRunContext(
     // conversation of a one-shot run correctly gets nothing.
     ...(spec.conversation ? { conversationId: spec.conversation.conversation.id } : { runId }),
     credentialSubject: runId,
+    // Stamped on every ledger line the run produces, never read here.
+    ...(spec.labels && Object.keys(spec.labels).length > 0 ? { labels: { ...spec.labels } } : {}),
     // Unattended runs bar every tool a contract marks `unattended: "refused"`
     // at tool-dispatch depth. Rides the ALS context and is preserved across
     // the per-call restamp, so the bound source refuses them (and stamps

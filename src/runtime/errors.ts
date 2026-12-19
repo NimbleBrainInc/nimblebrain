@@ -239,3 +239,16 @@ export class BudgetNeedsGatewayError extends Error {
     this.name = "BudgetNeedsGatewayError";
   }
 }
+
+/**
+ * Thrown at the door, before a run starts, when its description names labels
+ * out of bounds (`checkRunLabels`, `src/runtime/labels.ts`). The source chose
+ * them, so retrying the same description cannot fix it.
+ */
+export class RunLabelsInvalidError extends Error {
+  readonly code = "run_labels_invalid";
+  constructor(public readonly reason: string) {
+    super(`The run's labels are out of bounds: ${reason}, so the run did not start.`);
+    this.name = "RunLabelsInvalidError";
+  }
+}

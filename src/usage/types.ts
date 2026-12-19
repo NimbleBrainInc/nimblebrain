@@ -153,6 +153,12 @@ export interface ModelUsageLedgerEntry {
    * NimbleBrain measured (ADR-0056).
    */
   runtime?: string;
+  /**
+   * The labels of the run that produced this line (`RunSpec.labels`), as its
+   * source named them. Absent when the run carried none, and on every line
+   * outside a run (a chat, a door's call).
+   */
+  labels?: Record<string, string>;
   /** Resolved unit prices. Absent when the catalog did not know the model. */
   rates?: UsageRates;
 }
@@ -201,6 +207,12 @@ export interface ToolUsageLedgerEntry {
   workspaceId: string;
   conversationId?: string;
   runId?: string;
+  /**
+   * The labels of the run that produced this line (`RunSpec.labels`), as its
+   * source named them. Absent when the run carried none, and on every line
+   * outside a run (a chat, a door's call).
+   */
+  labels?: Record<string, string>;
   /** The tool source the call went to: the connector's server name. */
   server: string;
   /** The tool's bare name on that server. */
@@ -230,6 +242,12 @@ export interface CallLedgerEntry {
   workspaceId: string;
   conversationId?: string;
   runId?: string;
+  /**
+   * The labels of the run that produced this line (`RunSpec.labels`), as its
+   * source named them. Absent when the run carried none, and on every line
+   * outside a run (a chat, a door's call).
+   */
+  labels?: Record<string, string>;
   /** The tool source the call went to: the connector's server name. */
   server: string;
   /** The tool's bare name on that server. */

@@ -110,6 +110,9 @@ export function originOf(): LlmCallOrigin {
  * `/metrics`, so a turn's call escaping its scope fails a test rather than
  * quietly recording its spend as unattributed.
  *
+ * The run's labels come from the same scope (`RequestContext.labels`), so every
+ * line a labelled run writes carries them, and no other line does.
+ *
  * Fans out to both halves of the chokepoint: the process-local Prometheus
  * counters, and the durable ledger that survives the process.
  *
@@ -161,6 +164,7 @@ export function recordLlmCall(args: {
     ...(ctx.conversationId ? { conversationId: ctx.conversationId } : {}),
     ...(ctx.credentialSubject ? { runId: ctx.credentialSubject } : {}),
     ...(ctx.agentRuntime ? { runtime: ctx.agentRuntime } : {}),
+    ...labelsOf(ctx.labels),
     ...(rates ? { rates } : {}),
   };
   ledger.append(entry);
@@ -189,7 +193,8 @@ export interface ToolUsageAttribution {
  * `name` is the tool as the door or run named it, `<source>__<tool>`: the
  * source is the line's `server`, the rest its `tool`. A run's call is
  * attributed as `recordLlmCall` attributes a model call: origin, user,
- * workspace, run and conversation from the ambient request context. A door's
+ * workspace, run, conversation and the run's labels from the ambient request
+ * context. A door's
  * call names its user and workspace in `attribution` and is `direct`, since it
  * belongs to no chat or task run. A
  * report with no user or no workspace is logged and kept off the ledger, as a
@@ -278,9 +283,21 @@ function toolCallBase(
     // Each id under its own name, as on a model call's line.
     ...(ctx?.conversationId ? { conversationId: ctx.conversationId } : {}),
     ...(ctx?.credentialSubject ? { runId: ctx.credentialSubject } : {}),
+    // A door's call belongs to no run, so it carries no labels.
+    ...(attribution ? {} : labelsOf(ctx?.labels)),
     server,
     tool,
   };
+}
+
+/**
+ * The run's labels as a line's field: a copy, written only when there is one,
+ * so a line outside a labelled run carries no `labels` key at all.
+ */
+function labelsOf(labels: Readonly<Record<string, string>> | undefined): {
+  labels?: Record<string, string>;
+} {
+  return labels && Object.keys(labels).length > 0 ? { labels: { ...labels } } : {};
 }
 
 /** One report entry as a ledger line, on the call's attribution. */

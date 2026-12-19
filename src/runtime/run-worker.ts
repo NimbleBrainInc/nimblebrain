@@ -82,6 +82,7 @@ import {
   DeclaredToolsUnavailableError,
   ModelNotAllowedError,
   RunDeadlineExceededError,
+  RunLabelsInvalidError,
   WorkspaceMembershipRevokedError,
 } from "./errors.ts";
 import type { SpendBalances, SpendHold } from "./spend.ts";
@@ -549,6 +550,10 @@ function thrownOutcome(err: unknown, cause: StopCause | undefined, startedAt: Da
   }
   if (err instanceof ModelNotAllowedError) {
     return notStarted("model_error", false, err.message, startedAt);
+  }
+  // The work named labels the door refuses: the same work is refused again.
+  if (err instanceof RunLabelsInvalidError) {
+    return notStarted("work_invalid", false, err.message, startedAt);
   }
   if (err instanceof RunDeadlineExceededError) {
     return {

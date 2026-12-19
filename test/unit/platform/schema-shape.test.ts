@@ -9,7 +9,9 @@
  *
  * This test walks each platform source's `tools/list` output and asserts:
  *   1. Every tool input schema is itself a typed object.
- *   2. Every nested property of type `"object"` declares `properties`.
+ *   2. Every nested property of type `"object"` declares `properties`, or is a
+ *      map whose values are typed (`patternProperties`, as `Type.Record`
+ *      compiles): a key-to-value map has no fixed properties to declare.
  *   3. Every `array` declares `items`.
  *   4. A field is cleared with `null`, not a `clear<Field>` boolean
  *      (src/platform/AGENTS.md §1.3).
@@ -101,6 +103,7 @@ interface SchemaNode {
   additionalProperties?: unknown;
   enum?: unknown[];
   properties?: Record<string, SchemaNode>;
+  patternProperties?: Record<string, SchemaNode>;
   items?: SchemaNode;
   anyOf?: SchemaNode[];
   oneOf?: SchemaNode[];
@@ -116,7 +119,7 @@ function findShapeViolations(node: SchemaNode, path = ""): string[] {
   // type === "object" with no properties
   const isObjectType =
     node.type === "object" || (Array.isArray(node.type) && node.type.includes("object"));
-  if (isObjectType && !node.properties) {
+  if (isObjectType && !node.properties && !node.patternProperties) {
     violations.push(`${path}: object type missing 'properties'`);
   }
 
@@ -132,6 +135,9 @@ function findShapeViolations(node: SchemaNode, path = ""): string[] {
       }
       violations.push(...findShapeViolations(child, `${path}.${key}`));
     }
+  }
+  for (const [pattern, child] of Object.entries(node.patternProperties ?? {})) {
+    violations.push(...findShapeViolations(child, `${path}[${pattern}]`));
   }
   for (const [keyword, branches] of [
     ["anyOf", node.anyOf],
