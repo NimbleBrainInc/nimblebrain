@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test";
-import type { LanguageModelV4Message } from "@ai-sdk/provider";
 import { NoopEventSink } from "../../src/adapters/noop-events.ts";
 import { StaticToolRouter } from "../../src/adapters/static-router.ts";
+import type { Message } from "../../src/conversation/message.ts";
 import { textContent } from "../../src/engine/content-helpers.ts";
 import { AgentEngine } from "../../src/engine/engine.ts";
 import type { EngineConfig, ToolSchema } from "../../src/engine/types.ts";
@@ -142,7 +142,7 @@ describe("token-shape regression (Tier 1: deterministic, no provider API)", () =
         ? systemHead.content
         : JSON.stringify(systemHead.content);
     expect(systemText).not.toContain("final step");
-    const tail = lastPrompt[lastPrompt.length - 1] as LanguageModelV4Message;
+    const tail = lastPrompt[lastPrompt.length - 1] as Message;
     expect(JSON.stringify(tail)).toContain("final step");
   });
 

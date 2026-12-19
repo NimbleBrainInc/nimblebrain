@@ -14,7 +14,7 @@
  * - The agent's tools are the run's projection alone.
  */
 
-import type { LanguageModelV4Message } from "@ai-sdk/provider";
+import type { Message } from "../../../conversation/message.ts";
 import { log } from "../../../observability/log.ts";
 import type { ResolvedRun } from "../../types.ts";
 import {
@@ -152,7 +152,7 @@ function reportedCalls(meta: Record<string, unknown>): ReportedModelCall[] | und
  * History in nimblebrain-agent's documented encoding: JSON, with a file part's bytes as
  * `{ "__nb_agent_bytes": <base64> }`.
  */
-export function encodeHistory(messages: LanguageModelV4Message[]): string {
+export function encodeHistory(messages: Message[]): string {
   return JSON.stringify(messages, (_key, value) =>
     value instanceof Uint8Array
       ? { __nb_agent_bytes: Buffer.from(value).toString("base64") }
@@ -160,6 +160,6 @@ export function encodeHistory(messages: LanguageModelV4Message[]): string {
   );
 }
 
-function priorMessages(run: ResolvedRun): LanguageModelV4Message[] {
+function priorMessages(run: ResolvedRun): Message[] {
   return run.messages.at(-1)?.role === "user" ? run.messages.slice(0, -1) : run.messages;
 }

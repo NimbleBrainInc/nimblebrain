@@ -16,7 +16,7 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { existsSync, mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { LanguageModelV4Message } from "@ai-sdk/provider";
+import type { Message } from "../../src/conversation/message.ts";
 import { DEV_IDENTITY } from "../../src/identity/providers/dev.ts";
 import { Runtime } from "../../src/runtime/runtime.ts";
 import { devProvider } from "../helpers/dev-provider.ts";
@@ -29,7 +29,7 @@ let runtime: Runtime;
 let calls: RecordedCall[];
 
 /** The text of the last user message that is not runtime context. */
-function lastUserText(prompt: LanguageModelV4Message[]): string {
+function lastUserText(prompt: Message[]): string {
   const last = prompt.findLast((m) => m.role === "user");
   if (!last || !Array.isArray(last.content)) return "";
   return last.content

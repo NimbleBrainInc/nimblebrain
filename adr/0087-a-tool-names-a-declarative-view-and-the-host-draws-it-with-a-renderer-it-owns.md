@@ -1,6 +1,6 @@
 # 0087. A tool names a declarative view, and the host draws it with a renderer it owns
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-19
 - Serves: orchestrate remote MCP
 - Related: [ADR-0085](./0085-a-dataset-is-a-view-over-files-and-a-plugin-answers-it-with-sql.md) (a chart of a query's result), [ADR-0079](./0079-a-tool-set-to-ask-runs-only-as-the-request-a-person-approved.md) (a call a person approves)
@@ -61,7 +61,8 @@ whichever kind the view is:
 
 - the result's `structuredContent` is not carried to the model as text;
 - a result over the model's bound is replaced by the pointer to the view;
-- the result is stored with the call, under the bound stored view state already has;
+- the result's `structuredContent` is stored with the call, under the bound stored view
+  state already has;
 - the conversation's event names the view, so the web shell mounts it.
 
 **Visibility is read from `_meta["org.a2ui/ui"].visibility`, then `_meta.ui.visibility`.**
@@ -73,8 +74,8 @@ server declares.
 
 ### One renderer, in the frame an app runs in
 
-**The web shell ships one renderer document.** A call's view is that document in a
-sandboxed frame of its own, as an app's view is. The shell reads the layout, hands the
+**The host serves one renderer document**, from a platform app of its own. A call's view
+is that document in a sandboxed frame of its own, as an app's view is. The shell reads the layout, hands the
 frame the layout and the result, and the renderer applies them in the extension's order.
 
 - **The frame loads nothing from the network.** Its content policy allows no connection
@@ -119,10 +120,12 @@ for them.
 
 ### What a reopened conversation draws
 
-**The result is stored; the layout is not.** A reopened conversation reads the layout
-from the server again and draws the stored result with it. When the result is over the
-bound, the server is gone or the layout no longer reads, the call shows its text, which
-every result carries.
+**The result's `structuredContent` is stored; the layout is not.** A reopened
+conversation reads the layout from the server again and draws the stored data with it.
+A stored call names its view only when those two draw it: one layout, and no data the
+result carried another way (messages of its own, an embedded A2UI resource, a named
+surface for its data). Otherwise, and when the data is over the bound, the server is gone
+or the layout no longer reads, the call shows its text, which every result carries.
 
 ### The first view: a chart of a query's result
 

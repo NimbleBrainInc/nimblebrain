@@ -1,9 +1,3 @@
-import type {
-  LanguageModelV4Content,
-  LanguageModelV4Message,
-  LanguageModelV4TextPart,
-  SharedV4ProviderOptions,
-} from "@ai-sdk/provider";
 import type { ResourceLinkInfo } from "../engine/content-helpers.ts";
 import type { SchemaRead } from "../engine/schemas/events.ts";
 import type {
@@ -13,6 +7,7 @@ import type {
   TOOL_SCHEMA_PENDING,
 } from "../engine/types.ts";
 import type { PluginRequestAnswer } from "../platform/schemas/plugins.ts";
+import type { Message, ProviderOptions, ResponseContent, TextPart } from "./message.ts";
 
 /** Re-exported for the runtime, which does not import `platform/` (AGENTS.md, Layering). */
 export type { PluginRequestAnswer };
@@ -222,7 +217,7 @@ export interface Conversation {
  * (typically `files://<id>`) by URI. The bytes live in the resource's
  * owning store; the conversation log carries only the link.
  *
- * The runtime rehydrates image links to AI SDK V4 `file` parts at the
+ * The runtime rehydrates image links to `file` parts (`FilePart`) at the
  * `model.doStream` boundary so vision content reaches the model without
  * the stored conversation ever holding raw bytes.
  */
@@ -235,10 +230,10 @@ export interface ResourceLinkContentPart {
 
 /**
  * User-message content shape — text plus MCP `resource_link` blocks.
- * Narrower than `LanguageModelV4UserMessage["content"]` (which also
+ * Narrower than a user `Message`'s content (which also
  * permits inline file parts): callers persist references, not bytes.
  */
-export type UserContentPart = LanguageModelV4TextPart | ResourceLinkContentPart;
+export type UserContentPart = TextPart | ResourceLinkContentPart;
 
 interface StoredMessageMetadata {
   skill?: string | null;
@@ -311,16 +306,16 @@ interface StoredMessageExtras {
 /**
  * In-memory message shape used by the runtime and event store.
  *
- * For non-user roles, this is `LanguageModelV4Message` plus the platform's
+ * For non-user roles, this is `Message` plus the platform's
  * timestamp/metadata extras. For user role we widen the content union to
  * include `resource_link` blocks so attached images survive end-to-end as
- * URI references; the runtime rehydrates them to AI SDK `file` parts before
+ * URI references; the runtime rehydrates them to `file` parts before
  * calling the model.
  */
 export type StoredMessage = StoredMessageExtras &
   (
-    | { role: "user"; content: UserContentPart[]; providerOptions?: SharedV4ProviderOptions }
-    | Exclude<LanguageModelV4Message, { role: "user" }>
+    | { role: "user"; content: UserContentPart[]; providerOptions?: ProviderOptions }
+    | Exclude<Message, { role: "user" }>
   );
 
 // ---------------------------------------------------------------------------
@@ -388,12 +383,12 @@ export interface LlmResponseEvent {
   runId: string;
   model: string;
   /**
-   * V4 content blocks. Includes `text`, `tool-call`, and `reasoning`
+   * Response content blocks (`ResponseContent`). Includes `text`, `tool-call`, and `reasoning`
    * (extended thinking) parts. Reasoning blocks are surfaced to the UI
    * collapsed-by-default; bare absence on a turn with non-stop
    * finishReason is what indicates a real empty turn.
    */
-  content: LanguageModelV4Content[];
+  content: ResponseContent[];
   /** Token usage for this single LLM call (canonical AI SDK V4 shape). */
   usage: TokenUsage;
   llmMs: number;

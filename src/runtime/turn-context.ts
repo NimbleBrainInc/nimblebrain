@@ -10,18 +10,18 @@
  * bytes match what the provider cached.
  */
 
-import type { LanguageModelV4Message, LanguageModelV4TextPart } from "@ai-sdk/provider";
+import type { Message, TextPart } from "../conversation/message.ts";
 import { type StoredMessage, TURN_CONTEXT, type TurnContextEvent } from "../conversation/types.ts";
 import type { RunConversationBinding } from "./run-spec.ts";
 
-type UserMessage = Extract<LanguageModelV4Message, { role: "user" }>;
+type UserMessage = Extract<Message, { role: "user" }>;
 
 /**
  * A user message with `head` as its leading text part. The one shape of a
  * message that carries a head, for the live turn and for replay alike.
  */
 export function withRuntimeContext(message: UserMessage, head: string): UserMessage {
-  const headPart: LanguageModelV4TextPart = { type: "text", text: head };
+  const headPart: TextPart = { type: "text", text: head };
   return { ...message, content: [headPart, ...message.content] };
 }
 
@@ -30,7 +30,7 @@ export function withRuntimeContext(message: UserMessage, head: string): UserMess
  * false when there is no user message to carry it.
  */
 function prependRuntimeContextToLastUserMessage(
-  messages: LanguageModelV4Message[],
+  messages: Message[],
   volatileHead: string,
 ): boolean {
   for (let i = messages.length - 1; i >= 0; i--) {
@@ -59,7 +59,7 @@ export function foldVolatileHead(stableSystem: string, volatileHead: string): st
  * the head, which is when the door saves it.
  */
 export function resolveEngineSystem(
-  messages: LanguageModelV4Message[],
+  messages: Message[],
   stableSystem: string,
   volatileHead: string,
 ): { system: string; attached: boolean } {
@@ -75,10 +75,7 @@ export function resolveEngineSystem(
  * the history the messages were rehydrated from, one message per message, so
  * index `i` in each is the same message. Mutates `messages`.
  */
-export function replaySavedHeads(
-  stored: readonly StoredMessage[],
-  messages: LanguageModelV4Message[],
-): void {
+export function replaySavedHeads(stored: readonly StoredMessage[], messages: Message[]): void {
   for (let i = 0; i < stored.length; i++) {
     const head = stored[i]?.metadata?.runtimeContext;
     const message = messages[i];
@@ -105,7 +102,7 @@ export function turnContextEvent(runId: string, head: string): TurnContextEvent 
 export function sendTurnContext(turn: {
   /** The history `messages` were rehydrated from, one message per message. */
   stored: readonly StoredMessage[];
-  messages: LanguageModelV4Message[];
+  messages: Message[];
   stableSystem: string;
   volatileHead: string;
   runId: string;
