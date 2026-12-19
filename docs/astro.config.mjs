@@ -266,6 +266,7 @@ export default defineConfig({
                   { label: 'Tool Results & Content Routing', slug: 'apps/tool-results' },
                   { label: 'MCP App Bridge', slug: 'apps/bridge' },
                   { label: 'UI Resources', slug: 'apps/ui-resources' },
+                  { label: 'Layout Views', slug: 'apps/layout-views' },
                   { label: 'Theming', slug: 'apps/theming' },
                   { label: 'Local Development', slug: 'apps/local-dev' },
                   { label: 'Example: Hello World App', slug: 'apps/hello-world' },

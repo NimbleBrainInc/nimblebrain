@@ -10,6 +10,7 @@ import { log } from "../observability/log.ts";
 import { coerceInputForSchema } from "../tools/coerce-input.ts";
 import { validateToolInput } from "../tools/validate-input.ts";
 import { readUsageReport, USAGE_META_KEY, withoutUsageReport } from "../usage/tool-report.ts";
+import { type CallView, viewUri, withResolvedLayouts } from "./call-view.ts";
 import { estimateContentSize, type ResourceLinkInfo, textContent } from "./content-helpers.ts";
 import type { SchemaRead, ToolDonePayload } from "./schemas/events.ts";
 import type { SupervisorVerdict } from "./supervisor.ts";
@@ -115,8 +116,9 @@ export function enforceMaxToolResultSize(
 }
 
 /**
- * Assemble the `tool.done` event payload. `result` is attached only when there
- * is an inline-UI resourceUri; `modelOutput` only when bounding actually shrank
+ * Assemble the `tool.done` event payload. `result` is attached only when the
+ * call has a view (`callView`), which `resourceUri` names; a layout's result
+ * carries its resolved layouts; `modelOutput` only when bounding actually shrank
  * the text (so small results don't carry a duplicate field, and replay falls
  * back to bounding `output` for legacy events without it); the supervisor fields
  * only when the loop supervisor tripped.
@@ -134,7 +136,8 @@ export function buildToolDoneData(params: {
   /** The result as the tool returned it, when `finalResult` replaced it. */
   reported?: ToolResult;
   ms: number;
-  resourceUri: string | undefined;
+  /** The call's view, or undefined for a call with none (a held call has none). */
+  view: CallView | undefined;
   outputText: string;
   bounded: boolean;
   modelOutput: string;
@@ -152,7 +155,7 @@ export function buildToolDoneData(params: {
     id,
     finalResult,
     ms,
-    resourceUri,
+    view,
     outputText,
     bounded,
     modelOutput,
@@ -170,10 +173,10 @@ export function buildToolDoneData(params: {
     id,
     ok: !finalResult.isError,
     ms,
-    resourceUri,
+    resourceUri: viewUri(view),
     output: outputText,
     ...(bounded ? { modelOutput } : {}),
-    result: resourceUri ? withoutUsage(finalResult) : undefined,
+    result: view ? withResolvedLayouts(withoutUsage(finalResult), view) : undefined,
     ...(usage ? { usage } : {}),
     ...(resourceLinks.length > 0 ? { resourceLinks } : {}),
     ...(held ? { held } : {}),

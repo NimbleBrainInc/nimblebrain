@@ -44,6 +44,7 @@ import type {
 import { useMinDisplayTime, type VisualStatus } from "../hooks/useMinDisplayTime";
 import { isDocumentArtifact } from "../lib/artifact-kind";
 import { formatDuration, stripServerPrefix } from "../lib/format";
+import { isLayoutUri } from "../lib/layout-view";
 import { pluginForCall, sharedPlugin } from "../lib/plugin-attribution";
 import { requestedPluginName } from "../lib/plugin-request";
 import { linkSafety, rehypePlugins } from "../lib/streamdown-config";
@@ -59,6 +60,7 @@ import { ArtifactChip } from "./ArtifactChip";
 import { ArtifactView } from "./ArtifactView";
 import { Disclosure, DisclosureChevron } from "./Disclosure";
 import { InlineAppView } from "./InlineAppView";
+import { InlineLayoutView } from "./InlineLayoutView";
 import { PluginLabel } from "./PluginLabel";
 import { PluginRequestCard } from "./PluginRequestCard";
 import { ResourceLinkView } from "./ResourceLinkView";
@@ -818,19 +820,30 @@ function ToolWidgets({
       {pluginRequests.map((r) => (
         <PluginRequestCard key={r.id} serverName={r.serverName} isLatestMessage={isLatestMessage} />
       ))}
-      {widgets.map((tc) => (
-        // Pass the full ui:// URI through — InlineAppView strips the scheme
-        // and forwards everything after as the resource path. Never drop the
-        // first segment as a namespace prefix: in two-segment URIs like
-        // `ui://<state>/<method>` it is load-bearing (Reboot's convention
-        // for state-scoped UI methods).
-        <InlineAppView
-          key={tc.id}
-          appName={tc.appName!}
-          resourceUri={tc.resourceUri!}
-          toolResult={{ tool: tc.name, result: tc.result }}
-        />
-      ))}
+      {widgets.map((tc) =>
+        isLayoutUri(tc.resourceUri) ? (
+          // A layout (`a2ui://`) is drawn by the host's renderer, from the
+          // layouts read off the tool's own server.
+          <InlineLayoutView
+            key={tc.id}
+            server={tc.appName!}
+            resourceUri={tc.resourceUri}
+            toolResult={{ tool: tc.name, result: tc.result }}
+          />
+        ) : (
+          // Pass the full ui:// URI through — InlineAppView strips the scheme
+          // and forwards everything after as the resource path. Never drop the
+          // first segment as a namespace prefix: in two-segment URIs like
+          // `ui://<state>/<method>` it is load-bearing (Reboot's convention
+          // for state-scoped UI methods).
+          <InlineAppView
+            key={tc.id}
+            appName={tc.appName!}
+            resourceUri={tc.resourceUri!}
+            toolResult={{ tool: tc.name, result: tc.result }}
+          />
+        ),
+      )}
       {resourceLinkCalls.flatMap((tc) =>
         (linksByCall.get(tc.id) ?? []).map((link) =>
           // `artifact://` is the host-resolved capability-output scheme: the

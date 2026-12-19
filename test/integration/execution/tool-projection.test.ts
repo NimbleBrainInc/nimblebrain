@@ -569,3 +569,79 @@ describe("the id a call is recorded under", () => {
     ).toEqual(new Set(["a", "b"]));
   });
 });
+
+describe("a call's view", () => {
+  const A2UI = "org.a2ui/ui";
+  const LAYOUT = "a2ui://charts/result";
+  const ROWS = { rows: [{ site: "North", total: "12.50" }] };
+  const noInput = { type: "object" as const, properties: {} };
+  const EMBEDDED = {
+    type: "resource" as const,
+    resource: { uri: "a2ui://charts/data", mimeType: "application/a2ui+json", text: "[]" },
+  };
+  const viewRouter = new StaticToolRouter(
+    [
+      {
+        name: "charts__show",
+        description: "Show",
+        inputSchema: noInput,
+        meta: { [A2UI]: { resourceUri: LAYOUT } },
+      },
+      {
+        name: "charts__both",
+        description: "Show, with an app as well",
+        inputSchema: noInput,
+        meta: { [A2UI]: { resourceUri: LAYOUT }, ui: { resourceUri: "ui://charts/main" } },
+      },
+      { name: "charts__a2ui_action", description: "A view's event", inputSchema: noInput },
+    ],
+    (call) => ({
+      content: [{ type: "text", text: "1 row." }, EMBEDDED],
+      structuredContent: ROWS,
+      isError: false,
+      ...(call.name === "charts__both" ? { _meta: { [A2UI]: { resourceUri: [] } } } : {}),
+    }),
+  );
+
+  test("a layout is named when the call is done, with its result; a reserved tool is not served", async () => {
+    const events: EngineEvent[] = [];
+    const projection = await openProjection({
+      runId: "r",
+      router: viewRouter,
+      events: { emit: (e) => events.push(e) },
+    });
+    const client = new Client(
+      { name: "agent", version: "1" },
+      { capabilities: {}, versionNegotiation: { mode: "auto" } },
+    );
+    await client.connect(channelMcpServer("nimblebrain", projection.channel()).transport());
+    try {
+      expect((await client.listTools()).tools.map((t) => t.name)).toEqual([
+        "charts__show",
+        "charts__both",
+      ]);
+
+      const shown = await client.callTool({ name: "charts__show", arguments: {} });
+      // A layout's embedded messages are the renderer's, not the agent's.
+      expect(shown.content).toEqual([{ type: "text", text: "1 row." }]);
+      // A call that draws an app is handed its content whole.
+      const app = await client.callTool({ name: "charts__both", arguments: {} });
+      expect(app.content).toEqual([{ type: "text", text: "1 row." }, EMBEDDED]);
+
+      const starts = events.flatMap((e) => (e.type === "tool.start" ? [e.data] : []));
+      expect(starts.map((d) => d.resourceUri)).toEqual([undefined, undefined]);
+
+      const [layout, appDone] = events.flatMap((e) => (e.type === "tool.done" ? [e.data] : []));
+      expect(layout?.resourceUri).toBe(LAYOUT);
+      expect(layout?.output).toBe("1 row.");
+      expect(layout?.result?.structuredContent).toEqual(ROWS);
+      expect(layout?.result?._meta?.[A2UI]).toEqual({ resourceUri: [LAYOUT] });
+      // The result withheld its layout, so the call draws the tool's app.
+      expect(appDone?.resourceUri).toBe("ui://charts/main");
+      expect(layout?.result?.content).toEqual([{ type: "text", text: "1 row." }, EMBEDDED]);
+    } finally {
+      await client.close();
+      await projection.close();
+    }
+  });
+});

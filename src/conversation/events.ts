@@ -4,6 +4,7 @@
  * contract (`contract-store.ts`), and these are the events it appends.
  */
 
+import { A2UI_URI_PREFIX, drawsFromStructuredContent } from "../engine/call-view.ts";
 import type {
   ConnectorSkillInjectedPayload,
   EngineEventPayloads,
@@ -145,9 +146,8 @@ function mapToolDone(ts: string, d: ToolDonePayload): ToolDoneEvent {
     // rehydrates its artifact viewers (the panel a tool's `artifact://` resource
     // link renders into). They are small references, not bytes — the body is
     // fetched on view.
-    ...(d.resourceUri !== undefined ? { resourceUri: d.resourceUri } : {}),
+    ...storedView(d),
     ...(d.resourceLinks && d.resourceLinks.length > 0 ? { resourceLinks: d.resourceLinks } : {}),
-    ...storedStructuredContent(d),
     ...(d.held ? { held: d.held } : {}),
     ...(d.heldReason ? { heldReason: d.heldReason } : {}),
     ...(d.schemaRead ? { schemaRead: d.schemaRead } : {}),
@@ -162,8 +162,35 @@ function mapToolDone(ts: string, d: ToolDonePayload): ToolDoneEvent {
 export const MAX_STORED_STRUCTURED_CONTENT_CHARS = 50_000;
 
 /**
+ * What a reopened conversation draws a call's view from: the URI that names it and the
+ * result's `structuredContent`.
+ *
+ * A layout (`a2ui://`, ADR-0087) is drawn from data, so it is named only when the stored
+ * record can draw it again: the result has one layout, carries no A2UI messages of its
+ * own, and its `structuredContent`, when it has one, was stored. Otherwise the stored
+ * call names no view and a reopened conversation shows its text. An app (`ui://`) is
+ * always named: it falls back to `output` by itself.
+ */
+function storedView(d: ToolDonePayload): {
+  resourceUri?: string;
+  structuredContent?: Record<string, unknown>;
+} {
+  if (d.resourceUri === undefined) return {};
+  const structured = storedStructuredContent(d);
+  if (d.resourceUri.startsWith(A2UI_URI_PREFIX)) {
+    const hasData = d.result?.structuredContent !== undefined;
+    const redraws =
+      d.result !== undefined &&
+      drawsFromStructuredContent(d.result) &&
+      (!hasData || structured.structuredContent !== undefined);
+    if (!redraws) return {};
+  }
+  return { resourceUri: d.resourceUri, ...structured };
+}
+
+/**
  * The `structuredContent` a reopened conversation hands an inline view. The engine
- * attaches `result` only for a call with a `ui://` view, and the view reads its state
+ * attaches `result` only for a call with a view, and the view reads its state
  * from this field, so only those calls store it. A plain JSON copy is stored. A value
  * that holds binary, does not serialize, or is over the bound is left out and logged,
  * so the `tool.done` is still written and the view falls back to `output`.

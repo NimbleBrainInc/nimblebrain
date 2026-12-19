@@ -14,8 +14,10 @@
  */
 
 import { afterEach, describe, expect, test } from "bun:test";
+import { A2UI_EXTENSION_ID } from "../../src/engine/call-view.ts";
 import { textContent } from "../../src/engine/content-helpers.ts";
 import { HOST_RESOURCES_CAPABILITY_KEY } from "../../src/host-resources/capability.ts";
+import { VIEW_CATALOG_IDS } from "../../src/platform/views/catalogs.ts";
 import { FACETS_EXTENSION_ID } from "../../src/services/facets-extension.ts";
 import { SKILLS_EXTENSION_ID } from "../../src/skills/skills-extension.ts";
 import { APPS_EXTENSION_ID, MCP_APP_MIME_TYPE } from "../../src/tools/apps-extension.ts";
@@ -59,6 +61,15 @@ describe("McpSource client capabilities", () => {
     expect(declaredCapabilities(source)?.extensions?.[APPS_EXTENSION_ID]).toEqual({
       mimeTypes: [MCP_APP_MIME_TYPE],
     });
+  });
+
+  test("declares the A2UI extension with the catalogs the host's renderer draws", async () => {
+    source = await makeInProcessSource("caps-a2ui", []);
+    // Exercised by the web shell drawing a connector's `a2ui://` layout.
+    expect(declaredCapabilities(source)?.extensions?.[A2UI_EXTENSION_ID]).toEqual({
+      rendererCapabilities: { "1.0": { supportedCatalogIds: [...VIEW_CATALOG_IDS] } },
+    });
+    expect(VIEW_CATALOG_IDS.length).toBeGreaterThan(0);
   });
 
   test("declares the Skills extension, which skill discovery consumes", async () => {
