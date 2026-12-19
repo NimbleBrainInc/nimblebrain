@@ -15,6 +15,7 @@ const { createActionNotice, ACTION_NOTICE_TEXT } = await import("./notice.ts");
 const { A2UI_EXTENSION_KEY } = await import("./hydrate.ts");
 const { BASIC_CATALOG_ID, TABLE_CATALOG_ID } = await import("../../catalogs.ts");
 const { MAX_TABLE_ROWS } = await import("./Table.tsx");
+const { buildChart, CHART_LAYOUT } = await import("../../../../../packages/datasets/src/chart.ts");
 
 const PIXEL =
   "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
@@ -533,5 +534,47 @@ describe("components that need the network", () => {
     expect(remoteReferences(container)).toEqual([]);
     expect(Reflect.get(globalThis, "__mdRan")).toBeUndefined();
     expect(dom.network.calls).toEqual([]);
+  });
+});
+
+describe("the datasets plugin's chart layout", () => {
+  const RESULT = {
+    columns: ["site", "spent"],
+    rows: [
+      ["North", "18250.50"],
+      ["South", "12990.00"],
+    ],
+    truncated: false,
+  };
+
+  /** The layout the plugin serves, with one answer of its `chart` tool as the surface's data. */
+  async function drawChartAnswer(title: string) {
+    const { view } = buildChart({ mark: "bar", x: "site", y: ["spent"], title }, RESULT);
+    // The answer as the host receives it: JSON.
+    const structuredContent = JSON.parse(JSON.stringify({ title, view }));
+    return draw(withMessages(CHART_LAYOUT, { structuredContent }));
+  }
+
+  test("draws the title as a heading, then the chart, then the caption", async () => {
+    const { view, container } = await drawChartAnswer("Spend by site");
+    expect(view.report.skipped).toEqual([]);
+    const heading = container.querySelector("h4");
+    expect(heading?.textContent?.trim()).toBe("Spend by site");
+    const chart = container.querySelector(".nb-chart");
+    const caption = container.querySelector(".a2ui-text-caption");
+    expect(caption?.textContent?.trim()).toBe("2 rows");
+    expect(chart).not.toBeNull();
+    const order = [heading, chart, caption].map((el) =>
+      el ? allElements(container).indexOf(el) : -1,
+    );
+    expect(order).toEqual([...order].sort((a, b) => a - b));
+    expect(order).not.toContain(-1);
+  });
+
+  test("a title that reads as a placeholder is drawn as written", async () => {
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: the text is a catalog placeholder, written as data.
+    const title = "Cost of ${/view/caption} per site";
+    const { container } = await drawChartAnswer(title);
+    expect(container.querySelector("h4")?.textContent?.trim()).toBe(title);
   });
 });
