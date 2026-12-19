@@ -1,6 +1,6 @@
 # 0085. A dataset is a view over files, and a plugin answers it with SQL
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-17
 - Serves: orchestrate remote MCP; secure RBAC
 - Contract: [`contracts/datasets/CONTRACT.md`](../contracts/datasets/CONTRACT.md)
