@@ -41,7 +41,7 @@ This composition is what distinguishes NimbleBrain from a single-server MCP clie
 
 ## Agent loop
 
-Every chat message triggers an agentic loop in the `AgentEngine`. The loop repeats until the model produces a response with no tool calls, or a limit is reached.
+Every chat message triggers an agentic loop on the agent worker the run executes on (a [nimblebrain-agent](https://github.com/NimbleBrainInc/nimblebrain-agent) worker, see [`execution`](/config/nimblebrain-json/#execution)); the runtime serves it the run's tools and records the turn. The loop repeats until the model produces a response with no tool calls, or a limit is reached.
 
 ```
 User message
@@ -71,25 +71,25 @@ Each pass through the loop is one **iteration**. Defaults:
 | Max output tokens | the model's catalog output limit (16,384 for a model the catalog lacks) | — |
 | `models.default` | `anthropic:claude-sonnet-5-5` | — |
 
-The engine stops for one of these reasons:
+A run stops for one of these reasons:
 
 - **`complete`** — the model responded without requesting any tool calls
 - **`max_iterations`** — the iteration limit was reached. The last allowed iteration carries a final-step reminder (no more tools, answer now), so the model can answer first. A run that answers on it ends `complete`, and a task run with more than one allowed iteration then reads **Needs review**, since it was told to stop and may have left work undone.
-- **`max_input_tokens`** — the run has an input-token cap (a task's **Max Input Tokens**), and the next model call would pass it. Before each call the engine projects that call's input as the larger of its estimate of the prompt and the previous call's reported input, so the run ends within the cap unless the estimate undercounts. When this call and one more of its size would pass the cap, the call carries the same final-step reminder as the last iteration, so the model can answer before the cap stops it, with the same result: `complete`, and **Needs review** for a task run. The cap counts cache reads, so it bounds tokens, not cost. Whatever the run produced before the stop is kept. A run whose calls go through a [model gateway](/config/nimblebrain-json/#through-a-model-gateway) and whose grant the gateway sets from this cap also stops here, when the gateway refuses its next call at the cap; its account is then `model-gateway:run`, and since the gateway counts input and output tokens together, the run can stop with less input spent than the cap. `maxInputTokens` in `nimblebrain.json` is different: it bounds the context of one model call, not the run.
-- **`spend_limit`** — the run names spend accounts (a task's **Token budget** is two of them, one per cap), and what is left in one cannot pay for the next model call. Before each call the runtime projects the call's input as for `max_input_tokens`, lowers the call's output ceiling to what every account can pay for, and sets that much aside until the call returns; runs naming the same account share one balance, so they cannot together spend past it. The run stops when an account cannot cover the call's input, or would leave it only a few hundred output tokens. A run whose calls go through a [model gateway](/config/nimblebrain-json/#through-a-model-gateway) also stops here, at once and without retrying, when the gateway refuses a call because the run's own model budget is spent; its account is then `model-gateway:run`. Whatever the run produced before the stop is kept.
+- **`max_input_tokens`** — the run has an input-token cap (a task's **Max Input Tokens**), and the [model gateway](/config/nimblebrain-json/#through-a-model-gateway) refused its next call at the grant the cap set. Its account is then `model-gateway:run`, and since the gateway counts input and output tokens together, the run can stop with less input spent than the cap. The cap counts cache reads, so it bounds tokens, not cost. Whatever the run produced before the stop is kept. A run with a cap needs a gateway that enforces grants, or it is refused before it starts. `maxInputTokens` in `nimblebrain.json` is different: it bounds the context of one model call, not the run.
+- **`spend_limit`** — the run names spend accounts (a task's **Token budget** is two of them, one per cap), and the [model gateway](/config/nimblebrain-json/#through-a-model-gateway) refused its next call at the grant its share of an account set. As the run starts, the runtime reserves its share of each account (the balance divided by how many runs may share it), so runs naming the same account share one balance; the share becomes the grant on the run's model credential, and the usage the run reports is debited as it arrives. The stop names the account whose share set the grant, or `model-gateway:run` when nothing does. A run with spend accounts needs a gateway that enforces grants, or it is refused before it starts. Whatever the run produced before the stop is kept.
 - **`cancelled`** — the run was stopped before it finished: the user pressed Stop, a task run was cancelled or timed out, or the runtime aborted it (for example on shutdown). The conversation keeps what the turn did before the stop.
 
-The tool calls of one iteration run in the order the model emitted them wherever that order can matter. Consecutive calls to tools annotated `readOnlyHint: true` run together. Any other call runs alone: it starts after every call before it ends, and the calls after it wait for it. The MCP specification reads a tool without the annotation as one that may write, and so does the engine. So a model that records something and then reads it back in one response reads what it recorded, and a response of reads only runs all at once.
+The tool calls of one iteration run in the order the model emitted them wherever that order can matter. Consecutive calls to tools annotated `readOnlyHint: true` run together. Any other call runs alone: it starts after every call before it ends, and the calls after it wait for it. The MCP specification reads a tool without the annotation as one that may write, and so does the runtime. So a model that records something and then reads it back in one response reads what it recorded, and a response of reads only runs all at once.
 
 ### Orchestration flow
 
-Before the engine loop starts, the `Runtime` orchestrates the composition described above:
+Before the agent's loop starts, the `Runtime` orchestrates the composition described above:
 
 1. Resolve or create a conversation
 2. Match the user message to a skill (triggers, then keywords)
 3. Compose the system prompt — 4-layer: identity + core skills + installed apps + matched skill
 4. Filter the unified tool namespace based on the matched skill's `allowed-tools` globs
-5. Run the `AgentEngine` loop against the composed tool set
+5. Run the turn on the agent worker, which calls the run's tools through the runtime
 6. Persist the conversation (JSONL or in-memory)
 
 ## Connectors

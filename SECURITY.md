@@ -27,7 +27,7 @@ Instead, email **security@nimblebrain.ai** with:
 
 The following are in scope:
 
-- The NimbleBrain runtime and agentic engine (`src/engine/`, `src/runtime/`)
+- The NimbleBrain runtime and its agent runtimes (`src/runtime/`, `src/execution/`)
 - The HTTP API server (`src/api/`)
 - The web client (`web/`)
 - The server entry point (`src/cli/`) and the `npx nimblebrain` installer (`packages/cli/`)
