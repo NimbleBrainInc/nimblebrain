@@ -3,7 +3,7 @@ import { SERVER_NAME, type SkillRefresh } from "./agents.ts";
 import { DEFAULT_PORT, type Parsed, parse, wantsJson } from "./args.ts";
 import { paths, runningHere } from "./compose.ts";
 import { BARE_CLI, type Deps, forInstall, installHome, invocation } from "./deps.ts";
-import { doctor } from "./doctor.ts";
+import { checkAgentService, type DoctorResult, doctor } from "./doctor.ts";
 import { describe, helpText } from "./help.ts";
 import {
   confirmOllamaStart,
@@ -188,7 +188,11 @@ async function doctorInstall(
   movable: boolean,
   startOllama: (command: string) => Promise<boolean>,
 ) {
-  const machine = await doctor(deps, port, ours, movable ? home : undefined);
+  const machine = await withAgentService(
+    deps,
+    home,
+    await doctor(deps, port, ours, movable ? home : undefined),
+  );
   const model = localModelOf((await deps.readText(paths(home).env)) ?? "");
   if (!model) return machine;
   try {
@@ -202,6 +206,18 @@ async function doctorInstall(
     if (!(err instanceof CliError)) throw err;
     const local = (err.detail.checks as unknown[] | undefined) ?? [];
     throw err.with({ checks: [...machine.checks, ...local] });
+  }
+}
+
+/** The machine's checks, then the release's agent worker when the install's turns run on it. */
+async function withAgentService(deps: Deps, home: string, machine: DoctorResult) {
+  try {
+    const worker = await checkAgentService(deps, home);
+    return worker ? { ...machine, checks: [...machine.checks, worker] } : machine;
+  } catch (err) {
+    if (!(err instanceof CliError)) throw err;
+    const failed = (err.detail.checks as unknown[] | undefined) ?? [];
+    throw err.with({ checks: [...machine.checks, ...failed] });
   }
 }
 
@@ -247,6 +263,7 @@ function statusLines(r: StatusLike, cli: string, command?: string): string[] {
     `  NimbleBrain ${r.version.startsWith("v") ? r.version : `v${r.version}`}: ${r.health === "ok" ? "running" : "stopped"} at ${r.url}`,
     ...r.workspaces.map((w) => `  workspace ${w.name}: ${w.mcp}`),
     sourceLine(r, cli),
+    ...agentServiceLines(r, cli),
   ];
   lines.push(...agentLines(r));
   if (!r.host_loopback) lines.push(`  servers on this machine: not reachable until ${cli} update`);
@@ -289,6 +306,23 @@ function sourceLine(r: StatusLike, cli: string): string {
   return worker.running
     ? `  agents run on: ${label}; agent worker ${worker.pid} at ${worker.url}`
     : `  agents run on: ${label}, but its agent worker is stopped (start it with ${cli} up)`;
+}
+
+/**
+ * The agent worker the release runs beside NimbleBrain, when it runs one: its
+ * release and health, or, while NimbleBrain runs and the turns need it, that it
+ * is down. Nothing while the whole install is stopped.
+ */
+function agentServiceLines(r: StatusLike, cli: string): string[] {
+  const s = r.agent_service;
+  if (!s) return [];
+  const name = `agent service${s.tag ? ` ${s.tag}` : ""}`;
+  if (s.running) {
+    const health = s.health ? ` (${s.health})` : "";
+    return [`  ${name}: running${health}${s.in_use ? "" : ", not in use"}`];
+  }
+  if (r.health !== "ok" || !s.in_use) return [];
+  return [`  ${name}: ${s.state}, so chat turns fail (start it with ${cli} up)`];
 }
 
 /** `use`'s answer as a person reads it. */

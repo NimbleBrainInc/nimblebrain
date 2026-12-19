@@ -11,10 +11,12 @@ import {
 } from "./agents.ts";
 import { type Agent, DEFAULT_PORT, type Flags, type Source } from "./args.ts";
 import {
+  AGENT_SERVICE,
   asksConsent,
   claimWritten,
   compose,
   fetchCompose,
+  hasAgentService,
   hasKey,
   INSTANCE_JSON,
   keyProvider,
@@ -399,12 +401,15 @@ export async function down(ctx: Ctx) {
 export async function logs(ctx: Ctx) {
   await requireInstall(ctx.deps, ctx.home);
   if (!(await claimWritten(ctx.deps, ctx.home))) return { ok: true as const, lines: [] };
+  // The release's agent worker, when its Compose file runs one beside the runtime.
+  const composeText = (await ctx.deps.readText(paths(ctx.home).compose)) ?? "";
+  const services = ["platform", ...(hasAgentService(composeText) ? [AGENT_SERVICE] : [])];
   const res = await compose(ctx.deps, ctx.home, [
     "logs",
     "--no-color",
     "--tail",
     "100",
-    "platform",
+    ...services,
   ]);
   if (res.code !== 0) throw startError(res);
   return { ok: true as const, lines: res.stdout.split("\n").filter((l) => l.trim()) };
