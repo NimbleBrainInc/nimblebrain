@@ -5,7 +5,7 @@
  */
 
 import { describe, expect, it } from "bun:test";
-import type { LanguageModelV4Message } from "@ai-sdk/provider";
+import type { Message } from "../../src/conversation/message.ts";
 import {
   type ConversationEvent,
   type StoredMessage,
@@ -151,21 +151,17 @@ describe("replaying saved heads", () => {
   /** Turn 2's rehydrated messages, before the door attaches the fresh head. */
   function turnTwoMessages(events: ConversationEvent[]): {
     stored: StoredMessage[];
-    messages: LanguageModelV4Message[];
+    messages: Message[];
   } {
     const stored = reconstructMessages(events);
     // Rehydration strips the platform extras; text-only messages are otherwise unchanged.
-    const messages = stored.map(
-      ({ role, content }) => ({ role, content }) as LanguageModelV4Message,
-    );
+    const messages = stored.map(({ role, content }) => ({ role, content }) as Message);
     return { stored, messages };
   }
 
   it("puts back the exact part the live turn sent, through the same helper", () => {
     // Turn 1 live: the door attaches HEAD_1 to the opening message.
-    const live: LanguageModelV4Message[] = [
-      { role: "user", content: [{ type: "text", text: "turn one" }] },
-    ];
+    const live: Message[] = [{ role: "user", content: [{ type: "text", text: "turn one" }] }];
     resolveEngineSystem(live, "system", HEAD_1);
 
     const events = [user("turn one"), head("run_1", HEAD_1), ...run("run_1", "first answer")];
@@ -201,7 +197,7 @@ describe("replaying saved heads", () => {
   });
 
   it("folds the head into the system when no user message can carry it, and saves nothing", () => {
-    const messages: LanguageModelV4Message[] = [];
+    const messages: Message[] = [];
     expect(resolveEngineSystem(messages, "system", HEAD_1)).toEqual({
       system: `system\n\n${HEAD_1}`,
       attached: false,
