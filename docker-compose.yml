@@ -89,6 +89,10 @@ services:
       # NB_PUBLIC_ORIGIN as the runtime reads it (scheme, host and port, no
       # trailing slash), since the worker compares the two exactly.
       - NB_AGENT_AUTH_ISSUER=${NB_PUBLIC_ORIGIN:-http://127.0.0.1:${NIMBLEBRAIN_WEB_PORT:-27246}}
+    # The worker makes the model calls, so it reaches a local model server on
+    # the host by the same name the platform does.
+    extra_hosts:
+      - host.docker.internal:host-gateway
     # The image's own check (GET /healthz), run every 5 seconds rather than
     # the image's 30.
     healthcheck:

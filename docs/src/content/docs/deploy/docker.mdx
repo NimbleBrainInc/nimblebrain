@@ -105,6 +105,7 @@ The `web` container runs Caddy, which serves the static UI files and reverse-pro
 Every turn runs on the `agent` service, a [nimblebrain-agent](https://github.com/NimbleBrainInc/nimblebrain-agent) worker, which the platform dials at `http://agent:8080/acp` on the internal network. It is not published to the host.
 
 - **Keys stay in the platform.** The worker's environment holds no model key or provider URL. For each session the platform sends it the providers to call, with this installation's keys, over its connection, and keeps them in memory only.
+- **It reaches this machine as `host.docker.internal`,** mapped as for the platform, since the worker makes the model calls: a [local model](/config/local-models/) server's URL works unchanged.
 - **Only the platform can drive it.** The platform signs every request with its run key, which it makes on first boot and stores in the `workspace` volume (see [The run key](/config/secrets/#the-run-key)). The worker checks each request against the key set the platform serves at `http://platform:27247/.well-known/run-keys.json`, and refuses anything else with `401`.
 - **Its issuer is the platform's public origin.** `NB_AGENT_AUTH_ISSUER` must equal what the platform reads from `NB_PUBLIC_ORIGIN`: scheme, host and port, with no trailing slash. The Compose file sets both from the same variable.
 - **Its tag is the release this runtime was tested with.** The image is pinned (`v0.7.0` here); a NimbleBrain release that moves it ships a Compose file with the new tag.
