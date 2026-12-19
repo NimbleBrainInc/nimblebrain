@@ -2,9 +2,9 @@ import { describe, expect, test } from "bun:test";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { LanguageModelV4Message } from "@ai-sdk/provider";
 import { MetricsEventSink } from "../../../src/adapters/metrics-events.ts";
 import { llmCallsTotal } from "../../../src/api/metrics.ts";
+import type { Message } from "../../../src/conversation/message.ts";
 import { type EngineEvent, PROVIDER_METADATA_META_KEY } from "../../../src/engine/types.ts";
 import {
   createAcpRunRecorder,
@@ -16,7 +16,7 @@ import { TelemetryManager } from "../../../src/telemetry/manager.ts";
 import { PostHogEventSink } from "../../../src/telemetry/posthog-sink.ts";
 import { costBreakdown } from "../../../src/usage/cost.ts";
 
-function run(messages: LanguageModelV4Message[], system = "Be helpful."): ResolvedRun {
+function run(messages: Message[], system = "Be helpful."): ResolvedRun {
   return {
     runId: "run_x",
     conversationId: null,
@@ -27,7 +27,7 @@ function run(messages: LanguageModelV4Message[], system = "Be helpful."): Resolv
   };
 }
 
-const ask: LanguageModelV4Message = { role: "user", content: [{ type: "text", text: "hi" }] };
+const ask: Message = { role: "user", content: [{ type: "text", text: "hi" }] };
 
 describe("run recorder", () => {
   function recorded() {
@@ -679,7 +679,7 @@ describe("run recorder", () => {
 
 describe("user message as ACP prompt", () => {
   test("text is text, inline image bytes are an image", () => {
-    const message: Extract<LanguageModelV4Message, { role: "user" }> = {
+    const message: Extract<Message, { role: "user" }> = {
       role: "user",
       content: [
         { type: "text", text: "look" },
@@ -695,7 +695,7 @@ describe("user message as ACP prompt", () => {
 
 describe("transcript prompt", () => {
   test("carries the system prompt and history contained, then the latest message", () => {
-    const history: LanguageModelV4Message[] = [
+    const history: Message[] = [
       { role: "user", content: [{ type: "text", text: "earlier" }] },
       { role: "assistant", content: [{ type: "text", text: "reply" }] },
       ask,

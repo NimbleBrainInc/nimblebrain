@@ -6,7 +6,7 @@
  * builder, and the web client.
  */
 
-import type { LanguageModelV4Content, LanguageModelV4ReasoningPart } from "@ai-sdk/provider";
+import type { ReasoningPart, ResponseContent } from "../conversation/message.ts";
 import type {
   ConnectorSkillInjectedEvent,
   ConversationEvent,
@@ -209,7 +209,7 @@ export function reconstructMessages(
 }
 
 /** One executed tool-call block from an llm.response's content array. */
-type ToolCallPart = LanguageModelV4Content & { type: "tool-call" };
+type ToolCallPart = ResponseContent & { type: "tool-call" };
 
 /** The events collected within a single run span (before message shaping). */
 interface RunCollections {
@@ -702,7 +702,7 @@ function buildPlaceholderMessage(
   metadata: ReturnType<typeof baseResponseMetadata>,
 ): StoredMessage | null {
   const reasoningWithMeta = replayContent.filter(
-    (c): c is LanguageModelV4ReasoningPart => c.type === "reasoning" && c.providerOptions != null,
+    (c): c is ReasoningPart => c.type === "reasoning" && c.providerOptions != null,
   );
   const hasAbnormalFinish = llmResp.finishReason !== "stop";
   const hasAnyReasoning = replayContent.some((c) => c.type === "reasoning");
@@ -716,7 +716,7 @@ function buildPlaceholderMessage(
   const reasoningRoundTrips = !hasOrphanedToolCalls && reasoningWithMeta.length > 0;
   // Inferred type: ReasoningPart[] | [{type:"text",text:string}]. Both are
   // assignable to the assistant variant's content union; an explicit
-  // `LanguageModelV4Content[]` annotation here is the wrong type (stream-side,
+  // `ResponseContent[]` annotation here is the wrong type (stream-side,
   // doesn't include `providerOptions`).
   const placeholderContent = reasoningRoundTrips
     ? reasoningWithMeta

@@ -1,6 +1,6 @@
 /**
- * Rehydrate `resource_link` blocks in user messages into AI SDK V4 `file`
- * parts at the `model.doStream` boundary.
+ * Rehydrate `resource_link` blocks in user messages into `file`
+ * parts (`FilePart`) at the `model.doStream` boundary.
  *
  * The conversation log keeps an image or PDF attachment as a `resource_link`
  * to its `files://<id>`; the files plugin holds the body. Once per run, after
@@ -15,11 +15,7 @@
  * `files__read`.
  */
 
-import type {
-  LanguageModelV4FilePart,
-  LanguageModelV4Message,
-  LanguageModelV4TextPart,
-} from "@ai-sdk/provider";
+import type { FilePart, Message, TextPart } from "../conversation/message.ts";
 import type { StoredMessage, UserContentPart } from "../conversation/types.ts";
 import type { FileInputPolicy } from "../model/file-capabilities.ts";
 import {
@@ -61,26 +57,26 @@ export async function rehydrateUserResources(
   messages: StoredMessage[],
   files: RehydrateFiles,
   options: RehydrateOptions,
-): Promise<LanguageModelV4Message[]> {
+): Promise<Message[]> {
   const policy = getFileInputPolicy(options.model);
   const budget: PdfRehydrationBudget = { pdfRemainingBytes: policy.pdf?.maxTotalBytes ?? 0 };
   const resolved = await resolveAll(messages, files);
   const currentUserMessageIndex = findLastUserMessageIndex(messages);
-  const out: LanguageModelV4Message[] = [];
+  const out: Message[] = [];
   for (let i = 0; i < messages.length; i++) {
     const msg = messages[i] as StoredMessage;
     if (msg.role !== "user") {
       // Strip the platform extras (timestamp, userId, metadata) so the
-      // returned shape is exactly `LanguageModelV4Message`.
+      // returned shape is exactly `Message`.
       const { role, content, providerOptions } = msg;
       out.push(
         providerOptions
-          ? ({ role, content, providerOptions } as LanguageModelV4Message)
-          : ({ role, content } as LanguageModelV4Message),
+          ? ({ role, content, providerOptions } as Message)
+          : ({ role, content } as Message),
       );
       continue;
     }
-    const newContent: Array<LanguageModelV4TextPart | LanguageModelV4FilePart> = [];
+    const newContent: Array<TextPart | FilePart> = [];
     for (const part of msg.content) {
       newContent.push(
         await rehydratePart(part, files, resolved, policy, budget, {
@@ -138,7 +134,7 @@ async function rehydratePart(
   policy: FileInputPolicy,
   budget: PdfRehydrationBudget,
   options: { isCurrentUserMessage: boolean; maxExtractedTextSize: number },
-): Promise<LanguageModelV4TextPart | LanguageModelV4FilePart> {
+): Promise<TextPart | FilePart> {
   if (part.type === "text") return { type: "text", text: part.text };
   if (!rehydratable(part)) return textMarker(part, part.mimeType);
   const answer = resolved.get(part.uri);
@@ -171,7 +167,7 @@ async function bodyPart(
   part: LinkPart,
   files: NonNullable<RehydrateFiles>,
   answer: Extract<Resolved, { found: true }>,
-): Promise<LanguageModelV4FilePart> {
+): Promise<FilePart> {
   const got = await files.host.transfer.download(answer.download.url, { size: answer.file.size });
   return {
     type: "file",
@@ -187,7 +183,7 @@ async function pdfText(
   files: NonNullable<RehydrateFiles>,
   answer: Extract<Resolved, { found: true }>,
   maxBytes: number,
-): Promise<LanguageModelV4TextPart> {
+): Promise<TextPart> {
   const { id, size } = answer.file;
   const read = await files.host.read(files.scope, id, maxBytes);
   if (typeof read.extractedText !== "string") {
@@ -203,12 +199,12 @@ async function pdfText(
   };
 }
 
-function unavailable(name: string): LanguageModelV4TextPart {
+function unavailable(name: string): TextPart {
   return { type: "text", text: `[Attachment unavailable: ${name}]` };
 }
 
 /** A file sent as a pointer: its name, its id when it has one, and the tool that reads it. */
-function textMarker(part: LinkPart, mimeType: string): LanguageModelV4TextPart {
+function textMarker(part: LinkPart, mimeType: string): TextPart {
   const id = uriToFileId(part.uri);
   return {
     type: "text",

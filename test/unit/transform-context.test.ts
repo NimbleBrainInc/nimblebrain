@@ -1,15 +1,15 @@
 import { describe, expect, it } from "bun:test";
-import type { LanguageModelV4Message } from "@ai-sdk/provider";
+import type { Message } from "../../src/conversation/message.ts";
 import { buildTransformContext } from "../../src/runtime/runtime.ts";
 
 // --- builders (mirroring window.test.ts / the engine's per-step append) -------
 
-function userMsg(text: string): LanguageModelV4Message {
+function userMsg(text: string): Message {
   return { role: "user", content: [{ type: "text" as const, text }] };
 }
 
 /** One agentic step = an assistant tool-call + its tool-result (one group). */
-function step(i: number): LanguageModelV4Message[] {
+function step(i: number): Message[] {
   return [
     {
       role: "assistant",
@@ -30,8 +30,8 @@ function step(i: number): LanguageModelV4Message[] {
 }
 
 /** history = initial user message + `nSteps` groups. */
-function history(nSteps: number): LanguageModelV4Message[] {
-  const msgs: LanguageModelV4Message[] = [userMsg("go")];
+function history(nSteps: number): Message[] {
+  const msgs: Message[] = [userMsg("go")];
   for (let i = 0; i < nSteps; i++) msgs.push(...step(i));
   return msgs;
 }
