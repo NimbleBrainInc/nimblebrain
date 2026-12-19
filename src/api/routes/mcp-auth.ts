@@ -1,4 +1,5 @@
 import { type Context, Hono } from "hono";
+import { oauthClientIdentity } from "../../brand/index.ts";
 import { WORKSPACE_PRINCIPAL_ID } from "../../connectors/runtime/connection.ts";
 import {
   ConnectorAlreadyConnectedError,
@@ -6,6 +7,10 @@ import {
 } from "../../connectors/runtime/lifecycle.ts";
 import { IdentityConnectorStore } from "../../identity/connector-store.ts";
 import { getBouncerMode } from "../../oauth/bouncer-config.ts";
+import {
+  MCP_CLIENT_METADATA_PATH,
+  mcpClientMetadataDocument,
+} from "../../oauth/client-metadata.ts";
 import {
   ENVELOPE_VERSION,
   EnvelopeError,
@@ -33,7 +38,10 @@ import {
 } from "../../tools/oauth-flow-registry.ts";
 import { requireAuth } from "../middleware/auth.ts";
 import { requireWorkspace, WORKSPACE_ROUTE_PREFIX } from "../middleware/workspace.ts";
-import type { OAuthInitiateResponse } from "../schemas/responses.ts";
+import type {
+  OAuthClientMetadataDocumentResponse,
+  OAuthInitiateResponse,
+} from "../schemas/responses.ts";
 import { type AppContext, type AppEnv, apiError, json } from "../types.ts";
 import {
   connectorReturnUrl,
@@ -57,6 +65,9 @@ import { reinitiateParagraph } from "./oauth-error-page.ts";
  *   `<img>` or prefetch can't trigger a flow, and a browser's write from
  *   another origin is refused (`rejectCrossSiteWrites`, on every route).
  *
+ * - `GET /v1/mcp-auth/client-metadata.json` (unauthenticated): this
+ *   instance's Client ID Metadata Document, fetched by an authorization
+ *   server that takes a URL as the `client_id`.
  * - `GET /v1/mcp-auth/callback?code&state` (unauthenticated): the return
  *   leg of the OAuth dance. Looks up the pending flow in
  *   `oauth-flow-registry` by state and admits the request only when its
@@ -187,6 +198,23 @@ export function mcpAuthRoutes(ctx: AppContext) {
       setFlowReturnWorkspace(state, returnTarget.wsId, returnTarget.conversationId);
     }
     return answerWithBinding(state, authorizationUrl, serverName, `user:${userId}`);
+  });
+
+  // ── GET /v1/mcp-auth/client-metadata.json ─────────────────────────
+  //
+  // Unauthenticated: an authorization server fetches it, with no credential,
+  // when a flow gives this URL as its `client_id`. It names the instance and
+  // its callback and holds nothing secret. 404 when the instance offers no
+  // document (`mcpClientMetadataUrl`), so a server never reads one this
+  // instance would not send.
+  app.get(MCP_CLIENT_METADATA_PATH, (c) => {
+    const document = mcpClientMetadataDocument(oauthClientIdentity());
+    if (!document) return c.notFound();
+    // Short-lived: a changed callback or name must reach a server that
+    // caches the document within minutes, not a day.
+    return json<OAuthClientMetadataDocumentResponse>(document, 200, {
+      "Cache-Control": "public, max-age=300",
+    });
   });
 
   // ── GET /v1/mcp-auth/callback ─────────────────────────────────────

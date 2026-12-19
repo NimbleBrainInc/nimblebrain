@@ -10,6 +10,7 @@ import {
 import type { EventSink } from "../../engine/types.ts";
 import type { ConnectorOwner } from "../../identity/connector-owner.ts";
 import { IdentityConnectorStore } from "../../identity/connector-store.ts";
+import { mcpClientMetadataUrl } from "../../oauth/client-metadata.ts";
 import { mcpAuthCallbackUrl } from "../../oauth/mcp-callback-url.ts";
 import { log } from "../../observability/log.ts";
 import type { PlacementRegistry } from "../../runtime/placement-registry.ts";
@@ -1183,6 +1184,7 @@ export class ConnectorLifecycleManager {
       // the typed handle.
       workspaceContext: new WorkspaceContext({ wsId, workDir: opts.workDir }),
       callbackUrl: opts.callbackUrl,
+      clientMetadataUrl: mcpClientMetadataUrl(),
       allowInsecureRemotes: opts.allowInsecureRemotes === true,
       headlessAuthProbe: ref.headlessAuthProbe === true,
       onInteractiveAuthRequired,
@@ -1419,6 +1421,7 @@ export class ConnectorLifecycleManager {
       // client_id on the next flow, and orphans the refresh token. See
       // src/oauth/mcp-callback-url.ts.
       callbackUrl: mcpAuthCallbackUrl(),
+      clientMetadataUrl: mcpClientMetadataUrl(),
       allowInsecureRemotes: opts.allowInsecureRemotes === true,
       abortSignal: revokeAbort.signal,
     });

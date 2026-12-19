@@ -8,7 +8,7 @@ import type {
   OAuthTokens,
   StoredOAuthTokens,
 } from "@modelcontextprotocol/client";
-import { type FetchLike, UnauthorizedError } from "@modelcontextprotocol/client";
+import { type FetchLike, isHttpsUrl, UnauthorizedError } from "@modelcontextprotocol/client";
 import { DEFAULT_OAUTH_CLIENT_IDENTITY, type OAuthClientIdentity } from "../brand/index.ts";
 import { loopbackDial } from "../connectors/runtime/host-loopback.ts";
 import { validateConnectorUrl } from "../connectors/runtime/url-validator.ts";
@@ -189,6 +189,15 @@ export interface WorkspaceOAuthProviderOptions {
     clientSecret?: string;
     tokenEndpointAuthMethod?: "none" | "client_secret_post" | "client_secret_basic";
   };
+  /**
+   * URL of this instance's Client ID Metadata Document, from
+   * `mcpClientMetadataUrl()`. With it set, a server that advertises
+   * `client_id_metadata_document_supported` gets this URL as the `client_id`
+   * and no registration call; every other server is registered with
+   * dynamically. Omit when the instance serves no document. Ignored with a
+   * `staticClient`.
+   */
+  clientMetadataUrl?: string;
   /**
    * OAuth scopes this connection requests. Set as the authorize URL's
    * `scope` in `redirectToAuthorization`, replacing whatever the SDK
@@ -412,6 +421,23 @@ interface Deferred<T> {
   reject: (err: Error) => void;
 }
 
+/** The redirect URIs a stored client was registered with, when it carries any. */
+function registeredRedirectUris(info: OAuthClientInformationMixed): string[] | undefined {
+  const uris = "redirect_uris" in info ? info.redirect_uris : undefined;
+  return Array.isArray(uris) ? uris : undefined;
+}
+
+/**
+ * Whether a stored client is a Client ID Metadata Document client: its
+ * `client_id` is the document's `https` URL and it carries no redirect URIs of
+ * its own, the shape the SDK saves when a server takes a URL as the
+ * `client_id`. A registered client always carries the URIs it registered.
+ */
+function isMetadataDocumentClient(info: OAuthClientInformationMixed): boolean {
+  const uris = registeredRedirectUris(info);
+  return (uris === undefined || uris.length === 0) && isHttpsUrl(info.client_id);
+}
+
 function deferred<T>(): Deferred<T> {
   let resolve!: (value: T) => void;
   let reject!: (err: Error) => void;
@@ -451,7 +477,9 @@ const SERVED_REFRESH_TOKENS_KEPT = 8;
  *
  *   mcp-oauth.<serverName>.client     — DCR result (OAuthClientInformationFull),
  *                                       carrying a `client_secret` for a
- *                                       confidential client
+ *                                       confidential client; or `{client_id,
+ *                                       issuer}` naming this instance's
+ *                                       client metadata document
  *   mcp-oauth.<serverName>.tokens     — OAuthTokens (access + refresh)
  *   mcp-oauth.<serverName>.verifier   — PKCE verifier. Overwritten by
  *                                       `saveCodeVerifier` on the next flow;
@@ -555,12 +583,13 @@ export class WorkspaceOAuthProvider implements OAuthClientProvider {
    */
   private interactiveAuthAllowed = false;
   private readonly staticClient?: WorkspaceOAuthProviderOptions["staticClient"];
+  private readonly metadataDocumentUrl?: string;
   private readonly scopes?: string[];
   private readonly additionalAuthorizationParams?: Record<string, string>;
   private readonly abortSignal?: AbortSignal;
   private readonly headlessAuthProbe: boolean;
   /** Cached DCR result + tokens to avoid redundant store reads within a flow. */
-  private cachedClientInfo: OAuthClientInformationFull | null = null;
+  private cachedClientInfo: OAuthClientInformationMixed | null = null;
   private cachedTokens: OAuthTokens | null = null;
   /**
    * Counts every change to `cachedTokens` (a save caching its tokens, an
@@ -597,7 +626,7 @@ export class WorkspaceOAuthProvider implements OAuthClientProvider {
    * so the `pendingFlow`-keyed coalesce (state/verifier/url) can't cover
    * it — DCR needs its own coalesce slot. Cleared after first save.
    */
-  private dcrInFlight: Deferred<OAuthClientInformationFull | undefined> | null = null;
+  private dcrInFlight: Deferred<OAuthClientInformationMixed | undefined> | null = null;
   /**
    * The in-flight OAuth flow. Set by `state()` to a provider-local deferred
    * (used by headless flows that resolve in `redirectToAuthorization`). On
@@ -652,6 +681,7 @@ export class WorkspaceOAuthProvider implements OAuthClientProvider {
     this.onInteractiveAuthRequired = opts.onInteractiveAuthRequired;
     this.onAuthLost = opts.onAuthLost;
     this.staticClient = opts.staticClient;
+    this.metadataDocumentUrl = opts.clientMetadataUrl;
     this.scopes = opts.scopes;
     // Validate at construction so a bad config fails fast — same boundary
     // discipline as `assertSafeOwnerId`.
@@ -712,7 +742,10 @@ export class WorkspaceOAuthProvider implements OAuthClientProvider {
     // for the cases that actually reach it, the stored value equals callbackUrl
     // (a host-drifted client is re-registered for the current host before its
     // interactive flow runs; see `clientInformation`).
-    return this.cachedClientInfo?.redirect_uris?.[0] ?? this.callbackUrl;
+    const stored = this.cachedClientInfo
+      ? registeredRedirectUris(this.cachedClientInfo)
+      : undefined;
+    return stored?.[0] ?? this.callbackUrl;
   }
 
   /**
@@ -726,6 +759,16 @@ export class WorkspaceOAuthProvider implements OAuthClientProvider {
       this.staticClient?.tokenEndpointAuthMethod ??
       (this.staticClient?.clientSecret ? "client_secret_post" : "none")
     );
+  }
+
+  /**
+   * The SDK reads this when it holds no client for the server: it uses the URL
+   * as the `client_id` when the server's metadata advertises
+   * `client_id_metadata_document_supported`, and registers dynamically
+   * otherwise. A pre-registered client is never replaced by either.
+   */
+  get clientMetadataUrl(): string | undefined {
+    return this.staticClient ? undefined : this.metadataDocumentUrl;
   }
 
   get clientMetadata(): OAuthClientMetadata {
@@ -815,7 +858,7 @@ export class WorkspaceOAuthProvider implements OAuthClientProvider {
     // scope: every member authenticates as the same NimbleBrain OAuth client.)
     const data =
       this.cachedClientInfo ??
-      (await this.records.read<OAuthClientInformationFull>("client", {
+      (await this.records.read<OAuthClientInformationMixed>("client", {
         caller: "oauth:client",
         purpose: `client authentication for ${this.serverName}`,
       }));
@@ -835,7 +878,7 @@ export class WorkspaceOAuthProvider implements OAuthClientProvider {
     // undefined so the SDK's auth() chain fails cleanly rather than seeding
     // a deferred no one will resolve.
     if (this.abortSignal?.aborted) return undefined;
-    const d = deferred<OAuthClientInformationFull | undefined>();
+    const d = deferred<OAuthClientInformationMixed | undefined>();
     this.dcrInFlight = d;
     // Liveness: tie the deferred to the lifecycle's abortSignal so an
     // abort (timeout, explicit cancel, lifecycle teardown after a failed
@@ -876,8 +919,9 @@ export class WorkspaceOAuthProvider implements OAuthClientProvider {
    * Performs the discard side effects (cache clear + delete) inline.
    */
   private async resolveStoredClient(
-    data: OAuthClientInformationFull,
-  ): Promise<OAuthClientInformationFull | null> {
+    data: OAuthClientInformationMixed,
+  ): Promise<OAuthClientInformationMixed | null> {
+    if (isMetadataDocumentClient(data)) return this.resolveMetadataDocumentClient(data);
     if (!this.hasUsableRedirectUris(data)) {
       // Structurally corrupt (missing / empty / non-array redirect_uris):
       // unusable at /authorize. Drop it so the SDK re-registers.
@@ -898,7 +942,7 @@ export class WorkspaceOAuthProvider implements OAuthClientProvider {
         log.debug(
           "mcp",
           `[oauth] ${this.serverName} honoring registered redirect_uri ${
-            data.redirect_uris?.[0]
+            registeredRedirectUris(data)?.[0]
           } (current callback ${this.callbackUrl}) — registration is immutable; refresh reuses client_id`,
         );
       }
@@ -914,8 +958,35 @@ export class WorkspaceOAuthProvider implements OAuthClientProvider {
     // discard-on-every-read that caused the crash loop.
     log.warn(
       `[oauth] ${this.serverName} redirect_uri drift on user-initiated reauth (registered=${
-        data.redirect_uris?.[0] ?? "<none>"
+        registeredRedirectUris(data)?.[0] ?? "<none>"
       }, current=${this.callbackUrl}) — re-registering for the current host`,
+    );
+    this.cachedClientInfo = null;
+    await this.records.delete("client");
+    return null;
+  }
+
+  /**
+   * The fate of a stored client whose `client_id` is a metadata document's
+   * URL. It carries no `redirect_uris`: they are the document's, which lists
+   * this instance's callback. The rule is the registered client's, keyed on
+   * the document URL instead of the redirect URI: honor it while it names the
+   * document this instance serves, and on every background path, since a
+   * refresh sends only the `client_id`; on a user-initiated flow that finds
+   * another URL (the public origin moved, or the document was turned off),
+   * discard it so the SDK picks a client for the current origin.
+   */
+  private async resolveMetadataDocumentClient(
+    data: OAuthClientInformationMixed,
+  ): Promise<OAuthClientInformationMixed | null> {
+    if (data.client_id === this.clientMetadataUrl || !this.interactiveAuthAllowed) {
+      this.cachedClientInfo = data;
+      return data;
+    }
+    log.warn(
+      `[oauth] ${this.serverName} stored client names metadata document ${data.client_id}, not the one this instance serves (${
+        this.clientMetadataUrl ?? "none"
+      }) — discarding on user-initiated reauth so the next flow uses the current one`,
     );
     this.cachedClientInfo = null;
     await this.records.delete("client");
@@ -935,8 +1006,8 @@ export class WorkspaceOAuthProvider implements OAuthClientProvider {
    * the silent/background path; re-register only on a user-initiated interactive
    * reauth). See {@link redirectUriMatchesCurrent}.
    */
-  private hasUsableRedirectUris(info: OAuthClientInformationFull): boolean {
-    const uris = info.redirect_uris;
+  private hasUsableRedirectUris(info: OAuthClientInformationMixed): boolean {
+    const uris = registeredRedirectUris(info);
     return Array.isArray(uris) && uris.length > 0;
   }
 
@@ -947,8 +1018,8 @@ export class WorkspaceOAuthProvider implements OAuthClientProvider {
    * and to decide whether a USER-INITIATED interactive reauth must re-register
    * against the current host.
    */
-  private redirectUriMatchesCurrent(info: OAuthClientInformationFull): boolean {
-    const uris = info.redirect_uris;
+  private redirectUriMatchesCurrent(info: OAuthClientInformationMixed): boolean {
+    const uris = registeredRedirectUris(info);
     if (!Array.isArray(uris) || uris.length === 0) return false;
     return uris.some((u) => {
       try {
@@ -959,7 +1030,7 @@ export class WorkspaceOAuthProvider implements OAuthClientProvider {
     });
   }
 
-  async saveClientInformation(info: OAuthClientInformationFull): Promise<void> {
+  async saveClientInformation(info: OAuthClientInformationMixed): Promise<void> {
     // Track A: pre-registered clients are immutable from the SDK's
     // perspective — DCR is the only path that calls saveClientInformation,
     // and we don't run DCR when staticClient is set. No-op here so a

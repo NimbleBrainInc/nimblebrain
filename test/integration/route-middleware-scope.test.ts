@@ -44,7 +44,7 @@ class CountingProvider extends TestAuthAdapter {
  * The routes that answer without credentials, as `METHOD path` from the route
  * table: discovery, the run key set a gateway verifies with, health, the brand
  * the sign-in page paints, metrics and the job list (in-cluster only), the sign-in flow, the OAuth callbacks a
- * vendor's browser returns to, hook deliveries, and bare `/mcp` (refused with 404 before auth). Every other route
+ * vendor's browser returns to, the client metadata document a vendor's authorization server fetches, hook deliveries, and bare `/mcp` (refused with 404 before auth). Every other route
  * in the table authenticates.
  */
 const PUBLIC = new Set([
@@ -61,6 +61,7 @@ const PUBLIC = new Set([
   "POST /v1/auth/refresh",
   "POST /v1/auth/logout",
   "GET /v1/mcp-auth/callback",
+  "GET /v1/mcp-auth/client-metadata.json",
   "GET /v1/composio-auth/callback",
   "GET /v1/composio-auth/proxy",
   "ALL /v1/hooks/:deliveryId",
