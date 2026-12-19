@@ -81,10 +81,9 @@ One command does all of this: `npx nimblebrain` checks your machine, starts Nimb
            - bun
            - -e
            - "fetch('http://127.0.0.1:8080/healthz').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"
-         interval: 30s
+         interval: 5s
          timeout: 5s
          start_period: 30s
-         start_interval: 2s
        networks:
          - internal
 

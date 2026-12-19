@@ -9,7 +9,7 @@ NimbleBrain runs as three containers: **`ghcr.io/nimblebraininc/nimblebrain-runt
 
 ## Prerequisites
 
-- Docker Engine 25+ and Docker Compose v2 (the agent service's health check sets `start_interval`, which Compose refuses on an older engine)
+- Docker Engine 24+ and Docker Compose v2
 - An [Anthropic API key](https://console.anthropic.com/)
 - At least 2 GB of available memory
 
@@ -70,10 +70,9 @@ services:
         - bun
         - -e
         - "fetch('http://127.0.0.1:8080/healthz').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"
-      interval: 30s
+      interval: 5s
       timeout: 5s
       start_period: 30s
-      start_interval: 2s
     networks:
       - internal
 
