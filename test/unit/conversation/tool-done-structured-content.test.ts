@@ -34,6 +34,61 @@ const result = (structuredContent: unknown, isError = false) =>
     isError,
   }) as ToolDonePayload["result"];
 
+describe("a layout view's stored call", () => {
+  const LAYOUT = "a2ui://charts/result";
+  const layoutResult = (
+    structuredContent: unknown,
+    a2ui: Record<string, unknown> = {},
+    content: unknown[] = [{ type: "text", text: "3 rows." }],
+  ) =>
+    ({
+      content,
+      structuredContent,
+      isError: false,
+      _meta: { "org.a2ui/ui": { resourceUri: [LAYOUT], ...a2ui } },
+    }) as ToolDonePayload["result"];
+
+  test("names the layout and keeps the data when those two draw it again", () => {
+    const rows = { rows: [{ site: "North", total: "12.50" }] };
+    const event = stored({ resourceUri: LAYOUT, result: layoutResult(rows) });
+    expect(event.resourceUri).toBe(LAYOUT);
+    expect(event.structuredContent).toEqual(rows);
+  });
+
+  test("a layout with no data is named", () => {
+    const event = stored({ resourceUri: LAYOUT, result: layoutResult(undefined) });
+    expect(event.resourceUri).toBe(LAYOUT);
+    expect("structuredContent" in event).toBe(false);
+  });
+
+  test.each([
+    ["messages of its own", layoutResult({ a: 1 }, { messages: [{ version: "1.0" }] })],
+    ["several layouts", layoutResult({ a: 1 }, { resourceUri: [LAYOUT, "a2ui://charts/legend"] })],
+    [
+      "a named surface for its data",
+      layoutResult({ a: 1 }, { structuredContentSurfaceId: "main" }),
+    ],
+    [
+      "an embedded A2UI resource",
+      layoutResult({ a: 1 }, {}, [
+        {
+          type: "resource",
+          resource: { uri: "a2ui://d", mimeType: "application/a2ui+json", text: "[]" },
+        },
+      ]),
+    ],
+    [
+      "data over the stored bound",
+      layoutResult({ big: "x".repeat(MAX_STORED_STRUCTURED_CONTENT_CHARS) }),
+    ],
+  ])("a result with %s stores no view, so a reopened call shows its text", (_label, result) => {
+    const event = stored({ resourceUri: LAYOUT, result });
+    expect("resourceUri" in event).toBe(false);
+    expect("structuredContent" in event).toBe(false);
+    expect(event.output).toBe("Saved.");
+  });
+});
+
 describe("tool.done's stored structuredContent", () => {
   test("a call with a view stores a plain copy, not the rest of the result", () => {
     const payload = { task: { id: "tsk_1" } };

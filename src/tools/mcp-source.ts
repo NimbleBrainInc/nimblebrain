@@ -33,6 +33,7 @@ import { brandName } from "../brand/index.ts";
 import { NIMBLEBRAIN_HOST_META_KEY } from "../connectors/catalog/server-detail.ts";
 import { sanitizePlacements } from "../connectors/runtime/defaults.ts";
 import type { PlacementDeclaration, RemoteTransportConfig } from "../connectors/runtime/types.ts";
+import { callView } from "../engine/call-view.ts";
 import { textContent } from "../engine/content-helpers.ts";
 import {
   type ContentBlock,
@@ -3430,14 +3431,13 @@ export class McpSource implements ToolSource {
   /**
    * A remote server's result as the agent loop reads it: its structured data
    * carried in text, since the model sees text only. In-process platform tools
-   * put what the model should read in `content` already, and a tool with an
-   * MCP Apps UI (`_meta.ui.resourceUri`) sends `structuredContent` to render
-   * that UI, not for the model's context.
+   * put what the model should read in `content` already, and a call with a
+   * view (`callView`: an MCP App or an A2UI layout) sends `structuredContent`
+   * to draw that view, not for the model's context.
    */
   private forAgent(toolName: string, result: ToolResult): ToolResult {
     if (this.mode.type === "inProcess") return result;
-    const ui = this.findTool(toolName)?.meta?.ui as { resourceUri?: unknown } | undefined;
-    if (typeof ui?.resourceUri === "string") return result;
+    if (callView(this.findTool(toolName)?.meta, result)) return result;
     return withStructuredContentText(result);
   }
 

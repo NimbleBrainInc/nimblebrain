@@ -10,6 +10,14 @@ describe("buildCSP", () => {
     expect(csp).toContain("default-src 'none'");
   });
 
+  it("lets a frame load an https image unless remoteImages is false", () => {
+    expect(buildCSP()).toContain("img-src 'self' data: blob: https:;");
+    expect(buildCSP({ remoteImages: true })).toContain("img-src 'self' data: blob: https:;");
+    const closed = buildCSP({ remoteImages: false });
+    expect(closed).toContain("img-src 'self' data: blob:;");
+    expect(closed).toContain("connect-src 'none'");
+  });
+
   it("adds connect-src when connectDomains provided", () => {
     const csp = buildCSP({ connectDomains: ["http://x", "wss://y"] });
     expect(csp).toContain("connect-src http://x wss://y");
