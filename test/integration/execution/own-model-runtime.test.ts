@@ -85,6 +85,7 @@ const config: RuntimeConfig = {
           return [{ text: `reply ${"x".repeat(3000)}` }];
         },
         log: agentLog,
+        scriptTitles: true,
       }),
     ),
   ],

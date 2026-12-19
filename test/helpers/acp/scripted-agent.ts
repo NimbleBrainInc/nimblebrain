@@ -64,6 +64,11 @@ export interface ScriptedAgentOptions {
   script(prompt: string): ScriptStep[];
   /** Refuse `session/new`, as an agent that cannot run the session would. */
   refuseSession?: boolean;
+  /**
+   * Pass a conversation's title to `script` instead of answering it with
+   * `TEST_TITLE` apart from the script, as a scripted model does.
+   */
+  scriptTitles?: boolean;
   /** Answer no prompt and ignore `session/cancel`, as a hung agent would. */
   unresponsive?: boolean;
   /**
@@ -239,7 +244,7 @@ export function createScriptedAgent(opts: ScriptedAgentOptions): acp.AgentApp {
       // A conversation's title, the door's own model work, runs beside the
       // first turn: answered apart from the script, which it would otherwise
       // consume, and left out of the log, as a scripted model answers it.
-      if (!session.logSession || prompt.includes(TITLE_PROMPT_PREFIX)) {
+      if (!opts.scriptTitles && (!session.logSession || prompt.includes(TITLE_PROMPT_PREFIX))) {
         await ctx.client.notify(acp.methods.client.session.update, {
           sessionId: ctx.params.sessionId,
           update: {
@@ -249,7 +254,7 @@ export function createScriptedAgent(opts: ScriptedAgentOptions): acp.AgentApp {
         });
         return { stopReason: "end_turn" as const };
       }
-      session.logSession();
+      session.logSession?.();
       session.logSession = () => {};
       opts.log?.prompts.push(prompt);
       const send = (update: acp.SessionUpdate) =>
