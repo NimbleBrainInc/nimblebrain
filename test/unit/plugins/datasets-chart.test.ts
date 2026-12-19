@@ -267,7 +267,7 @@ describe("the layout", () => {
     expect(A2UI_MIME_TYPE).toBe("application/a2ui+json");
     const [create, update] = CHART_LAYOUT;
     expect(create?.createSurface?.surfaceId).toBe(update?.updateComponents?.surfaceId);
-    const bound = JSON.stringify(update).match(/"@path":"[^"]+"/g);
-    expect(bound).toEqual(['"@path":"/title"', '"@path":"/view/chart"', '"@path":"/view/caption"']);
+    const bound = JSON.stringify(update).match(/"@path":"[^"]+"|\$\{[^}]+\}/g);
+    expect(bound).toEqual(["${/title}", '"@path":"/view/chart"', '"@path":"/view/caption"']);
   });
 });

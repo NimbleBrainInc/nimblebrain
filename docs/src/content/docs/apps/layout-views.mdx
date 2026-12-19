@@ -41,7 +41,11 @@ Three things: a tool that names a layout, the layout as a resource, and a result
       "surfaceId": "main",
       "components": [
         { "id": "root", "component": "Column", "children": ["title", "chart", "table"] },
-        { "id": "title", "component": "Text", "text": { "@path": "/title" } },
+        {
+          "id": "title",
+          "component": "Text",
+          "text": { "@call": "formatString", "args": { "value": "#### ${/title}" } }
+        },
         {
           "id": "chart",
           "component": "VegaChart",
@@ -88,6 +92,8 @@ Three things: a tool that names a layout, the layout as a resource, and a result
 ```
 
 The host binds `structuredContent` as the root of the surface's data model, so `/title`, `/rows` and `/chart` resolve.
+
+`Text` draws Markdown and has two variants, `body` and `caption`, so a heading is a line that starts with `#`. `formatString` puts a value from the data model into one.
 
 <Aside type="caution">
 The model reads `content` and nothing else. For a call with a view, `structuredContent` is not carried to the model, so say in the text what the model needs to answer the person: what was shown, and the figures that matter.

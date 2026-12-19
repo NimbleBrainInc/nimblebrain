@@ -26,7 +26,13 @@ export const CHART_LAYOUT = [
       surfaceId: "chart",
       components: [
         { id: "root", component: "Column", children: ["title", "chart", "caption"] },
-        { id: "title", component: "Text", text: { "@path": "/title" } },
+        {
+          id: "title",
+          component: "Text",
+          // A heading is Markdown in a `Text`: the catalog's variants are body and caption.
+          // biome-ignore lint/suspicious/noTemplateCurlyInString: the placeholder is the catalog's, filled by the renderer.
+          text: { "@call": "formatString", args: { value: "#### ${/title}" } },
+        },
         {
           id: "chart",
           component: "VegaChart",

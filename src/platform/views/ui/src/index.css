@@ -20,6 +20,9 @@
   --a2ui-font-family-title: var(--nb-font-heading);
   --a2ui-font-family-monospace: var(--font-mono);
   --a2ui-font-size: 0.9375rem;
+  --a2ui-font-size-s: 0.8125rem;
+  --a2ui-font-size-xs: 0.75rem;
+  --a2ui-text-caption-color: var(--color-text-secondary);
 }
 
 *,
@@ -47,11 +50,15 @@ body {
   display: flex;
   flex-direction: column;
   gap: 0.75rem;
-  padding: 0.25rem;
+  padding: 0.75rem;
 }
 
 .nb-view-surface {
   min-width: 0;
+}
+
+.a2ui-text :is(h1, h2, h3, h4, h5, h6) {
+  font-weight: 600;
 }
 
 .nb-view-note {
