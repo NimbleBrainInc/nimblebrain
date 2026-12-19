@@ -1,6 +1,6 @@
 /**
- * An installation that runs its own worker outside the dev identity provider,
- * and was given no run key, gets one: made at the first boot, stored as the
+ * An installation that runs its own worker, under any identity provider, and
+ * was given no run key, gets one: made at the first boot, stored as the
  * instance secret through the configured credential store, served at the run
  * key set path, and reused on every later boot. A named `secrets.runKeyEnv`
  * always wins, and an installation with no worker gets none.
@@ -140,8 +140,20 @@ test("no external runtime: nothing is made", async () => {
   expect(await storedRing(runtime)).toBeNull();
 });
 
-test("under the dev identity provider a worker needs no key, so none is made", async () => {
+test("under the dev identity provider a worker still gets a key, as a Compose install's does", async () => {
   const runtime = await boot(workDir(), { execution: WORKER, identityProvider: devProvider });
+  expect(kids(runtime)).toHaveLength(1);
+  expect(await storedRing(runtime)).not.toBeNull();
+});
+
+test("under the dev identity provider a subscription CLI's worker gets none", async () => {
+  const runtime = await boot(workDir(), {
+    execution: {
+      default: "claude-code",
+      runtimes: { "claude-code": { driver: "claude-code", url: "http://worker.test:3000/acp" } },
+    },
+    identityProvider: devProvider,
+  });
   expect(runtime.getRunKey()).toBeNull();
   expect(await storedRing(runtime)).toBeNull();
 });

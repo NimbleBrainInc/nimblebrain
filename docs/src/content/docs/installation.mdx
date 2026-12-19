@@ -8,7 +8,7 @@ import { Tabs, TabItem, Aside, Steps } from '@astrojs/starlight/components';
 <Tabs>
   <TabItem label="Docker Compose">
 
-Docker Compose runs the platform and web UI as two containers. This is the recommended method for single-machine deployments.
+Docker Compose runs the platform, the agent worker every turn runs on, and the web UI as three containers. This is the recommended method for single-machine deployments.
 
 <Steps>
 
@@ -61,6 +61,27 @@ Docker Compose runs the platform and web UI as two containers. This is the recom
          - XAI_API_KEY=${XAI_API_KEY:-}
          # Where the browser reaches this install. OAuth callbacks are built on it.
          - NB_PUBLIC_ORIGIN=${NB_PUBLIC_ORIGIN:-http://127.0.0.1:27246}
+         # Every turn runs on the agent service below; `npx nimblebrain use` or
+         # .env can name another worker.
+         - NB_AGENT_RUNTIME=${NB_AGENT_RUNTIME:-nimblebrain-agent}
+         - NB_AGENT_RUNTIME_URL=${NB_AGENT_RUNTIME_URL:-http://agent:8080/acp}
+       depends_on:
+         agent:
+           condition: service_started
+       networks:
+         - internal
+
+     agent:
+       image: ghcr.io/nimblebraininc/nimblebrain-agent:v0.7.0
+       restart: unless-stopped
+       environment:
+         - NB_AGENT_AUTH_JWKS_URL=http://platform:27247/.well-known/run-keys.json
+         # The issuer the runtime signs with: the platform's NB_PUBLIC_ORIGIN, exactly.
+         - NB_AGENT_AUTH_ISSUER=${NB_PUBLIC_ORIGIN:-http://127.0.0.1:27246}
+       healthcheck:
+         interval: 5s
+         timeout: 5s
+         start_period: 30s
        networks:
          - internal
 
@@ -84,7 +105,7 @@ Docker Compose runs the platform and web UI as two containers. This is the recom
      internal:
    ```
 
-   The platform image runs on Bun. Connectors are remote MCP servers, so nothing you install runs inside this container. The runtime working directory inside the container is `/data` (set via `NB_WORK_DIR`), so the config mount lands at `/data/nimblebrain.json`.
+   The platform image runs on Bun. Connectors are remote MCP servers, so nothing you install runs inside this container. The `agent` service runs each turn; it holds no model key, since the platform sends it the providers to call over a connection it signs with a run key made on first boot. The runtime working directory inside the container is `/data` (set via `NB_WORK_DIR`), so the config mount lands at `/data/nimblebrain.json`.
 
    <Aside type="note">
    The images are published for `linux/amd64` and `linux/arm64`, so this file runs natively on Apple Silicon and other arm64 hosts.

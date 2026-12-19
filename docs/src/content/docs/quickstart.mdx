@@ -55,6 +55,27 @@ One command does all of this: `npx nimblebrain` checks your machine, starts Nimb
          - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY}
          # Where the browser reaches this install. OAuth callbacks are built on it.
          - NB_PUBLIC_ORIGIN=${NB_PUBLIC_ORIGIN:-http://127.0.0.1:27246}
+         # Every turn runs on the agent service below; `npx nimblebrain use` or
+         # .env can name another worker.
+         - NB_AGENT_RUNTIME=${NB_AGENT_RUNTIME:-nimblebrain-agent}
+         - NB_AGENT_RUNTIME_URL=${NB_AGENT_RUNTIME_URL:-http://agent:8080/acp}
+       depends_on:
+         agent:
+           condition: service_started
+       networks:
+         - internal
+
+     agent:
+       image: ghcr.io/nimblebraininc/nimblebrain-agent:v0.7.0
+       restart: unless-stopped
+       environment:
+         - NB_AGENT_AUTH_JWKS_URL=http://platform:27247/.well-known/run-keys.json
+         # The issuer the runtime signs with: the platform's NB_PUBLIC_ORIGIN, exactly.
+         - NB_AGENT_AUTH_ISSUER=${NB_PUBLIC_ORIGIN:-http://127.0.0.1:27246}
+       healthcheck:
+         interval: 5s
+         timeout: 5s
+         start_period: 30s
        networks:
          - internal
 
@@ -78,7 +99,7 @@ One command does all of this: `npx nimblebrain` checks your machine, starts Nimb
      internal:
    ```
 
-   The `platform` image runs the agent API on port 27247 (internal). The `web` image serves the UI and is published on port 27246 of this machine only (`127.0.0.1`).
+   The `platform` image runs the agent API on port 27247 (internal). Every turn runs on the `agent` service, a nimblebrain-agent worker on the internal network: your API key stays in the platform's environment, and the platform hands the worker the providers to call over a connection it signs. The `web` image serves the UI and is published on port 27246 of this machine only (`127.0.0.1`).
 
    <Aside type="note">
    The images are published for `linux/amd64` and `linux/arm64`, so this file runs natively on Apple Silicon and other arm64 hosts.
@@ -94,11 +115,12 @@ One command does all of this: `npx nimblebrain` checks your machine, starts Nimb
    You should see output like:
 
    ```
+   ✔ Container quickstart-agent-1     Healthy
    ✔ Container quickstart-platform-1  Healthy
    ✔ Container quickstart-web-1       Started
    ```
 
-   The platform container reports healthy once `http://localhost:27247/v1/health` responds (checked internally). The web container then starts.
+   The agent container starts first and reports healthy once it serves. The platform container then reports healthy once `http://localhost:27247/v1/health` responds (checked internally), and the web container starts.
 
 4. **Open the web UI**
 
