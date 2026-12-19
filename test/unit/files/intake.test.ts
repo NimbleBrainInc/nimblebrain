@@ -52,6 +52,22 @@ describe("checks before any upload opens", () => {
     expect(fileRefusal(body("a.md", "x", "Text/Markdown; charset=utf-8"), checks)).toBeNull();
   });
 
+  test("a .csv sent as a legacy Excel workbook, as a browser on Windows sends it, is text/csv", () => {
+    const excel = "application/vnd.ms-excel";
+    expect(fileRefusal(body("ledger.csv", "a,b", excel), checks)).toBeNull();
+    expect(
+      fileRefusal(body("LEDGER.CSV", "a,b", "Application/VND.MS-Excel; x=1"), checks),
+    ).toBeNull();
+    expect(fileRefusal(body("book.xls", "x", excel), checks)).toContain(
+      `disallowed type: ${excel}`,
+    );
+    expect(fileRefusal(body("csv", "x", excel), checks)).toContain(`disallowed type: ${excel}`);
+    const noCsv = { maxFileSize: 10, allowedTypes: ["text/plain"] };
+    expect(fileRefusal(body("ledger.csv", "a,b", excel), noCsv)).toContain(
+      "disallowed type: text/csv",
+    );
+  });
+
   test("the allowlist is the host's configuration, compared bare and case-insensitively", () => {
     const only = { maxFileSize: 10, allowedTypes: ["Text/Plain", "video/mp4"] };
     expect(fileRefusal(body("a.mp4", "x", "video/mp4"), only)).toBeNull();
@@ -79,6 +95,16 @@ describe("takeInFile", () => {
         source: "app",
         tags: ["t"],
       },
+    });
+  });
+
+  test("a .csv sent as a legacy Excel workbook is begun as text/csv", async () => {
+    const files = createFakeFilesHost();
+    const sent = body("ledger.csv", "a,b\n1,2\n", "application/vnd.ms-excel");
+    await takeInFile(files, SCOPE, sent, { source: "chat" });
+    expect(files.calls[0]).toMatchObject({
+      tool: "begin_upload",
+      args: { filename: "ledger.csv", mimeType: "text/csv" },
     });
   });
 

@@ -35,7 +35,9 @@ code implements. The built-in implementation is `packages/files/` (`packages/fil
   `DEFAULT_ALLOWED_TYPES` in `mime.ts`), not the contract's: the contract leaves type policy
   to each side, and the plugin keeps its own list of the types it accepts. The same list
   decides what the download door serves as itself. A part with no type is sent as
-  `application/octet-stream`; the plugin MAY record a type from the extension.
+  `application/octet-stream`; the plugin MAY record a type from the extension. A `.csv` sent as
+  `application/vnd.ms-excel` is sent as `text/csv` (`intakeType`): a browser on Windows gives a
+  file the type registered for its extension, which Excel sets to its own.
 - **Then begin, stream, complete.** `begin_upload` as `host` walled to the workspace and the
   uploader, with the turn's `conversationId` in the scope; the body streamed to the upload URL;
   `complete_upload`, which answers `{ file }`. **When `complete_upload` answers
