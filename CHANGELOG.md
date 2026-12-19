@@ -10,6 +10,8 @@
 
 - **Questions about spreadsheets and CSV files.** The built-in `datasets` plugin, on by default, gives agents `datasets__describe` and `datasets__query`: one read-only SQL `SELECT` over CSV, TSV and Excel files in Files, so a total is computed from every row and only the result reaches the model. It needs up to 2 GiB of memory free beside the runtime; `"plugins": { "datasets": false }` turns it off ([docs](https://docs.nimblebrain.ai/using/spreadsheets/), [config](https://docs.nimblebrain.ai/config/nimblebrain-json/#datasets)).
 
+- **Layout views.** A tool names a layout its server publishes, and the host draws it inline with the result: a chart, a table and the standard A2UI components, from the result's `structuredContent`. The model gets the result's text, not the data. This is the A2UI MCP extension (`org.a2ui/ui`, ADR-0087), which the runtime claims to every server with the catalogs it draws. A view is drawn in a sandboxed frame that loads nothing from the network, and it sends nothing back to its server. See [Layout views](https://docs.nimblebrain.ai/apps/layout-views/).
+
 ### Changed
 
 - While the datasets plugin is on, a CSV, TSV or Excel sheet over 8 KB reaches the model as its first rows and a note to query the rest, as an attachment and from `files__read`, in place of up to 200 KB of text ([docs](https://docs.nimblebrain.ai/using/spreadsheets/#what-the-model-sees-of-a-table)).
