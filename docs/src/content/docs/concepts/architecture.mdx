@@ -68,7 +68,7 @@ for, repeat until it answers. The built-in runtime runs the loop in the kernel. 
 agent runtime, the kernel hands the same decided run to a worker over the network.
 
 A run may also carry **labels**, named by whatever started it: at most 8 key-value pairs, each key
-1 to 64 characters of lowercase letters, digits, `.`, `_` and `-`, each value 1 to 256 characters.
+1 to 64 characters of lowercase letters, digits, `.`, `_` and `-` starting with a letter, each value 1 to 256 characters.
 The door refuses a run whose labels are out of bounds before it starts, and stamps the rest on
 every [usage ledger](/config/logging/#usage-ledger) line the run writes, without reading their
 meaning. A chat turn carries none.

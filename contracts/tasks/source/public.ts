@@ -320,7 +320,7 @@ const DeliverField = Type.Array(DeliverTarget, {
 export const MAX_RUN_LABELS = 8;
 export const MAX_LABEL_KEY_LENGTH = 64;
 export const MAX_LABEL_VALUE_LENGTH = 256;
-export const LABEL_KEY_PATTERN = "^[a-z0-9._-]+$";
+export const LABEL_KEY_PATTERN = "^[a-z][a-z0-9._-]*$";
 /** The labels every run carries without a mapping: its task's id, and its batch's when it has one. */
 export const AUTOMATIC_LABELS = ["task", "batch"] as const;
 
@@ -344,7 +344,7 @@ const LabelsField = Type.Unsafe<Record<string, string>>({
   description:
     `Labels each run carries, from its input: a label key to the name of a top-level inputSchema property, e.g. {"lead": "leadId"}. ` +
     `Each property must be {type: "string", minLength >= 1, maxLength <= ${MAX_LABEL_VALUE_LENGTH}}; a run whose input lacks it carries no such label. ` +
-    `Keys: at most ${MAX_LABEL_KEY_LENGTH} of a-z, 0-9, ".", "_", "-"; "task" and "batch" are set by the implementation and may not be mapped. ` +
+    `Keys: at most ${MAX_LABEL_KEY_LENGTH} of a-z, 0-9, ".", "_", "-", starting with a-z; "task" and "batch" are set by the implementation and may not be mapped. ` +
     "Use the same key for the same thing across tasks, so their usage adds up.",
 });
 

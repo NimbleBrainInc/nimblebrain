@@ -69,7 +69,7 @@ export function labelsProblem(task: Pick<TaskDef, "labels" | "inputSchema">): st
 /** Why `key` may not be mapped, or null. */
 function keyProblem(key: string): string | null {
   if (key.length < BOUNDS.keyMin || key.length > BOUNDS.keyMax || !BOUNDS.keyPattern.test(key)) {
-    return `label key "${key}" must be ${BOUNDS.keyMin} to ${BOUNDS.keyMax} characters of lowercase letters, digits, ".", "_" and "-"`;
+    return `label key "${key}" must be ${BOUNDS.keyMin} to ${BOUNDS.keyMax} characters of lowercase letters, digits, ".", "_" and "-", starting with a letter`;
   }
   if ((AUTOMATIC_LABELS as readonly string[]).includes(key)) {
     return `label key "${key}" is set on every run automatically; map another key`;

@@ -104,6 +104,8 @@ describe("a definition's label mapping is checked when it is saved", () => {
   test("each refusal reason answers invalid_input and saves nothing", async () => {
     const cases: Array<[string, Record<string, unknown>, RegExp]> = [
       ["a key out of the key bounds", { labels: { Lead: "leadId" } }, /labels/],
+      // A computed key, so the literal holds an own `__proto__` rather than setting a prototype.
+      ["a key starting with an underscore", { labels: { ["__proto__"]: "leadId" } }, /labels/],
       ["a reserved key", { labels: { task: "leadId" } }, /set on every run/],
       ["the other reserved key", { labels: { batch: "leadId" } }, /set on every run/],
       ["a property the input schema lacks", { labels: { lead: "leadKey" } }, /not a top-level/],
@@ -192,6 +194,17 @@ describe("each run's work spec carries its labels", () => {
     await ok("run", { taskId: task.id, input: { leadId: "lead-7", note: "never a label" } });
     const [run] = await beginAll();
     expect(run?.work.labels).toEqual({ task: task.id, lead: "lead-7" });
+  });
+
+  test("a key an object's prototype also names is carried as the run's own label", async () => {
+    const { task } = await ok("create", {
+      manifest: manifest({ labels: { constructor: "leadId" } }),
+      body: "b",
+    });
+    await ok("run", { taskId: task.id, input: { leadId: "lead-7" } });
+    const [run] = await beginAll();
+    expect(run?.work.labels).toEqual({ task: task.id, constructor: "lead-7" });
+    expect(Object.hasOwn(run?.work.labels, "constructor")).toBe(true);
   });
 
   test("a batch run carries batch; a run outside a batch does not", async () => {

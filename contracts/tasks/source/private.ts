@@ -118,8 +118,9 @@ const SpendAccount = Type.Object(
 
 /**
  * A run's labels, within the bounds the host's door holds every run to: at most 8, each key
- * 1 to 64 characters of lowercase letters, digits, `.`, `_` and `-`, each value 1 to 256
- * characters. The host stamps them on every usage line the run writes and reads none of them.
+ * 1 to 64 characters of lowercase letters, digits, `.`, `_` and `-` starting with a letter,
+ * each value 1 to 256 characters. The host stamps them on every usage line the run writes and
+ * reads none of them.
  * Shared so an implementation checks a definition's label mapping against the one statement
  * of the bounds; the work spec's `labels` is the same schema.
  */

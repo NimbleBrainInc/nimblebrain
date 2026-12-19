@@ -360,7 +360,7 @@ A task can add labels from its input. Its `labels` setting maps a label key to t
 
 A run whose input has `"leadId": "lead-7"` carries `lead: "lead-7"` beside `task`. Saving the task is refused (`invalid_input`) when:
 
-- a key is not 1 to 64 characters of lowercase letters, digits, `.`, `_` and `-`, or is `task` or `batch`;
+- a key is not 1 to 64 characters of lowercase letters, digits, `.`, `_` and `-` starting with a letter, or is `task` or `batch`;
 - a mapped property is not a top-level property of `inputSchema`, or its schema is not a string with `minLength` at least 1 and `maxLength` at most 256;
 - it maps more than 6 keys (a run carries at most 8 labels, two of them `task` and `batch`).
 

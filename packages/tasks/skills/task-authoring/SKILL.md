@@ -122,7 +122,7 @@ id), and a batch's runs `batch`; never map those two.
   leaves the property out carries no such label.
 - **Use the same key for the same thing in every task** (`lead` for a lead's id,
   `campaign` for a campaign's): two keys for one thing give two totals that never meet.
-- Keys are lowercase letters, digits, `.`, `_` and `-`; at most 6 per task.
+- Keys are lowercase letters, digits, `.`, `_` and `-`, starting with a letter; at most 6 per task.
 - Example: `{"manifest": {"name": "Lead follow-up", "allowedTools": ["mail__*"], "inputSchema": {"type": "object", "properties": {"leadId": {"type": "string", "minLength": 1, "maxLength": 64}}, "required": ["leadId"]}, "labels": {"lead": "leadId"}}, "body": "Draft a follow-up to the lead in the input."}`
 
 ## More

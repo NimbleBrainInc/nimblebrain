@@ -79,7 +79,7 @@ export type CreateInput = {
         [key: string]: unknown;
       };
     }[];
-    /** Labels each run carries, from its input: a label key to the name of a top-level inputSchema property, e.g. {"lead": "leadId"}. Each property must be {type: "string", minLength >= 1, maxLength <= 256}; a run whose input lacks it carries no such label. Keys: at most 64 of a-z, 0-9, ".", "_", "-"; "task" and "batch" are set by the implementation and may not be mapped. Use the same key for the same thing across tasks, so their usage adds up. */
+    /** Labels each run carries, from its input: a label key to the name of a top-level inputSchema property, e.g. {"lead": "leadId"}. Each property must be {type: "string", minLength >= 1, maxLength <= 256}; a run whose input lacks it carries no such label. Keys: at most 64 of a-z, 0-9, ".", "_", "-", starting with a-z; "task" and "batch" are set by the implementation and may not be mapped. Use the same key for the same thing across tasks, so their usage adds up. */
     labels?: {
       [key: string]: string;
     };
@@ -652,7 +652,7 @@ export type RunInput = {
           [key: string]: unknown;
         };
       }[];
-      /** Labels each run carries, from its input: a label key to the name of a top-level inputSchema property, e.g. {"lead": "leadId"}. Each property must be {type: "string", minLength >= 1, maxLength <= 256}; a run whose input lacks it carries no such label. Keys: at most 64 of a-z, 0-9, ".", "_", "-"; "task" and "batch" are set by the implementation and may not be mapped. Use the same key for the same thing across tasks, so their usage adds up. */
+      /** Labels each run carries, from its input: a label key to the name of a top-level inputSchema property, e.g. {"lead": "leadId"}. Each property must be {type: "string", minLength >= 1, maxLength <= 256}; a run whose input lacks it carries no such label. Keys: at most 64 of a-z, 0-9, ".", "_", "-", starting with a-z; "task" and "batch" are set by the implementation and may not be mapped. Use the same key for the same thing across tasks, so their usage adds up. */
       labels?: {
         [key: string]: string;
       };
@@ -1047,7 +1047,7 @@ export type RunBatchInput = {
           [key: string]: unknown;
         };
       }[];
-      /** Labels each run carries, from its input: a label key to the name of a top-level inputSchema property, e.g. {"lead": "leadId"}. Each property must be {type: "string", minLength >= 1, maxLength <= 256}; a run whose input lacks it carries no such label. Keys: at most 64 of a-z, 0-9, ".", "_", "-"; "task" and "batch" are set by the implementation and may not be mapped. Use the same key for the same thing across tasks, so their usage adds up. */
+      /** Labels each run carries, from its input: a label key to the name of a top-level inputSchema property, e.g. {"lead": "leadId"}. Each property must be {type: "string", minLength >= 1, maxLength <= 256}; a run whose input lacks it carries no such label. Keys: at most 64 of a-z, 0-9, ".", "_", "-", starting with a-z; "task" and "batch" are set by the implementation and may not be mapped. Use the same key for the same thing across tasks, so their usage adds up. */
       labels?: {
         [key: string]: string;
       };

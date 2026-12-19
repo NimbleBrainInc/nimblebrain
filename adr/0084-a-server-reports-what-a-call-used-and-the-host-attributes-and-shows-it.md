@@ -204,7 +204,7 @@ unless the server reports it.
 ### Attribution: a run carries labels
 
 **A run's description may name labels: at most 8, each key at most 64 characters of
-lowercase letters, digits, `.`, `_` and `-`, each value at most 256 characters. The
+lowercase letters, digits, `.`, `_` and `-` starting with a letter, each value at most 256 characters. The
 source starting the run chooses them, the door refuses a description whose labels
 are out of bounds, and the kernel stamps them on every ledger line the run
 produces, model and tool alike, without interpreting them.** This is the shape
