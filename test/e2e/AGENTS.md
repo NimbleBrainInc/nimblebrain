@@ -9,9 +9,11 @@ deployment after it deploys.
 
 ## Running
 
-- **In-process (CI):** `bun run test:e2e` boots this tree (`boot.ts`) with the directive
-  model, two token-signed people (`identities.ts`: Alice an org admin, Bob a member) and the
-  fixture catalog, then runs every scenario. `test/integration/e2e-suite.test.ts` runs the
+- **In-process (CI):** `bun run test:e2e` boots this tree (`boot.ts`) with its turns on the
+  scripted agent playing the directive model, behind a fake model gateway that enforces each
+  run's grant (`test/helpers/fake-model-gateway.ts`), so a budgeted run is held as a hosted
+  installation holds it; two token-signed people (`identities.ts`: Alice an org admin, Bob a
+  member) and the fixture catalog; then runs every scenario. `test/integration/e2e-suite.test.ts` runs the
   same inside `test:integration`, and fails on any scenario that does not pass, a skip included.
 - **Smoke:** `bun run test:e2e --smoke` runs only the scenarios tagged `smoke`.
 - **A deployment:** `E2E_BASE_URL=<url> E2E_TOKEN=<alice> E2E_CAPABILITIES=org-admin bun run
