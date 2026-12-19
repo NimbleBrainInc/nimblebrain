@@ -87,7 +87,16 @@ console.log(`[dev:worktree]   CORS:     ${origins.ALLOWED_ORIGINS} (ALLOWED_ORIG
 // worktree's ports/workdir threaded via env below.
 const child = spawn(
   "bun",
-  ["--no-env-file", "scripts/dev.ts", "--port", API_PORT, "--config", CONFIG_PATH],
+  // Extra arguments (`--native`, `--no-web`) pass through to the launcher.
+  [
+    "--no-env-file",
+    "scripts/dev.ts",
+    "--port",
+    API_PORT,
+    "--config",
+    CONFIG_PATH,
+    ...process.argv.slice(2),
+  ],
   {
     stdio: "inherit",
     cwd: WORKTREE_ROOT,
