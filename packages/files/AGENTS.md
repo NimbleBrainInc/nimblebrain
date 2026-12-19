@@ -153,6 +153,18 @@ Extraction reads the body from its path, so the server never holds a PDF.
   or past 15 s (`DEFAULT_PDF_LIMITS`); inside, it stops at the page its text passes the
   bound, at 2,000 pages, or after 5 s. The child's stdout is its one JSON answer (the
   parser's console goes to stderr), at most 8 MiB. A killed child is a body with no text.
+- **A table can read as a preview** (`tablePreview`, `src/text.ts`). With
+  `--table-preview-bytes`, else `NB_FILES_TABLE_PREVIEW_BYTES`, a CSV, a TSV or a workbook's
+  sheet (`isTable`, by recorded type) whose text is over that bound reads as its first whole
+  rows, `truncated: true`, and the answer's `content` says how many rows it has and to search
+  for a tool that queries datasets, naming the file's URI. Rows are shown whole, since a
+  caller that totals what it was shown gets a wrong figure that looks right; a row ends at a
+  line break outside a quoted cell. The one row ever cut is a first row longer than the
+  bound, at a character boundary, so a preview is never empty. The count is of the text
+  extracted, so it reads "more than" when that passed `TEXT_BOUND`. The variable is a launch
+  convention like the per-file limit: a host sets it while it offers a tool that queries
+  tables, and with none a table reads like any text. The advice names the capability, never
+  a tool or a plugin.
 - One extraction runs at a time. A refused, killed or failed extraction is a body with no
   text (`extractedText: null`, or `extraction_failed` for `pages`). Nothing is cached: each
   `read` extracts again.

@@ -13,6 +13,11 @@
  *   [--owner-quota-bytes <n>]        the bytes one owner's files may hold in a workspace;
  *                                    past it a write is quota_exceeded (default
  *                                    $NB_FILES_OWNER_QUOTA_BYTES, else no bound)
+ *   [--table-preview-bytes <n>]      the most of a table's text read answers; a larger CSV, TSV
+ *                                    or workbook sheet reads as its first rows, with advice to
+ *                                    query it (default $NB_FILES_TABLE_PREVIEW_BYTES, which a
+ *                                    host sets when it offers a tool that queries tables, else
+ *                                    a table reads like any text)
  *   [--upload-ttl <seconds>]         how long an upload URL lives (default and most 900)
  *   [--download-ttl <seconds>]       how long a download URL lives (default and most 300)
  *   [--screen <file>]                the built screen HTML (default: ui/dist/index.html here)
@@ -47,6 +52,8 @@ export const TOKEN_ENV = "NB_FILES_TOKEN";
 export const MAX_FILE_BYTES_ENV = "NB_FILES_MAX_FILE_BYTES";
 /** Where an operator sets the per-owner quota when the server is started for them. */
 export const OWNER_QUOTA_ENV = "NB_FILES_OWNER_QUOTA_BYTES";
+/** Where a host that offers a tool that queries tables passes how much of one `read` shows. */
+export const TABLE_PREVIEW_ENV = "NB_FILES_TABLE_PREVIEW_BYTES";
 export const MCP_PATH = "/mcp";
 /** The shortest host credential HTTP mode accepts: the token is `host` on every tool. */
 export const MIN_TOKEN_LENGTH = 32;
@@ -214,11 +221,13 @@ export async function main(argv: string[]): Promise<void> {
   const screenPath = arg(argv, "screen") ?? resolve(import.meta.dir, "../ui/dist/index.html");
   const maxFileBytes = bytesOption(argv, "max-file-bytes", MAX_FILE_BYTES_ENV);
   const ownerQuotaBytes = bytesOption(argv, "owner-quota-bytes", OWNER_QUOTA_ENV);
+  const tablePreviewBytes = bytesOption(argv, "table-preview-bytes", TABLE_PREVIEW_ENV);
   const opts: PluginOptions = {
     dataDir,
     screenPath,
     maxFileBytes,
     ownerQuotaBytes,
+    tablePreviewBytes,
     uploadTtlMs: seconds(argv, "upload-ttl", 900),
     downloadTtlMs: seconds(argv, "download-ttl", 300),
   };

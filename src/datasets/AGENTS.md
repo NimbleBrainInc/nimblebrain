@@ -31,6 +31,23 @@ implements. The built-in implementation is `packages/datasets/` (`packages/datas
   the step and a `TransferError`'s message or a contract code, which name no URL. Never log an
   answer of `begin_load` or `resolve`.
 
+## A table too large to show is shown as a preview
+
+The datasets tools are proxied, so nothing surfaces them when a table arrives. The text that
+shows the table says it can be queried (ADR-0085).
+
+- **The bound is `TABLE_PREVIEW_BYTES`** (`contract.ts`), in force only while a datasets
+  implementation is bound. With none, a table is text like any file.
+- **`files__read`**: the runtime passes the bound to the files server it starts
+  (`filesServerEnv`), and that server writes the preview and its note, with the row count.
+  The files contract is unchanged: an implementation may set its own text bound and word its
+  `content`.
+- **An attachment**: `attachmentParts` asks `read` for no more than the bound
+  (`Runtime.getTablePreviewBytes`) and appends `tablePreviewNote`, with no row count, since
+  `read` answers the host none.
+- **The advice names the capability** ("a tool that queries datasets") and the file's URI,
+  never a tool or a plugin: another implementation may be bound under other names.
+
 ## On and off
 
 - **Datasets are on while a plugin implements the contract and files are on.** A binding whose

@@ -173,7 +173,13 @@ export async function takeInTurnAttachments(
   } finally {
     runtime.announceFilesChange(ownerId);
   }
-  const parts = await attachmentParts(host, scope, records, runtime.getFileReadMaxBytes());
+  const parts = await attachmentParts(
+    host,
+    scope,
+    records,
+    runtime.getFileReadMaxBytes(),
+    runtime.getTablePreviewBytes(),
+  );
   return { ...parts, ...(newConversationId ? { newConversationId } : {}) };
 }
 

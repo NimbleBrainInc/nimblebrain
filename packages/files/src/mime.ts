@@ -21,6 +21,8 @@ export const EXTENSION_MIME: Record<string, string> = {
   md: "text/markdown",
   markdown: "text/markdown",
   csv: "text/csv",
+  tsv: "text/tab-separated-values",
+  tab: "text/tab-separated-values",
   html: "text/html",
   htm: "text/html",
   json: "application/json",
@@ -110,6 +112,7 @@ const KIND_OF: Record<string, FileKind> = {
   "font/woff": "font",
   "font/woff2": "font",
   "text/csv": "data",
+  "text/tab-separated-values": "data",
   "application/json": "data",
   "application/yaml": "data",
   "application/xml": "data",
@@ -148,6 +151,13 @@ const TEXT_APPLICATION_TYPES = new Set(["application/json", "application/xml", "
 export function isPlainText(mimeType: string): boolean {
   const bare = bareType(mimeType);
   return bare.startsWith("text/") || TEXT_APPLICATION_TYPES.has(bare);
+}
+
+const TABLE_TYPES = new Set(["text/csv", "text/tab-separated-values", XLSX]);
+
+/** Whether the type's text is a table, one row a line: a CSV, a TSV, a workbook's sheet. */
+export function isTable(mimeType: string): boolean {
+  return TABLE_TYPES.has(bareType(mimeType));
 }
 
 /** Whether the type holds text the plugin extracts (CONTRACT.md §8). */

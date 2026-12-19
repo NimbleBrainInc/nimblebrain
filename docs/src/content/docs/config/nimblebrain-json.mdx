@@ -864,7 +864,8 @@ Questions about spreadsheets and CSV files are answered by whatever enabled plug
 - **The plugin owns no file.** Before a call reaches it, the runtime resolves each file the call names through the files plugin, as the caller, and streams the body in by a short-lived URL on loopback. A file its owner deleted, or another person's, is refused whatever the plugin still holds.
 - **What it holds is a cache**: emptied when it starts, dropped after 24 hours unused or to make room (1 GiB in all), and removed with a deleted workspace's data. A file is brought in again when next asked about.
 - **Each file read and each query runs in a process of its own**, stopped at a time and a memory limit: a file read has 30 seconds and 1 GiB, one at a time; a query has 10 seconds and 512 MiB, two at once. Leave 2 GiB of memory free beside the runtime for the worst case.
-- **Turn it off** with `"plugins": { "datasets": false }`. No `datasets__*` tool appears; everything else works as before. It is also off whenever files are off, since its tools name files.
+- **While it is on, the model is shown a preview of a large table.** A CSV, TSV or Excel sheet over 8 KB of text reaches the model as its first whole rows (a first row over 8 KB is cut there) and a note to query the rest, both as an attachment and from `files__read`, whatever `files.maxExtractedTextSize` says. The runtime passes the bound to the files server it starts as `NB_FILES_TABLE_PREVIEW_BYTES`.
+- **Turn it off** with `"plugins": { "datasets": false }`. No `datasets__*` tool appears, and a table is read as text like any file; everything else works as before. It is also off whenever files are off, since its tools name files.
 
 ## catalogs
 
@@ -900,10 +901,10 @@ Limits and the type allowlist the runtime applies when it takes files in and ser
 | `maxFileSize` | `integer` (bytes) | 26 MB | Maximum size of a single uploaded file. |
 | `maxTotalSize` | `integer` (bytes) | 100 MB | Maximum total size of all files per message. |
 | `maxFilesPerMessage` | `integer` | 10 | Maximum number of files per chat message. |
-| `maxExtractedTextSize` | `integer` (bytes) | 200 KB | The most text of one attachment the runtime asks the files plugin for and puts in the prompt, at most 1 MB. The plugin bounds its own extraction work. |
+| `maxExtractedTextSize` | `integer` (bytes) | 200 KB | The most text of one attachment the runtime asks the files plugin for and puts in the prompt, at most 1 MB. The plugin bounds its own extraction work. While [datasets](#datasets) are on, a table is shown as a preview of 8 KB at most. |
 | `allowedTypes` | `string[]` | the types below | The runtime's own type allowlist, as bare MIME types (`text/plain`, never `text/plain; charset=utf-8`), compared without case. An attachment or upload of any other type is refused before the files plugin is asked, and the download door serves any other stored type as `application/octet-stream`. |
 
-The default `allowedTypes` is `text/plain`, `text/csv`, `text/markdown`, `text/html`, `text/xml`, `text/yaml`, `application/json`, `application/xml`, `application/yaml`, the Word (`.docx`) and Excel (`.xlsx`) types, `application/pdf`, `image/png`, `image/jpeg`, `image/gif`, `image/webp`, `image/svg+xml`, `application/zip`, `application/gzip`, `font/ttf`, `font/otf`, `font/woff`, `font/woff2` and `application/octet-stream`. A file with no type is taken in as `application/octet-stream`, and the plugin records a text type from its extension when it knows one.
+The default `allowedTypes` is `text/plain`, `text/csv`, `text/tab-separated-values`, `text/markdown`, `text/html`, `text/xml`, `text/yaml`, `application/json`, `application/xml`, `application/yaml`, the Word (`.docx`) and Excel (`.xlsx`) types, `application/pdf`, `image/png`, `image/jpeg`, `image/gif`, `image/webp`, `image/svg+xml`, `application/zip`, `application/gzip`, `font/ttf`, `font/otf`, `font/woff`, `font/woff2` and `application/octet-stream`. A file with no type is taken in as `application/octet-stream`, and the plugin records a text type from its extension when it knows one.
 
 The files plugin keeps its own list of the types it accepts, so widening `allowedTypes` past it only moves the refusal to the plugin. An HTML or SVG file is always served under a sandboxing `Content-Security-Policy`, and the chat offers it as a download, never rendered.
 

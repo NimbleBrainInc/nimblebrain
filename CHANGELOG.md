@@ -10,6 +10,12 @@
 
 - **Questions about spreadsheets and CSV files.** The built-in `datasets` plugin, on by default, gives agents `datasets__describe` and `datasets__query`: one read-only SQL `SELECT` over CSV, TSV and Excel files in Files, so a total is computed from every row and only the result reaches the model. It needs up to 2 GiB of memory free beside the runtime; `"plugins": { "datasets": false }` turns it off ([docs](https://docs.nimblebrain.ai/using/spreadsheets/), [config](https://docs.nimblebrain.ai/config/nimblebrain-json/#datasets)).
 
+### Changed
+
+- While the datasets plugin is on, a CSV, TSV or Excel sheet over 8 KB reaches the model as its first rows and a note to query the rest, as an attachment and from `files__read`, in place of up to 200 KB of text ([docs](https://docs.nimblebrain.ai/using/spreadsheets/#what-the-model-sees-of-a-table)).
+- A CSV or TSV a tool links to shows in chat as a chip that opens in the Artifacts panel, not as its rows printed in the conversation.
+- Files accepts TSV (`text/tab-separated-values`), and `files.allowedTypes` lists it by default.
+
 ## [0.98.0] - 2026-12-17
 
 ### Added

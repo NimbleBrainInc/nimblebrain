@@ -60,6 +60,7 @@ when it does. The origin transfer URLs name is the listener's own unless
 |---|---|---|
 | `--max-file-bytes <n>` | `$NB_FILES_MAX_FILE_BYTES`, else 26214400 (25 MiB) | the largest upload `begin_upload` accepts |
 | `--owner-quota-bytes <n>` | `$NB_FILES_OWNER_QUOTA_BYTES`, else no bound | the bytes one owner's files may hold in a workspace; a write past it is `quota_exceeded` |
+| `--table-preview-bytes <n>` | `$NB_FILES_TABLE_PREVIEW_BYTES`, else none | the most of a table's text `read` answers; a larger CSV, TSV or workbook sheet reads as its first whole rows (a first row longer than the bound is cut to it), with its row count and advice to query it |
 | `--upload-ttl <s>` | 900 | how long an upload URL lives (at most 900) |
 | `--download-ttl <s>` | 300 | how long a download URL lives (at most 300) |
 | `--screen <file>` | `ui/dist/index.html` | the screen's built HTML |

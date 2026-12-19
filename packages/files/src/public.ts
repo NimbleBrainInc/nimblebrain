@@ -14,9 +14,10 @@ import {
   pathSegments,
   updateFolder,
 } from "./folders.ts";
-import { bareType, hasText, isAllowed, PDF, recordedType } from "./mime.ts";
+import { bareType, hasText, isAllowed, isTable, PDF, recordedType } from "./mime.ts";
 import { fileRecord, type ListInput, listFiles, type SearchInput, searchFiles } from "./query.ts";
 import { type FileRow, mintId, type Store, type WorkspaceState } from "./store.ts";
+import { type Extracted, tablePreview } from "./text.ts";
 
 /** Who a call is for, and when, from its host context. */
 export interface Caller {
@@ -34,6 +35,12 @@ export interface Env {
   now: () => number;
   /** The bytes one owner's files may hold in a workspace, or null for no bound. */
   ownerQuotaBytes?: number | null;
+  /**
+   * The most of a table's text `read` answers, or null to read a table like any text. A host
+   * sets it when it offers a tool that queries tables: a larger table then reads as its first
+   * rows, with advice to query it.
+   */
+  tablePreviewBytes?: number | null;
 }
 
 /** The most tags one file carries (CONTRACT.md §4). */
@@ -109,6 +116,16 @@ export function search(env: Env, caller: Caller, args: SearchInput) {
 export interface FileAnswer {
   output: Record<string, unknown>;
   row: FileRow;
+  /** Set when `read` answered a table's first rows in place of its text. */
+  preview?: PreviewedTable;
+}
+
+/** What `read` left out of a table it answered a preview of. */
+export interface PreviewedTable {
+  shown: number;
+  rows: number;
+  /** Whether the table has more rows than `rows`: its text passed the extraction bound. */
+  more: boolean;
 }
 
 export function info(env: Env, caller: Caller, args: Input<"info">): FileAnswer {
@@ -151,11 +168,35 @@ export async function read(env: Env, caller: Caller, args: Input<"read">): Promi
   }
   const extracted = await extractText(bodyOf(env, caller, row), row.mimeType);
   if (!extracted) return { row, output: { ...base, extractedText: null, truncated: false } };
+  const preview = previewOf(env, row, extracted, args.maxBytes);
+  if (preview) return preview(base);
   const cut = cutText(extracted.text, bound);
   return {
     row,
     output: { ...base, extractedText: cut.text, truncated: cut.truncated || extracted.truncated },
   };
+}
+
+/**
+ * The answer for a table larger than the host's preview bound: its first whole rows, since a
+ * caller that totals what it was shown gets a wrong figure that looks right. Only a first row
+ * longer than the bound is cut, so a preview is never empty. Null for any other file, and for a
+ * table that fits.
+ */
+function previewOf(
+  env: Env,
+  row: FileRow,
+  extracted: Extracted,
+  maxBytes: number | undefined,
+): ((base: Record<string, unknown>) => FileAnswer) | null {
+  if (!env.tablePreviewBytes || !isTable(row.mimeType)) return null;
+  const cut = tablePreview(extracted.text, Math.min(maxBytes ?? TEXT_BOUND, env.tablePreviewBytes));
+  if (!cut) return null;
+  return (base) => ({
+    row,
+    output: { ...base, extractedText: cut.text, truncated: true },
+    preview: { shown: cut.shown, rows: cut.rows, more: extracted.truncated },
+  });
 }
 
 /** Where the file's body is stored: extraction reads it there, so this process never holds a PDF. */
@@ -269,7 +310,7 @@ function humanSize(bytes: number): string {
 }
 
 /** `read`'s readable rendering: a summary, the text or each page's text. */
-export function readText(output: Record<string, unknown>): string {
+export function readText(output: Record<string, unknown>, preview?: PreviewedTable): string {
   const intro = `Read ${output.filename} (${humanSize(Number(output.size))}, ${output.mimeType}).`;
   const pages = output.pages as
     | Array<{ page: number; text: string; truncated: boolean; empty: boolean }>
@@ -286,8 +327,24 @@ export function readText(output: Record<string, unknown>): string {
     return `${intro} ${output.totalPages} pages.${body ? `\n\n${body}` : ""}${missing}`;
   }
   if (typeof output.extractedText === "string") {
-    const cut = output.truncated ? "\n[... truncated: pass `pages` for a PDF's later pages]" : "";
-    return `${intro}\n\n--- Extracted text ---\n${output.extractedText}${cut}`;
+    return `${intro}\n\n--- Extracted text ---\n${output.extractedText}${cutNote(output, preview)}`;
   }
   return `${intro} No text is available for this file; only its record.`;
+}
+
+/** What follows text that stopped short: why, and what reaches the rest. */
+function cutNote(output: Record<string, unknown>, preview?: PreviewedTable): string {
+  if (preview) {
+    const rows = `${preview.more ? "more than " : ""}${preview.rows.toLocaleString("en-US")}`;
+    return (
+      `\n[Preview: the first ${preview.shown.toLocaleString("en-US")} of ${rows} rows. ` +
+      "The rest is not shown, so a total or a count taken from this text is wrong. " +
+      "To total, filter, group or compare the rows, search your tools for one that queries " +
+      `datasets and give it files://${output.id}.]`
+    );
+  }
+  if (!output.truncated) return "";
+  return bareType(String(output.mimeType)) === PDF
+    ? "\n[... truncated: pass `pages` for a PDF's later pages]"
+    : "\n[... truncated: `read` answers no more of this file's text]";
 }
