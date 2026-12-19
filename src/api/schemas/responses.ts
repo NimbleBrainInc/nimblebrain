@@ -398,6 +398,25 @@ export interface OAuthInitiateResponse {
   authorizationUrl: string | null;
 }
 
+// ── GET /v1/mcp-auth/client-metadata.json ────────────────────────────────────
+
+/**
+ * This instance's OAuth Client ID Metadata Document, read by a vendor's
+ * authorization server. Field names are the OAuth client metadata's.
+ */
+export interface OAuthClientMetadataDocumentResponse {
+  /** The document's own URL. */
+  client_id: string;
+  client_name: string;
+  client_uri?: string;
+  logo_uri?: string;
+  redirect_uris: string[];
+  grant_types: string[];
+  response_types: string[];
+  /** A public client: no secret, PKCE on every flow. */
+  token_endpoint_auth_method: "none";
+}
+
 // ── POST /v1/workspaces/:wsId/composio-auth/initiate ─────────────────────────
 //    POST /v1/composio-auth/initiate-identity ────────────────────────────────
 

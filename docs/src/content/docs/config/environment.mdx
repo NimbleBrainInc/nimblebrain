@@ -74,6 +74,7 @@ The platform builds every outward-facing URL (OAuth callbacks, post-login landin
 | Variable | Required | Default | Description |
 |----------|----------|---------|-------------|
 | `NB_PUBLIC_ORIGIN` | Recommended (production) | derived, else `http://localhost:27247` | **Canonical** public origin (scheme + host, no path). The explicit operator override — trusted as given. Used to build the OAuth callback `${NB_PUBLIC_ORIGIN}/v1/mcp-auth/callback` and the WorkOS / Composio callbacks. Must be a bare `https` origin (or `http` on a loopback host in dev); a value with a path/query throws at startup. |
+| `NB_OAUTH_CLIENT_METADATA_DOCUMENT` | No | on for an `https` origin | Set to `false` to stop offering the [client metadata document](/using/connectors/#the-auth-kinds) at `${origin}/v1/mcp-auth/client-metadata.json`, so every connector sign-in registers a client dynamically. Use it when vendors' authorization servers cannot reach the public origin (a private network): they fetch the document during sign-in. |
 | `NB_PLATFORM_HOST` | No | — | Platform subdomain host (no scheme). Used to derive the canonical origin when `NB_PUBLIC_ORIGIN` is unset. Chart-forwarded in production. |
 | `NB_CUSTOM_DOMAIN` | No | — | Custom domain host. When set and canonical, becomes the derived public origin (custom domain wins). |
 | `NB_CUSTOM_DOMAIN_CANONICAL` | No | `true` | `"true"` / `"false"` only — anything else throws. When `"false"`, the custom domain is served but the platform host stays canonical. |

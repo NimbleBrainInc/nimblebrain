@@ -16,7 +16,7 @@ This page is the reference for every key. To brand a deployment step by step (pr
 | Surface | Reads |
 |---|---|
 | The agent's identity line ("You are a helpful assistant powered by …") | `name` |
-| OAuth consent screens at connector vendors (dynamic client registration) | `name`, `homepageUrl`, `logo.raster` |
+| OAuth consent screens at connector vendors (dynamic client registration and the client metadata document) | `name`, `homepageUrl`, `logo.raster` |
 | The OAuth error pages | `name` |
 | Connector-tool error messages | `name` |
 | The logo on the screen shown on the way to sign-in and in the expanded sidebar | `logo.light`, `logo.dark` |
@@ -52,7 +52,7 @@ Wire identifiers do not change: MCP client and server names, the `nb__` tool nam
 
 Every URL is absolute (`http://` or `https://`) and must resolve, from a host the web UI may load images from: your own origin, `static.nimblebrain.ai`, or one listed in `NB_IMG_SRC` ([Web UI headers](/deploy/security/#web-ui-headers)). A set URL that returns 404 renders a broken image, not the default artwork, so publish assets before you reference them.
 
-When `name` is set, OAuth registration sends only your values: without a `homepageUrl` no `client_uri` is sent, and without a `logo.raster` no `logo_uri` is sent. NimbleBrain's are never sent on your behalf.
+When `name` is set, OAuth registration and the client metadata document carry only your values: without a `homepageUrl` no `client_uri` is sent, and without a `logo.raster` no `logo_uri` is sent. NimbleBrain's are never sent on your behalf.
 
 ## Colors
 
