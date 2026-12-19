@@ -47,13 +47,9 @@ services:
       # .env can name another worker.
       - NB_AGENT_RUNTIME=${NB_AGENT_RUNTIME:-nimblebrain-agent}
       - NB_AGENT_RUNTIME_URL=${NB_AGENT_RUNTIME_URL:-http://agent:8080/acp}
-      # The runtime's internal address, where the agent reads the run key set.
-      # The `dev` adapter answers only loopback or configured hosts. Origins
-      # set in .env are kept after it.
-      - ALLOWED_ORIGINS=http://platform:27247${ALLOWED_ORIGINS:+,${ALLOWED_ORIGINS}}
     depends_on:
       agent:
-        condition: service_healthy
+        condition: service_started
     networks:
       - internal
 
@@ -65,11 +61,6 @@ services:
       # The issuer the runtime signs with: the platform's NB_PUBLIC_ORIGIN, exactly.
       - NB_AGENT_AUTH_ISSUER=${NB_PUBLIC_ORIGIN:-http://127.0.0.1:27246}
     healthcheck:
-      test:
-        - CMD
-        - bun
-        - -e
-        - "fetch('http://127.0.0.1:8080/healthz').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"
       interval: 5s
       timeout: 5s
       start_period: 30s
@@ -116,7 +107,6 @@ Every turn runs on the `agent` service, a [nimblebrain-agent](https://github.com
 - **Keys stay in the platform.** The worker's environment holds no model key or provider URL. For each session the platform sends it the providers to call, with this installation's keys, over its connection, and keeps them in memory only.
 - **Only the platform can drive it.** The platform signs every request with its run key, which it makes on first boot and stores in the `workspace` volume (see [The run key](/config/secrets/#the-run-key)). The worker checks each request against the key set the platform serves at `http://platform:27247/.well-known/run-keys.json`, and refuses anything else with `401`.
 - **Its issuer is the platform's public origin.** `NB_AGENT_AUTH_ISSUER` must equal what the platform reads from `NB_PUBLIC_ORIGIN`: scheme, host and port, with no trailing slash. The Compose file sets both from the same variable.
-- **The platform's own host is configured.** With the `dev` adapter the platform answers only loopback or configured hosts, so the Compose file puts `http://platform:27247`, where the worker reads the key set, first in `ALLOWED_ORIGINS`. Origins you set in `.env` follow it.
 - **Its tag is the release this runtime was tested with.** The image is pinned (`v0.7.0` here); a NimbleBrain release that moves it ships a Compose file with the new tag.
 
 To run turns on your own Claude or ChatGPT subscription instead, `npx nimblebrain use claude` (or `use codex`) names that worker in `.env`, which wins over the default; `use api` returns to the `agent` service.
@@ -139,7 +129,7 @@ To run turns on your own Claude or ChatGPT subscription instead, `npx nimblebrai
 | `CLOUDFLARE_ACCOUNT_ID` | No | Cloudflare account id (with `CLOUDFLARE_API_KEY`) |
 | `NEBIUS_API_KEY` | No | Nebius Token Factory API key (for the Nebius model provider) |
 | `XAI_API_KEY` | No | xAI API key (for the xAI/Grok model provider) |
-| `ALLOWED_ORIGINS` | Production | Comma-separated list of allowed CORS origins (e.g., `https://nb.example.com`). Required for cross-origin cookie auth. The Compose file puts them after `http://platform:27247`, the platform's internal address (see [The agent worker](#the-agent-worker)) |
+| `ALLOWED_ORIGINS` | Production | Comma-separated list of allowed CORS origins (e.g., `https://nb.example.com`). Required for cross-origin cookie auth |
 | `NB_AGENT_RUNTIME`, `NB_AGENT_RUNTIME_URL` | No | The worker every turn runs on. Default: the `agent` service (`nimblebrain-agent`, `http://agent:8080/acp`). See [Agent runtime](/config/environment/#agent-runtime) |
 | `NB_PUBLIC_ORIGIN` | Production (when using OAuth connectors) | Canonical public origin of the platform (e.g., `https://nb.example.com`). Used to build absolute callback URLs such as the OAuth `redirect_uri` for [connectors](/config/connectors-catalog/). A mismatch with the URL registered in each vendor's OAuth app produces vendor-side `redirect_uri does not match` errors at sign-in time. |
 
@@ -158,7 +148,7 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --start-interval=2s \
   CMD curl -f http://localhost:27247/v1/health || exit 1
 ```
 
-The agent image answers `GET /healthz`, and the Compose file probes it every 5 seconds. The `platform` service waits for a healthy `agent`, and the `web` service uses `depends_on` with `condition: service_healthy`, so it only starts after the platform passes its first health check. While the platform is starting, Docker probes every 2 seconds, so the UI is up a few seconds after the platform container starts. Failures inside the 30-second start period do not count, so a platform that never comes up is marked unhealthy up to 30 seconds later.
+The agent image checks its own `GET /healthz`, and the Compose file runs that check every 5 seconds. The `platform` service starts once the `agent` container has started, without waiting for its check, since the platform first reaches the worker on a turn. The `web` service uses `depends_on` with `condition: service_healthy`, so it only starts after the platform passes its first health check. While the platform is starting, Docker probes every 2 seconds, so the UI is up a few seconds after the platform container starts. Failures inside the 30-second start period do not count, so a platform that never comes up is marked unhealthy up to 30 seconds later. Docker Engine before 25 ignores `--start-interval` and runs the platform's first check after 30 seconds.
 
 ## Start the stack
 
@@ -369,7 +359,7 @@ docker compose logs agent
 ```
 
 - `wrong issuer`: `NB_PUBLIC_ORIGIN` is written differently from what the platform reads (a trailing slash, an uppercase host, a default port). Write it as scheme, host and port only, and run `docker compose up -d`.
-- `key set unreachable` or `key set answered 403`: the worker cannot read `http://platform:27247/.well-known/run-keys.json`. Keep `http://platform:27247` in `ALLOWED_ORIGINS`.
+- `key set unreachable`: the worker cannot read `http://platform:27247/.well-known/run-keys.json`. Check that the `platform` service is running and healthy (`docker compose ps`).
 
 ### Web container won't start
 

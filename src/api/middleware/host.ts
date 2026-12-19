@@ -1,6 +1,17 @@
 import { createMiddleware } from "hono/factory";
+import { RUN_KEY_SET_PATH } from "../../runtime/run-key.ts";
 import { apiError } from "../types.ts";
 import { isLocalAddressHostname } from "./origin.ts";
+
+/**
+ * Paths answered under any `Host`, for a `GET` or `HEAD` only. The guard stops
+ * a rebound page from reaching a route that acts as the admin; a route here
+ * acts as no one: it is public, takes no credential, and returns nothing
+ * private. The run key set is the public halves of the run key, which a
+ * worker or gateway on another host fetches by URL before it can verify
+ * anything (ADR-0057). A path joins only on that same argument.
+ */
+const PUBLIC_PATHS: ReadonlySet<string> = new Set([RUN_KEY_SET_PATH]);
 
 /**
  * Answer only a request addressed to a loopback or configured host, with `403`
@@ -16,7 +27,8 @@ import { isLocalAddressHostname } from "./origin.ts";
  * `Host` is accepted when it is the host of one of `trusted` (the canonical,
  * web and CORS-allowlisted origins), or when its hostname is `localhost` or an
  * IP literal (`isLocalAddressHostname`). A request without `Host` is not from
- * a browser and passes.
+ * a browser and passes. A `GET` or `HEAD` of a {@link PUBLIC_PATHS} entry
+ * passes under any `Host`.
  */
 export function rejectUnlistedHost(trusted: ReadonlySet<string>) {
   const hosts = new Set<string>();
@@ -30,6 +42,9 @@ export function rejectUnlistedHost(trusted: ReadonlySet<string>) {
   return createMiddleware(async (c, next) => {
     const host = c.req.header("host");
     if (host === undefined || isListedHost(host.toLowerCase(), hosts)) return next();
+    if ((c.req.method === "GET" || c.req.method === "HEAD") && PUBLIC_PATHS.has(c.req.path)) {
+      return next();
+    }
     return apiError(
       403,
       "untrusted_host",

@@ -59,12 +59,9 @@ One command does all of this: `npx nimblebrain` checks your machine, starts Nimb
          # .env can name another worker.
          - NB_AGENT_RUNTIME=${NB_AGENT_RUNTIME:-nimblebrain-agent}
          - NB_AGENT_RUNTIME_URL=${NB_AGENT_RUNTIME_URL:-http://agent:8080/acp}
-         # The runtime's internal address, where the agent reads the run key set.
-         # The `dev` adapter answers only loopback or configured hosts.
-         - ALLOWED_ORIGINS=http://platform:27247
        depends_on:
          agent:
-           condition: service_healthy
+           condition: service_started
        networks:
          - internal
 
@@ -76,11 +73,6 @@ One command does all of this: `npx nimblebrain` checks your machine, starts Nimb
          # The issuer the runtime signs with: the platform's NB_PUBLIC_ORIGIN, exactly.
          - NB_AGENT_AUTH_ISSUER=${NB_PUBLIC_ORIGIN:-http://127.0.0.1:27246}
        healthcheck:
-         test:
-           - CMD
-           - bun
-           - -e
-           - "fetch('http://127.0.0.1:8080/healthz').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"
          interval: 5s
          timeout: 5s
          start_period: 30s
