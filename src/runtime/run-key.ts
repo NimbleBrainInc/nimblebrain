@@ -1,4 +1,10 @@
-import { createPrivateKey, createPublicKey, type KeyObject, sign } from "node:crypto";
+import {
+  createPrivateKey,
+  createPublicKey,
+  generateKeyPairSync,
+  type KeyObject,
+  sign,
+} from "node:crypto";
 
 /**
  * The installation's run key: the EdDSA (Ed25519) key the runtime signs a
@@ -183,6 +189,27 @@ export function parseRunKeyRing(value: string): RunKeyRing {
   }
   const ring = entries as [RunKeyEntry, ...RunKeyEntry[]];
   return { signingKid: ring[0].kid, entries: ring };
+}
+
+/**
+ * A fresh ring of one Ed25519 key, as the stored value {@link parseRunKeyRing}
+ * reads, with the key's `kid`: `run-YYYYMMDD` (UTC) of the day it was made, so
+ * a key set names when each key began.
+ *
+ * For an installation that runs its own worker and was given no key: the
+ * runtime makes one once and stores it, and the worker verifies against the
+ * set the runtime serves. The value carries private material; never log it.
+ */
+export function generateRunKeyRing(nowMs: number = Date.now()): { value: string; kid: string } {
+  const kid = `run-${new Date(nowMs).toISOString().slice(0, 10).replaceAll("-", "")}`;
+  const jwk = generateKeyPairSync("ed25519").privateKey.export({ format: "jwk" });
+  const value = JSON.stringify({
+    keys: [{ kty: "OKP", crv: "Ed25519", kid, d: jwk.d, x: jwk.x }],
+  });
+  // Held to the same parse as an operator's ring, so the runtime never stores
+  // a value it would refuse at the next boot.
+  parseRunKeyRing(value);
+  return { value, kid };
 }
 
 /** What a model credential names: one run of the door, in one workspace. */

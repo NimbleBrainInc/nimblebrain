@@ -105,7 +105,11 @@ import type {
 import { CONNECTOR_SKILL_SYNTHETIC, SKILL_ACTIVATED_SYNTHETIC } from "../engine/types.ts";
 import { AgentRuntimeError } from "../execution/agent-runtime-error.ts";
 import { NATIVE_RUNTIME_ID } from "../execution/native-runtime.ts";
-import { type AgentRuntimes, createAgentRuntimes } from "../execution/registry.ts";
+import {
+  type AgentRuntimes,
+  createAgentRuntimes,
+  needsConnectionCredential,
+} from "../execution/registry.ts";
 import type { AgentRuntime, RuntimeDescription } from "../execution/types.ts";
 import { FILES_CONTRACT, filesServerEnv } from "../files/contract.ts";
 import { createFilesHost, type FilesHost, type OwnerScope } from "../files/host.ts";
@@ -417,6 +421,7 @@ import { createRunConsentLedger, openRunConsents, type RunConsentLedger } from "
 import { type RunDeadline, runDeadline } from "./run-deadline.ts";
 import {
   createRunKey,
+  generateRunKeyRing,
   parseRunKeyRing,
   RUN_KEY_CREDENTIAL,
   type RunKey,
@@ -610,8 +615,10 @@ export type DeclaredRuntimeConfig = Pick<RuntimeConfig, PreStoreConfigKey> &
  * deployment that asked for a key and did not get one, so the runtime refuses to
  * start rather than start without it.
  *
- * With no variable named, absent is a legitimate state: an installation that runs
- * no external agent needs no key, so it starts with none and mints nothing.
+ * With no variable named, absent is a legitimate state here: an installation that
+ * runs no external agent needs no key, so it starts with none and mints nothing,
+ * and one that runs its own worker gets a key made for it once the identity
+ * provider is known ({@link provisionRunKey}).
  * Present, the key either opens and parses or the runtime refuses to start: a
  * sealed value that does not open throws on `reveal()` (ADR-0035), and a
  * malformed ring throws in the parse, so no key is served that this runtime
@@ -623,6 +630,10 @@ async function loadRunKey(
 ): Promise<RunKey | null> {
   const ringJson = await readRunKeyRingJson(store, config.secrets?.runKeyEnv);
   if (ringJson === null) return null;
+  return runKeyFromRing(ringJson, config);
+}
+
+function runKeyFromRing(ringJson: string, config: Pick<RuntimeConfig, "runs">): RunKey {
   return createRunKey({
     ring: parseRunKeyRing(ringJson),
     issuer: publicOrigin(),
@@ -630,6 +641,37 @@ async function loadRunKey(
     // installation allows; a model credential outlives it by the leeway only.
     maxRunMs: resolveRunsConfig(config.runs).maxRunDurationMs,
   });
+}
+
+/**
+ * The run key {@link loadRunKey} found, or else, for an installation that runs a
+ * worker and was given none, a run key made now and stored as the instance
+ * secret {@link RUN_KEY_CREDENTIAL}.
+ *
+ * Only when nothing else supplies one: no `secrets.runKeyEnv` (a named variable
+ * is the only source, and the operator rotates it), no stored key (read by
+ * {@link loadRunKey}, so a later boot reuses this one), and a configured runtime
+ * that needs a connection credential (`needsConnectionCredential`). A local
+ * install with a worker beside it then starts under any identity provider, and
+ * the worker verifies against the set the runtime serves. An installation with
+ * no worker, or one whose only worker is a subscription CLI, gets none.
+ *
+ * The key goes through the configured store, so a sealing backend holds it
+ * sealed. Only the `kid` is logged.
+ */
+async function provisionRunKey(
+  loaded: RunKey | null,
+  store: CredentialStore,
+  config: Pick<RuntimeConfig, "runs" | "secrets" | "execution">,
+  dev: boolean,
+): Promise<RunKey | null> {
+  if (loaded) return loaded;
+  if (config.secrets?.runKeyEnv !== undefined) return null;
+  if (!needsConnectionCredential(config.execution, dev)) return null;
+  const { value, kid } = generateRunKeyRing();
+  await store.put({ kind: "instance" }, RUN_KEY_CREDENTIAL, value);
+  log.info("[run-key] made and stored the installation's run key for its worker", { kid });
+  return runKeyFromRing(value, config);
 }
 
 /**
@@ -1168,7 +1210,7 @@ export class Runtime {
     await credentialStore.reconcile?.();
     let config = await resolveInstanceCredentialRefs(declaredConfig);
     assertQualifiedModelConfig(config);
-    const runKey = await loadRunKey(credentialStore, config);
+    const loadedRunKey = await loadRunKey(credentialStore, config);
     // `loadConfig` already did this for a file-backed boot; a config built in
     // code reaches here without it, and the brand is process state every
     // reader below shares, so the composition root installs it too.
@@ -1227,7 +1269,7 @@ export class Runtime {
     // result yet; every plugin turned off reads nothing.
     const resolvedPlugins = instancePlugins(config, workDir);
 
-    const gateway = modelGatewayAccess(config, runKey);
+    const gateway = modelGatewayAccess(config, loadedRunKey);
     const resolveModelFn = resolveModel(config, gateway);
     // The process's one scheduler, started here so the gateway watch asks at
     // once; a job registered later in the boot starts from its registration.
@@ -1456,10 +1498,12 @@ export class Runtime {
     // Create Runtime with empty workspace registries first — needed by system tools
     // Built here, where the run key and the identity provider are known, so a
     // runtime entry that cannot run as configured fails the boot.
+    const dev = identityProvider instanceof DevIdentityProvider;
+    const runKey = await provisionRunKey(loadedRunKey, credentialStore, config, dev);
     const agentRuntimes = createAgentRuntimes(config.execution, config.agentRuntimes ?? [], {
       resolveModel: resolveModelFn,
       connectionCredential: runKey ? () => runKey.mintConnectionCredential() : null,
-      dev: identityProvider instanceof DevIdentityProvider,
+      dev,
       providerEndpoints: workerProviderEndpoints(config, gateway),
     });
     warnIfNoModelProvider(config, gateway, agentRuntimes.select(config.execution?.default));
