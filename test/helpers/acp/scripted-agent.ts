@@ -12,7 +12,7 @@
 
 import { tmpdir } from "node:os";
 import * as acp from "@agentclientprotocol/sdk/unstable";
-import type { SharedV4ProviderMetadata } from "@ai-sdk/provider";
+import type { ProviderMetadata } from "../../../src/conversation/message.ts";
 import {
   MODEL_MESSAGE_ID_META_KEY,
   PROVIDER_METADATA_META_KEY,
@@ -31,7 +31,7 @@ import {
 export interface ScriptStep {
   reasoning?: string;
   /** Sent on the chunk that closes the reasoning, as nimblebrain-agent sends a signature. */
-  reasoningProviderMetadata?: SharedV4ProviderMetadata;
+  reasoningProviderMetadata?: ProviderMetadata;
   text?: string;
   toolCalls?: { toolName: string; input: Record<string, unknown> }[];
 }

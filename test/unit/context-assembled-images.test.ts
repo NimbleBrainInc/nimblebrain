@@ -13,7 +13,7 @@
  */
 
 import { describe, expect, test } from "bun:test";
-import type { LanguageModelV4Message } from "@ai-sdk/provider";
+import type { Message } from "../../src/conversation/message.ts";
 import { buildContextAssembledPayload } from "../../src/runtime/runtime.ts";
 
 function makePngWithDimensions(width: number, height: number): Uint8Array {
@@ -35,7 +35,7 @@ describe("context.assembled — image-attached message regression", () => {
     a.set(makePngWithDimensions(1024, 768), 0);
     const b = new Uint8Array(711_000);
     b.set(makePngWithDimensions(2400, 1800), 0);
-    const messages: LanguageModelV4Message[] = [
+    const messages: Message[] = [
       {
         role: "user",
         content: [
@@ -72,7 +72,7 @@ describe("context.assembled — image-attached message regression", () => {
   });
 
   test("text-only history is unaffected — heuristic identical for text parts", () => {
-    const messages: LanguageModelV4Message[] = [
+    const messages: Message[] = [
       { role: "user", content: [{ type: "text", text: "hello world" }] },
       { role: "assistant", content: [{ type: "text", text: "hi there" }] },
     ];

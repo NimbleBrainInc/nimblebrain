@@ -10,12 +10,15 @@
 
 - **Questions about spreadsheets and CSV files.** The built-in `datasets` plugin, on by default, gives agents `datasets__describe` and `datasets__query`: one read-only SQL `SELECT` over CSV, TSV and Excel files in Files, so a total is computed from every row and only the result reaches the model. It needs up to 2 GiB of memory free beside the runtime; `"plugins": { "datasets": false }` turns it off ([docs](https://docs.nimblebrain.ai/using/spreadsheets/), [config](https://docs.nimblebrain.ai/config/nimblebrain-json/#datasets)).
 
+- **Layout views.** A tool names a layout its server publishes, and the host draws it inline with the result: a chart, a table and the standard A2UI components, from the result's `structuredContent`. The model gets the result's text, not the data. This is the A2UI MCP extension (`org.a2ui/ui`, ADR-0087), which the runtime claims to every server with the catalogs it draws. A view is drawn in a sandboxed frame that loads nothing from the network, and it sends nothing back to its server. See [Layout views](https://docs.nimblebrain.ai/apps/layout-views/).
+
 ### Changed
 
 - A connector sign-in identifies the instance by its client metadata document (`/v1/mcp-auth/client-metadata.json` on an `https` public origin) at a vendor that accepts one, and registers a client dynamically everywhere else. Connections that already hold a registered client keep it. `NB_OAUTH_CLIENT_METADATA_DOCUMENT=false` turns the document off ([docs](https://docs.nimblebrain.ai/config/environment/#public-origin-and-callbacks)).
 - While the datasets plugin is on, a CSV, TSV or Excel sheet over 8 KB reaches the model as its first rows and a note to query the rest, as an attachment and from `files__read`, in place of up to 200 KB of text ([docs](https://docs.nimblebrain.ai/using/spreadsheets/#what-the-model-sees-of-a-table)).
 - A CSV or TSV a tool links to shows in chat as a chip that opens in the Artifacts panel, not as its rows printed in the conversation.
 - Files accepts TSV (`text/tab-separated-values`), and `files.allowedTypes` lists it by default.
+- `views` is a reserved connector name: it belongs to the platform app that serves the document a layout view is drawn with (ADR-0087). Install refuses a connector under it, and boot skips a stored entry that has it, with a warning.
 
 ### Fixed
 

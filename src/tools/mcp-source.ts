@@ -33,6 +33,7 @@ import { brandName } from "../brand/index.ts";
 import { NIMBLEBRAIN_HOST_META_KEY } from "../connectors/catalog/server-detail.ts";
 import { sanitizePlacements } from "../connectors/runtime/defaults.ts";
 import type { PlacementDeclaration, RemoteTransportConfig } from "../connectors/runtime/types.ts";
+import { callView } from "../engine/call-view.ts";
 import { textContent } from "../engine/content-helpers.ts";
 import {
   type ContentBlock,
@@ -70,6 +71,7 @@ import {
   skillsClientExtension,
 } from "../skills/skills-extension.ts";
 import { askingForUsage } from "../usage/tool-report.ts";
+import { a2uiClientExtension } from "./a2ui-extension.ts";
 import { appsClientExtension } from "./apps-extension.ts";
 import { coerceInputForSchema } from "./coerce-input.ts";
 import { RefusedBeforeSendError } from "./credential-provider.ts";
@@ -1497,6 +1499,10 @@ export class McpSource implements ToolSource {
    * `io.modelcontextprotocol/ui` (MCP Apps) is claimed on both eras: the web
    * shell renders a `ui://` resource from any connector, and a server that
    * checks the claim attaches no UI to a client without it.
+   * `org.a2ui/ui` (the A2UI MCP extension, ADR-0087) is claimed on both eras
+   * with the catalogs the host's renderer draws: the web shell draws a layout
+   * from any connector, and a server writes one only in a catalog the client
+   * names.
    * `io.modelcontextprotocol/skills` (SEP-2640) is claimed on both eras
    * because skill discovery runs on both: {@link listSkills} enumerates, and
    * the runtime verifies each `SKILL.md` it later reads against the listing.
@@ -1510,6 +1516,7 @@ export class McpSource implements ToolSource {
   private static readonly CAPABILITIES: ClientCapabilities = {
     extensions: {
       ...appsClientExtension(),
+      ...a2uiClientExtension(),
       ...skillsClientExtension(),
       ...facetsClientExtension(),
       ...lifecycleClientExtension(),
@@ -3430,14 +3437,13 @@ export class McpSource implements ToolSource {
   /**
    * A remote server's result as the agent loop reads it: its structured data
    * carried in text, since the model sees text only. In-process platform tools
-   * put what the model should read in `content` already, and a tool with an
-   * MCP Apps UI (`_meta.ui.resourceUri`) sends `structuredContent` to render
-   * that UI, not for the model's context.
+   * put what the model should read in `content` already, and a call with a
+   * view (`callView`: an MCP App or an A2UI layout) sends `structuredContent`
+   * to draw that view, not for the model's context.
    */
   private forAgent(toolName: string, result: ToolResult): ToolResult {
     if (this.mode.type === "inProcess") return result;
-    const ui = this.findTool(toolName)?.meta?.ui as { resourceUri?: unknown } | undefined;
-    if (typeof ui?.resourceUri === "string") return result;
+    if (callView(this.findTool(toolName)?.meta, result)) return result;
     return withStructuredContentText(result);
   }
 

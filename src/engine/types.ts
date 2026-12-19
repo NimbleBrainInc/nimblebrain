@@ -7,6 +7,7 @@ import type {
   ToolAnnotations,
 } from "@modelcontextprotocol/server";
 import type { TokenUsage } from "../usage/types.ts";
+import { a2uiMeta, isReservedA2uiTool } from "./call-view.ts";
 import type { EngineEventPayloads, SchemaRead } from "./schemas/events.ts";
 
 export type { ContentBlock, TextContent };
@@ -298,20 +299,29 @@ export const INFRA_ERROR_META_KEY = "ai.nimblebrain/infra-error";
  * It applies to every tool alike, a connector's over the wire or the
  * platform's own in-process ones, which declare `{ ui: { visibility: ["app"] } }`.
  * An entry that is not an array is read as absent, the spec's default.
+ *
+ * The A2UI MCP extension scopes a tool the same way under its own key
+ * (`_meta["org.a2ui/ui"].visibility`), which is read first, and reserves four tool
+ * names for a view's traffic to its server: those are for apps only, whatever their
+ * server declares (ADR-0087).
  */
 export function toolVisibility(tool: {
+  name?: string;
   meta?: Record<string, unknown>;
 }): readonly McpUiToolVisibility[] {
+  if (tool.name !== undefined && isReservedA2uiTool(tool.name)) return APP_ONLY;
+  const a2ui = a2uiMeta(tool.meta)?.visibility;
   const ui = tool.meta?.ui as { visibility?: unknown } | undefined;
-  const visibility = ui?.visibility;
+  const visibility = Array.isArray(a2ui) ? a2ui : ui?.visibility;
   if (!Array.isArray(visibility)) return DEFAULT_TOOL_VISIBILITY;
   return visibility.filter((v): v is McpUiToolVisibility => v === "model" || v === "app");
 }
 
 const DEFAULT_TOOL_VISIBILITY: readonly McpUiToolVisibility[] = ["model", "app"];
+const APP_ONLY: readonly McpUiToolVisibility[] = ["app"];
 
 /** True when the agent may see and call a tool (`"model"` in its visibility). */
-export function isModelVisible(tool: { meta?: Record<string, unknown> }): boolean {
+export function isModelVisible(tool: { name?: string; meta?: Record<string, unknown> }): boolean {
   return toolVisibility(tool).includes("model");
 }
 
@@ -321,12 +331,14 @@ export function isModelVisible(tool: { meta?: Record<string, unknown> }): boolea
  * of the name. A tool the door cannot list (`undefined`) is not callable: its
  * visibility is unknown, which is not the spec's default of visible to both.
  */
-export function isAgentCallable(tool: { meta?: Record<string, unknown> } | undefined): boolean {
+export function isAgentCallable(
+  tool: { name?: string; meta?: Record<string, unknown> } | undefined,
+): boolean {
   return tool !== undefined && isModelVisible(tool);
 }
 
 /** True when a view of the tool's own server may call it (`"app"` in its visibility). */
-export function isAppCallable(tool: { meta?: Record<string, unknown> }): boolean {
+export function isAppCallable(tool: { name?: string; meta?: Record<string, unknown> }): boolean {
   return toolVisibility(tool).includes("app");
 }
 

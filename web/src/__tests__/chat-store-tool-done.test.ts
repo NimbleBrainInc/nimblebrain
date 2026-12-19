@@ -85,4 +85,39 @@ describe("onToolDone", () => {
     expect(shown).toContain('"r1"');
     expect(shown).not.toContain('"h1"');
   });
+
+  test("a call's view is the one its tool.done names, over its tool.start's", async () => {
+    const store = createChatStore();
+    store.ensureSlice("draft_3");
+    store.markActive("draft_3");
+
+    await store.sendTurn("draft_3", { text: "chart it" });
+    // The tool declares an app; this call's result names a layout instead.
+    emit("tool.start", { id: "v1", name: "charts__show", resourceUri: "ui://charts/main" }, 1);
+    emit(
+      "tool.done",
+      {
+        id: "v1",
+        name: "charts__show",
+        ok: true,
+        ms: 3,
+        output: "1 row.",
+        resourceUri: "a2ui://charts/result",
+        result: { content: [{ type: "text", text: "1 row." }], isError: false },
+      },
+      2,
+    );
+    // A tool.done that names no view leaves the one tool.start named.
+    emit("tool.start", { id: "v2", name: "charts__open", resourceUri: "ui://charts/main" }, 3);
+    emit("tool.done", { id: "v2", name: "charts__open", ok: true, ms: 3, output: "ok" }, 4);
+
+    const calls = store
+      .getSnapshot("draft_3")
+      .messages.flatMap((m) => m.blocks ?? [])
+      .flatMap((b) => (b.type === "tool" ? b.toolCalls : []));
+    expect(calls.map((c) => [c.id, c.resourceUri])).toEqual([
+      ["v1", "a2ui://charts/result"],
+      ["v2", "ui://charts/main"],
+    ]);
+  });
 });

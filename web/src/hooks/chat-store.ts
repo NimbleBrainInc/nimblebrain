@@ -69,6 +69,8 @@ export interface ToolResultForUI {
   content: Array<{ type: string; text?: string; [key: string]: unknown }>;
   structuredContent?: Record<string, unknown>;
   isError: boolean;
+  /** The result's `_meta`: a layout's result names its layouts and messages there. */
+  _meta?: Record<string, unknown>;
 }
 
 /** Tool call with UI state for streaming display. */
@@ -327,7 +329,9 @@ const updateTool =
           status: evt.ok ? ("done" as const) : ("error" as const),
           ok: evt.ok,
           ms: evt.ms,
-          resourceUri: tc.resourceUri ?? evt.resourceUri,
+          // The finished call's view is the answer: a layout is named only now,
+          // and a result may replace the view its tool declared.
+          resourceUri: evt.resourceUri ?? tc.resourceUri,
           resourceLinks:
             evt.resourceLinks != null && evt.resourceLinks.length > 0
               ? evt.resourceLinks

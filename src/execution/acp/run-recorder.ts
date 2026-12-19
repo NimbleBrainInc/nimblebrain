@@ -48,7 +48,7 @@
  */
 
 import type * as acp from "@agentclientprotocol/sdk/unstable";
-import type { LanguageModelV4Content, SharedV4ProviderMetadata } from "@ai-sdk/provider";
+import type { ProviderMetadata, ResponseContent } from "../../conversation/message.ts";
 import {
   type EngineResult,
   type EventSink,
@@ -131,18 +131,18 @@ export function createAcpRunRecorder(
   // reasoning still streaming. Reasoning joins the parts only when the agent
   // closes it with its metadata; until then it is held apart, and dropped when
   // anything else arrives first.
-  let segmentParts: LanguageModelV4Content[] = [];
+  let segmentParts: ResponseContent[] = [];
   let segmentText = "";
   let thought: string | undefined;
   // The segment of the model message whose calls are still arriving.
-  let open: { messageId: string; content: LanguageModelV4Content[] } | undefined;
+  let open: { messageId: string; content: ResponseContent[] } | undefined;
   // The run's whole reply, joined the way the engine joins its turns.
   let output = "";
   let segments = 0;
   let ended = false;
 
   const emitSegment = (
-    content: LanguageModelV4Content[],
+    content: ResponseContent[],
     usage: TokenUsage,
     finish: FinishReason,
     callModel: string = model,
@@ -165,7 +165,7 @@ export function createAcpRunRecorder(
 
   // A segment cut before the turn's usage is known: replayed, but not a model
   // call, so usage consumers neither count nor price it.
-  const emitTranscript = (content: LanguageModelV4Content[], finish: FinishReason) => {
+  const emitTranscript = (content: ResponseContent[], finish: FinishReason) => {
     segments++;
     events.emit({
       type: "llm.done",
@@ -247,7 +247,7 @@ export function createAcpRunRecorder(
 
   // The segment's content, in arrival order. Reasoning still open was never
   // closed with its metadata, so it only streamed.
-  const takeContent = (): LanguageModelV4Content[] => {
+  const takeContent = (): ResponseContent[] => {
     closeText();
     thought = undefined;
     const content = segmentParts;
@@ -261,7 +261,7 @@ export function createAcpRunRecorder(
   const recordUsage = (
     turnTotal: TokenUsage,
     outcome: AcpOutcome,
-    content: LanguageModelV4Content[],
+    content: ResponseContent[],
     finishReason: FinishReason,
   ): { usage: TokenUsage; iterations: number } => {
     const reported = outcome.calls ?? [];
@@ -367,7 +367,7 @@ export function createAcpRunRecorder(
     },
 
     callStarting(call, messageId) {
-      const part: LanguageModelV4Content = {
+      const part: ResponseContent = {
         type: "tool-call",
         toolCallId: call.id,
         toolName: call.name,
@@ -533,9 +533,7 @@ function usageOf(response: acp.PromptResponse): TokenUsage {
  * below the key and at most `MAX_PROVIDER_METADATA_BYTES` serialized. The
  * value is kept as the agent sent it; nothing in it is read.
  */
-function providerMetadataOf(
-  value: unknown,
-): { metadata: SharedV4ProviderMetadata } | { rejected: string } {
+function providerMetadataOf(value: unknown): { metadata: ProviderMetadata } | { rejected: string } {
   if (!isPlainObject(value) || Object.keys(value).length === 0) {
     return { rejected: "not an object of provider keys" };
   }
@@ -547,7 +545,7 @@ function providerMetadataOf(
   }
   const bytes = Buffer.byteLength(JSON.stringify(value));
   if (bytes > MAX_PROVIDER_METADATA_BYTES) return { rejected: `${bytes} bytes, over the cap` };
-  return { metadata: value as SharedV4ProviderMetadata };
+  return { metadata: value as ProviderMetadata };
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {

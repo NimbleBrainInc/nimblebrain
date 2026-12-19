@@ -12,9 +12,9 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { LanguageModelV4Message } from "@ai-sdk/provider";
 import type { ServerHandle } from "../../src/api/server.ts";
 import { startServer } from "../../src/api/server.ts";
+import type { Message } from "../../src/conversation/message.ts";
 import { TURN_CONTEXT } from "../../src/conversation/types.ts";
 import { textContent } from "../../src/engine/content-helpers.ts";
 import { DEV_IDENTITY } from "../../src/identity/providers/dev.ts";
@@ -68,7 +68,7 @@ function focusOn(appName: string, serverName: string, state: string): AppContext
 }
 
 /** The leading `<runtime-context>` part of each user message that has one. */
-function headsOf(prompt: LanguageModelV4Message[]): string[] {
+function headsOf(prompt: Message[]): string[] {
   return prompt.flatMap((m) =>
     m.role === "user" &&
     m.content[0]?.type === "text" &&
@@ -78,12 +78,12 @@ function headsOf(prompt: LanguageModelV4Message[]): string[] {
   );
 }
 
-function systemOf(prompt: LanguageModelV4Message[]): string {
+function systemOf(prompt: Message[]): string {
   return prompt.map((m) => (m.role === "system" ? m.content : "")).join("\n");
 }
 
 /** A message list as sent, without cache markers: those move every call by design. */
-const wire = (messages: LanguageModelV4Message[]) =>
+const wire = (messages: Message[]) =>
   JSON.stringify(messages, (key, value) => (key === "providerOptions" ? undefined : value));
 
 async function conversationsTool(tool: string, args: Record<string, unknown>) {
@@ -121,7 +121,7 @@ afterAll(async () => {
 
 describe("focus moves from one app to another", () => {
   let conversationId: string;
-  let turnTwo: LanguageModelV4Message[];
+  let turnTwo: Message[];
 
   beforeAll(async () => {
     const first = await runtime.chat({

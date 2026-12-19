@@ -61,7 +61,7 @@ describe("reserved server names", () => {
   test("connector names that belong to platform apps are reserved", () => {
     // Each of these is one shared source in every workspace registry; a
     // connector under the same name would collide with it there.
-    for (const name of ["nb", "compose", "hooks", "notifications", "skills", "usage"]) {
+    for (const name of ["nb", "compose", "hooks", "notifications", "skills", "usage", "views"]) {
       expect(isReservedServerName(name)).toBe(true);
     }
   });
