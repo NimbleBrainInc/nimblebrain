@@ -26,69 +26,12 @@ import type {
   ConversationEventStore,
   SkillsLoadedEvent,
 } from "../../../src/conversation/types.ts";
-import type { EngineConfig, EngineEvent, EventSink } from "../../../src/run/types.ts";
 import { conversationStore } from "../../helpers/conversation-store.ts";
 
-class CollectingSink implements EventSink {
-  events: EngineEvent[] = [];
-  emit(event: EngineEvent): void {
-    this.events.push(event);
-  }
-}
-
-// Two distinct SHA-256 hex placeholders for skill body content. The fixtures
+// A SHA-256 hex placeholder for skill body content. The fixtures
 // here exercise event projection / order — none of these tests verify hash
-// math, so the actual values just need to be syntactically valid and stable.
+// math, so the value just needs to be syntactically valid and stable.
 const TEST_HASH_A = "a".repeat(64);
-const TEST_HASH_B = "b".repeat(64);
-
-function _makeConfigWithMetadata(): EngineConfig {
-  return {
-    model: "test-model",
-    maxIterations: 5,
-    maxInputTokens: 500_000,
-    maxOutputTokens: 16_384,
-    runMetadata: {
-      skillsLoaded: {
-        skills: [
-          {
-            id: "/work/skills/voice-rules.md",
-            name: "voice-rules",
-            layer: 3,
-            scope: "org",
-            version: "2026-04-27T00:00:00.000Z",
-            tokens: 240,
-            contentHash: TEST_HASH_A,
-            loadedBy: "always",
-            reason: "loading_strategy: always",
-          },
-          {
-            id: "/work/workspaces/ws_002afe1142297ff4/skills/proposal-followup.md",
-            name: "proposal-followup",
-            layer: 3,
-            scope: "workspace",
-            version: "2026-04-26T00:00:00.000Z",
-            tokens: 890,
-            contentHash: TEST_HASH_B,
-            loadedBy: "tool_affinity",
-            reason: "applies_to_tools matched synapse-collateral__*",
-          },
-        ],
-        totalTokens: 1130,
-      },
-      contextAssembled: {
-        sources: [
-          { kind: "system_prompt", tokens: 1100 },
-          { kind: "tool_descriptions", count: 4, tokens: 420 },
-          { kind: "skills", count: 2, tokens: 1130 },
-          { kind: "history", messages: 0, compacted: false, tokens: 0 },
-        ],
-        excluded: [],
-        totalTokens: 2650,
-      },
-    },
-  };
-}
 
 // ---------------------------------------------------------------------------
 // Persistence — the conversation store maps these run events to durable

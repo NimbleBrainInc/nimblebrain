@@ -26,20 +26,12 @@ import {
   formatConnectorSkillBlock,
   wrapContained,
 } from "../../src/prompt/containment.ts";
-import type { EngineConfig } from "../../src/run/types.ts";
 
 // ---------------------------------------------------------------------------
 // Shared test fixtures
 // ---------------------------------------------------------------------------
 
 const SEPARATOR = "\n\n---\n\n";
-
-const _defaultConfig: EngineConfig = {
-  model: "test-model",
-  maxIterations: 10,
-  maxInputTokens: 500_000,
-  maxOutputTokens: 16_384,
-};
 
 // ============================================================================
 // TIER 1: COMPOSITION INTEGRITY TESTS

@@ -29,7 +29,7 @@ import type { ConnectorInstance } from "../../src/connectors/runtime/types.ts";
 import { IdentityConnectorStore } from "../../src/identity/connector-store.ts";
 import type { UserIdentity } from "../../src/identity/provider.ts";
 import { PermissionStore } from "../../src/permissions/permission-store.ts";
-import { type EngineEvent, isModelVisible, type ToolSchema } from "../../src/run/types.ts";
+import { type EngineEvent, isModelVisible } from "../../src/run/types.ts";
 import type { Runtime } from "../../src/runtime/runtime.ts";
 import {
   createManageConnectorsTool,
@@ -793,15 +793,6 @@ describe("manage_connectors — only the owner grants (ADR-0069)", () => {
   });
 
   /** The tool as the chat door lists it: the `nb` source's wire name, its own schema and meta. */
-  function _wireSchema(tool: Harness["tool"]): ToolSchema {
-    return {
-      name: "nb__manage_connectors",
-      description: tool.description,
-      inputSchema: tool.inputSchema,
-      ...(tool.meta ? { meta: tool.meta } : {}),
-    };
-  }
-
   test("the tool is app-only, so no door lists it to an agent", async () => {
     h = await buildHarness({ personalConnectors: ["granola"] });
     expect(isModelVisible(h.tool)).toBe(false);

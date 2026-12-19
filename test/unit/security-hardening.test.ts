@@ -19,8 +19,6 @@ import { validateConnectorUrl } from "../../src/connectors/runtime/url-validator
 // NB-002: Prompt injection — skill body XML containment
 // NB-007: App guide trust gating
 import { composeSystemPrompt, type FocusedAppInfo } from "../../src/prompt/compose.ts";
-// NB-003: Engine input validation
-import type { EngineConfig } from "../../src/run/types.ts";
 import { conversationStore } from "../helpers/conversation-store.ts";
 
 // ---------------------------------------------------------------------------
@@ -33,13 +31,6 @@ function freshTmpDir(prefix: string): string {
   mkdirSync(dir, { recursive: true });
   return dir;
 }
-
-const _defaultEngineConfig: EngineConfig = {
-  model: "test-model",
-  maxIterations: 10,
-  maxInputTokens: 500_000,
-  maxOutputTokens: 16_384,
-};
 
 // ---------------------------------------------------------------------------
 // NB-001: Conversation ID path traversal

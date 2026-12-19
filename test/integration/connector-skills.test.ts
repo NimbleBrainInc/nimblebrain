@@ -353,29 +353,6 @@ describe("connector-skill adapter — end-to-end", () => {
 });
 
 /**
- * Mid-turn promotion path.
- *
- * A server whose tool is behind PROGRESSIVE DISCLOSURE — activated mid-turn via
- * `nb__manage_tools` — is not in the turn-start tool set. Its connector skills
- * feed the surface-once connector-skill channel, which fires on tool PROMOTION,
- * so the guidance arrives the moment the tool goes live.
- *
- * This uses its own Runtime with a SCRIPTED model (the shared capturing model
- * has no response queue): turn 1 promotes the fixture tool, turn 2 finishes
- * WITHOUT calling it — proving the skill surfaces on promotion, before any
- * tool.start.
- */
-const _promoDir = join(tmpdir(), `nimblebrain-connector-skills-promo-${Date.now()}`);
-let _promoRuntime: Runtime;
-let _promoSource: McpSource;
-let _promoServer: RemoteMcpFixture;
-
-// The fixture tool is not in the turn-start active set (behind progressive
-// disclosure); the model promotes it by its workspace-namespaced name.
-const _PROMOTED_TOOL = "ai-nimblebrain-test-mcp__doit";
-const _MANAGE_TOOLS = "nb__manage_tools";
-
-/**
  * Declared loading-strategy is honored end-to-end.
  *
  * A server exposes TWO skill resources whose only difference is the strategy
