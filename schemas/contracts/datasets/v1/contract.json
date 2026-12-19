@@ -4,7 +4,7 @@
   "title": "Datasets contract",
   "description": "The ai.nimblebrain.datasets contract: its identity, version, cardinality, its tools with their visibility, unattended marking, annotations, loads marking and schemas, and the closed list of errors. Every tool error is a tools/call result with isError: true whose first text content is JSON {code, error}. A private tool's code is from errors.private; a public tool's code, and the answer to a tool name the server does not have, is from errors.public. code is the API; error is free text for people and models, never matched on. A tool's loads names, as JSON Pointers into its arguments (a * segment matches every element of an array), the files the host brings in before it sends the call. Normative rules: contracts/datasets/CONTRACT.md in the NimbleBrain repository.",
   "contract": "ai.nimblebrain.datasets",
-  "version": "1.0",
+  "version": "1.1",
   "cardinality": "singleton",
   "tools": {
     "describe": {
@@ -37,6 +37,22 @@
       },
       "output": {
         "$ref": "#/$defs/query_output"
+      }
+    },
+    "chart": {
+      "visibility": "public",
+      "unattended": "allowed",
+      "annotations": {
+        "readOnlyHint": true
+      },
+      "loads": [
+        "/tables/*/file"
+      ],
+      "input": {
+        "$ref": "#/$defs/chart_input"
+      },
+      "output": {
+        "$ref": "#/$defs/chart_output"
       }
     },
     "begin_load": {
@@ -115,7 +131,7 @@
       },
       {
         "code": "invalid_input",
-        "meaning": "The arguments do not match the tool's input schema, or a rule the schema cannot state (two tables of one name, a headerRow past the last row)."
+        "meaning": "The arguments do not match the tool's input schema, or a rule the schema cannot state (two tables of one name, a headerRow past the last row, a chart column the result does not have or a y value that is not a number)."
       },
       {
         "code": "unknown_tool",
@@ -515,6 +531,157 @@
               }
             }
           }
+        }
+      }
+    },
+    "chart_input": {
+      "type": "object",
+      "required": [
+        "tables",
+        "sql",
+        "mark",
+        "x",
+        "y"
+      ],
+      "properties": {
+        "tables": {
+          "minItems": 1,
+          "maxItems": 5,
+          "description": "The tables the SQL reads.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "name",
+              "file"
+            ],
+            "properties": {
+              "name": {
+                "pattern": "^[a-z][a-z0-9_]{0,31}$",
+                "description": "The name the SQL reads this table by. Unique in the call.",
+                "type": "string"
+              },
+              "file": {
+                "pattern": "^files://[a-z0-9][a-z0-9_-]{0,63}$",
+                "description": "The file holding the table: files://<id>.",
+                "type": "string"
+              },
+              "sheet": {
+                "minLength": 1,
+                "maxLength": 255,
+                "description": "A workbook's sheet, by name. The first when absent.",
+                "type": "string"
+              },
+              "headerRow": {
+                "minimum": 0,
+                "description": "The file's row holding the column names, counted from 1; 0 when no row does. Found when absent: pass it only to correct the one describe answers.",
+                "type": "integer"
+              }
+            }
+          }
+        },
+        "sql": {
+          "minLength": 1,
+          "maxLength": 20000,
+          "description": "One SELECT over the named tables, whose result is drawn: a row per mark, in the order to draw them. Cast each y column to a number.",
+          "type": "string"
+        },
+        "mark": {
+          "type": "string",
+          "enum": [
+            "bar",
+            "line",
+            "point"
+          ],
+          "description": "bar: a bar per row. line: a line through the rows. point: a point per row, a scatter plot when every x is a number."
+        },
+        "x": {
+          "minLength": 1,
+          "maxLength": 255,
+          "description": "The result column along the horizontal axis: a category, a date or a period. Drawn in the result's order.",
+          "type": "string"
+        },
+        "y": {
+          "minItems": 1,
+          "maxItems": 4,
+          "description": "The result columns drawn against the vertical axis. More than one draws each as its own series.",
+          "type": "array",
+          "items": {
+            "minLength": 1,
+            "maxLength": 255,
+            "description": "A result column of numbers.",
+            "type": "string"
+          }
+        },
+        "series": {
+          "minLength": 1,
+          "maxLength": 255,
+          "description": "A result column that splits one y into a series per value, for a result with a row per x and series. Only with one y.",
+          "type": "string"
+        },
+        "title": {
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "The chart's heading. Written from the columns when absent.",
+          "type": "string"
+        }
+      }
+    },
+    "chart_output": {
+      "type": "object",
+      "required": [
+        "title",
+        "columns",
+        "rowCount",
+        "truncated",
+        "tables",
+        "view"
+      ],
+      "properties": {
+        "title": {
+          "description": "The chart's heading.",
+          "type": "string"
+        },
+        "columns": {
+          "description": "The result's column names, in order.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "rowCount": {
+          "minimum": 0,
+          "description": "The rows drawn.",
+          "type": "integer"
+        },
+        "truncated": {
+          "description": "Whether the result had more rows than these.",
+          "type": "boolean"
+        },
+        "tables": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "name",
+              "rows"
+            ],
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "rows": {
+                "minimum": 0,
+                "description": "The rows the table was read with.",
+                "type": "integer"
+              }
+            }
+          }
+        },
+        "view": {
+          "description": "What the tool's layout draws, holding the result's rows. Its shape is the implementation's: a caller that draws nothing ignores it.",
+          "type": "object",
+          "properties": {}
         }
       }
     },

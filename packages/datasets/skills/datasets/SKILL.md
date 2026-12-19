@@ -63,6 +63,27 @@ they show each way its values are written.
 - `truncated: true` means there were more rows: aggregate or filter in the SQL, never by hand.
 - Before you say why a figure is high or changed, query it. Do not explain from the total alone.
 
+## Draw a chart
+
+When the person asks to see, plot, graph or compare something, or a trend or a ranking reads
+better drawn, call **`datasets__chart {tables, sql, mark, x, y}`** in place of the query. It
+runs the same `SELECT`, shows the person the chart in the conversation, and answers you the
+rows it drew.
+
+- **The SQL does the work.** Group, cast and `order by` there: a row is one bar or point, drawn
+  in the result's order, so order months by their date, never by their name.
+- **`x` and `y` name columns of the result**, so name each with `as`: `sum(…) as spent`. Every
+  `y` must be a number: a `y` left as text such as `$10.00` is refused, so cast it.
+- **`mark`**: `bar` to compare categories, `line` for a trend over time, `point` to set one
+  number against another.
+- **More than one series**: list up to 4 columns in `y` (`["spent", "budget"]`), or pass one
+  `y` and a `series` column to split it by that column's values, one row per `x` and value.
+- **At most 200 rows are drawn**, and past about 30 bars nobody reads the labels: aggregate,
+  or take the top rows.
+- **Say the figures that matter in your answer**, and how many rows they rest on. Do not list
+  every row again, and do not draw the chart as text.
+- In a scheduled run nobody sees a chart: use `datasets__query`.
+
 ## Errors
 
 `query_failed` carries the engine's message: correct the SQL and try again. `query_refused`
@@ -70,4 +91,5 @@ means it was not one `SELECT` over your tables (a `PIVOT` needs its values liste
 `limit_exceeded` on a query means it did too much: filter first, or check a join for a missing
 condition.
 `sheet_not_found` names the sheets there are. `busy` means try again shortly.
-`unsupported_type` means the file is not a CSV, TSV or XLSX.
+`unsupported_type` means the file is not a CSV, TSV or XLSX. `invalid_input` from a chart says
+which column or value it could not draw: name the column with `as`, or cast it.

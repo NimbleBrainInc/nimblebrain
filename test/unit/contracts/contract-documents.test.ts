@@ -138,6 +138,7 @@ describe.each(Object.entries(DOCUMENTS))("the %s contract document", (_name, doc
         ? [
             ["describe", ["/file"]],
             ["query", ["/tables/*/file"]],
+            ["chart", ["/tables/*/file"]],
           ]
         : [],
     );

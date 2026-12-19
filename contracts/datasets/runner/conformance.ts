@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 /**
- * Black-box conformance runner for `ai.nimblebrain.datasets` 1.0.
+ * Black-box conformance runner for `ai.nimblebrain.datasets` 1.1.
  *
  * It speaks only MCP to an implementation (Streamable HTTP at a URL, or stdio to a command it
  * starts), and HTTP to the upload URLs it is answered, and reads only the contract's published
@@ -76,6 +76,9 @@ const CONTRACT_PATH = resolve(
   "../../../schemas/contracts/datasets/v1/contract.json",
 );
 const HOST_CONTEXT_META_KEY = "ai.nimblebrain/context";
+/** The A2UI MCP extension `chart` names its layout under, and a layout's media type (§4). */
+const A2UI_EXTENSION = "org.a2ui/ui";
+const A2UI_MIME_TYPE = "application/a2ui+json";
 const DEFS_PREFIX = "#/$defs/";
 /** Bounds of the contract (CONTRACT.md §4, files contract §7). */
 const MAX_ROWS = 200;
@@ -391,6 +394,30 @@ async function listingCases({ test, client }: Run): Promise<void> {
       assert(listed.description, `${name} has no description`);
     }
   });
+  await test("chart names a layout, and resources/read answers it", async () => {
+    const layout = await chartLayout(client);
+    assert(layout.startsWith("a2ui://"), `the layout is ${layout}`);
+    const { contents } = await client.readResource({ uri: layout });
+    const [content] = contents;
+    assert(content?.uri === layout, `the content's uri is ${content?.uri}`);
+    assert(content.mimeType === A2UI_MIME_TYPE, `the layout's type is ${content.mimeType}`);
+    const text = "text" in content ? content.text : "";
+    assert(Array.isArray(JSON.parse(text)), "the layout is not a list of A2UI messages");
+    let refused = false;
+    await client.readResource({ uri: `${layout}-absent` }).catch(() => {
+      refused = true;
+    });
+    assert(refused, "a resource it does not serve was answered");
+  });
+}
+
+/** The layout `chart` names in its listing, under the A2UI MCP extension. */
+async function chartLayout(client: Client): Promise<string> {
+  const { tools } = await client.listTools();
+  const meta = tools.find((t) => t.name === "chart")?._meta?.[A2UI_EXTENSION];
+  const layout = isObj(meta) ? meta.resourceUri : undefined;
+  assert(typeof layout === "string", "chart names no layout in its listing");
+  return layout;
 }
 
 async function scopeCases(run: Run): Promise<void> {
@@ -399,6 +426,7 @@ async function scopeCases(run: Run): Promise<void> {
   const calls: Array<[string, Obj]> = [
     ["describe", { file: uri(file) }],
     ["query", ask(file, "select 1")],
+    ["chart", { ...ask(file, "select 1 as a, 2 as b"), mark: "bar", x: "a", y: ["b"] }],
     ["begin_load", recordOf(file)],
     ["complete_load", { loadId: "x" }],
   ];
@@ -430,6 +458,14 @@ async function scopeCases(run: Run): Promise<void> {
       ["query", { tables: [{ name: "Not Allowed", file: uri(file) }], sql: "select 1" }],
       ["query", { tables: Array(6).fill({ name: "t", file: uri(file) }), sql: "select 1" }],
       ["query", ask(file, "")],
+      ["chart", ask(file, "select 1 as a, 2 as b")],
+      ["chart", { ...ask(file, "select 1 as a, 2 as b"), mark: "pie", x: "a", y: ["b"] }],
+      ["chart", { ...ask(file, "select 1 as a, 2 as b"), mark: "bar", x: "a", y: [] }],
+      [
+        "chart",
+        { ...ask(file, "select 1 as a"), mark: "bar", x: "a", y: ["a", "a", "a", "a", "a"] },
+      ],
+      ["chart", { ...ask(file, "select 1 as a, 2 as b"), mark: "bar", x: "a", y: "b" }],
       ["begin_load", { file: { id: "../x", filename: "a", mimeType: "text/csv", size: 1 } }],
       ["begin_load", { ...recordOf(file), extra: 1 }],
       ["complete_load", {}],
@@ -743,6 +779,137 @@ async function queryCases(run: Run): Promise<void> {
   }
 }
 
+async function chartCases(run: Run): Promise<void> {
+  const { test, person } = run;
+  const ledger = csv("site,amount\nNorth,10.50\nSouth,4\nNorth,2\nEast,\n");
+  await load(person, ledger);
+  const draw = (sql: string, more: Obj) => ({ ...ask(ledger, sql), mark: "bar", ...more });
+  const BY_SITE =
+    "select site, sum(cast(nullif(amount, '') as decimal(18,2))) as spent, count(*) as n " +
+    "from t group by site order by site";
+
+  await test("chart answers the result's shape, and its rows in its text", async () => {
+    const call = draw(BY_SITE, { x: "site", y: ["spent"] });
+    const result = await person.call("chart", call);
+    assert(!result.isError, `chart failed: ${textOf(result)}`);
+    const out = await person.ok("chart", call);
+    eq(out.columns, ["site", "spent", "n"], "columns");
+    eq(out.rowCount, 3, "rowCount");
+    eq(out.truncated, false, "truncated");
+    eq(out.tables, [{ name: "t", rows: 4 }], "tables");
+    assert(typeof out.title === "string" && out.title.length > 0, "it has no title");
+    assert(isObj(out.view), "it has no view");
+    const told = JSON.parse(textOf(result)) as Obj;
+    const asked = await person.ok("query", ask(ledger, BY_SITE));
+    for (const key of ["columns", "rows", "rowCount", "truncated", "tables"]) {
+      eq(told[key], asked[key], `the text's ${key}`);
+    }
+    assert(isObj(told.chart) && told.chart.mark === "bar", "the text does not say what was drawn");
+    eq(told.chart.title, out.title, "the text's title");
+  });
+  await test("chart takes the caller's title, several y, and a series", async () => {
+    const titled = await person.ok(
+      "chart",
+      draw(BY_SITE, { x: "site", y: ["spent"], title: "Spend" }),
+    );
+    eq(titled.title, "Spend", "title");
+    await person.ok("chart", draw(BY_SITE, { x: "site", y: ["spent", "n"], mark: "line" }));
+    await person.ok(
+      "chart",
+      draw("select site, rowid as r, 1 as one from t", {
+        x: "r",
+        y: ["one"],
+        series: "site",
+        mark: "point",
+      }),
+    );
+  });
+  await test("chart draws a column whatever its name, and an empty y as a gap", async () => {
+    const sql =
+      "select site as \"Site.Name [x]\", sum(cast(nullif(amount, '') as decimal(18,2))), " +
+      'count(*) as "it\'s 100%" from t group by site order by site';
+    const { columns } = await person.ok("query", ask(ledger, sql));
+    assert(Array.isArray(columns) && columns.length === 3, "the query answered no columns");
+    const [site, spent, share] = columns as string[];
+    const out = await person.ok("chart", draw(sql, { x: site, y: [spent, share] }));
+    eq(out.columns, columns, "columns");
+    eq(out.rowCount, 3, "rowCount");
+  });
+  await test("a chart of no rows is still a chart", async () => {
+    const out = await person.ok("chart", draw(`${BY_SITE} limit 0`, { x: "site", y: ["spent"] }));
+    eq(out.rowCount, 0, "rowCount");
+  });
+  await test("a cut result says so", async () => {
+    const long = csv(`n\n${Array.from({ length: 300 }, (_, i) => i).join("\n")}\n`);
+    await load(person, long);
+    const out = await person.ok("chart", {
+      ...ask(long, "select n, cast(n as integer) as v from t order by v"),
+      mark: "line",
+      x: "n",
+      y: ["v"],
+    });
+    eq(out.truncated, true, "truncated");
+    eq(out.rowCount, 200, "rowCount");
+  });
+  await test("a chart that cannot be drawn is invalid_input, naming what to correct", async () => {
+    const lacks = await person.fails(
+      "chart",
+      draw(BY_SITE, { x: "nosuch", y: ["spent"] }),
+      "invalid_input",
+    );
+    assert(lacks.includes("spent"), `it does not list the columns: ${lacks}`);
+    await person.fails("chart", draw(BY_SITE, { x: "site", y: ["nosuch"] }), "invalid_input");
+    await person.fails(
+      "chart",
+      draw(BY_SITE, { x: "site", y: ["spent"], series: "nosuch" }),
+      "invalid_input",
+    );
+    await person.fails("chart", draw(BY_SITE, { x: "site", y: ["site"] }), "invalid_input");
+    await person.fails(
+      "chart",
+      draw(BY_SITE, { x: "site", y: ["spent", "spent"] }),
+      "invalid_input",
+    );
+    await person.fails(
+      "chart",
+      draw(BY_SITE, { x: "site", y: ["spent", "n"], series: "site" }),
+      "invalid_input",
+    );
+    await person.fails(
+      "chart",
+      draw("select site, amount, amount from t", { x: "site", y: ["amount"] }),
+      "invalid_input",
+    );
+    const text = await person.fails(
+      "chart",
+      draw("select site, '$' || amount as amount from t where amount <> ''", {
+        x: "site",
+        y: ["amount"],
+      }),
+      "invalid_input",
+    );
+    assert(
+      text.includes("amount") && text.includes("$10.50"),
+      `it does not name the value: ${text}`,
+    );
+  });
+  await test("chart's SQL is held to query's rules", async () => {
+    await person.fails("chart", draw("drop table t", { x: "a", y: ["b"] }), "query_refused");
+    await person.fails("chart", draw("select nosuch from t", { x: "a", y: ["b"] }), "query_failed");
+    await person.fails(
+      "chart",
+      {
+        tables: [{ name: "t", file: uri(ledger), sheet: "Nope" }],
+        sql: "select 1",
+        mark: "bar",
+        x: "a",
+        y: ["b"],
+      },
+      "sheet_not_found",
+    );
+  });
+}
+
 async function wallCases(run: Run): Promise<void> {
   const { test, person, host, opts, audit } = run;
   const elsewhere = { workspaceId: `${opts.workspace}-other` };
@@ -815,7 +982,15 @@ export async function runConformance(opts: RunnerOptions): Promise<CaseResult[]>
     skip: (name, why) => record({ name, status: "skip", detail: why }),
   };
   try {
-    for (const cases of [listingCases, scopeCases, loadCases, tableCases, queryCases, wallCases]) {
+    for (const cases of [
+      listingCases,
+      scopeCases,
+      loadCases,
+      tableCases,
+      queryCases,
+      chartCases,
+      wallCases,
+    ]) {
       await cases(run);
     }
   } finally {

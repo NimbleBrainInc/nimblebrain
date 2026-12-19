@@ -70,6 +70,13 @@ export const DESCRIPTIONS: Record<Tool, string> = {
     "category, filters, comparisons, and joins across up to 5 files or sheets. One read-only " +
     "SELECT (DuckDB) over the tables you name; it answers only the result. Every column is " +
     "text, so cast what you compute with. Call describe first for the column names.",
+  chart:
+    "Draw a chart of a spreadsheet, CSV, TSV or Excel (XLSX) file for the person: a bar chart, " +
+    "a line chart or a scatter plot (graph, plot, trend, comparison, by month or category) of " +
+    "the result of one read-only SELECT (DuckDB), as query takes it. Name the result column " +
+    "for the x axis and up to 4 numeric columns for y, or one y split by a series column. The " +
+    "person sees the chart; it answers the rows it drew. Call describe first for the column " +
+    "names.",
   begin_load: "Whether a file's bytes are held; when not, a short-lived URL to PUT them to.",
   complete_load: "Hold the body stored for a load.",
   delete_workspace: "Drop every held file of the workspace, across every owner.",

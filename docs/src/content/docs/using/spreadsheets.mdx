@@ -1,6 +1,6 @@
 ---
 title: Spreadsheets and CSV files
-description: Ask questions about a spreadsheet or a CSV export and get figures computed from every row.
+description: Ask questions about a spreadsheet or a CSV export and get figures computed from every row, as an answer or as a chart.
 ---
 
 import { Aside } from '@astrojs/starlight/components';
@@ -14,8 +14,17 @@ Attach a spreadsheet or a CSV export in chat, or keep one in **Files**, and ask 
 - **Comparisons.** "Which sites are more than 10% over budget?", with the ledger in one file and the budget in another.
 - **Lookups.** "Show me the largest single debit, with its date and document number."
 - **Checks.** "Does the sum of the rows match the file's own grand total?"
+- **Charts.** "Chart spend by month for the North site", or "plot spend against budget by site".
 
 Ask for how many rows an answer rests on, or what it left out, and the agent says.
+
+## Charts
+
+Ask for a chart, a graph or a plot and the agent draws one in the conversation, from a query over the file: bars to compare categories, a line for a trend, points to set one number against another. A chart can carry up to four series, such as spend and budget side by side, or one figure split by a column such as region.
+
+The chart is drawn from the query's result, so its figures are computed from every row, and the agent states the ones that matter beside it. Hover a bar or a point for its value. A chart shows at most 200 rows and says so when the result had more: ask for a total by month, or the top ten, in place of every row.
+
+A chart appears in the web app. A scheduled task has nobody to show one to, and an MCP client that draws no layouts gets the same figures as text.
 
 ## The files it reads
 
@@ -34,10 +43,11 @@ Reports rarely start at row one, and often carry subtotals. The agent finds the 
 
 ## What the agent does
 
-The agent uses two tools:
+The agent uses three tools:
 
 - `datasets__describe` reads one table and reports its columns, what each looks like, example values, the row count, the first and last rows, and the rows that look like totals.
 - `datasets__query` runs one read-only SQL `SELECT` over up to five tables, each a file or a sheet of one, and returns at most 200 rows.
+- `datasets__chart` runs the same kind of `SELECT` and draws its result. The plugin publishes the chart as a [layout view](/apps/layout-views/), which the web app draws itself.
 
 The model is shown the first rows of a large table, never all of it, and works the answer out with a query, so a large export costs no more to ask about than a small one.
 
@@ -57,4 +67,5 @@ A scheduled task can use the same tools: list `datasets__*` among its tools, and
 
 - The file is read as it is. To change a spreadsheet, ask the agent to write a new file with `files__create`.
 - A query returns at most 200 rows and 40,000 characters. Ask for a summary, or a narrower question, when a result is cut.
-- Charts of a result, and saving a result as a file directly, are not available yet.
+- A chart is a bar, line or point chart of one result. Other kinds, and a table under the chart, are not available.
+- Saving a result as a file directly is not available yet.

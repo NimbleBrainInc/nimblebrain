@@ -204,4 +204,19 @@ describe.each(["gl_csv", "gl_xlsx"])("the acceptance questions over %s", (id) =>
     expect(answer.error).toBeUndefined();
     expect(answer.rows).toEqual(want);
   });
+
+  it("the net by month, as a chart", async () => {
+    const sql = `with ${records()} select month(day) as month, ${NET} as net from r group by 1 order by 1`;
+    const drawn = await caller.person("chart", {
+      tables,
+      sql,
+      mark: "bar",
+      x: "month",
+      y: ["net"],
+    });
+    expect(drawn.error).toBeUndefined();
+    // The call's text is what an agent reads of a chart: the rows it drew.
+    expect(drawn.chart).toEqual({ mark: "bar", title: "net by month" });
+    expect(drawn.rows).toEqual(byMonth.map(({ month, cents }) => [String(month), money(cents)]));
+  });
 });

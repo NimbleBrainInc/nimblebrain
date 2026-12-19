@@ -3,6 +3,7 @@
  */
 
 import { ToolCallError } from "../../server-sdk/src/index.ts";
+import { buildChart } from "./chart.ts";
 import type { Input, Output } from "./contract.ts";
 import { kindOf } from "./grid.ts";
 import type { Caller, Held, HeldFile } from "./held.ts";
@@ -78,6 +79,44 @@ export async function query(
     }
     return env.queries.run<"query">({ op: "query", tables: sources, sql }, stop);
   });
+}
+
+/**
+ * An answer whose text for a model is not its output written as JSON: the output is what a
+ * host's view reads, the text what a model does.
+ */
+export class Worded<O> {
+  constructor(
+    readonly output: O,
+    readonly text: string,
+  ) {}
+}
+
+/**
+ * A query's result drawn as a chart. The model reads the result as `query` answers it, with
+ * what was drawn; the output holds the chart for the layout, and the rows once, inside it.
+ */
+export async function chart(
+  env: Env,
+  caller: Caller,
+  input: Input<"chart">,
+  signal?: AbortSignal,
+): Promise<Worded<Output<"chart">>> {
+  const { tables, sql, mark } = input;
+  const result = await query(env, caller, { tables, sql }, signal);
+  const { title, view } = buildChart(input, result);
+  const { columns, rows, rowCount, truncated } = result;
+  return new Worded(
+    { title, columns, rowCount, truncated, tables: result.tables, view },
+    JSON.stringify({
+      chart: { mark, title },
+      columns,
+      rows,
+      rowCount,
+      truncated,
+      tables: result.tables,
+    }),
+  );
 }
 
 const notLoaded = (uri: string) => new ToolCallError("not_loaded", `${uri} is not held here`);
