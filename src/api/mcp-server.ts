@@ -90,6 +90,7 @@ import {
   SKILLS_EXTENSION_ID,
   type SkillEntry,
 } from "../skills/skills-extension.ts";
+import { isHostDocumentSource } from "../tools/host-document-sources.ts";
 import { IDENTITY_SOURCES, isPersonalConnectorName } from "../tools/identity-sources.ts";
 import { McpSource } from "../tools/mcp-source.ts";
 import type { ToolRegistry } from "../tools/registry.ts";
@@ -1846,10 +1847,13 @@ function mcpClientOf(src: unknown): ReturnType<McpSource["getClient"]> | null {
 /**
  * Append one MCP source's resources to `out`. Non-MCP and clientless sources are
  * skipped; per-source errors are swallowed so one bad source doesn't kill the
- * listing.
+ * listing. A host document source is skipped too: it holds a document the
+ * shell mounts, not a resource of the workspace, so a listing that names no
+ * source leaves it out.
  */
 async function collectSourceResources(src: unknown, out: Resource[]): Promise<void> {
   if (!(src instanceof McpSource)) return;
+  if (isHostDocumentSource(src.name)) return;
   const client = src.getClient();
   if (!client) return;
   try {
