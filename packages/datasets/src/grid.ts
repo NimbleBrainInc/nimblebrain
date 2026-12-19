@@ -256,10 +256,20 @@ function numberText(
 
 /**
  * The stored number in the fewest digits that read back as it, so none it holds is lost: a
- * 16-digit id stays whole, and a sum the sheet shows as 0.3 reads 0.30000000000000004.
+ * 16-digit id stays whole, and a sum the sheet shows as 0.3 reads 0.30000000000000004. Always
+ * plain digits: a very large or very small number is written out, never with an exponent,
+ * which a cast to a decimal reads but a comparison of text does not.
  */
 function plainNumber(value: number): string {
-  return String(value);
+  const text = String(value);
+  const exponent = /^(-?)(\d)(?:\.(\d+))?e([+-]\d+)$/.exec(text);
+  if (!exponent) return text;
+  const [, sign = "", lead = "", rest = "", power = "0"] = exponent;
+  const digits = lead + rest;
+  const places = Number(power);
+  return places < 0
+    ? `${sign}0.${"0".repeat(-places - 1)}${digits}`
+    : `${sign}${digits}${"0".repeat(Math.max(0, places - rest.length))}`;
 }
 
 function dateText(value: number, ssf: Formats, date1904: boolean): string | null {

@@ -34,6 +34,9 @@ they show each way its values are written.
   `try_cast(regexp_replace(regexp_replace("Amount", '[$,\s]', '', 'g'), '^\((.*)\)$', '-\1') as decimal(18,2))`.
 - **In `1.234,50` the comma is the decimal point.** Decide which it is from the examples before
   you remove anything: `12,50` read the wrong way is 1250, with no error.
+- **A workbook's number is the value it stores**, so a sum the sheet shows as `0.3` can read
+  `0.30000000000000004`. Cast it (`decimal(18,2)` for money) before you show, compare or group
+  by it.
 - **Dates:** `try_strptime("Date", '%m/%d/%Y')` with a format `describe` answered. When it
   answers more than one, the values do not say whether the day or the month is first: look for
   other evidence, or ask.
