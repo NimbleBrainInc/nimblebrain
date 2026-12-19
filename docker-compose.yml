@@ -36,15 +36,16 @@ services:
       - NB_LOCAL_MODEL_URL=${NB_LOCAL_MODEL_URL:-}
       - NB_LOCAL_MODEL=${NB_LOCAL_MODEL:-}
       - NB_LOCAL_MODEL_CONTEXT=${NB_LOCAL_MODEL_CONTEXT:-}
-      # The agent worker every turn runs on, and its ACP URL: `nimblebrain-agent`
-      # for a worker that calls this install's providers with its keys, or your
-      # own Claude Code or Codex instead of a model key (`npx nimblebrain use
-      # claude` or `use codex` sets these, the worker on this machine at
+      # The agent worker every turn runs on, and its ACP URL: by default the
+      # `agent` service below, which calls this install's providers with the
+      # keys above, sent to it over its connection; or your own Claude Code or
+      # Codex instead of a model key (`npx nimblebrain use claude` or `use
+      # codex` sets these in .env, the worker on this machine at
       # host.docker.internal below). Claude Code and Codex are taken only with
       # the `dev` adapter in instance.json, since the subscription is one
       # person's. A nimblebrain.json that sets `execution` wins over them.
-      - NB_AGENT_RUNTIME=${NB_AGENT_RUNTIME:-}
-      - NB_AGENT_RUNTIME_URL=${NB_AGENT_RUNTIME_URL:-}
+      - NB_AGENT_RUNTIME=${NB_AGENT_RUNTIME:-nimblebrain-agent}
+      - NB_AGENT_RUNTIME_URL=${NB_AGENT_RUNTIME_URL:-http://agent:8080/acp}
       # A name that reaches this machine from inside the container, so a local
       # install can connect to an MCP server you run on the host
       # (`npx nimblebrain mcp add http://127.0.0.1:8000/mcp`). The runtime
@@ -58,11 +59,51 @@ services:
       # address `npx nimblebrain` opens and the sign-in cookie was set on. Set
       # NB_PUBLIC_ORIGIN to serve the install at another origin.
       - NB_PUBLIC_ORIGIN=${NB_PUBLIC_ORIGIN:-http://127.0.0.1:${NIMBLEBRAIN_WEB_PORT:-27246}}
+      # The runtime's own address on the internal network, where the agent
+      # service reads the run key set. With the `dev` adapter the runtime
+      # answers only a loopback or configured host, so this name is configured;
+      # origins you add in ALLOWED_ORIGINS are kept after it.
+      - ALLOWED_ORIGINS=http://platform:27247${ALLOWED_ORIGINS:+,${ALLOWED_ORIGINS}}
     # The host, by the name Docker Desktop already gives it, on Linux too. On
     # Linux, `host-gateway` is the Docker bridge's address, not the host's
     # loopback: a server there must listen on the bridge or 0.0.0.0 to be reached.
     extra_hosts:
       - host.docker.internal:host-gateway
+    depends_on:
+      agent:
+        condition: service_healthy
+    networks:
+      - internal
+
+  # The agent worker the runtime's turns run on (nimblebrain-agent, ACP at
+  # http://agent:8080/acp). It holds no model key: the runtime sends each
+  # session the providers and keys to call. It is reached only by the runtime,
+  # on the internal network, and admits only a connection the runtime signed
+  # with its run key, which the runtime makes on first boot and serves at
+  # /.well-known/run-keys.json. The tag is the release this runtime is tested
+  # against (the nimblebrain-agent pin in package.json).
+  agent:
+    image: ghcr.io/nimblebraininc/nimblebrain-agent:v0.7.0
+    restart: unless-stopped
+    environment:
+      - NB_AGENT_AUTH_JWKS_URL=http://platform:27247/.well-known/run-keys.json
+      # The issuer the runtime names in its credentials: its public origin,
+      # the same expression as the platform's NB_PUBLIC_ORIGIN above. Write
+      # NB_PUBLIC_ORIGIN as the runtime reads it (scheme, host and port, no
+      # trailing slash), since the worker compares the two exactly.
+      - NB_AGENT_AUTH_ISSUER=${NB_PUBLIC_ORIGIN:-http://127.0.0.1:${NIMBLEBRAIN_WEB_PORT:-27246}}
+    # The image's check, probed every 2 seconds while the worker starts, so the
+    # runtime waits seconds for it rather than the 30-second interval.
+    healthcheck:
+      test:
+        - CMD
+        - bun
+        - -e
+        - "fetch('http://127.0.0.1:8080/healthz').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"
+      interval: 30s
+      timeout: 5s
+      start_period: 30s
+      start_interval: 2s
     networks:
       - internal
 

@@ -41,7 +41,7 @@ Set by `npx nimblebrain` when you choose a local model, and passed through by th
 
 ### Agent runtime
 
-Passed through by the release's `docker-compose.yml`; `npx nimblebrain use` sets them for a subscription. With both set, the runtime adds that agent runtime to [`execution.runtimes`](/config/nimblebrain-json/#execution) and makes it the default, unless `nimblebrain.json` sets `execution` itself (then the file wins, with a warning). The runtime accepts `claude-code` and `codex` only under the `dev` adapter in [`instance.json`](/config/instance-json/) (see [Run on your subscription](/config/subscriptions/)); under any other adapter, a `nimblebrain-agent` worker needs the installation's [run key](/config/secrets/).
+Passed through by the release's `docker-compose.yml`, which defaults them to its own `agent` service (`nimblebrain-agent` at `http://agent:8080/acp`); `npx nimblebrain use` sets them in `.env` for a subscription, which wins over that default. With both set, the runtime adds that agent runtime to [`execution.runtimes`](/config/nimblebrain-json/#execution) and makes it the default, unless `nimblebrain.json` sets `execution` itself (then the file wins, with a warning). The runtime accepts `claude-code` and `codex` only under the `dev` adapter in [`instance.json`](/config/instance-json/) (see [Run on your subscription](/config/subscriptions/)); a `nimblebrain-agent` worker checks a credential signed with the installation's [run key](/config/secrets/), which the runtime makes at first boot.
 
 | Variable | Required | Default | Description |
 |----------|----------|---------|-------------|

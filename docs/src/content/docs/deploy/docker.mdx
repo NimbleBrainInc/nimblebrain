@@ -5,11 +5,11 @@ description: Deploy NimbleBrain on a single machine with Docker Compose.
 
 import { Steps, Tabs, TabItem, Aside } from '@astrojs/starlight/components';
 
-NimbleBrain ships two container images: **`ghcr.io/nimblebraininc/nimblebrain-runtime`** (agent engine + API on port 27247, internal) and **`ghcr.io/nimblebraininc/nimblebrain-web`** (React UI served by Caddy, published on port 27246 of this machine). Docker Compose runs both on a single machine with a shared internal network.
+NimbleBrain runs as three containers: **`ghcr.io/nimblebraininc/nimblebrain-runtime`** (the runtime and API on port 27247, internal), **`ghcr.io/nimblebraininc/nimblebrain-agent`** (the agent worker every turn runs on, port 8080, internal), and **`ghcr.io/nimblebraininc/nimblebrain-web`** (React UI served by Caddy, published on port 27246 of this machine). Docker Compose runs them on a single machine with a shared internal network.
 
 ## Prerequisites
 
-- Docker Engine 24+ and Docker Compose v2
+- Docker Engine 25+ and Docker Compose v2 (the agent service's health check sets `start_interval`, which Compose refuses on an older engine)
 - An [Anthropic API key](https://console.anthropic.com/)
 - At least 2 GB of available memory
 
@@ -43,6 +43,37 @@ services:
       - XAI_API_KEY=${XAI_API_KEY:-}
       # Where the browser reaches this install. OAuth callbacks are built on it.
       - NB_PUBLIC_ORIGIN=${NB_PUBLIC_ORIGIN:-http://127.0.0.1:27246}
+      # Every turn runs on the agent service below; `npx nimblebrain use` or
+      # .env can name another worker.
+      - NB_AGENT_RUNTIME=${NB_AGENT_RUNTIME:-nimblebrain-agent}
+      - NB_AGENT_RUNTIME_URL=${NB_AGENT_RUNTIME_URL:-http://agent:8080/acp}
+      # The runtime's internal address, where the agent reads the run key set.
+      # The `dev` adapter answers only loopback or configured hosts. Origins
+      # set in .env are kept after it.
+      - ALLOWED_ORIGINS=http://platform:27247${ALLOWED_ORIGINS:+,${ALLOWED_ORIGINS}}
+    depends_on:
+      agent:
+        condition: service_healthy
+    networks:
+      - internal
+
+  agent:
+    image: ghcr.io/nimblebraininc/nimblebrain-agent:v0.7.0
+    restart: unless-stopped
+    environment:
+      - NB_AGENT_AUTH_JWKS_URL=http://platform:27247/.well-known/run-keys.json
+      # The issuer the runtime signs with: the platform's NB_PUBLIC_ORIGIN, exactly.
+      - NB_AGENT_AUTH_ISSUER=${NB_PUBLIC_ORIGIN:-http://127.0.0.1:27246}
+    healthcheck:
+      test:
+        - CMD
+        - bun
+        - -e
+        - "fetch('http://127.0.0.1:8080/healthz').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"
+      interval: 30s
+      timeout: 5s
+      start_period: 30s
+      start_interval: 2s
     networks:
       - internal
 
@@ -73,10 +104,23 @@ The platform reads its working directory from the `workspace` volume mounted at 
 
 | Service | Image | Port | Purpose |
 |---------|-------|------|---------|
-| `platform` | `ghcr.io/nimblebraininc/nimblebrain-runtime` | 27247 (internal) | Agent engine, HTTP API, MCP connector manager |
+| `platform` | `ghcr.io/nimblebraininc/nimblebrain-runtime` | 27247 (internal) | HTTP API, run decisions, MCP connector manager, model keys |
+| `agent` | `ghcr.io/nimblebraininc/nimblebrain-agent` | 8080 (internal) | Runs each turn: the agent loop and its model calls |
 | `web` | `ghcr.io/nimblebraininc/nimblebrain-web` | 127.0.0.1:27246 (host) → 8080 (container) | React SPA served by Caddy, proxies `/v1/*` to platform |
 
 The `web` container runs Caddy, which serves the static UI files and reverse-proxies all `/v1/*` API requests to the platform container. The platform container is **not** exposed to the host — all traffic flows through the web container.
+
+### The agent worker
+
+Every turn runs on the `agent` service, a [nimblebrain-agent](https://github.com/NimbleBrainInc/nimblebrain-agent) worker, which the platform dials at `http://agent:8080/acp` on the internal network. It is not published to the host.
+
+- **Keys stay in the platform.** The worker's environment holds no model key or provider URL. For each session the platform sends it the providers to call, with this installation's keys, over its connection, and keeps them in memory only.
+- **Only the platform can drive it.** The platform signs every request with its run key, which it makes on first boot and stores in the `workspace` volume (see [The run key](/config/secrets/#the-run-key)). The worker checks each request against the key set the platform serves at `http://platform:27247/.well-known/run-keys.json`, and refuses anything else with `401`.
+- **Its issuer is the platform's public origin.** `NB_AGENT_AUTH_ISSUER` must equal what the platform reads from `NB_PUBLIC_ORIGIN`: scheme, host and port, with no trailing slash. The Compose file sets both from the same variable.
+- **The platform's own host is configured.** With the `dev` adapter the platform answers only loopback or configured hosts, so the Compose file puts `http://platform:27247`, where the worker reads the key set, first in `ALLOWED_ORIGINS`. Origins you set in `.env` follow it.
+- **Its tag is the release this runtime was tested with.** The image is pinned (`v0.7.0` here); a NimbleBrain release that moves it ships a Compose file with the new tag.
+
+To run turns on your own Claude or ChatGPT subscription instead, `npx nimblebrain use claude` (or `use codex`) names that worker in `.env`, which wins over the default; `use api` returns to the `agent` service.
 
 ### Volumes
 
@@ -96,7 +140,8 @@ The `web` container runs Caddy, which serves the static UI files and reverse-pro
 | `CLOUDFLARE_ACCOUNT_ID` | No | Cloudflare account id (with `CLOUDFLARE_API_KEY`) |
 | `NEBIUS_API_KEY` | No | Nebius Token Factory API key (for the Nebius model provider) |
 | `XAI_API_KEY` | No | xAI API key (for the xAI/Grok model provider) |
-| `ALLOWED_ORIGINS` | Production | Comma-separated list of allowed CORS origins (e.g., `https://nb.example.com`). Required for cross-origin cookie auth |
+| `ALLOWED_ORIGINS` | Production | Comma-separated list of allowed CORS origins (e.g., `https://nb.example.com`). Required for cross-origin cookie auth. The Compose file puts them after `http://platform:27247`, the platform's internal address (see [The agent worker](#the-agent-worker)) |
+| `NB_AGENT_RUNTIME`, `NB_AGENT_RUNTIME_URL` | No | The worker every turn runs on. Default: the `agent` service (`nimblebrain-agent`, `http://agent:8080/acp`). See [Agent runtime](/config/environment/#agent-runtime) |
 | `NB_PUBLIC_ORIGIN` | Production (when using OAuth connectors) | Canonical public origin of the platform (e.g., `https://nb.example.com`). Used to build absolute callback URLs such as the OAuth `redirect_uri` for [connectors](/config/connectors-catalog/). A mismatch with the URL registered in each vendor's OAuth app produces vendor-side `redirect_uri does not match` errors at sign-in time. |
 
 Authentication is configured through an `instance.json` adapter (`dev`, `oidc`, or `workos`), not an environment variable. There is no `NB_API_KEY` — see [Security](/deploy/security) for adapter setup.
@@ -114,7 +159,7 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --start-interval=2s \
   CMD curl -f http://localhost:27247/v1/health || exit 1
 ```
 
-The `web` service uses `depends_on` with `condition: service_healthy`, so it only starts after the platform passes its first health check. While the platform is starting, Docker probes every 2 seconds, so the UI is up a few seconds after the platform container starts. Failures inside the 30-second start period do not count, so a platform that never comes up is marked unhealthy up to 30 seconds later. Docker Engine before 25 ignores `--start-interval` and runs the first check after 30 seconds.
+The agent image answers `GET /healthz`, and the Compose file probes it every 2 seconds while it starts. The `platform` service waits for a healthy `agent`, and the `web` service uses `depends_on` with `condition: service_healthy`, so it only starts after the platform passes its first health check. While the platform is starting, Docker probes every 2 seconds, so the UI is up a few seconds after the platform container starts. Failures inside the 30-second start period do not count, so a platform that never comes up is marked unhealthy up to 30 seconds later.
 
 ## Start the stack
 
@@ -153,6 +198,7 @@ The `web` service uses `depends_on` with `condition: service_healthy`, so it onl
    ```
    ✔ Network project_internal     Created
    ✔ Volume "project_workspace"   Created
+   ✔ Container project-agent-1    Healthy
    ✔ Container project-platform-1 Healthy
    ✔ Container project-web-1      Started
    ```
@@ -165,6 +211,7 @@ The `web` service uses `depends_on` with `condition: service_healthy`, so it onl
 
    ```
    NAME                   STATUS                 PORTS
+   project-agent-1        running (healthy)      8080/tcp
    project-platform-1     running (healthy)      27247/tcp
    project-web-1          running                127.0.0.1:27246->8080/tcp
    ```
@@ -200,7 +247,7 @@ docker compose restart
 
 ## Update to a new version
 
-Both images take their tag from `NIMBLEBRAIN_TAG`, which defaults to `latest`. To stay on one release, set it in `.env`. A pinned stack updates by changing it to the new release's tag first; the commands below then pull and run that tag. Leave it unset, in `.env` and the shell, when you build from source with `docker compose up --build`: Compose tags a local build with the image name, so a pinned stack would run unreleased code under the release's tag until the next pull.
+The runtime and web images take their tag from `NIMBLEBRAIN_TAG`, which defaults to `latest`; the agent image's tag is pinned in the Compose file, so an update that moves it comes with the new release's Compose file. To stay on one release, set it in `.env`. A pinned stack updates by changing it to the new release's tag first; the commands below then pull and run that tag. Leave it unset, in `.env` and the shell, when you build from source with `docker compose up --build`: Compose tags a local build with the image name, so a pinned stack would run unreleased code under the release's tag until the next pull.
 
 ```bash title=".env"
 NIMBLEBRAIN_TAG=v1.2.3
@@ -313,6 +360,17 @@ docker compose logs platform
 Common causes:
 - `ANTHROPIC_API_KEY` is missing or invalid
 - A missing or malformed `instance.json` — the server refuses to start without a valid auth adapter config. Check the logs for the validation error and see [Security](/deploy/security).
+
+### Turns fail with "agent unreachable" or the agent logs `connection refused`
+
+Check the worker's logs:
+
+```bash
+docker compose logs agent
+```
+
+- `wrong issuer`: `NB_PUBLIC_ORIGIN` is written differently from what the platform reads (a trailing slash, an uppercase host, a default port). Write it as scheme, host and port only, and run `docker compose up -d`.
+- `key set unreachable` or `key set answered 403`: the worker cannot read `http://platform:27247/.well-known/run-keys.json`. Keep `http://platform:27247` in `ALLOWED_ORIGINS`.
 
 ### Web container won't start
 

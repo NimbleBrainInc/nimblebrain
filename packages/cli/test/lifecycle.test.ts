@@ -280,6 +280,7 @@ describe("init", () => {
   test("the download line is printed only when a release image is missing", async () => {
     const images = [
       "ghcr.io/nimblebraininc/nimblebrain-runtime:v0.74.0",
+      "ghcr.io/nimblebraininc/nimblebrain-agent:v0.7.0",
       "ghcr.io/nimblebraininc/nimblebrain-web:v0.74.0",
     ];
     const inspect = `docker image inspect ${images.join(" ")}`;
@@ -499,7 +500,9 @@ describe("a first start that did not finish", () => {
       const m = await unfinished(how);
       expect((await json(["down"], m)).body).toEqual({ ok: true, health: "down" });
       expect((await json(["logs"], m)).body.ok).toBe(true);
-      expect(m.calls).toContain(`${HOME}$ docker compose logs --no-color --tail 100 platform`);
+      expect(m.calls).toContain(
+        `${HOME}$ docker compose logs --no-color --tail 100 platform agent`,
+      );
       expect((await json(["status"], m)).body).toMatchObject({
         ok: true,
         phase: "starting",
@@ -735,7 +738,7 @@ describe("after install", () => {
     const m = machine({
       env,
       files: { ...STARTING, [ENV]: "ANTHROPIC_API_KEY=sk\n" },
-      exec: { "docker compose logs --no-color --tail 100 platform": ok("a\nb\n") },
+      exec: { "docker compose logs --no-color --tail 100 platform agent": ok("a\nb\n") },
     });
     await json(["--yes"], m);
     expect((await json(["logs"], m)).body.lines).toEqual(["a", "b"]);

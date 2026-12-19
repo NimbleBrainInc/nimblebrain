@@ -162,15 +162,13 @@ function assertRunnable(config: ExecutionConfig, deps: AgentRuntimeDeps): void {
 
 /**
  * Whether the configured runtimes need the run key to sign a connection
- * credential: any worker outside the dev identity provider. A subscription
- * CLI's entry does not count, since it runs only under the dev identity
- * provider and is refused everywhere else.
+ * credential: any worker that is not a subscription CLI, under every identity
+ * provider. A worker in a container serves no connection unchecked (it skips
+ * the check only on loopback), and the Compose install runs the dev identity
+ * provider, so dev needs the credential too. A subscription CLI's worker runs
+ * on the person's loopback, checks nothing, and is refused outside dev.
  */
-export function needsConnectionCredential(
-  config: ExecutionConfig | undefined,
-  dev: boolean,
-): boolean {
-  if (dev) return false;
+export function needsConnectionCredential(config: ExecutionConfig | undefined): boolean {
   return Object.values(config?.runtimes ?? {}).some((entry) => !isSubscriptionCli(entry));
 }
 
