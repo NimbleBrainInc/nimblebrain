@@ -5,7 +5,7 @@
  * host answers itself, and the one repeat.
  */
 
-import { afterEach, describe, expect, it, spyOn } from "bun:test";
+import { afterAll, afterEach, describe, expect, it, spyOn } from "bun:test";
 import { createDatasetsLoader, type LoadingFiles } from "../../../src/datasets/loader.ts";
 import type { ToolResult } from "../../../src/engine/types.ts";
 import type { Resolved } from "../../../src/files/host.ts";
@@ -134,6 +134,9 @@ function asOwner<T>(fn: () => Promise<T>): Promise<T> {
 
 const warn = spyOn(log, "warn").mockImplementation(() => {});
 afterEach(() => warn.mockClear());
+// `bun test` runs every file in one process, so a spy left on the shared `log`
+// keeps counting into whichever file spies on it next.
+afterAll(() => warn.mockRestore());
 
 describe("the datasets loader", () => {
   it("resolves as the caller, loads what is not held, then sends the call", async () => {
