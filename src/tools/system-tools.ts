@@ -18,6 +18,7 @@ import { approxTokens } from "../skills/tokens.ts";
 import type { Skill } from "../skills/types.ts";
 import { createManageConnectorsTool, type ManageConnectorsContext } from "./connector-tools.ts";
 import { createCoreToolDefs } from "./core-source.ts";
+import { isHostDocumentSource } from "./host-document-sources.ts";
 import { defineInProcessApp, type InProcessTool, READ_ONLY } from "./in-process-app.ts";
 import { createManageToolsToolDefs } from "./manage-tools.ts";
 import { McpSource } from "./mcp-source.ts";
@@ -469,6 +470,8 @@ async function buildConnectorStatusEntry(
   query: string | null,
 ): Promise<string | null> {
   const serverName = source.name;
+  // A host document source is not an app: it is never listed, by name or not.
+  if (isHostDocumentSource(serverName)) return null;
   if (!query && !(source instanceof McpSource)) return null;
   if (query && !serverName.toLowerCase().includes(query)) return null;
 
@@ -720,7 +723,7 @@ async function handleOverviewStatus(
 
   // App count
   const sources = getRegistry().getSources();
-  const appSources = sources.filter((s) => s instanceof McpSource);
+  const appSources = sources.filter((s) => s instanceof McpSource && !isHostDocumentSource(s.name));
   const platformSources = sources.filter((s) => !(s instanceof McpSource) && s.name !== "nb");
   if (appSources.length > 0 || platformSources.length > 0) {
     const healthy = appSources.filter((s) => (s as McpSource).isAlive()).length;
