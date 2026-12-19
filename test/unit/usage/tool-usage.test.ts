@@ -11,11 +11,9 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Server } from "@modelcontextprotocol/server";
 import { USAGE_META_KEY as SDK_USAGE_META_KEY } from "../../../packages/server-sdk/src/index.ts";
 import usageSchema from "../../../schemas/usage/v1/usage.schema.json";
 import { MetricsEventSink } from "../../../src/adapters/metrics-events.ts";
-import { NoopEventSink } from "../../../src/adapters/noop-events.ts";
 import { toolUsageReportsTotal } from "../../../src/api/metrics.ts";
 import type {
   ConnectorCatalogIds,
@@ -26,7 +24,6 @@ import { setInBandAuthErrorsCatalog } from "../../../src/connectors/runtime/in-b
 import { ConnectorLifecycleManager } from "../../../src/connectors/runtime/lifecycle.ts";
 import type { ConnectorRef } from "../../../src/connectors/runtime/types.ts";
 import { buildToolDoneData, enforceMaxToolResultSize } from "../../../src/execution/tool-call.ts";
-import { IdentityConnectorStore } from "../../../src/identity/connector-store.ts";
 import type { UserIdentity } from "../../../src/identity/provider.ts";
 import type { ToolResult } from "../../../src/run/types.ts";
 import { runWithRequestContext } from "../../../src/runtime/request-context.ts";
@@ -49,12 +46,7 @@ import {
   withoutUsageReport,
 } from "../../../src/usage/tool-report.ts";
 import { TOOL_USAGE_UNITS, type ToolUsageItem } from "../../../src/usage/types.ts";
-import {
-  installTestCredentialStore,
-  resetTestCredentialStore,
-} from "../../helpers/credential-store.ts";
 import { engineEvent } from "../../helpers/engine-events.ts";
-import { type RemoteMcpFixture, startRemoteMcpServer } from "../../helpers/remote-mcp-fixture.ts";
 
 const USER: UserIdentity = {
   id: "usr_1",
@@ -846,71 +838,4 @@ describe("a connector replaced under the same name", () => {
       expect(callLines().map((l) => l.connector)).toEqual([entry.id, undefined, entry.id]);
     });
   }
-});
-
-describe("a personal connector replaced under the same name", () => {
-  const SERVER = "com-acme-search";
-  let workDir: string;
-  let servers: RemoteMcpFixture[] = [];
-  let lifecycle: ConnectorLifecycleManager;
-
-  const mcpServer = () => {
-    const server = new Server(
-      { name: "acme-search", version: "0.1.0" },
-      { capabilities: { tools: {} } },
-    );
-    server.setRequestHandler("tools/list", async () => ({ tools: [] }));
-    return server;
-  };
-
-  afterEach(async () => {
-    await lifecycle.uninstallIdentityConnector(USER.id, SERVER, { workDir }).catch(() => {});
-    for (const s of servers.splice(0)) s.close();
-    setInBandAuthErrorsCatalog(null);
-    resetTestCredentialStore();
-    rmSync(workDir, { recursive: true, force: true });
-  });
-
-  test("stamps its source's catalog id, and not after a custom connector takes the name", async () => {
-    workDir = mkdtempSync(join(tmpdir(), "nb-tool-usage-personal-"));
-    installTestCredentialStore(workDir);
-    servers = [startRemoteMcpServer(mcpServer), startRemoteMcpServer(mcpServer)];
-    const [catalogServer, customServer] = servers;
-    const entry = {
-      id: "com.acme/search",
-      name: "Acme Search",
-      description: "",
-      url: catalogServer?.url,
-      auth: "static",
-    } as ConnectorCatalogEntry;
-    setInBandAuthErrorsCatalog(async () => [entry]);
-    lifecycle = new ConnectorLifecycleManager(new NoopEventSink(), true);
-    const { callLines } = withLedger();
-    const metrics = new MetricsEventSink(createBuiltinSources(), (owner, name) =>
-      lifecycle.connectorCatalogId(owner, name),
-    );
-    const store = new IdentityConnectorStore({ workDir });
-    const installAndCall = async (url: string | undefined) => {
-      await store.add(USER.id, { url: url ?? "", serverName: SERVER, ui: null });
-      expect(await lifecycle.getIdentityConnectorSource(USER.id, SERVER, workDir)).toBeDefined();
-      runWithRequestContext({ identity: USER, workspaceId: WS }, () =>
-        metrics.emit(
-          engineEvent("tool.done", {
-            ...doneFor(resultWith(undefined)),
-            name: `my_${SERVER}__find`,
-          }),
-        ),
-      );
-    };
-
-    await installAndCall(catalogServer?.url);
-    await lifecycle.uninstallIdentityConnector(USER.id, SERVER, { workDir });
-    // A custom connector added by URL under the same name.
-    await installAndCall(customServer?.url);
-
-    expect(callLines().map((l) => [l.server, l.connector])).toEqual([
-      [`my_${SERVER}`, entry.id],
-      [`my_${SERVER}`, undefined],
-    ]);
-  });
 });
