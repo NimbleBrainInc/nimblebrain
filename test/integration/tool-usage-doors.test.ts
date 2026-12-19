@@ -442,9 +442,6 @@ describe("a catalog connector", () => {
   it("carries its catalog id on its call line, and the report names it by its title", async () => {
     const { body } = await mcpPost("tools/call", { name: `${INSTALLED}__find`, arguments: {} });
     expect(body.result?.isError).toBeFalsy();
-    // The connector's first line waits for its catalog lookup, which may
-    // settle after the answer.
-    for (let i = 0; i < 100 && callLines("find").length === 0; i++) await Bun.sleep(10);
     expect(callLines("find").at(-1)).toMatchObject({
       server: INSTALLED,
       connector: CATALOG_ID,

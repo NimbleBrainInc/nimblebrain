@@ -16,16 +16,22 @@ import usageSchema from "../../../schemas/usage/v1/usage.schema.json";
 import { MetricsEventSink } from "../../../src/adapters/metrics-events.ts";
 import { StaticToolRouter } from "../../../src/adapters/static-router.ts";
 import { toolUsageReportsTotal } from "../../../src/api/metrics.ts";
-import {
-  type ConnectorRecordsOwner,
-  createConnectorIdentity,
+import type {
+  ConnectorCatalogIds,
+  ConnectorRecordsOwner,
 } from "../../../src/connectors/catalog/connector-identity.ts";
+import type { ConnectorCatalogEntry } from "../../../src/connectors/catalog/types.ts";
+import { setInBandAuthErrorsCatalog } from "../../../src/connectors/runtime/in-band-auth-errors.ts";
+import { ConnectorLifecycleManager } from "../../../src/connectors/runtime/lifecycle.ts";
+import type { ConnectorRef } from "../../../src/connectors/runtime/types.ts";
 import { textContent } from "../../../src/engine/content-helpers.ts";
 import { AgentEngine } from "../../../src/engine/engine.ts";
 import { buildToolDoneData, enforceMaxToolResultSize } from "../../../src/engine/tool-call.ts";
 import type { ToolResult, ToolSchema } from "../../../src/engine/types.ts";
 import type { UserIdentity } from "../../../src/identity/provider.ts";
 import { runWithRequestContext } from "../../../src/runtime/request-context.ts";
+import { TelemetryManager } from "../../../src/telemetry/manager.ts";
+import { PostHogEventSink } from "../../../src/telemetry/posthog-sink.ts";
 import { createBuiltinSources } from "../../../src/tools/builtin-sources.ts";
 import { UsageLedger } from "../../../src/usage/ledger.ts";
 import { usageMonthOf, usageShardPath } from "../../../src/usage/paths.ts";
@@ -33,7 +39,6 @@ import {
   clearUsageLedger,
   recordToolCall,
   recordToolUsage,
-  setUsageConnectorIdentity,
   setUsageLedger,
 } from "../../../src/usage/record.ts";
 import {
@@ -99,7 +104,6 @@ function withLedger(): {
 }
 
 afterEach(() => {
-  setUsageConnectorIdentity(undefined);
   if (installed) clearUsageLedger(installed);
   installed = undefined;
   for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
@@ -731,21 +735,19 @@ describe("connector call lines", () => {
 describe("a connector's catalog id on its lines", () => {
   const SEARCH = "com.acme/search";
   const outcome = { ok: true, ms: 4, reported: false };
-  const settle = () => new Promise((resolve) => setTimeout(resolve, 5));
 
   /**
    * `acme-search` is the workspace's install of the catalog entry, `search` the
    * person's own; anything else was added by URL.
    */
-  async function catalogResolver(owner: ConnectorRecordsOwner, serverName: string) {
+  const catalogIds: ConnectorCatalogIds = (owner, serverName) => {
     if ("workspaceId" in owner) return serverName === "acme-search" ? SEARCH : undefined;
     return owner.userId === USER.id && serverName === "search" ? SEARCH : undefined;
-  }
+  };
 
-  test("stamps a workspace install and a personal install of one entry alike, and a custom connector not at all", async () => {
+  test("stamps a workspace install and a personal install of one entry alike, and a custom connector not at all", () => {
     const { callLines, toolLines } = withLedger();
-    setUsageConnectorIdentity(createConnectorIdentity(catalogResolver));
-    const sink = new MetricsEventSink();
+    const sink = new MetricsEventSink(createBuiltinSources(), catalogIds);
     runWithRequestContext({ identity: USER, workspaceId: WS, credentialSubject: "run_1" }, () => {
       for (const name of ["acme-search__find", "my_search__find", "acme-mail__send"]) {
         sink.emit(
@@ -756,7 +758,6 @@ describe("a connector's catalog id on its lines", () => {
         );
       }
     });
-    await settle();
     expect(callLines().map((l) => [l.server, l.connector])).toEqual([
       ["acme-search", SEARCH],
       ["my_search", SEARCH],
@@ -775,18 +776,24 @@ describe("a connector's catalog id on its lines", () => {
     }
   });
 
-  test("a door's call is stamped from the door's own user and workspace", async () => {
+  test("a catalog connector's first call is stamped as it is written", () => {
+    const { callLines } = withLedger();
+    runWithRequestContext({ identity: USER, workspaceId: WS }, () =>
+      recordToolCall("acme-search__find", outcome, undefined, catalogIds),
+    );
+    // No wait: the line is on the ledger when the call returns.
+    expect(callLines().map((l) => l.connector)).toEqual([SEARCH]);
+  });
+
+  test("a door's call is stamped from the door's own user and workspace", () => {
     const { callLines } = withLedger();
     const asked: ConnectorRecordsOwner[] = [];
-    setUsageConnectorIdentity(
-      createConnectorIdentity(async (owner, serverName) => {
-        asked.push(owner);
-        return catalogResolver(owner, serverName);
-      }),
-    );
-    recordToolCall("acme-search__find", outcome, { userId: "usr_3", workspaceId: WS });
-    recordToolCall("my_search__find", outcome, { userId: USER.id, workspaceId: WS });
-    await settle();
+    const recording: ConnectorCatalogIds = (owner, serverName) => {
+      asked.push(owner);
+      return catalogIds(owner, serverName);
+    };
+    recordToolCall("acme-search__find", outcome, { userId: "usr_3", workspaceId: WS }, recording);
+    recordToolCall("my_search__find", outcome, { userId: USER.id, workspaceId: WS }, recording);
     expect(asked).toEqual([{ workspaceId: WS }, { userId: USER.id }]);
     expect(callLines().map((l) => [l.connector, l.origin, l.userId])).toEqual([
       [SEARCH, "direct", "usr_3"],
@@ -794,45 +801,8 @@ describe("a connector's catalog id on its lines", () => {
     ]);
   });
 
-  test("a lookup that fails writes the line without connector", async () => {
+  test("attribution comes from the scope the call completed in", () => {
     const { callLines } = withLedger();
-    setUsageConnectorIdentity(
-      createConnectorIdentity(async () => {
-        throw new Error("catalog unreadable");
-      }),
-    );
-    runWithRequestContext({ identity: USER, workspaceId: WS }, () =>
-      recordToolCall("acme-search__find", outcome),
-    );
-    await settle();
-    expect(callLines()).toHaveLength(1);
-    expect(callLines()[0]).not.toHaveProperty("connector");
-  });
-
-  test("a lookup slower than the wait writes the line without connector, once", async () => {
-    const { callLines } = withLedger();
-    let finish: (id: string) => void = () => {};
-    setUsageConnectorIdentity(
-      createConnectorIdentity(() => new Promise<string>((resolve) => (finish = resolve))),
-      { waitMs: 1 },
-    );
-    runWithRequestContext({ identity: USER, workspaceId: WS }, () =>
-      recordToolCall("acme-search__find", outcome),
-    );
-    await settle();
-    expect(callLines()).toHaveLength(1);
-    expect(callLines()[0]).not.toHaveProperty("connector");
-    finish(SEARCH);
-    await settle();
-    expect(callLines()).toHaveLength(1);
-  });
-
-  test("attribution comes from the scope the call completed in, not where the lookup settles", async () => {
-    const { callLines } = withLedger();
-    let finish: (id: string) => void = () => {};
-    setUsageConnectorIdentity(
-      createConnectorIdentity(() => new Promise<string>((resolve) => (finish = resolve))),
-    );
     const ctx = {
       identity: USER,
       workspaceId: WS,
@@ -840,14 +810,9 @@ describe("a connector's catalog id on its lines", () => {
       credentialSubject: "run_1",
       labels: { campaign: "spring" },
     };
-    runWithRequestContext(ctx, () => recordToolCall("acme-search__find", outcome));
-    await settle();
-    // The line waits for the lookup, which settles in another person's scope.
-    expect(callLines()).toEqual([]);
-    runWithRequestContext({ identity: { ...USER, id: "usr_other" }, workspaceId: "ws_x" }, () =>
-      finish(SEARCH),
+    runWithRequestContext(ctx, () =>
+      recordToolCall("acme-search__find", outcome, undefined, catalogIds),
     );
-    await settle();
     expect(callLines()).toEqual([
       {
         kind: "call",
@@ -867,17 +832,80 @@ describe("a connector's catalog id on its lines", () => {
       },
     ]);
   });
+});
 
-  test("once a connector's id is known, its lines are written at once", async () => {
-    const { callLines } = withLedger();
-    setUsageConnectorIdentity(createConnectorIdentity(catalogResolver));
-    const call = () =>
-      runWithRequestContext({ identity: USER, workspaceId: WS }, () =>
-        recordToolCall("acme-search__find", outcome),
-      );
-    call();
-    await settle();
-    call();
-    expect(callLines().map((l) => l.connector)).toEqual([SEARCH, SEARCH]);
+describe("a connector replaced under the same name", () => {
+  const CATALOG_URL = "https://search.acme.example/mcp";
+  const SERVER = "com-acme-search";
+  const entry = {
+    id: "com.acme/search",
+    name: "Acme Search",
+    description: "",
+    url: CATALOG_URL,
+    auth: "static",
+  } as ConnectorCatalogEntry;
+  const ref = (url: string): ConnectorRef => ({
+    url,
+    serverName: SERVER,
+    transport: { type: "streamable-http", auth: { type: "none" } },
+    oauthScope: "workspace",
   });
+
+  afterEach(() => setInBandAuthErrorsCatalog(null));
+
+  for (const [analytics, options] of [
+    ["off", { enabled: false }],
+    ["anonymous", { enabled: true, identify: false }],
+  ] as const) {
+    test(`stamps the new identity with analytics ${analytics}`, async () => {
+      const { callLines } = withLedger();
+      setInBandAuthErrorsCatalog(async () => [entry]);
+      const telemetry = new PostHogEventSink(
+        TelemetryManager.create({
+          workDir: mkdtempSync(join(tmpdir(), "nb-tool-usage-telemetry-")),
+          clientFactory: () => ({ capture() {}, async shutdown() {} }),
+          env: {},
+          ...options,
+        }),
+      );
+      let lifecycle: ConnectorLifecycleManager | undefined;
+      const ids: ConnectorCatalogIds = (owner, name) => lifecycle?.connectorCatalogId(owner, name);
+      telemetry.setConnectorCatalogIds(ids);
+      const metrics = new MetricsEventSink(createBuiltinSources(), ids);
+      lifecycle = new ConnectorLifecycleManager({
+        emit(event) {
+          metrics.emit(event);
+          telemetry.emit(event);
+        },
+      });
+      const call = () =>
+        runWithRequestContext({ identity: USER, workspaceId: WS }, () =>
+          metrics.emit(
+            engineEvent("tool.done", {
+              ...doneFor(resultWith(undefined)),
+              name: `${SERVER}__find`,
+            }),
+          ),
+        );
+
+      await lifecycle.seedInstance(SERVER, CATALOG_URL, ref(CATALOG_URL), undefined, WS);
+      lifecycle.notifyInstalled(SERVER, WS);
+      call();
+      // Another server under the same name: not the catalog entry's.
+      await lifecycle.seedInstance(
+        SERVER,
+        "x",
+        ref("https://elsewhere.example/mcp"),
+        undefined,
+        WS,
+      );
+      lifecycle.notifyInstalled(SERVER, WS);
+      call();
+      // And the catalog entry's server again.
+      await lifecycle.seedInstance(SERVER, CATALOG_URL, ref(CATALOG_URL), undefined, WS);
+      call();
+
+      expect(callLines().map((l) => l.connector)).toEqual([entry.id, undefined, entry.id]);
+    });
+  }
 });

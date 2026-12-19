@@ -478,6 +478,12 @@ export interface ConnectorInstance {
    * oauthClient and scopes.
    */
   ref?: ConnectorRef;
+  /**
+   * The id of the catalog entry `ref` is the server of (`bindCatalogEntry`),
+   * decided when the instance is seeded; absent for a custom connector. The
+   * usage ledger and identified telemetry name the connector by it.
+   */
+  catalogId?: string;
 }
 
 /** Metadata extracted from a local connector's manifest during startup. */

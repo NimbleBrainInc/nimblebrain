@@ -324,6 +324,12 @@ export type McpTransportMode =
        */
       requireCredential?: boolean;
       /**
+       * The id of the catalog entry the connection's ref is the server of, from
+       * the same binding as the two above. A personal connector's lines and
+       * events name it by this ({@link McpSource.catalogId}).
+       */
+      catalogId?: string;
+      /**
        * Called after a restart reconnects (`restart()`, whether `HealthMonitor`
        * or an inline recovery drove it). Not called for the first `start()`;
        * whoever awaits that sees it succeed.
@@ -906,6 +912,11 @@ export class McpSource implements ToolSource {
    */
   private get eventSourceName(): string {
     return this.wireName ?? this.name;
+  }
+
+  /** The catalog id this source was built as, or undefined for a custom connector. */
+  get catalogId(): string | undefined {
+    return this.mode.type === "remote" ? this.mode.catalogId : undefined;
   }
 
   /** Whether this source connects to a remote MCP server (HTTP/SSE). */

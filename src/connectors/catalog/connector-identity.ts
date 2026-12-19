@@ -5,9 +5,12 @@
  * ledger stamps it on a connector's lines, so both say the same thing about
  * the same call.
  *
- * The runtime supplies the resolver (`runtime.ts`, over `telemetryCatalogId`);
- * this module holds the one cache both readers share and the rule for whose
- * records a tool source is in. It reads no connector records itself.
+ * It is decided once, when the connector is seeded or its source is built, by
+ * the binding every other catalog grant uses (`bindCatalogEntry`, through
+ * `in-band-auth-errors.ts`), and held there: on a workspace connector's
+ * lifecycle instance, and on a personal connector's source. A reinstall seeds a
+ * new instance and builds a new source, so it is decided afresh. Readers look it up synchronously
+ * ({@link ConnectorCatalogIds}); nothing here reads connector records.
  */
 
 import {
@@ -19,77 +22,14 @@ import {
 export type ConnectorRecordsOwner = { workspaceId: string } | { userId: string };
 
 /**
- * A connector's catalog id, or `undefined` when it is not from the catalog.
- * May reject; {@link ConnectorIdentity.resolve} reads a rejection as custom.
+ * The catalog id of the connector `owner` holds under `serverName`, or
+ * `undefined` when it is custom or not installed. Synchronous: it reads the
+ * identity decided when the connector was seeded or started.
  */
-export type ConnectorCatalogResolver = (
+export type ConnectorCatalogIds = (
   owner: ConnectorRecordsOwner,
   serverName: string,
-) => Promise<string | undefined>;
-
-/** Resolves connectors to their catalog ids, once per (owner, server name). */
-export interface ConnectorIdentity {
-  /**
-   * The connector's catalog id, or `undefined` when it is custom. Never
-   * rejects: a failed lookup is custom, and stays cached as custom.
-   */
-  resolve(owner: ConnectorRecordsOwner, serverName: string): Promise<string | undefined>;
-  /**
-   * The settled answer when one is cached (`{ id }`, `id` undefined for a
-   * custom connector), or `undefined` while it is unknown or still resolving.
-   */
-  peek(owner: ConnectorRecordsOwner, serverName: string): { id: string | undefined } | undefined;
-  /** Drop the cached answer, so the next lookup resolves afresh (a reinstall). */
-  forget(owner: ConnectorRecordsOwner, serverName: string): void;
-}
-
-function keyOf(owner: ConnectorRecordsOwner, serverName: string): string {
-  return "workspaceId" in owner
-    ? `ws:${owner.workspaceId}|${serverName}`
-    : `user:${owner.userId}|${serverName}`;
-}
-
-/** A connector identity over `resolver`; with none, every connector is custom. */
-export function createConnectorIdentity(
-  resolver: ConnectorCatalogResolver = async () => undefined,
-): ConnectorIdentity {
-  const cache = new Map<
-    string,
-    { promise: Promise<string | undefined>; settled?: { id: string | undefined } }
-  >();
-  return {
-    resolve(owner, serverName) {
-      const key = keyOf(owner, serverName);
-      let held = cache.get(key);
-      if (!held) {
-        const entry: {
-          promise: Promise<string | undefined>;
-          settled?: { id: string | undefined };
-        } = {
-          promise: Promise.resolve()
-            .then(() => resolver(owner, serverName))
-            .then(
-              (found) => found,
-              () => undefined,
-            )
-            .then((id) => {
-              entry.settled = { id };
-              return id;
-            }),
-        };
-        held = entry;
-        cache.set(key, held);
-      }
-      return held.promise;
-    },
-    peek(owner, serverName) {
-      return cache.get(keyOf(owner, serverName))?.settled;
-    },
-    forget(owner, serverName) {
-      cache.delete(keyOf(owner, serverName));
-    },
-  };
-}
+) => string | undefined;
 
 /**
  * Whose records a tool source is in, and its server name there: a `my_`
@@ -110,4 +50,15 @@ export function connectorSourceOwner(
     owner: who.workspaceId ? { workspaceId: who.workspaceId } : undefined,
     serverName: source,
   };
+}
+
+/** The catalog id of the connector a tool source names, for the call's user and workspace. */
+export function sourceCatalogId(
+  catalogIds: ConnectorCatalogIds | undefined,
+  source: string,
+  who: { userId?: string | null; workspaceId?: string | null },
+): string | undefined {
+  if (!catalogIds) return undefined;
+  const { owner, serverName } = connectorSourceOwner(source, who);
+  return owner ? catalogIds(owner, serverName) : undefined;
 }

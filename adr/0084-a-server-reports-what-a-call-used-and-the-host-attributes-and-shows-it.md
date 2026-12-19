@@ -188,9 +188,10 @@ unless the server reports it.
   tool line carries: user, workspace, run, conversation, origin, and client.
 - **A connector's line carries its catalog id**, the id identified analytics name it
   by, when its source is a catalog entry's server; a connector added by URL carries
-  none. It is stamped when the line is written, by the same resolution analytics
-  uses, because a connector's install record is gone once it is uninstalled while
-  its lines remain. Usage groups a connector by it, so one catalog connector
+  none. The identity is the connector's catalog binding, decided when the
+  connector starts (as its catalog UI and sign-in handling are) and stamped on
+  each line as it is written, because a connector's install record is gone once
+  it is uninstalled while its lines remain. Usage groups a connector by it, so one catalog connector
   installed in several workspaces, or as a person's own, is one connector, and two
   different servers installed under one name stay apart. The source name stays on
   the line as written.

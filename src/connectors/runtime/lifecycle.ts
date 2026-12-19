@@ -2,6 +2,7 @@ import { rmSync } from "node:fs";
 import { oauthClientIdentity } from "../../brand/index.ts";
 import type { AccountLookup } from "../../connectors/catalog/account-lookup.ts";
 import type { CatalogEntriesReader } from "../../connectors/catalog/binding.ts";
+import type { ConnectorRecordsOwner } from "../../connectors/catalog/connector-identity.ts";
 import type { ManagedConnectorProvider } from "../../connectors/providers/managed-provider.ts";
 import {
   type ManagedConnectorRegistry,
@@ -49,7 +50,7 @@ import {
 } from "./connection.ts";
 import { brokeredConnectionPresent, connectorHasStaticAuth } from "./connector-auth.ts";
 import { sanitizePlacements } from "./defaults.ts";
-import { catalogTransportOptions } from "./in-band-auth-errors.ts";
+import { catalogIdFor, catalogTransportOptions } from "./in-band-auth-errors.ts";
 import { resolveStaticOAuthClient, type StaticOAuthClient } from "./oauth-static-client.ts";
 import { defaultWorkDir, isUsableConnectorRef, validateServerName } from "./paths.ts";
 import { consumePendingAuth } from "./pending-auth-buffer.ts";
@@ -2303,6 +2304,21 @@ export class ConnectorLifecycleManager {
     return recovered;
   }
 
+  /**
+   * The catalog id of the connector `owner` holds under `serverName`, or
+   * undefined when it is custom or not here. A workspace connector's comes
+   * from its instance, which exists from install, before any source starts; a
+   * personal connector's from its running source. Synchronous: both were
+   * decided when the connector was seeded or its source built.
+   */
+  connectorCatalogId(owner: ConnectorRecordsOwner, serverName: string): string | undefined {
+    if ("workspaceId" in owner) {
+      return this.instances.get(`${serverName}|${owner.workspaceId}`)?.catalogId;
+    }
+    const source = this.registriesByUser.get(owner.userId)?.getSource(serverName);
+    return source instanceof McpSource ? source.catalogId : undefined;
+  }
+
   notifyInstalled(serverName: string, wsId: string): void {
     const instance = this.instances.get(`${serverName}|${wsId}`);
     if (!instance) {
@@ -2353,10 +2369,13 @@ export class ConnectorLifecycleManager {
       validateAdditionalAuthorizationParams(ref.additionalAuthorizationParams);
     }
 
-    this.instances.set(
-      `${serverName}|${wsId}`,
-      buildSeededInstance(serverName, connectorName, ref, manifestMeta, wsId),
-    );
+    // The connector's catalog identity is decided here, once per seed, so a
+    // reinstall or a replacement under the same name is decided afresh.
+    const catalogId = await catalogIdFor(ref, { kind: "workspace", wsId });
+    this.instances.set(`${serverName}|${wsId}`, {
+      ...buildSeededInstance(serverName, connectorName, ref, manifestMeta, wsId),
+      ...(catalogId ? { catalogId } : {}),
+    });
     await this.seedUrlConnectionState(serverName, wsId, ref, startError);
   }
 

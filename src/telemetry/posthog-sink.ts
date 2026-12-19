@@ -1,9 +1,7 @@
 import {
-  type ConnectorCatalogResolver,
-  type ConnectorIdentity,
+  type ConnectorCatalogIds,
   type ConnectorRecordsOwner,
   connectorSourceOwner,
-  createConnectorIdentity,
 } from "../connectors/catalog/connector-identity.ts";
 import { dispatchEngineEvent, type EngineEventHandlers } from "../engine/event-dispatch.ts";
 import type {
@@ -151,10 +149,11 @@ export class PostHogEventSink implements EventSink {
   private readonly builtinSources: BuiltinSources;
 
   /**
-   * Each connector's catalog id, resolved once per (owner, server name). The
-   * runtime shares one with the usage ledger, so both name a call alike.
+   * Which catalog entry each live connector is, decided when it was seeded or
+   * started. The runtime shares it with the usage ledger, so both name a call
+   * alike. Unset, every connector is custom.
    */
-  private connectorIdentity: ConnectorIdentity = createConnectorIdentity();
+  private catalogIds: ConnectorCatalogIds = () => undefined;
   /** Each connection's last state, `<owner>|<serverName>|<principal>`, to read a sign-in's outcome from its transition. */
   private readonly connectionStates = new Map<string, string>();
 
@@ -166,14 +165,9 @@ export class PostHogEventSink implements EventSink {
     this.builtinSources = builtinSources;
   }
 
-  /** How a connector maps to its catalog id: the runtime's shared identity. */
-  setConnectorIdentity(identity: ConnectorIdentity): void {
-    this.connectorIdentity = identity;
-  }
-
-  /** A fresh identity over `resolver`, for a sink no runtime wires. */
-  setConnectorResolver(resolver: ConnectorCatalogResolver): void {
-    this.setConnectorIdentity(createConnectorIdentity(resolver));
+  /** How a connector maps to its catalog id. Set by the runtime. */
+  setConnectorCatalogIds(catalogIds: ConnectorCatalogIds): void {
+    this.catalogIds = catalogIds;
   }
 
   /** Whether events may name connectors, tools, skills and models (hosted, identified deployments only). */
@@ -186,8 +180,7 @@ export class PostHogEventSink implements EventSink {
     owner: ConnectorRecordsOwner | undefined,
     serverName: string,
   ): Promise<string> {
-    if (!owner) return Promise.resolve(CUSTOM);
-    return this.connectorIdentity.resolve(owner, serverName).then((found) => found ?? CUSTOM);
+    return Promise.resolve((owner && this.catalogIds(owner, serverName)) ?? CUSTOM);
   }
 
   /**
@@ -471,8 +464,6 @@ export class PostHogEventSink implements EventSink {
       this.telemetry.capture("connector.installed", base);
       return;
     }
-    // A reinstall may come from a different catalog entry, so resolve afresh.
-    this.connectorIdentity.forget({ workspaceId: data.wsId }, data.serverName);
     void this.connectorId({ workspaceId: data.wsId }, data.serverName).then((connector) =>
       this.telemetry.capture("connector.installed", { ...base, connector }),
     );

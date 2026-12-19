@@ -224,11 +224,19 @@ export class McpServerHost {
       if (oldest !== undefined) this.usageRecordedTasks.delete(oldest);
     }
     const clientName = usage.scoped ? undefined : clientNameOf(usage.meta);
-    recordToolUsage(`${usage.source}__${usage.toolName ?? "unknown"}`, usage.items, {
-      userId: requestCtx.identity?.id ?? null,
-      workspaceId: requestCtx.workspaceId,
-      ...(clientName ? { clientName } : {}),
-    });
+    const lifecycle = this.runtime?.getLifecycle();
+    recordToolUsage(
+      `${usage.source}__${usage.toolName ?? "unknown"}`,
+      usage.items,
+      {
+        userId: requestCtx.identity?.id ?? null,
+        workspaceId: requestCtx.workspaceId,
+        ...(clientName ? { clientName } : {}),
+      },
+      lifecycle
+        ? (owner, serverName) => lifecycle.connectorCatalogId(owner, serverName)
+        : undefined,
+    );
   }
 
   /**
