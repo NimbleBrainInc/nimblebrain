@@ -20,6 +20,7 @@
 import { batchAccount, batchRunEnded, batchRunRefused, pumpBatch, sharingOf } from "./batches.ts";
 import { privateError, sharedSchemaError } from "./contract.ts";
 import { type OwedDelivery, owedDelivery, workDeliver } from "./deliver.ts";
+import { runLabels } from "./labels.ts";
 import {
   type Batch,
   type FenceAnswer,
@@ -650,6 +651,7 @@ function workSpec(
       task.deliver?.length && run.batchId === undefined
         ? workDeliver(task.deliver, task.name)
         : undefined,
+    labels: runLabels(task, run.batchId, input),
   };
   const work: Record<string, unknown> = { kind: "agent", prompt: task.prompt };
   for (const [k, v] of Object.entries(fields)) if (v !== undefined) work[k] = v;

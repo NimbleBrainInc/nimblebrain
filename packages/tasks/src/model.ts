@@ -50,6 +50,8 @@ export interface DefinitionFields {
   outputSchema?: Record<string, unknown>;
   /** Tool calls the host makes as the owner after each run that completes (CONTRACT.md §5.9). */
   deliver?: DeliverTarget[];
+  /** Label keys mapped to the top-level input properties each run's labels are read from. */
+  labels?: Record<string, string>;
 }
 
 /** The most delivery targets a definition names (the contract's bound). */

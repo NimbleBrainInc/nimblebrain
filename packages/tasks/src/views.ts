@@ -42,6 +42,7 @@ export function taskRecord(
       inputSchema: task.inputSchema,
       outputSchema: task.outputSchema,
       deliver: task.deliver,
+      labels: task.labels,
       maxIterations: task.maxIterations,
       maxInputTokens: task.maxInputTokens,
       maxRunDurationMs: task.maxRunDurationMs,

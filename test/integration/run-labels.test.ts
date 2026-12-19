@@ -3,7 +3,9 @@
  * labels writes them on every ledger line it produces, its model calls and its
  * connector call and that call's usage report alike, and `usage__report` reads
  * them back filtered and grouped. A run whose labels are out of bounds is
- * refused before it writes anything.
+ * refused before it writes anything. A task's runs, through the real tasks
+ * plugin and run worker, carry the labels its work spec names: `task`, `batch`
+ * for a batch's runs, and each input property its definition maps.
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
@@ -22,6 +24,7 @@ import { USAGE_META_KEY } from "../../src/usage/tool-report.ts";
 import type { UsageLedgerEntry } from "../../src/usage/types.ts";
 import { devProvider } from "../helpers/dev-provider.ts";
 import { createEchoModel } from "../helpers/echo-model.ts";
+import { answer, callTasks, eventually, waitForRun } from "../helpers/tasks-plugin.ts";
 import { provisionTestWorkspace, TEST_WORKSPACE_ID } from "../helpers/test-workspace.ts";
 
 const SOURCE = "metered";
@@ -138,4 +141,73 @@ describe("a run started with labels", () => {
     expect(refusal).toBeInstanceOf(RunLabelsInvalidError);
     expect(ledgerLines()).toHaveLength(before);
   });
+});
+
+describe("a task's runs", () => {
+  const tasks = (tool: string, input: Record<string, unknown>) =>
+    callTasks(runtime, DEV_IDENTITY, TEST_WORKSPACE_ID, tool, input);
+  const id = { type: "string", minLength: 1, maxLength: 64 };
+
+  async function labelledTask(name: string): Promise<string> {
+    const saved = answer<{ task: { id: string } }>(
+      await tasks("create", {
+        manifest: {
+          name,
+          allowedTools: ["*"],
+          inputSchema: {
+            type: "object",
+            properties: { leadId: id, campaignId: id, note: { type: "string" } },
+            required: ["leadId"],
+          },
+          labels: { lead: "leadId", campaign: "campaignId" },
+        },
+        body: "follow up",
+      }),
+    );
+    return saved.task.id;
+  }
+
+  it("carry task and each mapped input property on every ledger line", async () => {
+    const taskId = await labelledTask("Follow up a lead");
+    const { runId } = answer<{ runId: string }>(
+      await tasks("run", { taskId, input: { leadId: "lead-7", note: "not a label" } }),
+    );
+    const { run } = await waitForRun(runtime, DEV_IDENTITY, TEST_WORKSPACE_ID, runId);
+    expect(run.execution).toBe("completed");
+    const lines = ledgerLines().filter((l) => l.runId === runId);
+    expect(lines.length).toBeGreaterThan(0);
+    for (const line of lines) expect(line.labels).toEqual({ task: taskId, lead: "lead-7" });
+  }, 30_000);
+
+  it("of a batch carry batch too", async () => {
+    const taskId = await labelledTask("Follow up each lead");
+    const started = answer<{ batch: { id: string } }>(
+      await tasks("run_batch", {
+        taskId,
+        items: [
+          { leadId: "lead-1", campaignId: "spring" },
+          { leadId: "lead-2", campaignId: "spring" },
+        ],
+      }),
+    );
+    const batchId = started.batch.id;
+    await eventually(
+      async () =>
+        answer<{ batch: { state: string } }>(await tasks("batch", { batchId })).batch.state ===
+        "completed",
+      30_000,
+      "the batch to complete",
+    );
+    const lines = ledgerLines().filter((l) => l.labels?.batch === batchId);
+    const leads = new Set(lines.map((l) => l.labels?.lead));
+    expect(leads).toEqual(new Set(["lead-1", "lead-2"]));
+    for (const line of lines) {
+      expect(line.labels).toEqual({
+        task: taskId,
+        batch: batchId,
+        lead: String(line.labels?.lead),
+        campaign: "spring",
+      });
+    }
+  }, 40_000);
 });

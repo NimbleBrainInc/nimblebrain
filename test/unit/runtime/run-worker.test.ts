@@ -835,6 +835,21 @@ describe("run worker — run consent", () => {
     });
   });
 
+  it("the work's labels reach the door as given, unread; work naming none gives the door none", async () => {
+    const labels = { task: TASK, batch: "batch_1", lead: "lead-7" };
+    const { doors } = await runAnswered(run({ labels }), { consent: consented(["*"]) });
+    expect(doors[0]?.labels).toEqual(labels);
+    const { doors: bare } = await runAnswered(run(), { consent: consented(["*"]) });
+    expect(bare[0]).not.toHaveProperty("labels");
+  });
+
+  it("work naming labels outside the contract's bounds ends not_started, work_invalid", async () => {
+    const { end, doors } = await runAnswered(run({ labels: { "Not A Key": "x" } }));
+    expect(end?.outcome.stopReason).toBe("not_started");
+    expect(end?.outcome.error?.code).toBe("work_invalid");
+    expect(doors).toEqual([]);
+  });
+
   it("labels the door refuses end the run not_started, work_invalid, a lasting failure", async () => {
     const refusal = new RunLabelsInvalidError('label "Campaign" has a key outside [a-z0-9._-]');
     const { end } = await runAnswered(run(), {

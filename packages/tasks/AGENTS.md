@@ -95,8 +95,15 @@ and nothing here removes a run by age.
   presentation, packed into at most 8 notes), the output schema, `allowedTools`, `skills`, the
   definition's limits, model, thinking effort, spend accounts (`task-budget:<uid>@<window>:<unit>`
   per token cap, `task-batch:<batch id>` in USD), `exclusiveKey: task:<uid>` (none for a batch
-  run), the trigger, and the definition's `deliver` with `{{task}}` filled in (none for a batch
-  run). No prompt text wraps any of it.
+  run), the trigger, the definition's `deliver` with `{{task}}` filled in (none for a batch
+  run), and `labels` (below). No prompt text wraps any of it.
+- **Labels** (`src/labels.ts`, CONTRACT.md §4, §7): every work spec carries `task` (the task's
+  id), `batch` for a batch's run, and each key the definition's `labels` maps whose input
+  property the run's input gives as a string within the value bound; never an unmapped input
+  value. A save (create, update's patched definition, an inline one) refuses a mapping that
+  could give labels the host's door refuses. The bounds are read from the document's
+  `$defs/run_labels`, never restated; `test/unit/contracts/contract-documents.test.ts` holds
+  them equal to the door's own.
 - **Delivery** (`src/deliver.ts`, CONTRACT.md §5.9): a save checks each target (one tool, not
   a glob, matched by an `allowedTools` entry; only the four placeholders; at most 16 KiB).
   `record_delivery` writes the target's outcome once, as the blob `delivery-<run>-<index>`, for
@@ -256,5 +263,7 @@ the sidebar placement (`HOST_META`), through the server SDK's `declareHostMeta`.
 - `test/unit/plugins/tasks-plugin.test.ts`: the store's commit point and recovery, the
   failure policy, once schedules, budget windows, a batch's budget stops, `delete_runs`' guards
   and crash recovery, internal failures, and that nothing waits on the host's consent.
+- `test/unit/plugins/tasks-plugin-labels.test.ts`: each refusal of a label mapping, update
+  checking the patched definition, and the labels each run's work spec carries.
 - `test/unit/plugins/server-sdk-handshake.test.ts` guards `declareHostMeta` against an MCP SDK
   that renames the members it wraps.

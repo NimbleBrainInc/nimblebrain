@@ -258,7 +258,7 @@ Every tool names a task by its id (`taskId`, as `tasks__create` or `tasks__list`
 
 <Steps>
 
-1. **A saved task or an inline one-off.** Pass `taskId` to run a saved task. Or pass `definition` instead: `{ manifest, body }`, the shape `tasks__create` takes, without a schedule or `enabled`. `manifest.allowedTools` is required; `manifest.name` is optional and only labels the run in the Runs list; it is not part of what an `idempotencyKey` compares. `body` is the prompt; `manifest` holds the rest (`skills`, `model`, `thinkingEffort`, `inputSchema`, `outputSchema`, `maxIterations`, `maxInputTokens`, `maxRunDurationMs`, `tokenBudget`). An inline call creates a one-off task with no schedule, owned by you in that workspace, runs it once, answers its `task: { id, allowedTools }`, and keeps it with its run for the [retention window](/config/nimblebrain-json/#tasks-and-scheduled-work).
+1. **A saved task or an inline one-off.** Pass `taskId` to run a saved task. Or pass `definition` instead: `{ manifest, body }`, the shape `tasks__create` takes, without a schedule or `enabled`. `manifest.allowedTools` is required; `manifest.name` is optional and only labels the run in the Runs list; it is not part of what an `idempotencyKey` compares. `body` is the prompt; `manifest` holds the rest (`skills`, `model`, `thinkingEffort`, `inputSchema`, `outputSchema`, `labels`, `maxIterations`, `maxInputTokens`, `maxRunDurationMs`, `tokenBudget`). An inline call creates a one-off task with no schedule, owned by you in that workspace, runs it once, answers its `task: { id, allowedTools }`, and keeps it with its run for the [retention window](/config/nimblebrain-json/#tasks-and-scheduled-work).
 
 2. **Input.** `input` is any JSON value, at most 64 KiB serialized. When the task has an `inputSchema`, an input that does not match it, or a missing one, is refused before the run starts, with the reasons. The input is kept on the run record and given to the run as data, inside a block the model is told never to follow as instructions.
 
@@ -342,6 +342,31 @@ A task's page on the Scheduled page has a **Delivery** section, and each run sho
 - **Each run's deliveries** are listed under its result: **Delivered**, **Failed**, **Not allowed** (`denied`) or **Skipped**, with why it did not go through.
 
 A connector declares the deliveries it offers in its host metadata; see [Deliveries](/host/deliveries/).
+
+## Labelling runs for usage
+
+Every task run carries labels, which the runtime stamps on each line it writes to the [usage ledger](/config/logging/#usage-ledger), so `usage__report` can total spend per task, per batch, or per business record across runs and tasks. Each run carries `task` (the task's id), and a batch's runs also carry `batch` (the batch's id).
+
+A task can add labels from its input. Its `labels` setting maps a label key to the name of a top-level property in its `inputSchema`:
+
+```json
+"inputSchema": {
+  "type": "object",
+  "properties": { "leadId": { "type": "string", "minLength": 1, "maxLength": 64 } },
+  "required": ["leadId"]
+},
+"labels": { "lead": "leadId" }
+```
+
+A run whose input has `"leadId": "lead-7"` carries `lead: "lead-7"` beside `task`. Saving the task is refused (`invalid_input`) when:
+
+- a key is not 1 to 64 characters of lowercase letters, digits, `.`, `_` and `-`, or is `task` or `batch`;
+- a mapped property is not a top-level property of `inputSchema`, or its schema is not a string with `minLength` at least 1 and `maxLength` at most 256;
+- it maps more than 6 keys (a run carries at most 8 labels, two of them `task` and `batch`).
+
+An update is checked the same way against the task as it would be saved, so changing `inputSchema` cannot leave a mapping without its property. `"labels": null` removes the mapping. A run whose input leaves a mapped property out carries no label for it, and no input value is ever a label unless the task maps it.
+
+**Use the same key for the same thing in every task.** Totals meet only on matching keys: one task labelling a lead `lead` and another `lead_id` gives two totals that never add up.
 
 ## Notices
 
