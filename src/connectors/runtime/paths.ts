@@ -44,6 +44,7 @@ const RUNTIME_SOURCE_NAMES: ReadonlySet<string> = new Set([
   "notifications",
   "skills",
   "usage",
+  "views",
 ]);
 
 /**

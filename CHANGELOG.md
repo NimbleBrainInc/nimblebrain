@@ -15,6 +15,7 @@
 - While the datasets plugin is on, a CSV, TSV or Excel sheet over 8 KB reaches the model as its first rows and a note to query the rest, as an attachment and from `files__read`, in place of up to 200 KB of text ([docs](https://docs.nimblebrain.ai/using/spreadsheets/#what-the-model-sees-of-a-table)).
 - A CSV or TSV a tool links to shows in chat as a chip that opens in the Artifacts panel, not as its rows printed in the conversation.
 - Files accepts TSV (`text/tab-separated-values`), and `files.allowedTypes` lists it by default.
+- `views` is a reserved connector name: it belongs to the platform app that serves the document a layout view is drawn with (ADR-0087). Install refuses a connector under it, and boot skips a stored entry that has it, with a warning.
 
 ### Fixed
 
