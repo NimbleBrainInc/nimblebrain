@@ -47,6 +47,8 @@ describe("checkRunLabels", () => {
     ["nine labels", Object.fromEntries(Array.from({ length: 9 }, (_, i) => [`k${i}`, "v"]))],
     ["a key with an uppercase letter", { Campaign: "spring" }],
     ["a key with a space", { "my key": "spring" }],
+    ["a key starting with a digit", { "9lead": "spring" }],
+    ["a key starting with an underscore", { ["__proto__"]: "spring" }],
     ["an empty key", { "": "spring" }],
     ["a key past 64 characters", { ["k".repeat(65)]: "spring" }],
     ["a value past 256 characters", { campaign: "v".repeat(257) }],

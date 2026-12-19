@@ -617,6 +617,22 @@
                   }
                 }
               }
+            },
+            "labels": {
+              "type": "object",
+              "maxProperties": 6,
+              "propertyNames": {
+                "minLength": 1,
+                "maxLength": 64,
+                "pattern": "^[a-z][a-z0-9._-]*$"
+              },
+              "additionalProperties": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256,
+                "description": "The name of a top-level property of inputSchema."
+              },
+              "description": "Labels each run carries, from its input: a label key to the name of a top-level inputSchema property, e.g. {\"lead\": \"leadId\"}. Each property must be {type: \"string\", minLength >= 1, maxLength <= 256}; a run whose input lacks it carries no such label. Keys: at most 64 of a-z, 0-9, \".\", \"_\", \"-\", starting with a-z; \"task\" and \"batch\" are set by the implementation and may not be mapped. Use the same key for the same thing across tasks, so their usage adds up."
             }
           }
         },
@@ -767,6 +783,13 @@
                   }
                 }
               }
+            },
+            "labels": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "string"
+              },
+              "description": "Label keys mapped to the input properties each run's labels are read from."
             },
             "maxIterations": {
               "type": "number"
@@ -1214,6 +1237,30 @@
                   "type": "null"
                 }
               ]
+            },
+            "labels": {
+              "description": "Replaces the map; null: no mapped labels.",
+              "anyOf": [
+                {
+                  "type": "object",
+                  "maxProperties": 6,
+                  "propertyNames": {
+                    "minLength": 1,
+                    "maxLength": 64,
+                    "pattern": "^[a-z][a-z0-9._-]*$"
+                  },
+                  "additionalProperties": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 256,
+                    "description": "The name of a top-level property of inputSchema."
+                  },
+                  "description": "Labels each run carries, from its input: a label key to the name of a top-level inputSchema property, e.g. {\"lead\": \"leadId\"}. Each property must be {type: \"string\", minLength >= 1, maxLength <= 256}; a run whose input lacks it carries no such label. Keys: at most 64 of a-z, 0-9, \".\", \"_\", \"-\", starting with a-z; \"task\" and \"batch\" are set by the implementation and may not be mapped. Use the same key for the same thing across tasks, so their usage adds up."
+                },
+                {
+                  "type": "null"
+                }
+              ]
             }
           }
         },
@@ -1364,6 +1411,13 @@
                   }
                 }
               }
+            },
+            "labels": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "string"
+              },
+              "description": "Label keys mapped to the input properties each run's labels are read from."
             },
             "maxIterations": {
               "type": "number"
@@ -1830,6 +1884,13 @@
                 }
               }
             },
+            "labels": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "string"
+              },
+              "description": "Label keys mapped to the input properties each run's labels are read from."
+            },
             "maxIterations": {
               "type": "number"
             },
@@ -2262,6 +2323,22 @@
                       }
                     }
                   }
+                },
+                "labels": {
+                  "type": "object",
+                  "maxProperties": 6,
+                  "propertyNames": {
+                    "minLength": 1,
+                    "maxLength": 64,
+                    "pattern": "^[a-z][a-z0-9._-]*$"
+                  },
+                  "additionalProperties": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 256,
+                    "description": "The name of a top-level property of inputSchema."
+                  },
+                  "description": "Labels each run carries, from its input: a label key to the name of a top-level inputSchema property, e.g. {\"lead\": \"leadId\"}. Each property must be {type: \"string\", minLength >= 1, maxLength <= 256}; a run whose input lacks it carries no such label. Keys: at most 64 of a-z, 0-9, \".\", \"_\", \"-\", starting with a-z; \"task\" and \"batch\" are set by the implementation and may not be mapped. Use the same key for the same thing across tasks, so their usage adds up."
                 },
                 "name": {
                   "minLength": 1,
@@ -3460,6 +3537,22 @@
                       }
                     }
                   }
+                },
+                "labels": {
+                  "type": "object",
+                  "maxProperties": 6,
+                  "propertyNames": {
+                    "minLength": 1,
+                    "maxLength": 64,
+                    "pattern": "^[a-z][a-z0-9._-]*$"
+                  },
+                  "additionalProperties": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 256,
+                    "description": "The name of a top-level property of inputSchema."
+                  },
+                  "description": "Labels each run carries, from its input: a label key to the name of a top-level inputSchema property, e.g. {\"lead\": \"leadId\"}. Each property must be {type: \"string\", minLength >= 1, maxLength <= 256}; a run whose input lacks it carries no such label. Keys: at most 64 of a-z, 0-9, \".\", \"_\", \"-\", starting with a-z; \"task\" and \"batch\" are set by the implementation and may not be mapped. Use the same key for the same thing across tasks, so their usage adds up."
                 },
                 "name": {
                   "minLength": 1,
@@ -5117,6 +5210,21 @@
                   }
                 }
               }
+            },
+            "labels": {
+              "type": "object",
+              "maxProperties": 8,
+              "propertyNames": {
+                "minLength": 1,
+                "maxLength": 64,
+                "pattern": "^[a-z][a-z0-9._-]*$"
+              },
+              "additionalProperties": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256
+              },
+              "description": "What the run is about, for the host to stamp on its usage: `task` and `batch` (the run's task id, and its batch id when it belongs to one), and each label its definition maps from the run's input. Opaque to the host."
             }
           }
         }
@@ -5482,6 +5590,21 @@
           ]
         }
       }
+    },
+    "run_labels": {
+      "type": "object",
+      "maxProperties": 8,
+      "propertyNames": {
+        "minLength": 1,
+        "maxLength": 64,
+        "pattern": "^[a-z][a-z0-9._-]*$"
+      },
+      "additionalProperties": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 256
+      },
+      "description": "What the run is about, for the host to stamp on its usage: `task` and `batch` (the run's task id, and its batch id when it belongs to one), and each label its definition maps from the run's input. Opaque to the host."
     }
   }
 }

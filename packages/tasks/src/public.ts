@@ -31,6 +31,7 @@ import {
   schemaProblem,
   serializedSize,
 } from "./json-schema.ts";
+import { labelsProblem } from "./labels.ts";
 import type { Batch, DefinitionFields, RunRecord, Schedule, TaskDef } from "./model.ts";
 import {
   activeRunOf,
@@ -84,6 +85,7 @@ const DEFINITION_FIELDS = [
   "inputSchema",
   "outputSchema",
   "deliver",
+  "labels",
 ] as const satisfies readonly (keyof DefinitionFields)[];
 
 /** How a host names this contract's tools to agents (CONTRACT.md §3), and so in `allowedTools`. */
@@ -151,12 +153,19 @@ function checkOnceAhead(caller: Caller, tool: string, schedule: Schedule | undef
   );
 }
 
-/** Refuse a definition the schema cannot judge: an unplaceable schedule, a schema that does not compile or is too large, an empty prompt with no skills. */
+/** Refuse a definition the schema cannot judge: an unplaceable schedule, a schema that does not compile or is too large, a label mapping that could produce labels out of bounds, an empty prompt with no skills. */
 function checkDefinition(
   tool: string,
   task: Pick<
     TaskDef,
-    "schedule" | "prompt" | "skills" | "inputSchema" | "outputSchema" | "allowedTools" | "deliver"
+    | "schedule"
+    | "prompt"
+    | "skills"
+    | "inputSchema"
+    | "outputSchema"
+    | "allowedTools"
+    | "deliver"
+    | "labels"
   >,
 ): void {
   const problem =
@@ -165,6 +174,7 @@ function checkDefinition(
     (task.inputSchema ? schemaProblem(task.inputSchema, "inputSchema") : null) ??
     (task.outputSchema ? outputSchemaSizeProblem(task.outputSchema) : null) ??
     (task.outputSchema ? schemaProblem(task.outputSchema, "outputSchema") : null) ??
+    labelsProblem(task) ??
     (task.prompt === "" && !task.skills?.length
       ? "the prompt (body) may be empty only with skills"
       : null);

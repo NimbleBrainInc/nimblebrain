@@ -110,6 +110,21 @@ completes, by the host.
   Each delivery's outcome is in `tasks__run_result`'s `result.deliveries`.
   `tasks__update {taskId, manifest: {deliver: null}}` stops delivering.
 
+## Label runs for usage
+
+Labels say what a run is about, so its usage can be totalled per customer,
+lead or campaign across runs and tasks. Every run carries `task` (the task's
+id), and a batch's runs `batch`; never map those two.
+
+- In `labels`, map a label key to a top-level `inputSchema` property (key `lead`
+  to property `leadId`, as in the example below). That property must be a string
+  with `minLength` at least 1 and `maxLength` at most 256. A run whose input
+  leaves the property out carries no such label.
+- **Use the same key for the same thing in every task** (`lead` for a lead's id,
+  `campaign` for a campaign's): two keys for one thing give two totals that never meet.
+- Keys are lowercase letters, digits, `.`, `_` and `-`, starting with a letter; at most 6 per task.
+- Example: `{"manifest": {"name": "Lead follow-up", "allowedTools": ["mail__*"], "inputSchema": {"type": "object", "properties": {"leadId": {"type": "string", "minLength": 1, "maxLength": 64}}, "required": ["leadId"]}, "labels": {"lead": "leadId"}}, "body": "Draft a follow-up to the lead in the input."}`
+
 ## More
 
 - **Many inputs:** create the task with an `inputSchema`, test one item with

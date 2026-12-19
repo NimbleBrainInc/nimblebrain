@@ -539,7 +539,7 @@ export interface TaskRequest {
   /**
    * What the run is about, as the caller names it: opaque key-value pairs the
    * door checks against the bounds in `src/runtime/labels.ts` (at most 8; each
-   * key 1-64 characters of `[a-z0-9._-]`, each value a string of 1-256), and
+   * key 1-64 characters of `[a-z0-9._-]` starting with `[a-z]`, each value a string of 1-256), and
    * refuses out of bounds before the run starts (`RunLabelsInvalidError`). The
    * kernel stamps them on every usage ledger line the run produces and never
    * interprets them. Absent = no labels.

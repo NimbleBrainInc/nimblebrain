@@ -207,6 +207,8 @@ interface WorkSpec {
   exclusiveKey?: string;
   trigger?: "scheduled" | "manual" | "event";
   deliver?: DeliverTarget[];
+  /** What the run is about, named by the implementation; the door checks them, the worker reads none. */
+  labels?: Record<string, string>;
 }
 
 type BeginAnswer =
@@ -602,6 +604,8 @@ function doorRequest(
     ...(work.model ? { model: work.model } : {}),
     ...(work.thinkingEffort ? { thinkingEffort: work.thinkingEffort } : {}),
     ...(work.spendAccounts?.length ? { spendAccounts: work.spendAccounts } : {}),
+    // Passed through unread: the door checks them, and a refusal ends the run work_invalid.
+    ...(work.labels !== undefined ? { labels: work.labels } : {}),
     trigger: doorTrigger(work.trigger),
     // The consent's owner and no more: no org role, so the run passes the
     // permission checks inside its tools exactly as its owner's standing

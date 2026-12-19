@@ -312,6 +312,42 @@ const DeliverField = Type.Array(DeliverTarget, {
     "Tool calls made as you after each run that completes, in order, to deliver its result (an email to yourself, a chat message). Each is retried on failure; its outcome is on the run's result.",
 });
 
+/**
+ * Run labels (CONTRACT.md §7): what a run is about, opaque key-value pairs the host stamps on
+ * every usage line the run writes. The host's door refuses a run whose labels break these
+ * bounds, so a definition that maps input fields to labels is held to them when it is saved.
+ */
+export const MAX_RUN_LABELS = 8;
+export const MAX_LABEL_KEY_LENGTH = 64;
+export const MAX_LABEL_VALUE_LENGTH = 256;
+export const LABEL_KEY_PATTERN = "^[a-z][a-z0-9._-]*$";
+/** The labels every run carries without a mapping: its task's id, and its batch's when it has one. */
+export const AUTOMATIC_LABELS = ["task", "batch"] as const;
+
+/** A label key within the door's bounds. */
+export const LabelKey = {
+  minLength: 1,
+  maxLength: MAX_LABEL_KEY_LENGTH,
+  pattern: LABEL_KEY_PATTERN,
+} as const;
+
+const LabelsField = Type.Unsafe<Record<string, string>>({
+  type: "object",
+  maxProperties: MAX_RUN_LABELS - AUTOMATIC_LABELS.length,
+  propertyNames: LabelKey,
+  additionalProperties: {
+    type: "string",
+    minLength: 1,
+    maxLength: 256,
+    description: "The name of a top-level property of inputSchema.",
+  },
+  description:
+    `Labels each run carries, from its input: a label key to the name of a top-level inputSchema property, e.g. {"lead": "leadId"}. ` +
+    `Each property must be {type: "string", minLength >= 1, maxLength <= ${MAX_LABEL_VALUE_LENGTH}}; a run whose input lacks it carries no such label. ` +
+    `Keys: at most ${MAX_LABEL_KEY_LENGTH} of a-z, 0-9, ".", "_", "-", starting with a-z; "task" and "batch" are set by the implementation and may not be mapped. ` +
+    "Use the same key for the same thing across tasks, so their usage adds up.",
+});
+
 const SkillsField = Type.Array(Type.String({ minLength: 1, maxLength: MAX_SKILL_NAME_LENGTH }), {
   minItems: 1,
   maxItems: 5,
@@ -342,6 +378,7 @@ const DefinitionFields = {
   inputSchema: Type.Optional(InputSchemaField),
   outputSchema: Type.Optional(OutputSchemaField),
   deliver: Type.Optional(DeliverField),
+  labels: Type.Optional(LabelsField),
 };
 
 const CreateManifest = Type.Object(
@@ -389,6 +426,7 @@ const UpdateManifest = Type.Object(
     inputSchema: clearable(InputSchemaField, "null: any input."),
     outputSchema: clearable(OutputSchemaField, "null: not checked."),
     deliver: clearable(DeliverField, "Replaces the list; null: no delivery."),
+    labels: clearable(LabelsField, "Replaces the map; null: no mapped labels."),
   },
   {
     additionalProperties: false,
@@ -824,6 +862,13 @@ const TaskRecord = Type.Object({
   deliver: Type.Optional(
     Type.Array(Type.Object({ tool: Type.String(), input: Type.Optional(JsonObject) }), {
       description: "The tool calls each completed run delivers its result through.",
+    }),
+  ),
+  labels: Type.Optional(
+    Type.Unsafe<Record<string, string>>({
+      type: "object",
+      additionalProperties: { type: "string" },
+      description: "Label keys mapped to the input properties each run's labels are read from.",
     }),
   ),
   maxIterations: Type.Optional(Type.Number()),

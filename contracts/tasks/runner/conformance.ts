@@ -1425,6 +1425,94 @@ async function definitionCases(c: FullCtx): Promise<void> {
   });
 }
 
+// ── Run labels ───────────────────────────────────────────────────────────
+
+/**
+ * A definition maps label keys to top-level input properties, checked when it is saved; each
+ * run's work spec carries `task`, `batch` for a batch's run, and each mapped property its input
+ * gives (CONTRACT.md §4, §7).
+ */
+async function labelCases(c: FullCtx): Promise<void> {
+  const { h, audit } = c;
+  const { host, person } = scenario(c, "labels");
+  const id = { type: "string", minLength: 1, maxLength: 64 };
+  const inputSchema = {
+    type: "object",
+    properties: { leadId: id, campaignId: id, note: { type: "string" } },
+    required: ["leadId"],
+  };
+  const labels = { lead: "leadId", campaign: "campaignId" };
+  let taskId = "";
+  await h.run("a definition's label mapping is checked when it is saved", async () => {
+    const refused = (manifest: Obj) => ({
+      manifest: {
+        name: taskName(audit, "refused labels"),
+        allowedTools: ["*"],
+        inputSchema,
+        ...manifest,
+      },
+      body: "x",
+    });
+    const seven = Object.fromEntries(Array.from({ length: 7 }, (_, i) => [`k${i}`, "leadId"]));
+    for (const [what, manifest] of [
+      ["a key the run labels' key rule refuses", { labels: { Lead: "leadId" } }],
+      ["the automatic key task", { labels: { task: "leadId" } }],
+      ["the automatic key batch", { labels: { batch: "leadId" } }],
+      ["a property inputSchema does not have", { labels: { lead: "missing" } }],
+      ["a property not bounded to a short non-empty string", { labels: { note: "note" } }],
+      ["more keys than leave room for task and batch", { labels: seven }],
+      ["no inputSchema", { labels, inputSchema: undefined }],
+    ] as const) {
+      const args = refused(manifest);
+      if ((args.manifest as Obj).inputSchema === undefined)
+        delete (args.manifest as Obj).inputSchema;
+      expectPublicError(await person.call("create", args), "invalid_input", what);
+    }
+    taskId = await createTask(
+      person,
+      { name: taskName(audit, "labelled"), inputSchema, labels },
+      "x",
+    );
+    expectPublicError(
+      await person.call("update", { taskId, manifest: { inputSchema: null } }),
+      "invalid_input",
+      "an update leaving the mapping without its properties",
+    );
+  });
+  await h.run(
+    "a run's work carries task and each mapped property its input gives, never another",
+    async () => {
+      const t = CLOCK_START;
+      const { occ, runId } = await requestRun(host, person, taskId, t, {
+        input: { leadId: "lead-7", note: "not a label" },
+      });
+      const answer = await beginRun(host, occ, 1, t);
+      eq(obj(answer.work, "work").labels, { task: taskId, lead: "lead-7" }, "work.labels");
+      await host.end(runId, 1, outcome({ start: t }));
+    },
+  );
+  await h.run("a batch's run carries batch too", async () => {
+    const t = CLOCK_START + HOUR;
+    let out: Obj = {};
+    const made = await occurrencesOf(host, t, async () => {
+      out = await okCall(person, "run_batch", {
+        taskId,
+        items: [{ leadId: "lead-1", campaignId: "spring" }],
+        concurrency: 1,
+      });
+    });
+    assert(made.length === 1, `the batch listed ${made.length} runs, want 1`);
+    const batchId = str(obj(out.batch, "batch").id, "batch.id");
+    const answer = await beginRun(host, made[0] as Occurrence, 1, t);
+    eq(
+      obj(answer.work, "work").labels,
+      { task: taskId, batch: batchId, lead: "lead-1", campaign: "spring" },
+      "work.labels",
+    );
+    await host.end(String(answer.runId), 1, outcome({ start: t }));
+  });
+}
+
 // ── Delivery ─────────────────────────────────────────────────────────────
 
 async function deliveryCases(c: FullCtx): Promise<void> {
@@ -3228,6 +3316,7 @@ const FLOW_GROUPS: Array<[string, (c: FullCtx) => Promise<void>]> = [
   ["walls", wallCases],
   ["consent", consentCases],
   ["definitions", definitionCases],
+  ["labels", labelCases],
   ["nextAt", nextAtCases],
   ["reads", readCases],
   ["delete", deleteCases],

@@ -79,6 +79,10 @@ export type CreateInput = {
         [key: string]: unknown;
       };
     }[];
+    /** Labels each run carries, from its input: a label key to the name of a top-level inputSchema property, e.g. {"lead": "leadId"}. Each property must be {type: "string", minLength >= 1, maxLength <= 256}; a run whose input lacks it carries no such label. Keys: at most 64 of a-z, 0-9, ".", "_", "-", starting with a-z; "task" and "batch" are set by the implementation and may not be mapped. Use the same key for the same thing across tasks, so their usage adds up. */
+    labels?: {
+      [key: string]: string;
+    };
   };
   /** The prompt every run starts from: the job, and where to deliver its result. */
   body: string;
@@ -136,6 +140,10 @@ export type CreateOutput = {
       };
       [key: string]: unknown;
     }[];
+    /** Label keys mapped to the input properties each run's labels are read from. */
+    labels?: {
+      [key: string]: string;
+    };
     maxIterations?: number;
     maxInputTokens?: number;
     maxRunDurationMs?: number;
@@ -257,6 +265,10 @@ export type UpdateInput = {
         [key: string]: unknown;
       };
     }[] | null;
+    /** Replaces the map; null: no mapped labels. */
+    labels?: {
+      [key: string]: string;
+    } | null;
   };
   /** New prompt. Omit to keep the current prompt. */
   body?: string;
@@ -314,6 +326,10 @@ export type UpdateOutput = {
       };
       [key: string]: unknown;
     }[];
+    /** Label keys mapped to the input properties each run's labels are read from. */
+    labels?: {
+      [key: string]: string;
+    };
     maxIterations?: number;
     maxInputTokens?: number;
     maxRunDurationMs?: number;
@@ -490,6 +506,10 @@ export type StatusOutput = {
       };
       [key: string]: unknown;
     }[];
+    /** Label keys mapped to the input properties each run's labels are read from. */
+    labels?: {
+      [key: string]: string;
+    };
     maxIterations?: number;
     maxInputTokens?: number;
     maxRunDurationMs?: number;
@@ -632,6 +652,10 @@ export type RunInput = {
           [key: string]: unknown;
         };
       }[];
+      /** Labels each run carries, from its input: a label key to the name of a top-level inputSchema property, e.g. {"lead": "leadId"}. Each property must be {type: "string", minLength >= 1, maxLength <= 256}; a run whose input lacks it carries no such label. Keys: at most 64 of a-z, 0-9, ".", "_", "-", starting with a-z; "task" and "batch" are set by the implementation and may not be mapped. Use the same key for the same thing across tasks, so their usage adds up. */
+      labels?: {
+        [key: string]: string;
+      };
       /** What to call it in the Runs list. Display only: it need not be unique and is not part of what an idempotencyKey compares. */
       name?: string;
     };
@@ -1023,6 +1047,10 @@ export type RunBatchInput = {
           [key: string]: unknown;
         };
       }[];
+      /** Labels each run carries, from its input: a label key to the name of a top-level inputSchema property, e.g. {"lead": "leadId"}. Each property must be {type: "string", minLength >= 1, maxLength <= 256}; a run whose input lacks it carries no such label. Keys: at most 64 of a-z, 0-9, ".", "_", "-", starting with a-z; "task" and "batch" are set by the implementation and may not be mapped. Use the same key for the same thing across tasks, so their usage adds up. */
+      labels?: {
+        [key: string]: string;
+      };
       /** What to call it in the Runs list. Display only: it need not be unique and is not part of what an idempotencyKey compares. */
       name?: string;
     };
@@ -1529,6 +1557,10 @@ export type WorkSpec = {
       [key: string]: unknown;
     };
   }[];
+  /** What the run is about, for the host to stamp on its usage: `task` and `batch` (the run's task id, and its batch id when it belongs to one), and each label its definition maps from the run's input. Opaque to the host. */
+  labels?: {
+    [key: string]: string;
+  };
 };
 
 export type RunOutcome = {
@@ -1598,6 +1630,11 @@ export type Notice = {
   title: string;
   body: string;
   level: "info" | "attention" | "urgent";
+};
+
+/** What the run is about, for the host to stamp on its usage: `task` and `batch` (the run's task id, and its batch id when it belongs to one), and each label its definition maps from the run's input. Opaque to the host. */
+export type RunLabels = {
+  [key: string]: string;
 };
 
 /** Each tool's input and output, by the tool's name. */
