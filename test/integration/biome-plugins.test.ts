@@ -189,7 +189,7 @@ describe("biome.json import bans", () => {
     "src/probe.ts",
     "src/runtime/probe.ts",
     "src/config/probe.ts",
-    "src/engine/probe.ts",
+    "src/run/probe.ts",
     "src/execution/acp/probe.ts",
   ];
   for (const path of srcPaths) {
