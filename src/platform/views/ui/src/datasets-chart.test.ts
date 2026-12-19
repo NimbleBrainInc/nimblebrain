@@ -43,7 +43,9 @@ async function draw(asked: Parameters<typeof buildChart>[0], result = RESULT) {
   const container = document.createElement("div");
   document.body.appendChild(container);
   const refused: string[] = [];
-  const chart = drawChart(container, buildChart(asked, result).view.chart, {
+  // The specification as the host receives it: JSON, which holds no number that is not finite.
+  const spec = JSON.parse(JSON.stringify(buildChart(asked, result).view.chart));
+  const chart = drawChart(container, spec, {
     width: 600,
     height: 300,
     theme: THEME,
@@ -107,6 +109,40 @@ describe("the datasets plugin's charts", () => {
     );
     expect(marks(container, "point")).toBe(2);
     expect(labels.some((l) => l.startsWith("X-axis titled 'a' for a linear scale"))).toBe(true);
+  });
+
+  test("x values that differ only by spaces are a bar each, never one stacked", async () => {
+    const { container, labels } = await draw(
+      { mark: "bar", x: "a", y: ["b"] },
+      {
+        columns: ["a", "b"],
+        rows: [
+          ["A", "1"],
+          [" A ", "2"],
+        ],
+        truncated: false,
+      },
+    );
+    expect(marks(container, "bar")).toBe(2);
+    expect(labels).toContain("X-axis titled 'a' for a discrete scale with 2 values: A,  A ");
+    // Stacked under one label, the axis would reach their sum.
+    expect(labels).toContain("Y-axis titled 'b' for a linear scale with values from 0.0 to 2.0");
+  });
+
+  test("an x past what a number holds is drawn as a label, a point per row", async () => {
+    const { container, labels } = await draw(
+      { mark: "point", x: "a", y: ["b"] },
+      {
+        columns: ["a", "b"],
+        rows: [
+          ["1e309", "10"],
+          ["2", "30"],
+        ],
+        truncated: false,
+      },
+    );
+    expect(marks(container, "point")).toBe(2);
+    expect(labels).toContain("X-axis titled 'a' for a discrete scale with 2 values: 1e309, 2");
   });
 
   test("a result of no rows draws its axes and nothing else", async () => {

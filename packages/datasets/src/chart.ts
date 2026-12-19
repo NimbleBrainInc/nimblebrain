@@ -77,19 +77,31 @@ function columnAt(columns: string[], name: string, role: string): number {
   return at;
 }
 
+/**
+ * The number a cell's text writes, read without the spaces around it; undefined when it writes
+ * none. `1e309` writes one past what a number holds: it is read as Infinity, which JSON sends as
+ * null, so a caller checks the number is finite before a chart holds it.
+ */
+function numberOf(text: string): number | undefined {
+  const trimmed = text.trim();
+  return NUMBER.test(trimmed) ? Number(trimmed) : undefined;
+}
+
 /** A y cell as a number; null for an empty one. */
 function measure(cell: Cell, column: string, row: number): number | null {
   const text = cell?.trim() ?? "";
   if (text === "") return null;
-  if (!NUMBER.test(text)) {
+  const value = numberOf(text);
+  if (value === undefined || !Number.isFinite(value)) {
+    const shown = JSON.stringify(text.length > 40 ? `${text.slice(0, 40)}…` : text);
     throw new ToolCallError(
       "invalid_input",
-      `y column ${JSON.stringify(column)} is not a number at row ${row}: ${JSON.stringify(
-        text.length > 40 ? `${text.slice(0, 40)}…` : text,
-      )}. Cast it to a number in the SQL`,
+      value === undefined
+        ? `y column ${JSON.stringify(column)} is not a number at row ${row}: ${shown}. Cast it to a number in the SQL`
+        : `y column ${JSON.stringify(column)} is too large to draw at row ${row}: ${shown}`,
     );
   }
-  return Number(text);
+  return value;
 }
 
 const MARKS: Record<Input<"chart">["mark"], Json> = {
@@ -191,10 +203,12 @@ export function buildChart(
   const { rows } = result;
   const at = places(asked, result.columns);
 
-  const labels = rows.map((row) => row[at.x]?.trim() ?? "");
-  const numericX = mark === "point" && labels.length > 0 && labels.every((l) => NUMBER.test(l));
+  // A label is the result's own text: two values SQL keeps apart are two places on the axis.
+  const labels = rows.map((row) => row[at.x] ?? "");
+  const numbers = mark === "point" ? labels.map(numberOf) : [];
+  const numericX = numbers.length > 0 && numbers.every((n) => Number.isFinite(n));
   const values = rows.map((row, r) => {
-    const record: Json = { x: numericX ? Number(labels[r]) : (labels[r] ?? "") };
+    const record: Json = { x: numericX ? numbers[r] : labels[r] };
     for (const [i, column] of at.y.entries()) {
       record[`y${i}`] = measure(row[column] ?? null, y[i] ?? "", r + 1);
     }

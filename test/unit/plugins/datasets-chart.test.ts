@@ -133,6 +133,41 @@ describe("the chart of a result", () => {
     expect(encodingOf(labels.view.chart).x?.type).toBe("ordinal");
   });
 
+  test("an x is the result's own text: values that differ only by spaces stay apart", () => {
+    const result = {
+      columns: ["a", "b"],
+      rows: [
+        ["A", "1"],
+        [" A ", "2"],
+      ],
+      truncated: false,
+    };
+    const { view } = buildChart({ mark: "bar", x: "a", y: ["b"] }, result);
+    expect(valuesOf(view.chart).map((v) => v.x)).toEqual(["A", " A "]);
+    // A number is read without the spaces around it, as a y is.
+    const padded = { ...result, rows: [[" 1.5 ", "1"]] };
+    const point = buildChart({ mark: "point", x: "a", y: ["b"] }, padded);
+    expect(valuesOf(point.view.chart).map((v) => v.x)).toEqual([1.5]);
+  });
+
+  test("an x past what a number holds is a label, and survives the wire", () => {
+    const result = {
+      columns: ["a", "b"],
+      rows: [
+        ["1e309", "10"],
+        ["2", "30"],
+      ],
+      truncated: false,
+    };
+    const { view } = buildChart({ mark: "point", x: "a", y: ["b"] }, result);
+    expect(encodingOf(view.chart).x?.type).toBe("ordinal");
+    const sent = JSON.parse(JSON.stringify(view.chart)) as Json;
+    expect(valuesOf(sent)).toEqual([
+      { x: "1e309", y0: 10 },
+      { x: "2", y0: 30 },
+    ]);
+  });
+
   test("an empty y is a gap, and the caller's title and a cut result are said", () => {
     const { title, view } = buildChart(
       { mark: "line", x: "site", y: ["budget"], title: "Budget" },
@@ -178,6 +213,24 @@ describe("a chart that cannot be drawn is invalid_input, saying how to correct i
       { x: "site", y: ["spent"] },
       { ...SPEND, rows: [["North", "$10.00", "1", "West"]] },
       'not a number at row 1: "$10.00"',
+    ],
+    [
+      "a y past what a number holds",
+      { x: "site", y: ["spent"] },
+      { ...SPEND, rows: [["North", "1e309", "1", "West"]] },
+      'too large to draw at row 1: "1e309"',
+    ],
+    [
+      "a y below what a number holds",
+      { x: "site", y: ["spent"] },
+      {
+        ...SPEND,
+        rows: [
+          ["North", "1", "1", "West"],
+          ["South", "-1e309", "1", "East"],
+        ],
+      },
+      'too large to draw at row 2: "-1e309"',
     ],
   ])("%s", (_name, asked, result, says) => {
     const { code, message } = refusal(() => buildChart({ mark: "bar", ...asked }, result));

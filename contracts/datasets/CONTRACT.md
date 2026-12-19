@@ -158,9 +158,10 @@ casting:
   `Acct. No.`), so an implementation MUST draw a column whatever its name, and shows the name as
   the axis or legend title.
 - **A `y` value is a number or nothing.** An empty or null cell is a gap. Any other value
-  that is not a plain decimal number fails `invalid_input`, naming the column, the row and the
-  value, and nothing is drawn: a chart that left a value out would look complete. The
-  implementation never strips a separator or a currency sign; the SQL casts.
+  that is not a plain decimal number, or is one too large for the implementation to draw, fails
+  `invalid_input`, naming the column, the row and the value, and nothing is drawn: a chart that
+  left a value out would look complete. The implementation never strips a separator or a
+  currency sign; the SQL casts.
 - **These fail `invalid_input`**, each saying how to correct the call: a name that is not a
   column of the result (`error` lists the columns), a name the result has twice, one name used
   twice among `x`, `y` and `series`, and `series` beside several `y`.

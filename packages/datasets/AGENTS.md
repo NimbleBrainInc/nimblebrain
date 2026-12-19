@@ -77,7 +77,12 @@ standalone is in `README.md`.
 - **Several `y` are layers, each naming its series by a constant**, and bars sit side by side,
   never stacked: stacking adds up measures that are not parts of one whole.
 - **A `y` that is not a number refuses the call.** Never drop it, strip it or read it with
-  `Number()` alone (`0x10`, `Infinity`): a chart missing a value looks complete.
+  `Number()` alone (`0x10`, `Infinity`): a chart missing a value looks complete. One past what a
+  number holds (`1e309`) refuses too: it is read as Infinity, which JSON sends as null. Such an
+  `x` is a label.
+- **An `x` label is the result's own text, never trimmed or folded.** Two values SQL keeps apart
+  are two places on the axis; marks given one place stack into a figure the result does not hold.
+  Only reading a number ignores the spaces around it.
 - **The text for the model is not the output as JSON** (`Worded`, `src/tools.ts`): the model
   reads the rows as `query` answers them, and the output holds them once, inside `view`. The
   output is about the result's size plus the keys of each row, and a host keeps a view to
