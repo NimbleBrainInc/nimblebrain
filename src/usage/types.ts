@@ -194,6 +194,27 @@ export interface ToolUsageItem {
 }
 
 /**
+ * What one run's tool calls reported using, summed per (server, meter, unit,
+ * cost currency): `quantity` and `cost.amount` are exact decimal sums of the
+ * entries' strings, never through a float, and never across a unit or a
+ * currency. A row with no `cost` sums the entries that carried none.
+ */
+export interface RunToolUsage {
+  /** The tool source the calls went to: the connector's server name. */
+  server: string;
+  meter: string;
+  unit: ToolUsageUnit;
+  /** A non-negative decimal string. */
+  quantity: string;
+  /** What the provider said the entries cost, in one ISO 4217 currency. */
+  cost?: { amount: string; unit: string };
+  /** How many report entries were summed into the row. */
+  entries: number;
+  /** How many of them carried no cost. */
+  unpricedEntries: number;
+}
+
+/**
  * One entry of a tool call's usage report, as written to the durable ledger:
  * the entry as the server sent it, where the call came from, and the
  * attribution a model call's line carries. One line per entry.

@@ -219,12 +219,15 @@ The public tools' behaviour, where a schema cannot state it.
 - **A run's result** is its whole deliverable, `structured` (the deliverable parsed against the
   output schema), its activity log (each tool call's name, whether it succeeded, why not, and
   how long it took, in call order; never its input or output), the files it wrote as the host
-  reported them, and usage.
+  reported them, and usage. A run carries `toolUsage` as its outcome reported it (§8),
+  beside its model cost.
 - **A batch** runs one task over many inputs (at most 10,000), at most `concurrency` at once,
   under an optional `budgetUsd` and `stopWhen` rule (which needs an output schema). Validation
   is all or nothing.
   An item settles with `errorCode: "exceeds_share"` when a run of it holding the whole of what
   was left of the batch's budget stopped with `spendStop: "exhausted"`.
+  An item's `toolUsage` sums its runs' (a rerun adds to it), and a batch's sums its items', each
+  per server, meter, unit and currency, exactly, as a run's is (§8).
 - **Limits of the implementation's own** answer `quota_exceeded` and write nothing (§12). An
   implementation MAY cap the batches an owner has open (`running` or `paused`), so a `run_batch`
   past the cap is refused, and the saved tasks an owner keeps, so a `create` past it is refused.
@@ -599,6 +602,7 @@ everything else.
 | `filesWritten` | yes | `{ uri, name? }[]`, opaque references the host recorded, at most 100 |
 | `wrapUpLimit` | only with `complete` | `max_iterations` or `max_input_tokens`: the limit the host told the run to finish at |
 | `unpricedCalls` | no | Model calls with no known rates, not in `costUsd` |
+| `toolUsage` | no | What its tool calls reported using: at most 64 rows of `{ server, meter, unit, quantity, cost?, entries, unpricedEntries }` (below) |
 | `spendAccountId` | only with `spend_limit`, or `not_started` with `error.code: "spend_limit"` | The account that stopped it (one the work named, or the host's own) |
 | `spendStop` | as `spendAccountId` | `exhausted` (the balance could not pay) or `reserved` (other runs' reservations held what was left) |
 | `limits` | no | `{ maxIterations?, maxInputTokens?, maxRunDurationMs? }`, the caps it ran under after the host's ceilings |
@@ -627,6 +631,14 @@ when the host knows which one refused it.
   that ran nothing is left out of `toolCalls`.
 - **Tool calls carry no input and no output**, and files are what the host reports, never parsed
   from another server's tool output.
+- **`toolUsage`** is what the servers the run called reported on their results (the usage
+  report, `https://schemas.nimblebrain.ai/usage/v1/usage.schema.json`), summed by the host: one
+  row per server, meter, unit and cost currency (or none). `quantity` and `cost.amount` are
+  non-negative decimal strings, summed exactly; `unit` is one of the usage schema's units and
+  `cost.unit` an ISO 4217 code; `meter` and each bound are the usage schema's. `entries` counts
+  the report entries summed into the row and `unpricedEntries` those with no cost. A row never
+  mixes units or currencies, nothing is converted, and tool cost is never in `costUsd`. Absent
+  when no call reported usage; a host with more rows sends the first 64.
 
 ## 9. Run consent
 
@@ -754,7 +766,8 @@ The document's `errors` is the closed list. A failed call writes nothing.
   and another server's tool output never reach the implementation.
 - **Prompt text the host wraps around data**: containment and the output-schema instruction.
 - **Pricing and usage metering**, which stay the host's; the implementation records the
-  `costUsd` the outcome reports.
+  `costUsd` and `toolUsage` the outcome reports, and only sums `toolUsage` rows that share a
+  server, meter, unit and currency.
 - **Credentials and the carriage of the context**, which the host-context spec owns.
 
 ## 15. Versioning
@@ -815,6 +828,9 @@ the runner checks at least:
   placeholders kept; `record_delivery` refused before `end_run` and for an index the work did
   not deliver, `run_not_found` for an unknown run, first-wins with the same notices on a repeat,
   a notice for a failed target, and the record on `run_result`;
+- tool usage: an outcome's `toolUsage` read back on its run in `run_result` and `runs`, on its
+  batch item and in its batch's sum; an outcome with more than 64 rows, a quantity that is not a
+  decimal string or a unit the usage schema does not list, `invalid_input`;
 - an owner id that is an object key of the language (`__proto__`) walled like any other;
 - cancel: a cancelled run that `begin_run` answered appears in `due`'s `cancel` on every call
   until its `end_run`, and no id outside those runs ever does;

@@ -2163,6 +2163,65 @@
                 "minimum": 1,
                 "type": "integer"
               },
+              "toolUsage": {
+                "description": "What its tool calls reported using, one row per server, meter, unit and currency; absent when none reported.",
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "server",
+                    "meter",
+                    "unit",
+                    "quantity"
+                  ],
+                  "properties": {
+                    "server": {
+                      "description": "The connector's server name the calls went to.",
+                      "type": "string"
+                    },
+                    "meter": {
+                      "description": "The server's dotted meter name, shown as text.",
+                      "type": "string"
+                    },
+                    "unit": {
+                      "description": "What one of quantity is. Known values: request, result, page, token, check, second, byte. Any other is unknown (CONTRACT.md §4).",
+                      "type": "string"
+                    },
+                    "quantity": {
+                      "description": "A non-negative decimal string: the exact sum of the entries' quantities.",
+                      "type": "string"
+                    },
+                    "cost": {
+                      "description": "What the provider said the entries cost, in one currency. Never converted, and never in costUsd.",
+                      "type": "object",
+                      "required": [
+                        "amount",
+                        "unit"
+                      ],
+                      "properties": {
+                        "amount": {
+                          "description": "A non-negative decimal string, summed exactly.",
+                          "type": "string"
+                        },
+                        "unit": {
+                          "description": "An ISO 4217 currency code.",
+                          "type": "string"
+                        }
+                      }
+                    },
+                    "entries": {
+                      "minimum": 1,
+                      "description": "Report entries summed.",
+                      "type": "integer"
+                    },
+                    "unpricedEntries": {
+                      "minimum": 0,
+                      "description": "Of those, the entries with no cost.",
+                      "type": "integer"
+                    }
+                  }
+                }
+              },
               "spendAccountId": {
                 "type": "string"
               },
@@ -2595,6 +2654,65 @@
               "minimum": 1,
               "type": "integer"
             },
+            "toolUsage": {
+              "description": "What its tool calls reported using, one row per server, meter, unit and currency; absent when none reported.",
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "server",
+                  "meter",
+                  "unit",
+                  "quantity"
+                ],
+                "properties": {
+                  "server": {
+                    "description": "The connector's server name the calls went to.",
+                    "type": "string"
+                  },
+                  "meter": {
+                    "description": "The server's dotted meter name, shown as text.",
+                    "type": "string"
+                  },
+                  "unit": {
+                    "description": "What one of quantity is. Known values: request, result, page, token, check, second, byte. Any other is unknown (CONTRACT.md §4).",
+                    "type": "string"
+                  },
+                  "quantity": {
+                    "description": "A non-negative decimal string: the exact sum of the entries' quantities.",
+                    "type": "string"
+                  },
+                  "cost": {
+                    "description": "What the provider said the entries cost, in one currency. Never converted, and never in costUsd.",
+                    "type": "object",
+                    "required": [
+                      "amount",
+                      "unit"
+                    ],
+                    "properties": {
+                      "amount": {
+                        "description": "A non-negative decimal string, summed exactly.",
+                        "type": "string"
+                      },
+                      "unit": {
+                        "description": "An ISO 4217 currency code.",
+                        "type": "string"
+                      }
+                    }
+                  },
+                  "entries": {
+                    "minimum": 1,
+                    "description": "Report entries summed.",
+                    "type": "integer"
+                  },
+                  "unpricedEntries": {
+                    "minimum": 0,
+                    "description": "Of those, the entries with no cost.",
+                    "type": "integer"
+                  }
+                }
+              }
+            },
             "spendAccountId": {
               "type": "string"
             },
@@ -2977,6 +3095,65 @@
               "unpricedCalls": {
                 "minimum": 1,
                 "type": "integer"
+              },
+              "toolUsage": {
+                "description": "What its tool calls reported using, one row per server, meter, unit and currency; absent when none reported.",
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "server",
+                    "meter",
+                    "unit",
+                    "quantity"
+                  ],
+                  "properties": {
+                    "server": {
+                      "description": "The connector's server name the calls went to.",
+                      "type": "string"
+                    },
+                    "meter": {
+                      "description": "The server's dotted meter name, shown as text.",
+                      "type": "string"
+                    },
+                    "unit": {
+                      "description": "What one of quantity is. Known values: request, result, page, token, check, second, byte. Any other is unknown (CONTRACT.md §4).",
+                      "type": "string"
+                    },
+                    "quantity": {
+                      "description": "A non-negative decimal string: the exact sum of the entries' quantities.",
+                      "type": "string"
+                    },
+                    "cost": {
+                      "description": "What the provider said the entries cost, in one currency. Never converted, and never in costUsd.",
+                      "type": "object",
+                      "required": [
+                        "amount",
+                        "unit"
+                      ],
+                      "properties": {
+                        "amount": {
+                          "description": "A non-negative decimal string, summed exactly.",
+                          "type": "string"
+                        },
+                        "unit": {
+                          "description": "An ISO 4217 currency code.",
+                          "type": "string"
+                        }
+                      }
+                    },
+                    "entries": {
+                      "minimum": 1,
+                      "description": "Report entries summed.",
+                      "type": "integer"
+                    },
+                    "unpricedEntries": {
+                      "minimum": 0,
+                      "description": "Of those, the entries with no cost.",
+                      "type": "integer"
+                    }
+                  }
+                }
               },
               "spendAccountId": {
                 "type": "string"
@@ -3717,6 +3894,65 @@
             "costUsd": {
               "type": "number"
             },
+            "toolUsage": {
+              "description": "What its items' runs' tool calls reported using, summed; absent when none reported.",
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "server",
+                  "meter",
+                  "unit",
+                  "quantity"
+                ],
+                "properties": {
+                  "server": {
+                    "description": "The connector's server name the calls went to.",
+                    "type": "string"
+                  },
+                  "meter": {
+                    "description": "The server's dotted meter name, shown as text.",
+                    "type": "string"
+                  },
+                  "unit": {
+                    "description": "What one of quantity is. Known values: request, result, page, token, check, second, byte. Any other is unknown (CONTRACT.md §4).",
+                    "type": "string"
+                  },
+                  "quantity": {
+                    "description": "A non-negative decimal string: the exact sum of the entries' quantities.",
+                    "type": "string"
+                  },
+                  "cost": {
+                    "description": "What the provider said the entries cost, in one currency. Never converted, and never in costUsd.",
+                    "type": "object",
+                    "required": [
+                      "amount",
+                      "unit"
+                    ],
+                    "properties": {
+                      "amount": {
+                        "description": "A non-negative decimal string, summed exactly.",
+                        "type": "string"
+                      },
+                      "unit": {
+                        "description": "An ISO 4217 currency code.",
+                        "type": "string"
+                      }
+                    }
+                  },
+                  "entries": {
+                    "minimum": 1,
+                    "description": "Report entries summed.",
+                    "type": "integer"
+                  },
+                  "unpricedEntries": {
+                    "minimum": 0,
+                    "description": "Of those, the entries with no cost.",
+                    "type": "integer"
+                  }
+                }
+              }
+            },
             "stopWhen": {
               "type": "object",
               "required": [
@@ -3951,6 +4187,65 @@
             "costUsd": {
               "type": "number"
             },
+            "toolUsage": {
+              "description": "What its items' runs' tool calls reported using, summed; absent when none reported.",
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "server",
+                  "meter",
+                  "unit",
+                  "quantity"
+                ],
+                "properties": {
+                  "server": {
+                    "description": "The connector's server name the calls went to.",
+                    "type": "string"
+                  },
+                  "meter": {
+                    "description": "The server's dotted meter name, shown as text.",
+                    "type": "string"
+                  },
+                  "unit": {
+                    "description": "What one of quantity is. Known values: request, result, page, token, check, second, byte. Any other is unknown (CONTRACT.md §4).",
+                    "type": "string"
+                  },
+                  "quantity": {
+                    "description": "A non-negative decimal string: the exact sum of the entries' quantities.",
+                    "type": "string"
+                  },
+                  "cost": {
+                    "description": "What the provider said the entries cost, in one currency. Never converted, and never in costUsd.",
+                    "type": "object",
+                    "required": [
+                      "amount",
+                      "unit"
+                    ],
+                    "properties": {
+                      "amount": {
+                        "description": "A non-negative decimal string, summed exactly.",
+                        "type": "string"
+                      },
+                      "unit": {
+                        "description": "An ISO 4217 currency code.",
+                        "type": "string"
+                      }
+                    }
+                  },
+                  "entries": {
+                    "minimum": 1,
+                    "description": "Report entries summed.",
+                    "type": "integer"
+                  },
+                  "unpricedEntries": {
+                    "minimum": 0,
+                    "description": "Of those, the entries with no cost.",
+                    "type": "integer"
+                  }
+                }
+              }
+            },
             "stopWhen": {
               "type": "object",
               "required": [
@@ -4049,6 +4344,65 @@
               },
               "costUsd": {
                 "type": "number"
+              },
+              "toolUsage": {
+                "description": "What its runs' tool calls reported using, summed across reruns; absent when none reported.",
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "server",
+                    "meter",
+                    "unit",
+                    "quantity"
+                  ],
+                  "properties": {
+                    "server": {
+                      "description": "The connector's server name the calls went to.",
+                      "type": "string"
+                    },
+                    "meter": {
+                      "description": "The server's dotted meter name, shown as text.",
+                      "type": "string"
+                    },
+                    "unit": {
+                      "description": "What one of quantity is. Known values: request, result, page, token, check, second, byte. Any other is unknown (CONTRACT.md §4).",
+                      "type": "string"
+                    },
+                    "quantity": {
+                      "description": "A non-negative decimal string: the exact sum of the entries' quantities.",
+                      "type": "string"
+                    },
+                    "cost": {
+                      "description": "What the provider said the entries cost, in one currency. Never converted, and never in costUsd.",
+                      "type": "object",
+                      "required": [
+                        "amount",
+                        "unit"
+                      ],
+                      "properties": {
+                        "amount": {
+                          "description": "A non-negative decimal string, summed exactly.",
+                          "type": "string"
+                        },
+                        "unit": {
+                          "description": "An ISO 4217 currency code.",
+                          "type": "string"
+                        }
+                      }
+                    },
+                    "entries": {
+                      "minimum": 1,
+                      "description": "Report entries summed.",
+                      "type": "integer"
+                    },
+                    "unpricedEntries": {
+                      "minimum": 0,
+                      "description": "Of those, the entries with no cost.",
+                      "type": "integer"
+                    }
+                  }
+                }
               },
               "error": {
                 "type": "string"
@@ -4216,6 +4570,65 @@
               },
               "costUsd": {
                 "type": "number"
+              },
+              "toolUsage": {
+                "description": "What its items' runs' tool calls reported using, summed; absent when none reported.",
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "server",
+                    "meter",
+                    "unit",
+                    "quantity"
+                  ],
+                  "properties": {
+                    "server": {
+                      "description": "The connector's server name the calls went to.",
+                      "type": "string"
+                    },
+                    "meter": {
+                      "description": "The server's dotted meter name, shown as text.",
+                      "type": "string"
+                    },
+                    "unit": {
+                      "description": "What one of quantity is. Known values: request, result, page, token, check, second, byte. Any other is unknown (CONTRACT.md §4).",
+                      "type": "string"
+                    },
+                    "quantity": {
+                      "description": "A non-negative decimal string: the exact sum of the entries' quantities.",
+                      "type": "string"
+                    },
+                    "cost": {
+                      "description": "What the provider said the entries cost, in one currency. Never converted, and never in costUsd.",
+                      "type": "object",
+                      "required": [
+                        "amount",
+                        "unit"
+                      ],
+                      "properties": {
+                        "amount": {
+                          "description": "A non-negative decimal string, summed exactly.",
+                          "type": "string"
+                        },
+                        "unit": {
+                          "description": "An ISO 4217 currency code.",
+                          "type": "string"
+                        }
+                      }
+                    },
+                    "entries": {
+                      "minimum": 1,
+                      "description": "Report entries summed.",
+                      "type": "integer"
+                    },
+                    "unpricedEntries": {
+                      "minimum": 0,
+                      "description": "Of those, the entries with no cost.",
+                      "type": "integer"
+                    }
+                  }
+                }
               },
               "stopWhen": {
                 "type": "object",
@@ -4403,6 +4816,65 @@
             },
             "costUsd": {
               "type": "number"
+            },
+            "toolUsage": {
+              "description": "What its items' runs' tool calls reported using, summed; absent when none reported.",
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "server",
+                  "meter",
+                  "unit",
+                  "quantity"
+                ],
+                "properties": {
+                  "server": {
+                    "description": "The connector's server name the calls went to.",
+                    "type": "string"
+                  },
+                  "meter": {
+                    "description": "The server's dotted meter name, shown as text.",
+                    "type": "string"
+                  },
+                  "unit": {
+                    "description": "What one of quantity is. Known values: request, result, page, token, check, second, byte. Any other is unknown (CONTRACT.md §4).",
+                    "type": "string"
+                  },
+                  "quantity": {
+                    "description": "A non-negative decimal string: the exact sum of the entries' quantities.",
+                    "type": "string"
+                  },
+                  "cost": {
+                    "description": "What the provider said the entries cost, in one currency. Never converted, and never in costUsd.",
+                    "type": "object",
+                    "required": [
+                      "amount",
+                      "unit"
+                    ],
+                    "properties": {
+                      "amount": {
+                        "description": "A non-negative decimal string, summed exactly.",
+                        "type": "string"
+                      },
+                      "unit": {
+                        "description": "An ISO 4217 currency code.",
+                        "type": "string"
+                      }
+                    }
+                  },
+                  "entries": {
+                    "minimum": 1,
+                    "description": "Report entries summed.",
+                    "type": "integer"
+                  },
+                  "unpricedEntries": {
+                    "minimum": 0,
+                    "description": "Of those, the entries with no cost.",
+                    "type": "integer"
+                  }
+                }
+              }
             },
             "stopWhen": {
               "type": "object",
@@ -5436,6 +5908,88 @@
           "minimum": 1,
           "description": "Model calls with no known rates, not in costUsd.",
           "type": "integer"
+        },
+        "toolUsage": {
+          "maxItems": 64,
+          "description": "What the run's tool calls reported using, one row per (server, meter, unit, cost currency or none). Its cost is the servers' and stays out of costUsd.",
+          "type": "array",
+          "items": {
+            "additionalProperties": false,
+            "type": "object",
+            "required": [
+              "server",
+              "meter",
+              "unit",
+              "quantity",
+              "entries",
+              "unpricedEntries"
+            ],
+            "properties": {
+              "server": {
+                "minLength": 1,
+                "maxLength": 256,
+                "description": "The connector's server name the calls went to.",
+                "type": "string"
+              },
+              "meter": {
+                "maxLength": 64,
+                "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)*$",
+                "description": "The server's dotted meter name.",
+                "type": "string"
+              },
+              "unit": {
+                "type": "string",
+                "enum": [
+                  "request",
+                  "result",
+                  "page",
+                  "token",
+                  "check",
+                  "second",
+                  "byte"
+                ],
+                "description": "What one of quantity is."
+              },
+              "quantity": {
+                "maxLength": 32,
+                "pattern": "^(0|[1-9][0-9]*)(\\.[0-9]+)?$",
+                "description": "The exact sum of the entries' quantities.",
+                "type": "string"
+              },
+              "cost": {
+                "additionalProperties": false,
+                "description": "What the provider said the entries cost. Never in costUsd.",
+                "type": "object",
+                "required": [
+                  "amount",
+                  "unit"
+                ],
+                "properties": {
+                  "amount": {
+                    "maxLength": 32,
+                    "pattern": "^(0|[1-9][0-9]*)(\\.[0-9]+)?$",
+                    "description": "The exact sum of the entries' costs.",
+                    "type": "string"
+                  },
+                  "unit": {
+                    "pattern": "^[A-Z]{3}$",
+                    "description": "An ISO 4217 code.",
+                    "type": "string"
+                  }
+                }
+              },
+              "entries": {
+                "minimum": 1,
+                "description": "Report entries summed into the row.",
+                "type": "integer"
+              },
+              "unpricedEntries": {
+                "minimum": 0,
+                "description": "Of those, the entries with no cost.",
+                "type": "integer"
+              }
+            }
+          }
         },
         "spendAccountId": {
           "minLength": 1,

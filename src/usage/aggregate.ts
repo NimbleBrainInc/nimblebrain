@@ -32,13 +32,14 @@ import {
 } from "../platform/schemas/usage.ts";
 import { costBreakdown } from "./cost.ts";
 import { isBackfillShard, usageMonthDir, usageMonthsInRange } from "./paths.ts";
-import { addDecimal } from "./tool-report.ts";
+import { addDecimal, createToolUsageTally, type ToolUsageTally } from "./tool-report.ts";
 import {
   type CallLedgerEntry,
   isCallLedgerLine,
   isModelLedgerLine,
   isToolLedgerLine,
   type ModelUsageLedgerEntry,
+  type RunToolUsage,
   type ToolUsageLedgerEntry,
   type UsageLedgerEntry,
 } from "./types.ts";
@@ -790,7 +791,9 @@ function getModelUsage(map: Map<string, ModelUsage>, modelKey: string): ModelUsa
 }
 
 /** The unattended run a line belongs to: its run, when it has no conversation. */
-function unattendedRunId(record: LlmCallRecord): string | undefined {
+function unattendedRunId(
+  record: Pick<LlmCallRecord, "conversationId" | "runId">,
+): string | undefined {
   return record.conversationId ? undefined : record.runId;
 }
 
@@ -1188,16 +1191,20 @@ export interface MeteredRun {
   outputTokens: number;
   /** Priced as the report prices it; an unpriced line adds nothing. */
   costUsd: number;
-  /** The earliest line's time. */
+  /** The earliest model line's time, or the earliest tool line's when it has none. */
   firstAt: string;
+  /** What its tool calls reported using, from its tool lines; empty when none. */
+  toolUsage: RunToolUsage[];
 }
 
 /**
  * What the ledger says each of a set of unattended runs used, by run id: every
  * line from `range.from` onward with no conversation whose `runId` is one of
- * `runIds` (and, when given, bound to `workspaceId`). A line is written as each
- * model call completes, so a run that never reported its end (lost in a crash)
- * is counted too. Synchronous, and reads only the month shards the range spans.
+ * `runIds` (and, when given, bound to `workspaceId`). Its tokens and cost come
+ * from model lines only; its tool usage from its tool lines, summed per server,
+ * meter, unit and currency. A line is written as each model or tool call
+ * completes, so a run that never reported its end (lost in a crash) is counted
+ * too. Synchronous, and reads only the month shards the range spans.
  */
 export function ledgerUsageByRun(
   workDir: string,
@@ -1208,6 +1215,8 @@ export function ledgerUsageByRun(
   const out = new Map<string, MeteredRun>();
   if (runIds.size === 0) return out;
   const filters = workspaceId !== undefined ? { workspaceId } : {};
+  // A run's tool lines, kept apart so its model figures are exactly the model lines'.
+  const tools = new Map<string, RunToolLines>();
   for (const month of usageMonthsInRange(range.from, range.to)) {
     const dir = usageMonthDir(workDir, month);
     for (const shard of shardsForMonth(dir)) {
@@ -1216,9 +1225,37 @@ export function ledgerUsageByRun(
         const runId = unattendedRunId(record);
         if (runId && runIds.has(runId)) out.set(runId, meteredWith(out.get(runId), record));
       }
+      tallyRunToolLines(lines, runIds, tools);
     }
   }
+  for (const [runId, { tally, firstAt }] of tools) {
+    const metered = out.get(runId) ?? { inputTokens: 0, outputTokens: 0, costUsd: 0, firstAt };
+    out.set(runId, { ...metered, toolUsage: tally.list() });
+  }
   return out;
+}
+
+/** One run's tool lines so far: their tally, and the earliest line's time. */
+interface RunToolLines {
+  tally: ToolUsageTally;
+  firstAt: string;
+}
+
+/** Add each tool line of one of `runIds` to its run's tally in `tools`. */
+function tallyRunToolLines(
+  lines: readonly UsageLedgerEntry[],
+  runIds: ReadonlySet<string>,
+  tools: Map<string, RunToolLines>,
+): void {
+  for (const line of lines) {
+    if (!isToolLedgerLine(line)) continue;
+    const runId = unattendedRunId(line);
+    if (!runId || !runIds.has(runId)) continue;
+    const seen = tools.get(runId) ?? { tally: createToolUsageTally(), firstAt: line.ts };
+    seen.tally.add(line.server, line);
+    if (line.ts < seen.firstAt) seen.firstAt = line.ts;
+    tools.set(runId, seen);
+  }
 }
 
 /** The model-call lines of `lines`: a run's metering counts model spend only. */
@@ -1235,6 +1272,7 @@ function meteredWith(seen: MeteredRun | undefined, record: LlmCallRecord): Meter
       outputTokens: record.usage.outputTokens,
       costUsd: cost,
       firstAt: record.ts,
+      toolUsage: [],
     };
   }
   return {
@@ -1242,6 +1280,7 @@ function meteredWith(seen: MeteredRun | undefined, record: LlmCallRecord): Meter
     outputTokens: seen.outputTokens + record.usage.outputTokens,
     costUsd: seen.costUsd + cost,
     firstAt: seen.firstAt < record.ts ? seen.firstAt : record.ts,
+    toolUsage: [],
   };
 }
 

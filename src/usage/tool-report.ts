@@ -19,7 +19,8 @@ import type { ValidateFunction } from "ajv";
 import Ajv2020 from "ajv/dist/2020";
 import usageSchema from "../../schemas/usage/v1/usage.schema.json";
 import { log } from "../observability/log.ts";
-import type { ToolUsageItem } from "./types.ts";
+import { splitInnerToolName } from "../util/tool-name.ts";
+import type { RunToolUsage, ToolUsageItem } from "./types.ts";
 
 /**
  * The `_meta` key a host asks for a report under and a server answers under.
@@ -112,4 +113,65 @@ export function addDecimal(a: string, b: string): string {
   const scale = Math.max(x.scale, y.scale);
   const lift = (f: Fixed) => f.digits * 10n ** BigInt(scale - f.scale);
   return written({ digits: lift(x) + lift(y), scale });
+}
+
+// ---------------------------------------------------------------------------
+// A run's tool usage
+// ---------------------------------------------------------------------------
+
+/** What one row of a run's tool usage sums: an entry as a report or a ledger line holds it. */
+type MeteredEntry = Pick<ToolUsageItem, "meter" | "quantity" | "unit" | "cost">;
+
+/** Sums report entries into a run's tool usage rows, in the order each row was first seen. */
+export interface ToolUsageTally {
+  add(server: string, entry: MeteredEntry): void;
+  /**
+   * Add what one call's server reported (`tool.done`'s `usage`), under the
+   * server its name's source prefix names. A held call ran nothing, so it adds nothing.
+   */
+  addCall(call: { name: string; usage?: readonly MeteredEntry[]; held?: unknown }): void;
+  /** The rows so far, each a copy. */
+  list(): RunToolUsage[];
+}
+
+/**
+ * A tally of a run's tool usage: one row per (server, meter, unit, cost
+ * currency or none), its quantity and cost summed exactly ({@link addDecimal}).
+ * A row never mixes units or currencies, and nothing is converted.
+ */
+export function createToolUsageTally(): ToolUsageTally {
+  const rows = new Map<string, RunToolUsage>();
+  const tally: ToolUsageTally = {
+    addCall(call) {
+      if (!call.usage || call.held) return;
+      const { sourcePrefix: server } = splitInnerToolName(call.name);
+      for (const entry of call.usage) tally.add(server, entry);
+    },
+    add(server, entry) {
+      const currency = entry.cost?.unit ?? null;
+      const key = JSON.stringify([server, entry.meter, entry.unit, currency]);
+      const row = rows.get(key);
+      if (!row) {
+        rows.set(key, {
+          server,
+          meter: entry.meter,
+          unit: entry.unit,
+          quantity: addDecimal("0", entry.quantity),
+          ...(entry.cost
+            ? { cost: { amount: addDecimal("0", entry.cost.amount), unit: entry.cost.unit } }
+            : {}),
+          entries: 1,
+          unpricedEntries: entry.cost ? 0 : 1,
+        });
+        return;
+      }
+      row.quantity = addDecimal(row.quantity, entry.quantity);
+      if (row.cost && entry.cost) row.cost.amount = addDecimal(row.cost.amount, entry.cost.amount);
+      row.entries += 1;
+      if (!entry.cost) row.unpricedEntries += 1;
+    },
+    list: () =>
+      [...rows.values()].map((row) => ({ ...row, ...(row.cost ? { cost: { ...row.cost } } : {}) })),
+  };
+  return tally;
 }

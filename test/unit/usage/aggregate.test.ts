@@ -1098,6 +1098,69 @@ describe("tool usage lines", () => {
     });
     expect(metered.get("run_m")?.inputTokens).toBe(1000);
   });
+
+  it("give a run's metering its tool usage, from that run's lines only, summed exactly", () => {
+    const plain = makeTmpDir();
+    const mixed = makeTmpDir();
+    for (const dir of [plain, mixed]) {
+      writeRecord(dir, { origin: "task", runId: "run_t", ts: "2026-04-10T12:00:00Z" });
+      writeRecord(dir, { origin: "task", runId: "run_t", ts: "2026-04-10T12:05:00Z" });
+    }
+    const runLine = { origin: "task" as const, conversationId: undefined, runId: "run_t" };
+    const usd = (amount: string) => ({ amount, unit: "USD" });
+    writeToolLine(mixed, { ...runLine, server: "acme-search", quantity: "0.1", cost: usd("0.1") });
+    writeToolLine(mixed, { ...runLine, server: "acme-search", quantity: "0.2", cost: usd("0.2") });
+    writeToolLine(mixed, { ...runLine, server: "acme-search", quantity: "2" });
+    writeToolLine(mixed, { ...runLine, server: "acme-search", quantity: "1", cost: usd("0.5") });
+    // Another run, a chat turn of the same run id, and another workspace: none of them count.
+    writeToolLine(mixed, { ...runLine, runId: "run_other", server: "acme-search", quantity: "9" });
+    writeToolLine(mixed, { origin: "task", runId: "run_t", server: "acme-search", quantity: "7" });
+    writeToolLine(mixed, {
+      ...runLine,
+      server: "acme-search",
+      quantity: "5",
+      workspaceId: "ws_00aaaaaaaaaaaaaa",
+    });
+    const range = { from: "2026-04-01", to: "2026-04-30" };
+    const ws = "ws_0076759dbbe19fcc";
+
+    const before = ledgerUsageByRun(plain, new Set(["run_t"]), range, ws).get("run_t");
+    const after = ledgerUsageByRun(mixed, new Set(["run_t"]), range, ws).get("run_t");
+    if (!before || !after) throw new Error("the run was not metered");
+    expect(before.toolUsage).toEqual([]);
+    expect({ ...after, toolUsage: [] }).toEqual(before);
+    expect(after.toolUsage).toEqual([
+      {
+        server: "acme-search",
+        meter: "search.request",
+        unit: "request",
+        quantity: "1.3",
+        cost: { amount: "0.8", unit: "USD" },
+        entries: 3,
+        unpricedEntries: 0,
+      },
+      {
+        server: "acme-search",
+        meter: "search.request",
+        unit: "request",
+        quantity: "2",
+        entries: 1,
+        unpricedEntries: 1,
+      },
+    ]);
+  });
+
+  it("meter a run that wrote only tool lines, with no tokens and no cost", () => {
+    const dir = makeTmpDir();
+    writeToolLine(dir, { origin: "task", conversationId: undefined, runId: "run_only" });
+    const metered = ledgerUsageByRun(dir, new Set(["run_only"]), {
+      from: "2026-04-01",
+      to: "2026-04-30",
+    }).get("run_only");
+    expect(metered).toMatchObject({ inputTokens: 0, outputTokens: 0, costUsd: 0 });
+    expect(metered?.firstAt).toBe("2026-04-10T12:00:00Z");
+    expect(metered?.toolUsage.map((row) => row.quantity)).toEqual(["1"]);
+  });
 });
 
 describe("tool usage grouped by toolGroupBy", () => {
