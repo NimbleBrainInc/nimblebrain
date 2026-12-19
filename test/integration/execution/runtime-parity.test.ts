@@ -716,7 +716,8 @@ describe("a later turn sends each earlier head back unchanged", () => {
     const recorded: AgentRuntime = {
       ...scripted,
       execute(run, runIo) {
-        runs.push(structuredClone(run.messages));
+        // The first turn's title runs beside it as an internal run: not a turn.
+        if (!run.internal) runs.push(structuredClone(run.messages));
         return scripted.execute(run, runIo);
       },
     };
@@ -807,7 +808,8 @@ describe("reasoning the agent closes with its metadata", () => {
         {
           ...scripted,
           execute(run, runIo) {
-            runs.push(structuredClone(run.messages));
+            // The first turn's title runs beside it as an internal run: not a turn.
+            if (!run.internal) runs.push(structuredClone(run.messages));
             return scripted.execute(run, runIo);
           },
         },
@@ -988,7 +990,12 @@ describe("an attachment keeps files__read within reach", () => {
     const recorded: AgentRuntime = {
       ...scripted,
       execute(run, runIo) {
-        runs.push({ messages: structuredClone(run.messages), tools: run.tools.map((t) => t.name) });
+        // The first turn's title runs beside it as an internal run: not a turn.
+        if (!run.internal)
+          runs.push({
+            messages: structuredClone(run.messages),
+            tools: run.tools.map((t) => t.name),
+          });
         return scripted.execute(run, runIo);
       },
     };
@@ -1111,7 +1118,8 @@ describe.each(Object.entries(UNRUN_CALLS))(
             {
               ...scripted,
               execute(run, runIo) {
-                runs.push(structuredClone(run.messages));
+                // The first turn's title runs beside it as an internal run: not a turn.
+                if (!run.internal) runs.push(structuredClone(run.messages));
                 return scripted.execute(run, runIo);
               },
             },
@@ -1144,7 +1152,8 @@ describe.each(Object.entries(UNRUN_CALLS))(
             {
               ...scripted,
               execute(run, runIo) {
-                runs.push(structuredClone(run.messages));
+                // The first turn's title runs beside it as an internal run: not a turn.
+                if (!run.internal) runs.push(structuredClone(run.messages));
                 return scripted.execute(run, runIo);
               },
             },

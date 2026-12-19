@@ -395,7 +395,7 @@ describe("PostHogEventSink on an identified deployment", () => {
     sink.addBuiltinSources(["tasks", "crm"]);
     // `linear` is the workspace's from the catalog; `gmail` is the person's own
     // plugin from the catalog; anything else was added by URL.
-    sink.setConnectorResolver(async (owner, serverName) => {
+    sink.setConnectorCatalogIds((owner, serverName) => {
       if ("workspaceId" in owner) return serverName === "linear" ? "app.linear/linear" : undefined;
       return owner.userId === "usr_1" && serverName === "gmail" ? "com.google/gmail" : undefined;
     });
@@ -889,7 +889,7 @@ describe("PostHogEventSink on an identified deployment", () => {
 
   it("sends no names at all when the deployment does not identify", async () => {
     const { mock, sink } = createTestSetup();
-    sink.setConnectorResolver(async () => "app.linear/linear");
+    sink.setConnectorCatalogIds(() => "app.linear/linear");
     sink.emit(
       engineEvent("run.start", runStartPayload({ runId: "r1", model: "anthropic:claude-x" })),
     );

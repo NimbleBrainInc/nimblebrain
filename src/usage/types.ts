@@ -236,6 +236,13 @@ export interface ToolUsageLedgerEntry {
   labels?: Record<string, string>;
   /** The tool source the call went to: the connector's server name. */
   server: string;
+  /**
+   * The connector's catalog id, when it is a catalog entry's server: stamped
+   * when the line is written, since its install record may be gone by the time
+   * the line is read. Usage groups by it across installs. Absent for a custom
+   * connector.
+   */
+  connector?: string;
   /** The tool's bare name on that server. */
   tool: string;
   meter: string;
@@ -271,6 +278,13 @@ export interface CallLedgerEntry {
   labels?: Record<string, string>;
   /** The tool source the call went to: the connector's server name. */
   server: string;
+  /**
+   * The connector's catalog id, when it is a catalog entry's server: stamped
+   * when the line is written, since its install record may be gone by the time
+   * the line is read. Usage groups by it across installs. Absent for a custom
+   * connector.
+   */
+  connector?: string;
   /** The tool's bare name on that server. */
   tool: string;
   /** Whether the call succeeded: false for an `isError` result or a thrown call. */

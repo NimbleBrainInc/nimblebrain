@@ -526,6 +526,10 @@ export async function startConnectorSource(
     wrappedCallback,
   );
 
+  // The catalog decides the transport's sign-in handling, which applies only
+  // with an OAuth provider, and the connection's catalog identity, which
+  // always does.
+  const { catalogId, ...catalogTransport } = await catalogTransportOptions(ref, owner);
   const source = new McpSource(
     sourceName,
     {
@@ -536,7 +540,8 @@ export async function startConnectorSource(
         (await resolveRefTransport(ref, opts.readCatalog, owner)).transportConfig,
       allowInsecure: opts?.allowInsecureRemotes === true,
       authProvider,
-      ...(authProvider ? await catalogTransportOptions(ref, owner) : {}),
+      ...(authProvider ? catalogTransport : {}),
+      ...(catalogId ? { catalogId } : {}),
       // A restart that reconnects tells the lifecycle, so a connection recorded
       // `dead` by a failed start reads `running` once `HealthMonitor` (or an
       // inline recovery) heals it. The first successful start notifies from

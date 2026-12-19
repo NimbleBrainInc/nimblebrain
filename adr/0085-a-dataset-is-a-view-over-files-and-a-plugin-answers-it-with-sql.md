@@ -60,11 +60,14 @@ are. Each caller's tables are walled to its workspace and owner, as files are.
   of an instance that turns files off. With no files implementation bound, the host does
   not offer the datasets tools.
 
-### Two tools
+### The tools
 
 - **`describe`** answers what a table holds: its columns, how each looks, its row count,
   sample rows, and the rows that look like headings or totals.
 - **`query`** runs one `SELECT` over up to five named tables and answers the rows, bounded.
+- **`chart`** runs the same `SELECT` and answers its result as the data of a layout the
+  plugin publishes, which the host draws (ADR-0087). The model names the columns to draw
+  and never writes the rows out to draw them.
 
 **The description comes from the same load the query runs over**, so every column name it
 gives is one the query accepts. **It calls out heading and total rows**, because a sum
@@ -125,8 +128,6 @@ bound, both behave as they do today.
 - **Saved datasets**: a named definition (its files, header rows, notes such as "ignore
   total rows", and saved queries) to run again on next month's export. It adds tools in a
   minor and stores no rows.
-- **A chart of a result**, drawn from the query and a chart description, so rows never
-  pass through the model to be drawn.
 - **A result saved as a file**: this handoff in reverse.
 - **A connector's large result kept as a file.** One kept as a CSV is then queryable with no
   further work here.

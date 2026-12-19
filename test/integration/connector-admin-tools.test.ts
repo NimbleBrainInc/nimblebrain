@@ -41,6 +41,7 @@ import { devProvider } from "../helpers/dev-provider.ts";
 import { createEchoModel, type EchoModelResponse } from "../helpers/echo-model.ts";
 import { type FixtureCall, marked, startLifecycleSource } from "../helpers/lifecycle-server.ts";
 import { newMcpClient } from "../helpers/mcp-client.ts";
+import { isTitleCall } from "../helpers/mock-model.ts";
 import { seedWorkspace } from "../helpers/test-workspace.ts";
 
 const ADMIN_WS = "ws_003eba8844413cd9";
@@ -115,6 +116,8 @@ function queuedModel(): LanguageModelV4 {
   return {
     ...echo,
     doStream: async (options: LanguageModelV4CallOptions) => {
+      // The first turn's title runs beside it on the same model, offered no tools.
+      if (isTitleCall(options)) return echo.doStream(options);
       const next = responses.shift();
       return (next ? createEchoModel({ responses: [next] }) : echo).doStream(options);
     },

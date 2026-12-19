@@ -1,5 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { StaticToolRouter } from "../../../src/adapters/static-router.ts";
+import { agentRuntimeFailuresTotal } from "../../../src/api/metrics.ts";
+import type { StoredMessage } from "../../../src/conversation/types.ts";
 import type { EngineEvent } from "../../../src/engine/types.ts";
 import { createAcpRuntime } from "../../../src/execution/acp/acp-runtime.ts";
 import { createNimbleBrainAgentDriver } from "../../../src/execution/acp/drivers/nimblebrain-agent.ts";
@@ -14,6 +16,9 @@ import {
   AgentRuntimeError,
 } from "../../../src/execution/agent-runtime-error.ts";
 import type { ResolvedRun } from "../../../src/execution/types.ts";
+import { generateTitle } from "../../../src/history/auto-title.ts";
+import { compactConversationMessages } from "../../../src/history/compaction.ts";
+import { completeOnRuntime } from "../../../src/runtime/aux-run.ts";
 import { rejectionOf } from "../../helpers/acp/rejection.ts";
 import { freePort, type ServedWorker, startWorker } from "../../helpers/acp/worker.ts";
 import { type FakeAnthropic, startFakeAnthropic } from "../../helpers/fake-anthropic.ts";
@@ -214,5 +219,86 @@ describe("the wait between tries", () => {
   test("is never shorter than the worker's Retry-After, held to the cap", () => {
     expect(busyDelay(at(0), 0, 1_000)).toBe(1_000);
     expect(busyDelay(at(0), 0, 60_000)).toBe(4_000);
+  });
+});
+
+/** `nb_agent_runtime_failures_total{code="agent_busy", source}`. */
+async function busyCount(source: string): Promise<number> {
+  const metric = await agentRuntimeFailuresTotal.get();
+  return (
+    metric.values.find((v) => v.labels.code === "agent_busy" && v.labels.source === source)
+      ?.value ?? 0
+  );
+}
+
+// The door's own model work (ADR-0088) runs as an internal run, which never
+// waits for a worker: a full pool fails it at once, the title falls back to one
+// cut from the message, the fold is skipped, and the failure counts under its
+// work's source.
+describe("the door's own model work on a full pool", () => {
+  test("a title tries each worker once, waits for none, and falls back", async () => {
+    const scripted = refusing(() => atCapacity());
+    const clock = fakeClock();
+    const before = await busyCount("title");
+    const started = performance.now();
+
+    const title = await generateTitle(
+      completeOnRuntime({
+        runtime: runtimeFor(scripted.fetch, clock),
+        model: MODEL,
+        source: "title",
+      }),
+      "Plan the quarterly review with the finance team",
+      "",
+    );
+
+    expect(title).toBe("Plan the quarterly review with the finance team");
+    expect(clock.waits).toEqual([]);
+    expect(scripted.newConnections()).toBe(1);
+    expect(performance.now() - started).toBeLessThan(5_000);
+    expect(await busyCount("title")).toBe(before + 1);
+  });
+
+  test("a fold is skipped, and the turn keeps its full history", async () => {
+    const scripted = refusing(() => atCapacity());
+    const clock = fakeClock();
+    const before = { compaction: await busyCount("compaction"), turn: await busyCount("turn") };
+    const history: StoredMessage[] = [];
+    for (let i = 0; i < 6; i++) {
+      history.push({
+        role: "user",
+        content: [{ type: "text", text: `question ${i} ${"x".repeat(4_000)}` }],
+        timestamp: new Date(Date.UTC(2026, 0, 1, 0, i)).toISOString(),
+      });
+      history.push({
+        role: "assistant",
+        content: [{ type: "text", text: `answer ${i} ${"y".repeat(4_000)}` }],
+        timestamp: new Date(Date.UTC(2026, 0, 1, 0, i, 30)).toISOString(),
+      });
+    }
+    const errors: unknown[] = [];
+    const folded: unknown[] = [];
+
+    const out = await compactConversationMessages(
+      completeOnRuntime({
+        runtime: runtimeFor(scripted.fetch, clock),
+        model: MODEL,
+        source: "compaction",
+      }),
+      history,
+      {
+        budget: 2_000,
+        now: new Date().toISOString(),
+        onEvent: (e) => folded.push(e),
+        onError: (err) => errors.push(err),
+      },
+    );
+
+    expect(out).toBe(history);
+    expect(folded).toEqual([]);
+    expect((errors[0] as AgentRuntimeError).code).toBe("agent_busy");
+    expect(clock.waits).toEqual([]);
+    expect(await busyCount("compaction")).toBe(before.compaction + 1);
+    expect(await busyCount("turn")).toBe(before.turn);
   });
 });

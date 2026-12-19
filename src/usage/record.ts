@@ -26,6 +26,10 @@
  * and increments, and knows nothing about request scoping.
  */
 import { type LlmUsageSource, recordLlmUsage, recordToolUsageReport } from "../api/metrics.ts";
+import {
+  type ConnectorCatalogIds,
+  sourceCatalogId,
+} from "../connectors/catalog/connector-identity.ts";
 import { log } from "../observability/log.ts";
 import { getRequestContext } from "../runtime/request-context.ts";
 import { splitInnerToolName } from "../util/tool-name.ts";
@@ -199,11 +203,15 @@ export interface ToolUsageAttribution {
  * belongs to no chat or task run. A
  * report with no user or no workspace is logged and kept off the ledger, as a
  * model call is; the counter still counts it.
+ *
+ * `catalogIds` names the connector the source is, from where the caller knows
+ * its live connectors; each line carries that catalog id as `connector`.
  */
 export function recordToolUsage(
   name: string,
   items: readonly ToolUsageItem[],
   attribution?: ToolUsageAttribution,
+  catalogIds?: ConnectorCatalogIds,
 ): void {
   if (items.length === 0) return;
   const { sourcePrefix: server, bareToolName: tool } = splitInnerToolName(name);
@@ -212,7 +220,8 @@ export function recordToolUsage(
   const base = toolCallBase(server, tool, attribution, "tool usage report");
   if (!base) return;
   const clientName = attribution?.clientName;
-  for (const item of items) ledger.append(toolLine({ kind: "tool", ...base }, item, clientName));
+  const stamped = withConnector(base, catalogIds);
+  for (const item of items) ledger.append(toolLine({ kind: "tool", ...stamped }, item, clientName));
 }
 
 /** What the host observed of one completed connector call. */
@@ -229,12 +238,13 @@ export interface ToolCallOutcome {
  * call; this attributes it exactly as `recordToolUsage` attributes a report: a
  * run's call from the ambient request context, a door's from `attribution`, as
  * `direct`. A call with no user or no workspace is logged and kept off the
- * ledger.
+ * ledger. `catalogIds` stamps `connector` as on a report's lines.
  */
 export function recordToolCall(
   name: string,
   outcome: ToolCallOutcome,
   attribution?: ToolUsageAttribution,
+  catalogIds?: ConnectorCatalogIds,
 ): void {
   if (!ledger) return;
   const { sourcePrefix: server, bareToolName: tool } = splitInnerToolName(name);
@@ -243,13 +253,30 @@ export function recordToolCall(
   const clientName = attribution?.clientName;
   const entry: CallLedgerEntry = {
     kind: "call",
-    ...base,
+    ...withConnector(base, catalogIds),
     ok: outcome.ok,
     ms: Math.max(0, Math.round(outcome.ms)),
     reported: outcome.reported,
     ...(clientName ? { clientName } : {}),
   };
   ledger.append(entry);
+}
+
+/** The attribution a tool call's lines share. */
+type ToolCallBase = Omit<CallLedgerEntry, "kind" | "ok" | "ms" | "reported" | "clientName">;
+
+/**
+ * The call's base with its connector's catalog id, when the source is a
+ * catalog entry's server. `catalogIds` reads the identity decided when the
+ * connector was seeded or started, so the lookup is synchronous and the line
+ * is written once, with or without it.
+ */
+function withConnector(
+  base: ToolCallBase,
+  catalogIds: ConnectorCatalogIds | undefined,
+): ToolCallBase {
+  const connector = sourceCatalogId(catalogIds, base.server, base);
+  return connector ? { ...base, connector } : base;
 }
 
 /**
@@ -261,7 +288,7 @@ function toolCallBase(
   tool: string,
   attribution: ToolUsageAttribution | undefined,
   what: string,
-): Omit<CallLedgerEntry, "kind" | "ok" | "ms" | "reported" | "clientName"> | null {
+): ToolCallBase | null {
   const ctx = getRequestContext();
   const userId = attribution ? attribution.userId : ctx?.identity?.id;
   const workspaceId = attribution ? attribution.workspaceId : ctx?.workspaceId;

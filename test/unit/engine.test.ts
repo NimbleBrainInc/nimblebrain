@@ -2702,12 +2702,20 @@ describe("AgentEngine", () => {
       return { content: [{ type: "text", text: "done" }], inputTokens: 10, outputTokens: 5 };
     });
 
-    const engine = makeEngine(model);
+    const noop: ToolSchema = {
+      name: "noop",
+      description: "Does nothing",
+      inputSchema: { type: "object", properties: {} },
+    };
+    const engine = makeEngine(model, {
+      schemas: [noop],
+      handler: () => ({ content: [], isError: false }),
+    });
     await engine.run(
       { ...defaultConfig, maxIterations: 1 },
       "You are helpful.",
       [{ role: "user", content: [{ type: "text", text: "Go" }] }],
-      [],
+      [noop],
     );
 
     // The hint MERGES into the existing user turn (two content blocks), rather
@@ -2725,6 +2733,31 @@ describe("AgentEngine", () => {
     // System prompt untouched.
     const system = capturedPrompt.find((m) => m.role === "system") as { content: string };
     expect(system.content).not.toContain("final step");
+  });
+
+  it("a run offered no tools is one plain call: no final-step hint", async () => {
+    // The door's own model work (an internal run): a system prompt and one
+    // text, no tools, one iteration. The hint speaks of tools and would change
+    // the work's prompt.
+    let capturedPrompt: Array<{ role: string; content: unknown }> = [];
+    let capturedTools: unknown[] | undefined;
+    const model = createMockModel((opts) => {
+      capturedPrompt = opts.prompt as Array<{ role: string; content: unknown }>;
+      capturedTools = opts.tools;
+      return { content: [{ type: "text", text: "A Title" }], inputTokens: 10, outputTokens: 5 };
+    });
+    const result = await makeEngine(model).run(
+      { ...defaultConfig, maxIterations: 1, thinking: { mode: "off" } },
+      "Title it.",
+      [{ role: "user", content: [{ type: "text", text: "transcript" }] }],
+      [],
+    );
+    expect(result.output).toBe("A Title");
+    expect(result.iterations).toBe(1);
+    expect(capturedTools ?? []).toEqual([]);
+    expect(capturedPrompt.map((m) => m.role)).toEqual(["system", "user"]);
+    expect(JSON.stringify(capturedPrompt)).not.toContain("final step");
+    expect(capturedPrompt.at(-1)?.content).toEqual([{ type: "text", text: "transcript" }]);
   });
 
   it("test_final_step_after_tools_carries_reminder_in_last_tool_result_not_a_user_message", async () => {

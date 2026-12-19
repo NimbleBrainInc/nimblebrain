@@ -6,7 +6,9 @@ Questions about spreadsheets and CSV files, answered with SQL: an
 [DuckDB](https://duckdb.org).
 
 An agent calls `describe` to see a table's columns, rows and totals, then `query` with one
-`SELECT`. The whole file is read; only the result reaches the model. CSV, TSV and XLSX are read,
+`SELECT`, or `chart` to have the host draw the result (a bar, line or point chart, as an
+[A2UI](https://github.com/google/A2UI) layout the server publishes). The whole file is read;
+only the result reaches the model. CSV, TSV and XLSX are read,
 every cell as text.
 
 ## Run it

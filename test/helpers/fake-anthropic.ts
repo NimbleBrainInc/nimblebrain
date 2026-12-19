@@ -9,12 +9,27 @@
  * same reply, so two runtimes pointed at it see the same model.
  */
 
+import { TITLE_PROMPT_PREFIX } from "./mock-model.ts";
+
 interface MessagesRequest {
+  system?: string | { type: string; text?: string }[];
+  thinking?: unknown;
+  model?: string;
   tools?: { name: string }[];
   messages: {
     role: string;
     content: string | { type: string; content?: unknown; text?: string }[];
   }[];
+}
+
+/**
+ * Whether a request writes a conversation's title: the door's own model work,
+ * which runs beside a conversation's first turn (`src/history/auto-title.ts`),
+ * so a test that counts a turn's requests leaves it out.
+ */
+export function isTitleRequest(body: Pick<MessagesRequest, "system">): boolean {
+  const system = typeof body.system === "string" ? body.system : body.system?.[0]?.text;
+  return system?.startsWith(TITLE_PROMPT_PREFIX) ?? false;
 }
 
 export interface FakeAnthropic {

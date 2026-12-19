@@ -65,11 +65,9 @@ export interface RuntimeCapabilities {
    * subscription), which bills its calls elsewhere: the catalog has no rates
    * for the id, so it costs $0 (`costBreakdown`), and a run the agent reports
    * no per-call usage for is not priced at a provider's rates. It holds whether the agent runs a model of its own or the
-   * run's (`modelProvider`). Such a runtime also executes the door's own model
-   * work (a title, a history fold's summary) as runs, because nothing else can
-   * spend that access (`Runtime.completeOnRuntime`); the agent picks the model
-   * for that work. Absent: the runtime calls the run's model, and the door
-   * calls it too.
+   * run's (`modelProvider`). The door's own model work (a title, a history
+   * fold's summary) on such a runtime keeps the model its agent picks for that
+   * work (`src/runtime/aux-run.ts`). Absent: the runtime calls the run's model.
    */
   ownModel?: string;
   /**
@@ -129,8 +127,10 @@ export interface ResolvedRun {
   modelCredential?: string;
   /**
    * The door's own model work (a title, a history summary), not a turn: no
-   * tools, one iteration, no conversation (`src/runtime/aux-run.ts`). A
-   * runtime may run it on a cheaper path (a faster model, no tool connection).
+   * tools, one iteration, no conversation, thinking off
+   * (`src/runtime/aux-run.ts`). It never waits for a worker with room: a pool
+   * at capacity fails it at once, and the door falls back. A runtime may run
+   * it on a cheaper path (a faster model, no tool connection).
    */
   internal?: boolean;
 }

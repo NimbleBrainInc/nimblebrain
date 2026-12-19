@@ -3,8 +3,10 @@
  * brings each file a call names in through the files contract before the call
  * reaches it (`contracts/datasets/CONTRACT.md` §5).
  *
- * - Agents and the door see `datasets__describe` and `datasets__query` only;
- *   the private tools are hidden and refused.
+ * - Agents and the door see `datasets__describe`, `datasets__query` and
+ *   `datasets__chart` only; the private tools are hidden and refused.
+ * - A chart is a call with a layout view: the host reads the layout from the
+ *   plugin, the result's data draws it, and the model reads the rows.
  * - A call's file is resolved as its caller on every call: another owner's
  *   file, and one its owner deleted between two calls, answer `file_not_found`
  *   whatever the plugin still holds.
@@ -20,6 +22,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { type ServerHandle, startServer } from "../../src/api/server.ts";
+import { callView } from "../../src/engine/call-view.ts";
 import type { ToolResult } from "../../src/engine/types.ts";
 import { DEV_IDENTITY } from "../../src/identity/providers/dev.ts";
 import { loadContracts } from "../../src/plugins/contracts.ts";
@@ -117,6 +120,7 @@ describe("the default binding", () => {
     const names = (await runtime.listToolsForWorkspace(WS, OWNER.id)).map((t) => t.name);
     expect(names).toContain("datasets__describe");
     expect(names).toContain("datasets__query");
+    expect(names).toContain("datasets__chart");
     for (const tool of PRIVATE_TOOLS) expect(names).not.toContain(`datasets__${tool}`);
     const refused = await callDatasets("begin_load", {
       file: { id: "fl_x", filename: "x.csv", mimeType: "text/csv", size: 1 },
@@ -127,7 +131,11 @@ describe("the default binding", () => {
 
   it("reads every pointer the contract document marks, and no list of its own", () => {
     const loads = loadContracts().get("ai.nimblebrain.datasets")?.loads;
-    expect(loads).toEqual({ describe: ["/file"], query: ["/tables/*/file"] });
+    expect(loads).toEqual({
+      describe: ["/file"],
+      query: ["/tables/*/file"],
+      chart: ["/tables/*/file"],
+    });
   });
 
   it("ships the plugin's guide as a skill bound to its tools", () => {
@@ -236,6 +244,94 @@ describe("a call that names files", () => {
   });
 });
 
+describe("a chart", () => {
+  const BY_SITE =
+    "SELECT site, sum(try_cast(replace(amount, ',', '') AS decimal(18,2))) AS spent " +
+    "FROM t GROUP BY site ORDER BY site";
+
+  it("is a call with a layout view the host reads from the plugin", async () => {
+    const tools = await runtime.listToolsForWorkspace(WS, OWNER.id);
+    const tool = tools.find((t) => t.name === "datasets__chart");
+    const view = callView(tool?.meta);
+    expect(view).toEqual({ kind: "layout", uris: ["a2ui://datasets/chart"] });
+
+    const res = await fetch(`${base}/v1/workspaces/${WS}/resources/read`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ server: "datasets", uri: "a2ui://datasets/chart" }),
+    });
+    expect(res.status).toBe(200);
+    const { contents } = (await res.json()) as {
+      contents: Array<{ uri: string; mimeType?: string; text?: string }>;
+    };
+    expect(contents[0]?.mimeType).toBe("application/a2ui+json");
+    const layout = JSON.parse(contents[0]?.text ?? "null") as Array<Record<string, unknown>>;
+    expect(layout.map((message) => Object.keys(message).sort())).toEqual([
+      ["createSurface", "version"],
+      ["updateComponents", "version"],
+    ]);
+  });
+
+  it("draws the result, its file brought in, and the model reads the rows", async () => {
+    const file = await seed("chart.csv", LEDGER);
+    const result = await callDatasets("chart", {
+      tables: [{ name: "t", file: `files://${file.id}` }],
+      sql: BY_SITE,
+      mark: "bar",
+      x: "site",
+      y: ["spent"],
+    });
+    expect(result.isError).toBeFalsy();
+    const drawn = result.structuredContent as {
+      title: string;
+      rowCount: number;
+      view: { chart: { data: { values: unknown[] } }; caption: string };
+    };
+    expect(drawn.title).toBe("spent by site");
+    expect(drawn.view.caption).toBe("2 rows");
+    expect(drawn.view.chart.data.values).toEqual([
+      { x: "North", y0: 300.75 },
+      { x: "South", y0: 1050 },
+    ]);
+    // The text is the plugin's own, for the model: the rows, and none of the drawing.
+    const told = JSON.parse(text(result)) as Record<string, unknown>;
+    expect(told.rows).toEqual([
+      ["North", "300.75"],
+      ["South", "1050.00"],
+    ]);
+    expect(told.chart).toEqual({ mark: "bar", title: "spent by site" });
+    expect(told.view).toBeUndefined();
+    expect(result.content).toHaveLength(1);
+  });
+
+  it("answers a chart that cannot be drawn as invalid_input, naming the columns", async () => {
+    const file = await seed("undrawn.csv", LEDGER);
+    const { code, error } = failure(
+      await callDatasets("chart", {
+        tables: [{ name: "t", file: `files://${file.id}` }],
+        sql: BY_SITE,
+        mark: "bar",
+        x: "site",
+        y: ["amount"],
+      }),
+    );
+    expect(code).toBe("invalid_input");
+    expect(error).toContain('"site", "spent"');
+  });
+
+  it("answers another owner's file as absent", async () => {
+    const file = await seed("theirs.csv", LEDGER);
+    const call = {
+      tables: [{ name: "t", file: `files://${file.id}` }],
+      sql: BY_SITE,
+      mark: "bar",
+      x: "site",
+      y: ["spent"],
+    };
+    expect(failure(await callDatasets("chart", call, OTHER)).code).toBe("file_not_found");
+  });
+});
+
 describe("the MCP door", () => {
   it("lists the public tools and answers a call, its file brought in", async () => {
     const file = await seed("door.csv", LEDGER);
@@ -244,6 +340,7 @@ describe("the MCP door", () => {
       const names = (await client.listTools()).tools.map((t) => t.name);
       expect(names).toContain("datasets__describe");
       expect(names).toContain("datasets__query");
+      expect(names).toContain("datasets__chart");
       for (const tool of PRIVATE_TOOLS) expect(names).not.toContain(`datasets__${tool}`);
       const result = await client.callTool({
         name: "datasets__query",

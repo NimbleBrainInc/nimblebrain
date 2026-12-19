@@ -25,6 +25,7 @@ import { Runtime } from "../../../src/runtime/runtime.ts";
 import { onScriptedAgent } from "../../helpers/acp/scripted-model-agent.ts";
 import { postChatTurn } from "../../helpers/chat-turn.ts";
 import { devProvider } from "../../helpers/dev-provider.ts";
+import { isTitleCall, TEST_TITLE } from "../../helpers/mock-model.ts";
 import { provisionTestWorkspace, TEST_WORKSPACE_ID } from "../../helpers/test-workspace.ts";
 
 /**
@@ -50,8 +51,10 @@ function createRecordingModel(
       throw new Error("doGenerate not used in this test");
     },
     async doStream(options: LanguageModelV4CallOptions) {
-      prompts.push(options.prompt);
-      const turn = scripted[i++] ?? scripted[scripted.length - 1]!;
+      // The first turn's title runs beside it on the same model: not a turn's call.
+      const title = isTitleCall(options);
+      if (!title) prompts.push(options.prompt);
+      const turn = title ? { text: TEST_TITLE } : (scripted[i++] ?? scripted[scripted.length - 1]!);
       const stream = new ReadableStream<LanguageModelV4StreamPart>({
         start(controller) {
           controller.enqueue({ type: "stream-start", warnings: [] });

@@ -24,7 +24,7 @@ export const CONTRACT = {
     "matches every element of an array), the files the host brings in before it sends the call. " +
     "Normative rules: contracts/datasets/CONTRACT.md in the NimbleBrain repository.",
   contract: "ai.nimblebrain.datasets",
-  version: "1.0",
+  version: "1.1",
   cardinality: "singleton",
   tools: {
     describe: {
@@ -34,6 +34,12 @@ export const CONTRACT = {
       loads: ["/file"],
     },
     query: {
+      visibility: "public",
+      unattended: "allowed",
+      annotations: READ_ONLY,
+      loads: ["/tables/*/file"],
+    },
+    chart: {
       visibility: "public",
       unattended: "allowed",
       annotations: READ_ONLY,
@@ -96,7 +102,7 @@ export const CONTRACT = {
       {
         code: "invalid_input",
         meaning:
-          "The arguments do not match the tool's input schema, or a rule the schema cannot state (two tables of one name, a headerRow past the last row).",
+          "The arguments do not match the tool's input schema, or a rule the schema cannot state (two tables of one name, a headerRow past the last row, a chart column the result does not have or a y value that is not a number).",
       },
       { code: "unknown_tool", meaning: "No tool by that name, public or private." },
     ],

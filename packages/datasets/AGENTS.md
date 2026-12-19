@@ -1,10 +1,11 @@
 # Datasets plugin
 
 Scope: `packages/datasets/`. An implementation of the datasets contract
-(`contracts/datasets/CONTRACT.md`, `ai.nimblebrain.datasets` 1.0): an Agent Plugin with one MCP
-server that answers SQL over spreadsheets and CSV files with DuckDB, and its skill. It has no
-screen. The runtime binds it by default and brings each file a call names in before the call
-(CONTRACT.md §5, `src/datasets/AGENTS.md`). How to run it standalone is in `README.md`.
+(`contracts/datasets/CONTRACT.md`, `ai.nimblebrain.datasets` 1.1): an Agent Plugin with one MCP
+server that answers SQL over spreadsheets and CSV files with DuckDB and draws a result as a
+chart, and its skill. It has no screen. The runtime binds it by default and brings each file a
+call names in before the call (CONTRACT.md §5, `src/datasets/AGENTS.md`). How to run it
+standalone is in `README.md`.
 
 ## Boundaries
 
@@ -62,10 +63,40 @@ screen. The runtime binds it by default and brings each file a call names in bef
 - `rowid` is a row's place in the table because rows are copied in the grid's order. The answer's
   `row` and the guide's fill-down rest on it.
 
+## The chart (`src/chart.ts`)
+
+- **`chart` is `query` and a drawing of its result.** It runs nothing of its own: the wall, the
+  limits and the bound are `query`'s.
+- **The layout is fixed and the answer is its data.** `tools/list` names `a2ui://datasets/chart`
+  under `_meta["org.a2ui/ui"]`, `resources/read` serves it, and it binds the answer's `title`
+  and `view`. A host draws it with its own renderer; this package ships no drawing code. Change
+  the layout and what `buildChart` answers together.
+- **A column's name is a title, never a field.** Rows are written under the chart's own keys
+  (`x`, `y0`…, `s`), because Vega-Lite reads a dot, a bracket or a quote in a field name as a
+  path, and a result's column is named any text (`sum("Amount")`).
+- **Several `y` are layers, each naming its series by a constant**, and bars sit side by side,
+  never stacked: stacking adds up measures that are not parts of one whole.
+- **A `y` that is not a number refuses the call.** Never drop it, strip it or read it with
+  `Number()` alone (`0x10`, `Infinity`): a chart missing a value looks complete. One past what a
+  number holds (`1e309`) refuses too: it is read as Infinity, which JSON sends as null. Such an
+  `x` is a label.
+- **An `x` label is the result's own text, never trimmed or folded.** Two values SQL keeps apart
+  are two places on the axis; marks given one place stack into a figure the result does not hold.
+  Only reading a number ignores the spaces around it.
+- **The text for the model is not the output as JSON** (`Worded`, `src/tools.ts`): the model
+  reads the rows as `query` answers them, and the output holds them once, inside `view`. The
+  output is about the result's size plus the keys of each row, and a host keeps a view to
+  redraw only under its own bound.
+
 ## Tests
 
 - `test/integration/datasets-plugin-conformance.test.ts`: the contract's runner against this
   server over stdio, its options and its process.
-- `test/integration/datasets-questions.test.ts`: the contract's twelve questions (§9) over a
+- `test/integration/datasets-questions.test.ts`: the contract's questions (§9) over a
   generated ledger, as CSV and as XLSX, against answers computed without the engine.
 - `test/unit/plugins/datasets-plugin.test.ts`: reading, header finding, names, the cache.
+- `test/unit/plugins/datasets-chart.test.ts`: what a chart draws and refuses.
+- `src/platform/views/ui/src/datasets-chart.test.ts`: each kind of chart this plugin writes,
+  drawn by the host's renderer. Change `buildChart` and run it (`bun run test:platform-apps`).
+- `test/integration/datasets-plugin-default.test.ts`: the chart through the runtime, as a call
+  with a layout view.

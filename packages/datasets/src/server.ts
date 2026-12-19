@@ -29,6 +29,7 @@ import {
   toolError,
   toolVisibility,
 } from "../../server-sdk/src/index.ts";
+import { A2UI_EXTENSION, A2UI_MIME_TYPE, CHART_LAYOUT, CHART_LAYOUT_URI } from "./chart.ts";
 import {
   CONTRACT,
   checkInput,
@@ -40,7 +41,16 @@ import {
   type Tool,
 } from "./contract.ts";
 import type { Caller } from "./held.ts";
-import { beginLoad, completeLoad, deleteWorkspace, describe, type Env, query } from "./tools.ts";
+import {
+  beginLoad,
+  chart,
+  completeLoad,
+  deleteWorkspace,
+  describe,
+  type Env,
+  query,
+  Worded,
+} from "./tools.ts";
 
 export const SERVER_NAME = "datasets";
 
@@ -50,12 +60,25 @@ type Handlers = {
     caller: Caller,
     input: Input<T>,
     signal?: AbortSignal,
-  ) => Output<T> | Promise<Output<T>>;
+  ) => Answer<T> | Promise<Answer<T>>;
+};
+
+/** A tool's output, with its own text for a model when that is not the output as JSON. */
+type Answer<T extends Tool> = Output<T> | Worded<Output<T>>;
+
+/**
+ * The layout each tool's result is drawn with, named in its listing so a host that draws
+ * layouts (the MCP extension `org.a2ui/ui`) reads it from `resources/read`.
+ */
+const LAYOUTS: Partial<Record<Tool, string>> = { chart: CHART_LAYOUT_URI };
+const RESOURCES: Record<string, { name: string; text: string }> = {
+  [CHART_LAYOUT_URI]: { name: "Chart", text: JSON.stringify(CHART_LAYOUT) },
 };
 
 const HANDLERS: Handlers = {
   describe,
   query,
+  chart,
   begin_load: beginLoad,
   complete_load: completeLoad,
   delete_workspace: deleteWorkspace,
@@ -88,11 +111,17 @@ async function run<T extends Tool>(
   if ("missing" in scope) {
     return toolError("scope_missing", `the call carries no ${scope.missing} in its host context`);
   }
-  const result = await HANDLERS[tool](env, scope, checked.input, signal);
+  const answer: Answer<T> = await HANDLERS[tool](env, scope, checked.input, signal);
+  const result = answer instanceof Worded ? answer.output : answer;
   const problem = outputError(tool, result);
   if (problem) throw new Error(`the answer fails its schema: ${problem}`);
   return {
-    content: [{ type: "text" as const, text: JSON.stringify(result) }],
+    content: [
+      {
+        type: "text" as const,
+        text: answer instanceof Worded ? answer.text : JSON.stringify(result),
+      },
+    ],
     structuredContent: result,
   };
 }
@@ -122,18 +151,20 @@ export async function callTool(
 export function buildServer(env: Env): Server {
   const server = new Server(
     { name: SERVER_NAME, version: "1.0.0" },
-    { capabilities: { tools: {} }, instructions: guide() },
+    { capabilities: { tools: {}, resources: {} }, instructions: guide() },
   );
 
   server.setRequestHandler("tools/list", async () => ({
     tools: (Object.keys(CONTRACT.tools) as Tool[]).map((name) => {
       const annotations = toolAnnotations(CONTRACT, name);
+      const layout = LAYOUTS[name];
       return {
         name,
         description: DESCRIPTIONS[name],
         inputSchema: contractSchema(CONTRACT, name, "input") as { type: "object" },
         outputSchema: contractSchema(CONTRACT, name, "output") as { type: "object" },
         ...(annotations ? { annotations } : {}),
+        ...(layout ? { _meta: { [A2UI_EXTENSION]: { resourceUri: layout } } } : {}),
       };
     }),
   }));
@@ -144,6 +175,25 @@ export function buildServer(env: Env): Server {
     if (refusal) throw new ProtocolError(refusal.code, refusal.message, refusal.data);
     const { name, arguments: args = {} } = request.params;
     return callTool(env, name, args, context, ctx.mcpReq.signal);
+  });
+
+  server.setRequestHandler("resources/list", async () => ({
+    resources: Object.entries(RESOURCES).map(([uri, { name }]) => ({
+      uri,
+      name,
+      mimeType: A2UI_MIME_TYPE,
+    })),
+  }));
+
+  server.setRequestHandler("resources/read", async (request) => {
+    const { uri } = request.params;
+    const resource = Object.hasOwn(RESOURCES, uri) ? RESOURCES[uri] : undefined;
+    if (!resource) {
+      throw new ProtocolError(ProtocolErrorCode.InvalidParams, `Resource not found: ${uri}`, {
+        uri,
+      });
+    }
+    return { contents: [{ uri, mimeType: A2UI_MIME_TYPE, text: resource.text }] };
   });
 
   return server;

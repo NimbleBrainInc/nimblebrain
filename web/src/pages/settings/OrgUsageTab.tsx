@@ -618,12 +618,6 @@ export function OrgUsageBody({
 // meter's own unit, so nothing here adds quantities across rows: only reported
 // costs are totalled, per currency, beside how many entries had none.
 
-/** Whether a calls row's usage is known: every call reported, some did, or none did. */
-export function usageReportedLabel(row: Pick<UsageToolCalls, "calls" | "reported">): string {
-  if (row.reported === 0) return "Not reported";
-  return row.reported >= row.calls ? "Yes" : "Partly";
-}
-
 /** A tool row's group key as a person reads it. */
 export function toolKeyLabel(
   dimension: ToolDimension,
@@ -750,6 +744,7 @@ export function ToolUsageSection({
                 <ToolUsageRow
                   key={JSON.stringify([
                     row.key ?? null,
+                    row.connector ?? null,
                     row.server,
                     row.meter,
                     row.unit,
@@ -768,7 +763,7 @@ export function ToolUsageSection({
   );
 }
 
-/** Calls per server: how many, how many failed, and whether they reported usage. */
+/** Calls per connector: how many, and how many failed. */
 function ToolCallsTable({
   calls,
   labels,
@@ -789,14 +784,13 @@ function ToolCallsTable({
           <TableHead>Server</TableHead>
           <TableHead className="text-right">Calls</TableHead>
           <TableHead className="text-right">Failed</TableHead>
-          <TableHead className="text-right">Usage reported</TableHead>
         </TableRow>
       </TableHeader>
       <TableBody>
         {calls.map((row) => {
           const label = dimensionLabel ? toolKeyLabel(groupBy, row.key, labels) : null;
           return (
-            <TableRow key={JSON.stringify([row.key ?? null, row.server])}>
+            <TableRow key={JSON.stringify([row.key ?? null, row.connector ?? null, row.server])}>
               {label ? (
                 <TableCell>
                   <div className={row.key == null ? "text-muted-foreground" : "font-medium"}>
@@ -807,10 +801,9 @@ function ToolCallsTable({
                   ) : null}
                 </TableCell>
               ) : null}
-              <TableCell className="font-mono text-xs">{row.server}</TableCell>
+              <TableCell>{row.title}</TableCell>
               <TableCell className="text-right tabular-nums">{formatNumber(row.calls)}</TableCell>
               <TableCell className="text-right tabular-nums">{formatNumber(row.failed)}</TableCell>
-              <TableCell className="text-right">{usageReportedLabel(row)}</TableCell>
             </TableRow>
           );
         })}
@@ -839,7 +832,7 @@ function ToolUsageRow({
           ) : null}
         </TableCell>
       ) : null}
-      <TableCell className="font-mono text-xs">{row.server}</TableCell>
+      <TableCell>{row.title}</TableCell>
       <TableCell className="font-mono text-xs">{row.meter}</TableCell>
       <TableCell className="text-right tabular-nums">
         {formatQuantity(row.quantity, row.unit)}

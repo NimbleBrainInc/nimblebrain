@@ -11,17 +11,30 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Server } from "@modelcontextprotocol/server";
 import { USAGE_META_KEY as SDK_USAGE_META_KEY } from "../../../packages/server-sdk/src/index.ts";
 import usageSchema from "../../../schemas/usage/v1/usage.schema.json";
 import { MetricsEventSink } from "../../../src/adapters/metrics-events.ts";
+import { NoopEventSink } from "../../../src/adapters/noop-events.ts";
 import { StaticToolRouter } from "../../../src/adapters/static-router.ts";
 import { toolUsageReportsTotal } from "../../../src/api/metrics.ts";
+import type {
+  ConnectorCatalogIds,
+  ConnectorRecordsOwner,
+} from "../../../src/connectors/catalog/connector-identity.ts";
+import type { ConnectorCatalogEntry } from "../../../src/connectors/catalog/types.ts";
+import { setInBandAuthErrorsCatalog } from "../../../src/connectors/runtime/in-band-auth-errors.ts";
+import { ConnectorLifecycleManager } from "../../../src/connectors/runtime/lifecycle.ts";
+import type { ConnectorRef } from "../../../src/connectors/runtime/types.ts";
 import { textContent } from "../../../src/engine/content-helpers.ts";
 import { AgentEngine } from "../../../src/engine/engine.ts";
 import { buildToolDoneData, enforceMaxToolResultSize } from "../../../src/engine/tool-call.ts";
 import type { ToolResult, ToolSchema } from "../../../src/engine/types.ts";
+import { IdentityConnectorStore } from "../../../src/identity/connector-store.ts";
 import type { UserIdentity } from "../../../src/identity/provider.ts";
 import { runWithRequestContext } from "../../../src/runtime/request-context.ts";
+import { TelemetryManager } from "../../../src/telemetry/manager.ts";
+import { PostHogEventSink } from "../../../src/telemetry/posthog-sink.ts";
 import { createBuiltinSources } from "../../../src/tools/builtin-sources.ts";
 import { UsageLedger } from "../../../src/usage/ledger.ts";
 import { usageMonthOf, usageShardPath } from "../../../src/usage/paths.ts";
@@ -39,8 +52,13 @@ import {
   withoutUsageReport,
 } from "../../../src/usage/tool-report.ts";
 import { TOOL_USAGE_UNITS, type ToolUsageItem } from "../../../src/usage/types.ts";
+import {
+  installTestCredentialStore,
+  resetTestCredentialStore,
+} from "../../helpers/credential-store.ts";
 import { engineEvent } from "../../helpers/engine-events.ts";
 import { createMockModel } from "../../helpers/mock-model.ts";
+import { type RemoteMcpFixture, startRemoteMcpServer } from "../../helpers/remote-mcp-fixture.ts";
 
 const USER: UserIdentity = {
   id: "usr_1",
@@ -719,5 +737,250 @@ describe("connector call lines", () => {
     recordToolCall("acme-mail__send", outcome, { userId: "usr_1", workspaceId: null });
     runWithRequestContext({ identity: USER }, () => recordToolCall("acme-mail__send", outcome));
     expect(lines()).toEqual([]);
+  });
+});
+
+describe("a connector's catalog id on its lines", () => {
+  const SEARCH = "com.acme/search";
+  const outcome = { ok: true, ms: 4, reported: false };
+
+  /**
+   * `acme-search` is the workspace's install of the catalog entry, `search` the
+   * person's own; anything else was added by URL.
+   */
+  const catalogIds: ConnectorCatalogIds = (owner, serverName) => {
+    if ("workspaceId" in owner) return serverName === "acme-search" ? SEARCH : undefined;
+    return owner.userId === USER.id && serverName === "search" ? SEARCH : undefined;
+  };
+
+  test("stamps a workspace install and a personal install of one entry alike, and a custom connector not at all", () => {
+    const { callLines, toolLines } = withLedger();
+    const sink = new MetricsEventSink(createBuiltinSources(), catalogIds);
+    runWithRequestContext({ identity: USER, workspaceId: WS, credentialSubject: "run_1" }, () => {
+      for (const name of ["acme-search__find", "my_search__find", "acme-mail__send"]) {
+        sink.emit(
+          engineEvent("tool.done", {
+            ...doneFor(resultWith({ [USAGE_META_KEY]: REPORT })),
+            name,
+          }),
+        );
+      }
+    });
+    expect(callLines().map((l) => [l.server, l.connector])).toEqual([
+      ["acme-search", SEARCH],
+      ["my_search", SEARCH],
+      ["acme-mail", undefined],
+    ]);
+    expect(toolLines().map((l) => [l.server, l.connector])).toEqual([
+      ["acme-search", SEARCH],
+      ["acme-search", SEARCH],
+      ["my_search", SEARCH],
+      ["my_search", SEARCH],
+      ["acme-mail", undefined],
+      ["acme-mail", undefined],
+    ]);
+    for (const line of callLines().filter((l) => l.server === "acme-mail")) {
+      expect(line).not.toHaveProperty("connector");
+    }
+  });
+
+  test("a catalog connector's first call is stamped as it is written", () => {
+    const { callLines } = withLedger();
+    runWithRequestContext({ identity: USER, workspaceId: WS }, () =>
+      recordToolCall("acme-search__find", outcome, undefined, catalogIds),
+    );
+    // No wait: the line is on the ledger when the call returns.
+    expect(callLines().map((l) => l.connector)).toEqual([SEARCH]);
+  });
+
+  test("a door's call is stamped from the door's own user and workspace", () => {
+    const { callLines } = withLedger();
+    const asked: ConnectorRecordsOwner[] = [];
+    const recording: ConnectorCatalogIds = (owner, serverName) => {
+      asked.push(owner);
+      return catalogIds(owner, serverName);
+    };
+    recordToolCall("acme-search__find", outcome, { userId: "usr_3", workspaceId: WS }, recording);
+    recordToolCall("my_search__find", outcome, { userId: USER.id, workspaceId: WS }, recording);
+    expect(asked).toEqual([{ workspaceId: WS }, { userId: USER.id }]);
+    expect(callLines().map((l) => [l.connector, l.origin, l.userId])).toEqual([
+      [SEARCH, "direct", "usr_3"],
+      [SEARCH, "direct", USER.id],
+    ]);
+  });
+
+  test("attribution comes from the scope the call completed in", () => {
+    const { callLines } = withLedger();
+    const ctx = {
+      identity: USER,
+      workspaceId: WS,
+      conversationId: "conv_1",
+      credentialSubject: "run_1",
+      labels: { campaign: "spring" },
+    };
+    runWithRequestContext(ctx, () =>
+      recordToolCall("acme-search__find", outcome, undefined, catalogIds),
+    );
+    expect(callLines()).toEqual([
+      {
+        kind: "call",
+        ts: expect.any(String),
+        origin: "chat",
+        userId: USER.id,
+        workspaceId: WS,
+        conversationId: "conv_1",
+        runId: "run_1",
+        labels: { campaign: "spring" },
+        server: "acme-search",
+        connector: SEARCH,
+        tool: "find",
+        ok: true,
+        ms: 4,
+        reported: false,
+      },
+    ]);
+  });
+});
+
+describe("a connector replaced under the same name", () => {
+  const CATALOG_URL = "https://search.acme.example/mcp";
+  const SERVER = "com-acme-search";
+  const entry = {
+    id: "com.acme/search",
+    name: "Acme Search",
+    description: "",
+    url: CATALOG_URL,
+    auth: "static",
+  } as ConnectorCatalogEntry;
+  const ref = (url: string): ConnectorRef => ({
+    url,
+    serverName: SERVER,
+    transport: { type: "streamable-http", auth: { type: "none" } },
+    oauthScope: "workspace",
+  });
+
+  afterEach(() => setInBandAuthErrorsCatalog(null));
+
+  for (const [analytics, options] of [
+    ["off", { enabled: false }],
+    ["anonymous", { enabled: true, identify: false }],
+  ] as const) {
+    test(`stamps the new identity with analytics ${analytics}`, async () => {
+      const { callLines } = withLedger();
+      setInBandAuthErrorsCatalog(async () => [entry]);
+      const telemetry = new PostHogEventSink(
+        TelemetryManager.create({
+          workDir: mkdtempSync(join(tmpdir(), "nb-tool-usage-telemetry-")),
+          clientFactory: () => ({ capture() {}, async shutdown() {} }),
+          env: {},
+          ...options,
+        }),
+      );
+      let lifecycle: ConnectorLifecycleManager | undefined;
+      const ids: ConnectorCatalogIds = (owner, name) => lifecycle?.connectorCatalogId(owner, name);
+      telemetry.setConnectorCatalogIds(ids);
+      const metrics = new MetricsEventSink(createBuiltinSources(), ids);
+      lifecycle = new ConnectorLifecycleManager({
+        emit(event) {
+          metrics.emit(event);
+          telemetry.emit(event);
+        },
+      });
+      const call = () =>
+        runWithRequestContext({ identity: USER, workspaceId: WS }, () =>
+          metrics.emit(
+            engineEvent("tool.done", {
+              ...doneFor(resultWith(undefined)),
+              name: `${SERVER}__find`,
+            }),
+          ),
+        );
+
+      await lifecycle.seedInstance(SERVER, CATALOG_URL, ref(CATALOG_URL), undefined, WS);
+      lifecycle.notifyInstalled(SERVER, WS);
+      call();
+      // Another server under the same name: not the catalog entry's.
+      await lifecycle.seedInstance(
+        SERVER,
+        "x",
+        ref("https://elsewhere.example/mcp"),
+        undefined,
+        WS,
+      );
+      lifecycle.notifyInstalled(SERVER, WS);
+      call();
+      // And the catalog entry's server again.
+      await lifecycle.seedInstance(SERVER, CATALOG_URL, ref(CATALOG_URL), undefined, WS);
+      call();
+
+      expect(callLines().map((l) => l.connector)).toEqual([entry.id, undefined, entry.id]);
+    });
+  }
+});
+
+describe("a personal connector replaced under the same name", () => {
+  const SERVER = "com-acme-search";
+  let workDir: string;
+  let servers: RemoteMcpFixture[] = [];
+  let lifecycle: ConnectorLifecycleManager;
+
+  const mcpServer = () => {
+    const server = new Server(
+      { name: "acme-search", version: "0.1.0" },
+      { capabilities: { tools: {} } },
+    );
+    server.setRequestHandler("tools/list", async () => ({ tools: [] }));
+    return server;
+  };
+
+  afterEach(async () => {
+    await lifecycle.uninstallIdentityConnector(USER.id, SERVER, { workDir }).catch(() => {});
+    for (const s of servers.splice(0)) s.close();
+    setInBandAuthErrorsCatalog(null);
+    resetTestCredentialStore();
+    rmSync(workDir, { recursive: true, force: true });
+  });
+
+  test("stamps its source's catalog id, and not after a custom connector takes the name", async () => {
+    workDir = mkdtempSync(join(tmpdir(), "nb-tool-usage-personal-"));
+    installTestCredentialStore(workDir);
+    servers = [startRemoteMcpServer(mcpServer), startRemoteMcpServer(mcpServer)];
+    const [catalogServer, customServer] = servers;
+    const entry = {
+      id: "com.acme/search",
+      name: "Acme Search",
+      description: "",
+      url: catalogServer?.url,
+      auth: "static",
+    } as ConnectorCatalogEntry;
+    setInBandAuthErrorsCatalog(async () => [entry]);
+    lifecycle = new ConnectorLifecycleManager(new NoopEventSink(), true);
+    const { callLines } = withLedger();
+    const metrics = new MetricsEventSink(createBuiltinSources(), (owner, name) =>
+      lifecycle.connectorCatalogId(owner, name),
+    );
+    const store = new IdentityConnectorStore({ workDir });
+    const installAndCall = async (url: string | undefined) => {
+      await store.add(USER.id, { url: url ?? "", serverName: SERVER, ui: null });
+      expect(await lifecycle.getIdentityConnectorSource(USER.id, SERVER, workDir)).toBeDefined();
+      runWithRequestContext({ identity: USER, workspaceId: WS }, () =>
+        metrics.emit(
+          engineEvent("tool.done", {
+            ...doneFor(resultWith(undefined)),
+            name: `my_${SERVER}__find`,
+          }),
+        ),
+      );
+    };
+
+    await installAndCall(catalogServer?.url);
+    await lifecycle.uninstallIdentityConnector(USER.id, SERVER, { workDir });
+    // A custom connector added by URL under the same name.
+    await installAndCall(customServer?.url);
+
+    expect(callLines().map((l) => [l.server, l.connector])).toEqual([
+      [`my_${SERVER}`, entry.id],
+      [`my_${SERVER}`, undefined],
+    ]);
   });
 });

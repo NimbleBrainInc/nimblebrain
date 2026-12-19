@@ -8,7 +8,9 @@
  * install, so an entry that gains a field reaches connections installed before
  * it, and a catalog edit cannot leave the two disagreeing. Only a ref that IS the
  * entry's server (`bindCatalogEntry`: name and URL, or a broker's stamp) gets it;
- * another server under the same name gets nothing.
+ * another server under the same name gets nothing. The same binding gives the
+ * connection its catalog identity (`catalogId`), which the usage ledger and
+ * identified telemetry name it by.
  *
  * The three places that build a remote `McpSource` (`startup.ts`, and the two
  * interactive flows in `lifecycle.ts`) hold no catalog, so the reader is set once
@@ -52,6 +54,8 @@ export async function inBandAuthErrorsFor(
 export interface CatalogTransportOptions {
   inBandAuthErrors?: readonly string[];
   requireCredential?: boolean;
+  /** The id of the catalog entry the ref is the server of, when it is one. */
+  catalogId?: string;
 }
 
 /**
@@ -78,7 +82,21 @@ export async function catalogTransportOptions(
   return {
     ...(inBandAuthErrors ? { inBandAuthErrors } : {}),
     ...(requireCredential ? { requireCredential } : {}),
+    ...(entry ? { catalogId: entry.id } : {}),
   };
+}
+
+/**
+ * The id of the catalog entry this ref is the server of, or undefined when it
+ * is custom, carries an entry's name and is another server, or the catalog
+ * cannot be read. A workspace connector's identity, decided when it is seeded.
+ */
+export async function catalogIdFor(
+  ref: ConnectorRef,
+  owner?: CatalogOwner,
+): Promise<string | undefined> {
+  const binding = await bindingFor(ref, owner);
+  return binding?.kind === "bound" ? binding.entry.id : undefined;
 }
 
 function requiresCredential(ref: ConnectorRef, entry: ConnectorCatalogEntry | undefined): boolean {

@@ -2,21 +2,26 @@
  * The door's own model work (a conversation's title, a history fold's summary)
  * as one narrow call: a system prompt and one user text, answered with text.
  *
- * The door decides that this work happens; who executes it is the same
- * question as for a turn. On the native runtime it is a call to the run's
- * model (`completeWithModel`). On a runtime that brings its own model and
- * access, such as a CLI signed in to a person's subscription, it is a run on
- * that runtime (`Runtime.completeOnRuntime`), because nothing else can spend
- * that access.
+ * The door decides that this work happens; an agent runtime executes it, as
+ * for a turn: an internal run on the default runtime (`Runtime.auxCompletion`,
+ * `src/runtime/aux-run.ts`), because the runtime itself never calls a model
+ * (ADR-0088).
  */
 
-import type { LanguageModelV4 } from "@ai-sdk/provider";
-import { type TokenUsage, tokenUsageFromV4 } from "../usage/types.ts";
+import type { TokenUsage } from "../usage/types.ts";
+
+/** What the door's model work is, for its run id, its failures and its usage. */
+export type CompletionSource = "title" | "compaction";
 
 export interface CompletionRequest {
   system: string;
   text: string;
   maxOutputTokens: number;
+  /**
+   * The longest the work may take: the caller aborts `signal` at it. A model
+   * credential minted for the work expires with it.
+   */
+  boundMs: number;
   signal: AbortSignal;
 }
 
@@ -26,25 +31,11 @@ export interface Completion {
   usage: TokenUsage;
   /** The model that answered, when it is not the one the caller named. */
   model?: string;
+  /**
+   * The agent runtime that counted the usage, when its agent reports its own
+   * (`RuntimeCapabilities.usage: "reported"`): the usage's ledger line names it.
+   */
+  runtime?: string;
 }
 
 export type Complete = (req: CompletionRequest) => Promise<Completion>;
-
-/** One completion from a model, the native runtime's way. */
-export function completeWithModel(model: LanguageModelV4): Complete {
-  return async ({ system, text, maxOutputTokens, signal }) => {
-    const result = await model.doGenerate({
-      prompt: [
-        { role: "system", content: system },
-        { role: "user", content: [{ type: "text", text }] },
-      ],
-      maxOutputTokens,
-      abortSignal: signal,
-    });
-    const block = result.content.find((b) => b.type === "text");
-    return {
-      text: block?.type === "text" ? block.text : "",
-      usage: tokenUsageFromV4(result.usage),
-    };
-  };
-}

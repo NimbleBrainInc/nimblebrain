@@ -141,7 +141,8 @@ export const UsageReportInput = Type.Object({
     StringEnum(USAGE_TOOL_GROUP_BYS, {
       description:
         "Also split the `tools` and `calls` rows by this dimension, returned as each row's " +
-        "`key`. `client` is the outside client's name, null for a call that named none; " +
+        "`key`. `server` is the connector's catalog id, or its source name when it is " +
+        "custom; `client` is the outside client's name, null for a call that named none; " +
         "`label` is the value of the run label `toolLabelKey` names, null for a line without it.",
     }),
   ),
@@ -260,6 +261,27 @@ function ByGroupBy<T extends TSchema>(value: T, options: { description?: string 
 /** Decimal strings, summed exactly; never a float. */
 const Decimal = (description: string) => Type.String({ description });
 
+/** How every tool and call row names its connector. */
+const ConnectorFields = {
+  server: Type.String({
+    description:
+      "The connector's source name. A catalog connector's row merges its installs and names " +
+      "the first of their source names.",
+  }),
+  connector: Type.Optional(
+    Type.String({
+      description:
+        "The connector's catalog id, which the row is grouped by across installs. Absent " +
+        "for a custom connector, which is grouped by `server`.",
+    }),
+  ),
+  title: Type.String({
+    description:
+      "What to call the connector: its catalog entry's title, or `server` when it is custom " +
+      "or its catalog entry is no longer offered.",
+  }),
+};
+
 export const UsageToolEntry = Type.Object({
   key: Type.Optional(
     Type.Union([Type.String(), Type.Null()], {
@@ -268,7 +290,7 @@ export const UsageToolEntry = Type.Object({
         "`toolGroupBy` was set; null for a `client` row of calls that named no client.",
     }),
   ),
-  server: Type.String({ description: "The connector the calls went to." }),
+  ...ConnectorFields,
   meter: Type.String({
     description: "What was used, as the server named it. The server's string, shown as text.",
   }),
@@ -294,7 +316,7 @@ export const UsageToolEntry = Type.Object({
 export type UsageToolEntry = Static<typeof UsageToolEntry>;
 
 export const UsageToolServer = Type.Object({
-  server: Type.String({ description: "A connector that reported usage in the period." }),
+  ...ConnectorFields,
   entries: Count("Report entries it sent in the period, after the filters."),
 });
 export type UsageToolServer = Static<typeof UsageToolServer>;
@@ -308,7 +330,7 @@ export const UsageToolCalls = Type.Object({
         "and for every row under `meter`, since a call names no meter.",
     }),
   ),
-  server: Type.String({ description: "The connector the calls went to." }),
+  ...ConnectorFields,
   calls: Count("Completed calls to the connector."),
   failed: Count("Of `calls`, those that failed."),
   reported: Count(
