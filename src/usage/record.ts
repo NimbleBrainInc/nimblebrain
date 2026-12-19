@@ -26,6 +26,10 @@
  * and increments, and knows nothing about request scoping.
  */
 import { type LlmUsageSource, recordLlmUsage, recordToolUsageReport } from "../api/metrics.ts";
+import {
+  type ConnectorIdentity,
+  connectorSourceOwner,
+} from "../connectors/catalog/connector-identity.ts";
 import { log } from "../observability/log.ts";
 import { getRequestContext } from "../runtime/request-context.ts";
 import { splitInnerToolName } from "../util/tool-name.ts";
@@ -71,6 +75,34 @@ export function setUsageLedger(next: UsageLedger | undefined): void {
  */
 export function clearUsageLedger(owned: UsageLedger): void {
   if (ledger === owned) ledger = undefined;
+}
+
+/**
+ * How a connector's lines learn its catalog id: the runtime's connector
+ * identity, the one identified telemetry names connectors by. Installed with
+ * the ledger; absent, a line carries no `connector`.
+ */
+let connectorIdentity: ConnectorIdentity | undefined;
+
+/**
+ * How long a line waits for its connector's first lookup before it is written
+ * without `connector`. Later lines of the same connector read the settled
+ * answer and do not wait.
+ */
+export const CONNECTOR_LOOKUP_WAIT_MS = 2_000;
+
+let connectorLookupWaitMs = CONNECTOR_LOOKUP_WAIT_MS;
+
+/**
+ * Install the connector identity tool and call lines are stamped with. Called
+ * by `Runtime.start`; `waitMs` is for tests.
+ */
+export function setUsageConnectorIdentity(
+  next: ConnectorIdentity | undefined,
+  opts: { waitMs?: number } = {},
+): void {
+  connectorIdentity = next;
+  connectorLookupWaitMs = opts.waitMs ?? CONNECTOR_LOOKUP_WAIT_MS;
 }
 
 /**
@@ -212,7 +244,11 @@ export function recordToolUsage(
   const base = toolCallBase(server, tool, attribution, "tool usage report");
   if (!base) return;
   const clientName = attribution?.clientName;
-  for (const item of items) ledger.append(toolLine({ kind: "tool", ...base }, item, clientName));
+  const target = ledger;
+  withConnector(base, (stamped) => {
+    for (const item of items)
+      target.append(toolLine({ kind: "tool", ...stamped }, item, clientName));
+  });
 }
 
 /** What the host observed of one completed connector call. */
@@ -241,15 +277,57 @@ export function recordToolCall(
   const base = toolCallBase(server, tool, attribution, "connector call");
   if (!base) return;
   const clientName = attribution?.clientName;
-  const entry: CallLedgerEntry = {
-    kind: "call",
-    ...base,
-    ok: outcome.ok,
-    ms: Math.max(0, Math.round(outcome.ms)),
-    reported: outcome.reported,
-    ...(clientName ? { clientName } : {}),
+  const target = ledger;
+  withConnector(base, (stamped) => {
+    const entry: CallLedgerEntry = {
+      kind: "call",
+      ...stamped,
+      ok: outcome.ok,
+      ms: Math.max(0, Math.round(outcome.ms)),
+      reported: outcome.reported,
+      ...(clientName ? { clientName } : {}),
+    };
+    target.append(entry);
+  });
+}
+
+/** The attribution a tool call's lines share. */
+type ToolCallBase = Omit<CallLedgerEntry, "kind" | "ok" | "ms" | "reported" | "clientName">;
+
+/**
+ * Hand `write` the call's base with its connector's catalog id, when the
+ * source is a catalog entry's. The base is built before this, from the scope
+ * the call completed in, so a lookup that settles later cannot change who the
+ * line is for or when it happened.
+ *
+ * Synchronous once a connector's answer is cached, which is every call after
+ * its first. The first waits for the lookup, at most
+ * {@link CONNECTOR_LOOKUP_WAIT_MS}; a lookup that is slower or fails writes the
+ * line without `connector`, never not at all.
+ */
+function withConnector(base: ToolCallBase, write: (stamped: ToolCallBase) => void): void {
+  const identity = connectorIdentity;
+  const { owner, serverName } = connectorSourceOwner(base.server, base);
+  if (!identity || !owner) {
+    write(base);
+    return;
+  }
+  const stamp = (id: string | undefined): ToolCallBase => (id ? { ...base, connector: id } : base);
+  const known = identity.peek(owner, serverName);
+  if (known) {
+    write(stamp(known.id));
+    return;
+  }
+  let written = false;
+  const once = (id: string | undefined) => {
+    if (written) return;
+    written = true;
+    clearTimeout(timer);
+    write(stamp(id));
   };
-  ledger.append(entry);
+  const timer = setTimeout(() => once(undefined), connectorLookupWaitMs);
+  timer.unref?.();
+  void identity.resolve(owner, serverName).then(once, () => once(undefined));
 }
 
 /**
@@ -261,7 +339,7 @@ function toolCallBase(
   tool: string,
   attribution: ToolUsageAttribution | undefined,
   what: string,
-): Omit<CallLedgerEntry, "kind" | "ok" | "ms" | "reported" | "clientName"> | null {
+): ToolCallBase | null {
   const ctx = getRequestContext();
   const userId = attribution ? attribution.userId : ctx?.identity?.id;
   const workspaceId = attribution ? attribution.workspaceId : ctx?.workspaceId;

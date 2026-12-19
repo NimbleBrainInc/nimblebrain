@@ -4,11 +4,21 @@
  * Each records what the call reported in the usage ledger, attributed to the
  * caller and the workspace, and none hands the report to its caller. A call to
  * a connector at `/mcp` writes one call line whether or not it reported, and a
- * task counts once, at its acceptance.
+ * task counts once, at its acceptance. A connector installed from the catalog
+ * carries the entry's catalog id on its lines, and the report names it by the
+ * entry's title.
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -27,6 +37,7 @@ import type { TaskOwnerContext, Tool, ToolSource } from "../../src/tools/types.t
 import { usageMonthDir, usageMonthOf } from "../../src/usage/paths.ts";
 import { USAGE_META_KEY } from "../../src/usage/tool-report.ts";
 import type { CallLedgerEntry, ToolUsageLedgerEntry } from "../../src/usage/types.ts";
+import { connectorListCatalogs } from "../helpers/connector-list-catalog.ts";
 import { devProvider } from "../helpers/dev-provider.ts";
 import { createEchoModel } from "../helpers/echo-model.ts";
 import { MCP_PROTOCOL_VERSION } from "../helpers/mcp-client.ts";
@@ -148,13 +159,55 @@ class QuietSource implements ToolSource {
   }
 }
 
+/** A catalog entry, installed as a catalog install names it. */
+const CATALOG_ID = "com.acme/search";
+const CATALOG_URL = "https://search.acme.test/mcp";
+const INSTALLED = "com-acme-search";
+
+const CATALOG_YAML = `servers:
+  - name: ${CATALOG_ID}
+    title: Acme Search
+    description: Searches
+    version: "1.0.0"
+    remotes:
+      - type: streamable-http
+        url: ${CATALOG_URL}
+    _meta:
+      ai.nimblebrain/connector:
+        auth: dcr
+`;
+
+/** The catalog entry's server, answering in-process under its install name. */
+class CatalogSource implements ToolSource {
+  readonly name = INSTALLED;
+  async start(): Promise<void> {}
+  async stop(): Promise<void> {}
+  async execute(): Promise<ToolResult> {
+    return { content: textContent("found"), isError: false };
+  }
+  async tools(): Promise<Tool[]> {
+    return [
+      {
+        name: `${INSTALLED}__find`,
+        description: "Finds",
+        inputSchema: { type: "object", properties: {} },
+        source: `mcp:${INSTALLED}`,
+      },
+    ];
+  }
+}
+
 let runtime: Runtime;
 let handle: ServerHandle;
 let workDir: string;
 
 beforeAll(async () => {
   workDir = mkdtempSync(join(tmpdir(), "nb-tool-usage-doors-"));
+  const catalogDir = join(workDir, "catalog");
+  mkdirSync(catalogDir, { recursive: true });
+  writeFileSync(join(catalogDir, "acme.yaml"), CATALOG_YAML);
   runtime = await Runtime.start({
+    catalogs: connectorListCatalogs(catalogDir),
     identityProvider: devProvider,
     languageModel: createEchoModel(),
     logging: { disabled: true },
@@ -163,6 +216,17 @@ beforeAll(async () => {
   await provisionTestWorkspace(runtime);
   runtime.getRegistryForWorkspace(TEST_WORKSPACE_ID).addSource(new MeteredSource());
   runtime.getRegistryForWorkspace(TEST_WORKSPACE_ID).addSource(new QuietSource());
+  // Installed at the catalog entry's URL, as a catalog connector is.
+  runtime.getRegistryForWorkspace(TEST_WORKSPACE_ID).addSource(new CatalogSource());
+  await runtime
+    .getLifecycle()
+    .seedInstance(
+      INSTALLED,
+      CATALOG_URL,
+      { url: CATALOG_URL, serverName: INSTALLED },
+      undefined,
+      TEST_WORKSPACE_ID,
+    );
   handle = startServer({ runtime, port: 0 });
 });
 
@@ -371,5 +435,31 @@ describe("REST door", () => {
     expect(lines[0]).not.toHaveProperty("clientName");
     // The shell's own calls are UI plumbing: no call line.
     expect(callLines("search")).toHaveLength(callsBefore);
+  });
+});
+
+describe("a catalog connector", () => {
+  it("carries its catalog id on its call line, and the report names it by its title", async () => {
+    const { body } = await mcpPost("tools/call", { name: `${INSTALLED}__find`, arguments: {} });
+    expect(body.result?.isError).toBeFalsy();
+    // The connector's first line waits for its catalog lookup, which may
+    // settle after the answer.
+    for (let i = 0; i < 100 && callLines("find").length === 0; i++) await Bun.sleep(10);
+    expect(callLines("find").at(-1)).toMatchObject({
+      server: INSTALLED,
+      connector: CATALOG_ID,
+      origin: "direct",
+    });
+    // A connector added by URL carries none.
+    for (const line of callLines("send")) expect(line).not.toHaveProperty("connector");
+
+    const report = await mcpPost("tools/call", { name: "usage__report", arguments: {} });
+    const out = report.body.result?.structuredContent as {
+      calls: { server: string; connector?: string; title: string }[];
+    };
+    expect(out.calls).toContainEqual(
+      expect.objectContaining({ server: INSTALLED, connector: CATALOG_ID, title: "Acme Search" }),
+    );
+    expect(out.calls).toContainEqual(expect.objectContaining({ server: QUIET, title: QUIET }));
   });
 });

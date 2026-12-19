@@ -25,6 +25,7 @@ import { effectiveRunLimits, type ResolvedRunsConfig, resolveRunsConfig } from "
 import { resolveWorkspacesConfig } from "../config/workspaces.ts";
 import { bindCatalogEntry } from "../connectors/catalog/binding.ts";
 import { ConnectorCatalog } from "../connectors/catalog/catalog.ts";
+import { createConnectorIdentity } from "../connectors/catalog/connector-identity.ts";
 import { getNimbleBrainHostMeta } from "../connectors/catalog/host-meta.ts";
 import type { ServerDetail } from "../connectors/catalog/server-detail.ts";
 import type { ConnectorCatalogEntry } from "../connectors/catalog/types.ts";
@@ -370,7 +371,12 @@ import { isUnattendedForbiddenTool } from "../tools/unattended-policy.ts";
 import { ledgerUsageByRun } from "../usage/aggregate.ts";
 import { callCostUsd, resolveRates } from "../usage/cost.ts";
 import { createProcessLedger, type UsageLedger } from "../usage/ledger.ts";
-import { clearUsageLedger, recordLlmCall, setUsageLedger } from "../usage/record.ts";
+import {
+  clearUsageLedger,
+  recordLlmCall,
+  setUsageConnectorIdentity,
+  setUsageLedger,
+} from "../usage/record.ts";
 import { createToolUsageTally } from "../usage/tool-report.ts";
 import type { RunToolUsage, TokenUsage } from "../usage/types.ts";
 import { canWriteWorkspaceScoped } from "../workspace/authz.ts";
@@ -1624,9 +1630,11 @@ export class Runtime {
       // Telemetry and the usage ledger count calls to connector tools apart
       // from the kernel's own.
       builtinSources.add(platformSources.map((s) => s.name));
-      // Identified telemetry names a connector by its catalog id, never by the
-      // name it was installed under, which someone may have chosen.
-      telemetrySink.setConnectorResolver(async (owner, serverName) => {
+      // A connector's identity is its catalog id, never the name it was
+      // installed under, which someone may have chosen. One resolution, and one
+      // cache, for identified telemetry and the usage ledger, which stamps it on
+      // a connector's lines as they are written.
+      const connectorIdentity = createConnectorIdentity(async (owner, serverName) => {
         const ref =
           "workspaceId" in owner
             ? rt.getLifecycle().getInstance(serverName, owner.workspaceId)?.ref
@@ -1638,6 +1646,8 @@ export class Runtime {
             : { kind: "person", userId: owner.userId };
         return telemetryCatalogId(ref, await rt.getConnectorCatalog(catalogOwner).catalogEntries());
       });
+      telemetrySink.setConnectorIdentity(connectorIdentity);
+      setUsageConnectorIdentity(connectorIdentity);
       // Make the host-resources factory accessible on `rt` so non-lifecycle
       // install paths (connector-tools, boot reload) can pull deps directly.
       rt._connectorMcpDepsFactory = connectorMcpDepsFactory;

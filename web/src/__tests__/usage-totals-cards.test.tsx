@@ -43,7 +43,6 @@ const {
   OrgUsageBody,
   UsageFilterBar,
   ToolUsageSection,
-  usageReportedLabel,
   reportArgs,
   rangeFor,
   labelFor,
@@ -529,6 +528,8 @@ const TOOL_ROWS: ToolSectionProps["tools"] = [
   {
     key: "editor",
     server: "acme-search",
+    connector: "com.acme/search",
+    title: "Acme Search",
     meter: "search.request",
     unit: "request",
     quantity: "1240",
@@ -539,6 +540,8 @@ const TOOL_ROWS: ToolSectionProps["tools"] = [
   {
     key: null,
     server: "acme-search",
+    connector: "com.acme/search",
+    title: "Acme Search",
     meter: "search.request",
     unit: "request",
     quantity: "1",
@@ -549,6 +552,7 @@ const TOOL_ROWS: ToolSectionProps["tools"] = [
   {
     key: "editor",
     server: "acme-fetch",
+    title: "acme-fetch",
     meter: "page.render",
     unit: "page",
     quantity: "12.5",
@@ -557,14 +561,30 @@ const TOOL_ROWS: ToolSectionProps["tools"] = [
   },
 ];
 const TOOL_SERVERS: ToolSectionProps["servers"] = [
-  { server: "acme-fetch", entries: 4 },
-  { server: "acme-search", entries: 1243 },
+  { server: "acme-search", connector: "com.acme/search", title: "Acme Search", entries: 1243 },
+  { server: "acme-fetch", title: "acme-fetch", entries: 4 },
 ];
 
 const CALL_ROWS: ToolSectionProps["calls"] = [
-  { key: "editor", server: "acme-search", calls: 1240, failed: 3, reported: 1240 },
-  { key: null, server: "acme-search", calls: 5, failed: 0, reported: 3 },
-  { key: "editor", server: "acme-mail", calls: 42, failed: 1, reported: 0 },
+  {
+    key: "editor",
+    server: "acme-search",
+    connector: "com.acme/search",
+    title: "Acme Search",
+    calls: 1240,
+    failed: 3,
+    reported: 1240,
+  },
+  {
+    key: null,
+    server: "acme-search",
+    connector: "com.acme/search",
+    title: "Acme Search",
+    calls: 5,
+    failed: 0,
+    reported: 3,
+  },
+  { key: "editor", server: "acme-mail", title: "acme-mail", calls: 42, failed: 1, reported: 0 },
 ];
 
 function toolSection(over: Partial<ToolSectionProps> = {}): HTMLDivElement {
@@ -630,37 +650,46 @@ function tableHeads(el: HTMLElement, index: number): (string | null)[] {
 }
 
 describe("the calls table", () => {
-  test("comes first, one row per group, with calls, failures and whether usage was reported", () => {
+  test("comes first, one row per group, with calls and failures", () => {
     const el = toolSection();
     expect(el.querySelectorAll("table")).toHaveLength(2);
-    expect(tableHeads(el, 0)).toEqual(["Client", "Server", "Calls", "Failed", "Usage reported"]);
+    expect(tableHeads(el, 0)).toEqual(["Client", "Server", "Calls", "Failed"]);
     expect(tableRows(el, 0)).toEqual([
-      ["editor", "acme-search", "1,240", "3", "Yes"],
-      ["Unattributed", "acme-search", "5", "0", "Partly"],
-      ["editor", "acme-mail", "42", "1", "Not reported"],
+      ["editor", "Acme Search", "1,240", "3"],
+      ["Unattributed", "Acme Search", "5", "0"],
+      ["editor", "acme-mail", "42", "1"],
     ]);
   });
 
-  test("usage reported reads Yes, Partly or Not reported", () => {
-    expect(usageReportedLabel({ calls: 4, reported: 4 })).toBe("Yes");
-    expect(usageReportedLabel({ calls: 4, reported: 1 })).toBe("Partly");
-    expect(usageReportedLabel({ calls: 4, reported: 0 })).toBe("Not reported");
+  test("names each connector by its title, in normal type", () => {
+    const el = toolSection();
+    for (const index of [0, 1]) {
+      const table = el.querySelectorAll("table")[index];
+      const cell = [...(table?.querySelectorAll("tbody td") ?? [])].find(
+        (td) => td.textContent === "Acme Search",
+      );
+      expect(cell).toBeDefined();
+      expect(cell?.className ?? "").not.toContain("font-mono");
+    }
+    expect(el.textContent).not.toContain("com.acme/search");
   });
 
   test("grouped by server or meter, only the server column shows", () => {
     const el = toolSection({
-      calls: [{ key: null, server: "acme-mail", calls: 2, failed: 0, reported: 0 }],
+      calls: [
+        { key: null, server: "acme-mail", title: "acme-mail", calls: 2, failed: 0, reported: 0 },
+      ],
       groupBy: "meter",
       selected: "meter",
     });
-    expect(tableHeads(el, 0)).toEqual(["Server", "Calls", "Failed", "Usage reported"]);
-    expect(tableRows(el, 0)).toEqual([["acme-mail", "2", "0", "Not reported"]]);
+    expect(tableHeads(el, 0)).toEqual(["Server", "Calls", "Failed"]);
+    expect(tableRows(el, 0)).toEqual([["acme-mail", "2", "0"]]);
   });
 
   test("calls with no reports show the calls table and no usage table", () => {
     const el = toolSection({ tools: [], servers: [] });
     expect(el.querySelectorAll("table")).toHaveLength(1);
-    expect(tableHeads(el, 0)).toContain("Usage reported");
+    expect(tableHeads(el, 0)).not.toContain("Usage reported");
     expect(el.textContent).not.toContain("Reported cost");
     expect(el.textContent).not.toContain("No connector calls");
   });
@@ -679,8 +708,8 @@ describe("the tool usage section", () => {
       [...tr.querySelectorAll("td")].map((td) => td.textContent),
     );
     expect(rows).toEqual([
-      ["editor", "acme-search", "search.request", "1,240 requests", "$6.20", "0"],
-      ["Unattributed", "acme-search", "search.request", "1 request", "$0.005", "2"],
+      ["editor", "Acme Search", "search.request", "1,240 requests", "$6.20", "0"],
+      ["Unattributed", "Acme Search", "search.request", "1 request", "$0.005", "2"],
       ["editor", "acme-fetch", "page.render", "12.5 pages", "—", "4"],
     ]);
     const heads = [...el.querySelectorAll("thead th")].map((th) => th.textContent);
@@ -718,7 +747,7 @@ describe("the tool usage section", () => {
   test("grouped by server, the key is not shown twice", () => {
     const el = toolSection({
       calls: [],
-      tools: [TOOL_ROWS[0]!, TOOL_ROWS[2]!].map((r) => ({ ...r, key: r.server })),
+      tools: [TOOL_ROWS[0]!, TOOL_ROWS[2]!].map((r) => ({ ...r, key: r.connector ?? r.server })),
       groupBy: "server",
       selected: "server",
     });
@@ -808,7 +837,8 @@ describe("the tool usage section", () => {
     expect(el.textContent).toContain("No usage data for this period.");
     expect(el.textContent).toContain("Tool usage");
     expect(el.textContent).toContain("1,240 requests");
-    expect(el.textContent).toContain("Not reported");
+    expect(el.textContent).toContain("Acme Search");
+    expect(el.textContent).not.toContain("Not reported");
   });
 });
 
