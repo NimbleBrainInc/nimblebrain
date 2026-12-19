@@ -31,11 +31,10 @@ import type {
   LanguageModelV4,
   LanguageModelV4CallOptions,
   LanguageModelV4FunctionTool,
-  LanguageModelV4Message,
   LanguageModelV4StreamPart,
   LanguageModelV4Usage,
-  SharedV4ProviderMetadata,
 } from "@ai-sdk/provider";
+import type { Message, ProviderMetadata } from "../../../src/conversation/message.ts";
 import { CALL_TOOL_NAME, unwrapCall } from "../../../src/engine/call-tool.ts";
 import { estimateMessageTokens } from "../../../src/engine/token-estimate.ts";
 import {
@@ -78,7 +77,7 @@ export interface ScriptedModelAgentLog {
 interface ScriptedSession {
   model: string;
   system: string | undefined;
-  history: LanguageModelV4Message[];
+  history: Message[];
   maxIterations: number;
   maxOutputTokens: number | undefined;
   maxInputTokens: number | undefined;
@@ -240,7 +239,7 @@ export function createScriptedModelAgent(
           [AGENT_USAGE_META_KEY]: { calls, total: totalOf(calls) },
         },
       });
-      const messages: LanguageModelV4Message[] = [
+      const messages: Message[] = [
         ...session.history,
         { role: "user", content: ctx.params.prompt.flatMap(userPart) },
       ];
@@ -290,12 +289,12 @@ export function createScriptedModelAgent(
     });
 }
 
-type AssistantContent = Extract<LanguageModelV4Message, { role: "assistant" }>["content"];
+type AssistantContent = Extract<Message, { role: "assistant" }>["content"];
 type ToolResultPart = Extract<
-  Extract<LanguageModelV4Message, { role: "tool" }>["content"][number],
+  Extract<Message, { role: "tool" }>["content"][number],
   { type: "tool-result" }
 >;
-type UserPart = Extract<LanguageModelV4Message, { role: "user" }>["content"][number];
+type UserPart = Extract<Message, { role: "user" }>["content"][number];
 
 interface ModelToolCall {
   toolCallId: string;
@@ -313,7 +312,7 @@ interface ModelStep {
 async function callModel(
   model: LanguageModelV4,
   session: Session,
-  messages: LanguageModelV4Message[],
+  messages: Message[],
   signal: AbortSignal,
   send: (update: acp.SessionUpdate) => Promise<void>,
   calls: ReportedCall[],
@@ -342,7 +341,7 @@ async function callModel(
   const content: AssistantContent = [];
   const toolCalls: ModelToolCall[] = [];
   let reasoning = "";
-  let reasoningMeta: SharedV4ProviderMetadata | undefined;
+  let reasoningMeta: ProviderMetadata | undefined;
   let text = "";
   let finish = "stop";
   let usage: LanguageModelV4Usage | undefined;
@@ -439,7 +438,7 @@ export const FOLD_SYSTEM_PROMPT =
 async function foldIfOver(
   model: LanguageModelV4,
   session: Session,
-  messages: LanguageModelV4Message[],
+  messages: Message[],
   signal: AbortSignal,
   calls: ReportedCall[],
 ): Promise<void> {
@@ -601,13 +600,13 @@ function userPart(block: acp.ContentBlock): UserPart[] {
  * media type), which is all a provider request carries of one. So a turn's
  * message reads the same to the model as the latest message and as history.
  */
-function decodeHistory(history: unknown): LanguageModelV4Message[] {
+function decodeHistory(history: unknown): Message[] {
   if (typeof history !== "string" || !history) return [];
   const messages = JSON.parse(history, (_key, value) =>
     value && typeof value === "object" && typeof value.__nb_agent_bytes === "string"
       ? value.__nb_agent_bytes
       : value,
-  ) as LanguageModelV4Message[];
+  ) as Message[];
   return messages.map((m) =>
     m.role === "user"
       ? {
