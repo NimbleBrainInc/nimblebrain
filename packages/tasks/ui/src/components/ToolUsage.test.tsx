@@ -38,6 +38,11 @@ describe("tool usage words", () => {
       "0.10000000000000000001",
     );
     expect(moneyText({ amount: "1.5", unit: "USD" })).toContain("1.50");
+    expect(moneyText({ amount: "0.000000000000000000001", unit: "USD" })).toContain(
+      "0.000000000000000000001",
+    );
+    const past = `0.${"0".repeat(100)}1`;
+    expect(moneyText({ amount: past, unit: "USD" })).toBe(`${past} USD`);
     expect(moneyText({ amount: "2", unit: "not-a-code" })).toBe("2 not-a-code");
   });
 });
