@@ -11,6 +11,11 @@ import { compile } from "vega-lite";
  * - **No URL is loaded.** The view's loader refuses every load and every URL it
  *   is asked to sanitize: a `data.url`, a lookup's source, an image mark, a
  *   link. A chart draws from the values in its spec and nothing else.
+ * - **No URL is written to the page.** What a spec sets as CSS, or as an
+ *   element's attributes, reaches the page without passing the loader. A paint
+ *   and a cursor are refused where they are encoded, when CSS could read them
+ *   as naming a resource (`guardedInterpreter`). A signal's form input and the
+ *   `cursor` signal are taken out of the spec (`keepFromPage`).
  * - **No expression is compiled.** The spec is parsed to an AST (`ast: true`)
  *   and evaluated by Vega's interpreter, which calls only Vega's own functions.
  *   Nothing reaches `Function` or `eval`, so the frame needs no `unsafe-eval`.
@@ -35,7 +40,7 @@ export interface ChartOptions {
   width: number;
   height: number;
   theme: ChartTheme;
-  /** Called with each URL the chart asked for and was refused. */
+  /** Called with each thing the chart was refused: a URL it asked to load, or a paint or cursor it set. */
   onRefused?: (uri: string) => void;
 }
 
@@ -59,6 +64,70 @@ export function refusingLoader(onRefused?: (uri: string) => void): Loader {
     throw new Error("A view loads nothing by URL.");
   };
   return { load: refuse, sanitize: refuse, http: refuse, file: refuse };
+}
+
+/** How CSS names a resource: `url(`, a quoted string, or the escape that can spell either. */
+const CSS_RESOURCE = /url\(|["'\\]/i;
+
+/** The channels the renderer writes to the page as CSS: two paints, and the cursor. */
+const CSS_CHANNELS = ["fill", "stroke", "cursor"];
+
+/**
+ * Whether the renderer may write `value` to the page for `channel`. Text may be
+ * written when it names no resource; no color and no cursor keyword does. A
+ * paint may be a gradient, which is drawn from its own stops and referenced by
+ * an id in this document. Any other object is written as its string form,
+ * which for a list is its elements, so it is not written.
+ */
+function isWritable(channel: string, value: unknown): boolean {
+  if (typeof value === "string") return !CSS_RESOURCE.test(value);
+  if (typeof value !== "object" || value === null) return true;
+  return channel !== "cursor" && isRecord(value) && Boolean(value.gradient);
+}
+
+/**
+ * Vega's interpreter, with every encoder checked. An encoder is the one place a
+ * value becomes a mark's paint or cursor, whether the spec gave it as a value,
+ * a field or an expression, so a value the page must not be handed is removed
+ * there, before the renderer sees the mark.
+ */
+function guardedInterpreter(onRefused?: (uri: string) => void): typeof expressionInterpreter {
+  return {
+    ...expressionInterpreter,
+    encode(ctx, encode) {
+      const run: (item: Json, params: unknown) => unknown = expressionInterpreter.encode(
+        ctx,
+        encode,
+      );
+      return (item: Json, params: unknown) => {
+        const changed = run(item, params);
+        for (const channel of CSS_CHANNELS) {
+          const value = item[channel];
+          if (isWritable(channel, value)) continue;
+          item[channel] = undefined;
+          onRefused?.(typeof value === "string" ? value : channel);
+        }
+        return changed;
+      };
+    },
+  };
+}
+
+/**
+ * Take out of a Vega spec the two things it writes to the page that no encoder
+ * sets. A signal binding draws a form input with whatever attributes the spec
+ * gives it, so bindings are off, in the spec's own config because that
+ * outranks the config a view is parsed with. The `cursor` signal's value
+ * becomes the container's cursor, so the signal is removed; a mark's `cursor`
+ * channel still sets one.
+ */
+function keepFromPage(spec: Json): void {
+  const config = isRecord(spec.config) ? spec.config : {};
+  const events = isRecord(config.events) ? config.events : {};
+  spec.config = { ...config, events: { ...events, bind: "none" } };
+  if (Array.isArray(spec.signals)) {
+    spec.signals = spec.signals.filter((signal) => !isRecord(signal) || signal.name !== "cursor");
+  }
 }
 
 /** Whether a spec is Vega's own grammar. Anything else is read as Vega-Lite. */
@@ -169,6 +238,7 @@ export function toVegaSpec(spec: Json, options: ChartOptions): { spec: Spec; con
     sized.width = options.width;
     sized.height = options.height;
     sized.autosize = { type: "fit", contains: "padding" };
+    keepFromPage(sized);
     // biome-ignore lint/plugin/double-cast: a spec arrives as JSON of no known shape, and Vega's parser is what checks it.
     return { spec: sized as unknown as Spec, config: vegaConfig(options.theme) };
   }
@@ -182,7 +252,9 @@ export function toVegaSpec(spec: Json, options: ChartOptions): { spec: Spec; con
     sized.autosize = { type: "fit", contains: "padding" };
   }
   // biome-ignore lint/plugin/double-cast: a spec arrives as JSON of no known shape, and Vega-Lite's compiler is what checks it.
-  return { spec: compile(sized as unknown as TopLevelSpec).spec };
+  const compiled = compile(sized as unknown as TopLevelSpec).spec;
+  keepFromPage(compiled as Json);
+  return { spec: compiled };
 }
 
 /**
@@ -193,7 +265,7 @@ export function drawChart(container: Element, spec: unknown, options: ChartOptio
   if (!isRecord(spec)) throw new Error("A chart's spec is an object.");
   const vega = toVegaSpec(spec, options);
   const view = new View(parse(vega.spec, vega.config, { ast: true }), {
-    expr: expressionInterpreter,
+    expr: guardedInterpreter(options.onRefused),
     loader: refusingLoader(options.onRefused),
     renderer: "svg",
     container,

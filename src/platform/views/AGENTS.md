@@ -32,6 +32,11 @@ has the rules every platform app follows.
 - **A chart spec is hostile input.** `chart.ts` is the only place a Vega view is
   built: `ast: true`, the expression interpreter, and a loader that refuses every
   URL. Never add `vega-embed`, a compiled expression, or a loader that fetches.
+  A paint (`fill`, `stroke`) and a cursor reach the page as CSS without passing
+  the loader, so the interpreter's encoders refuse text CSS could read as naming
+  a resource. Signal bindings are off and the `cursor` signal is removed: each
+  writes to the page with no encoder between. A new channel or feature that
+  writes a spec's value to the page gets the same check before it draws.
   Inline CSV or TSV text is the one input Vega reads with generated code; the
   frame refuses that, so such a chart shows a note. Rows given as JSON draw.
 - **A value from a result is text.** Cells and labels are React text nodes. The
