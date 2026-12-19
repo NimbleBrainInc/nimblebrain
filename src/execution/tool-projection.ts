@@ -35,9 +35,9 @@
  */
 
 import { AsyncLocalStorage } from "node:async_hooks";
-import type { LanguageModelV4Message } from "@ai-sdk/provider";
 import type { CallToolResult, Tool } from "@modelcontextprotocol/server";
 import { InMemoryTransport, Server } from "@modelcontextprotocol/server";
+import type { Message } from "../conversation/message.ts";
 import {
   CALL_TOOL_NAME,
   createSchemaReads,
@@ -512,7 +512,7 @@ function mintCallId(taken: ReadonlySet<string>): string {
  * The tool-call ids a history holds: those its model calls and their results
  * carry. The projection's `historyCallIds`.
  */
-export function collectToolCallIds(messages: readonly LanguageModelV4Message[]): Set<string> {
+export function collectToolCallIds(messages: readonly Message[]): Set<string> {
   const ids = new Set<string>();
   for (const message of messages) {
     if (message.role !== "assistant" && message.role !== "tool") continue;
