@@ -59,6 +59,9 @@ const NOT_HOST_RESOLVED = new Set([
   // The tasks contract's change hint (`tasks://due/<workspaceId>`): the runtime
   // watches it on its bound tasks server and answers nothing at it itself.
   "tasks",
+  // A layout a tool names (the A2UI MCP extension): read from the tool's own
+  // server, and the host answers nothing at it itself.
+  "a2ui",
 ]);
 
 /** `<scheme>://`, anchored so a `//` inside a path can't be read as the start of one. */

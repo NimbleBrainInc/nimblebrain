@@ -1,7 +1,8 @@
 /**
  * A remote server's structured data reaches the agent loop as text; an
  * in-process platform source's result passes through as written, and so do a
- * remote tool's with an MCP Apps UI and one relayed to an outside client.
+ * remote call's with a view (an MCP Apps UI, or a layout its tool or its result
+ * names) and one relayed to an outside client.
  */
 
 import { describe, expect, it } from "bun:test";
@@ -17,9 +18,14 @@ const noopSink: EventSink = { emit: () => {} };
 
 const ROWS = { records: [{ id: "7", vendor: "Acme Paper", amount: "250.00" }], totalCount: 1 };
 
+const REMOTE = { type: "remote", url: new URL("http://localhost:0/mcp") } as const;
+const LAYOUT = { "org.a2ui/ui": { resourceUri: "a2ui://ledger/chart" } };
+
+/** A source with one tool, `query`, whose `_meta` is `meta` and whose result's is `resultMeta`. */
 function buildSource(
   mode: ConstructorParameters<typeof McpSource>[1],
   meta?: Record<string, unknown>,
+  resultMeta?: Record<string, unknown>,
 ): McpSource {
   const source = new McpSource("ledger", mode, noopSink);
   const fakeClient = stub<Client>({
@@ -27,6 +33,7 @@ function buildSource(
       content: [{ type: "text", text: "Found 1 record(s)." }],
       structuredContent: ROWS,
       isError: false,
+      ...(resultMeta ? { _meta: resultMeta } : {}),
     }),
     close: async () => {},
   });
@@ -59,6 +66,27 @@ describe("McpSource — structured data for the agent loop", () => {
     );
     const result = await source.execute("query", {});
     expect(extractTextForModel(result.content)).toBe("Found 1 record(s).");
+    expect(result.structuredContent).toEqual(ROWS);
+  });
+
+  it("a remote tool that names a layout keeps its structuredContent for the layout", async () => {
+    const source = buildSource(REMOTE, LAYOUT);
+    const result = await source.execute("query", {});
+    expect(extractTextForModel(result.content)).toBe("Found 1 record(s).");
+    expect(result.structuredContent).toEqual(ROWS);
+  });
+
+  it("a remote result that names a layout keeps its structuredContent for the layout", async () => {
+    const source = buildSource(REMOTE, undefined, LAYOUT);
+    const result = await source.execute("query", {});
+    expect(extractTextForModel(result.content)).toBe("Found 1 record(s).");
+    expect(result.structuredContent).toEqual(ROWS);
+  });
+
+  it("a remote result that withholds its tool's layout carries its structuredContent as text", async () => {
+    const source = buildSource(REMOTE, LAYOUT, { "org.a2ui/ui": { resourceUri: [] } });
+    const result = await source.execute("query", {});
+    expect(extractTextForModel(result.content)).toBe(`Found 1 record(s).\n${JSON.stringify(ROWS)}`);
     expect(result.structuredContent).toEqual(ROWS);
   });
 

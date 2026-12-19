@@ -50,6 +50,13 @@ import {
   unavailableInner,
 } from "../engine/call-tool.ts";
 import {
+  type CallView,
+  callView,
+  contentForAgent,
+  startViewUri,
+  viewUri,
+} from "../engine/call-view.ts";
+import {
   boundToolResultForModel,
   extractResourceLinks,
   extractTextForModel,
@@ -537,8 +544,6 @@ async function dispatch(
   const rawInput = unwrapped ? (unwrapped.arguments ?? {}) : offered.input;
   const checked = await checkCall(run, offered, resolved, { id, name, input: rawInput }, signal);
   const { call, held, heldReason } = checked;
-  const uiMeta = schema.meta?.ui as Record<string, unknown> | undefined;
-  const resourceUri = typeof uiMeta?.resourceUri === "string" ? uiMeta.resourceUri : undefined;
 
   opts.observer?.callStarting({ id, name: offered.name, input: offered.input }, offered.messageId);
   opts.events.emit({
@@ -547,7 +552,7 @@ async function dispatch(
       runId: opts.runId,
       name,
       id,
-      resourceUri,
+      resourceUri: startViewUri(schema.meta),
       input: rawInput,
       ...(unwrapped ? { unwrapped: true as const } : {}),
     },
@@ -563,12 +568,14 @@ async function dispatch(
   const ms = performance.now() - start;
   if (!held && opts.hooks?.afterToolCall) result = await opts.hooks.afterToolCall(call, result);
 
+  // A held call did not run, so it has no result to draw.
+  const view = held ? undefined : callView(schema.meta, result);
   const { modelOutput, bounded } = recordDone(run, {
     id,
     call,
     result,
     ms,
-    resourceUri,
+    view,
     held,
     // A refusal in place of the router's answer that is not a hold: never dispatched.
     refused: checked.refusal && !held ? true : undefined,
@@ -582,7 +589,7 @@ async function dispatch(
     formatConnectorSkillBlock(d.skillName, d.scope, d.skillBody, d.heldToolCallId !== undefined),
   );
   if (schemaRead) reads.answered(schemaRead.name);
-  const seen = bounded ? textContent(modelOutput) : result.content;
+  const seen = bounded ? textContent(modelOutput) : contentForAgent(result.content, view);
   return toCallToolResult({ ...result, content: withGuidanceText(seen, modelOutput, guidance) });
 }
 
@@ -629,7 +636,7 @@ function refuse(
     call,
     result: refusal,
     ms: 0,
-    resourceUri: undefined,
+    view: undefined,
     held: undefined,
     refused: true,
     heldReason: undefined,
@@ -646,7 +653,7 @@ function recordDone(
     call: ToolCall;
     result: ToolResult;
     ms: number;
-    resourceUri: string | undefined;
+    view: CallView | undefined;
     held: true | undefined;
     /** The call was refused before it was dispatched. */
     refused: true | undefined;
@@ -655,12 +662,13 @@ function recordDone(
   },
 ): { modelOutput: string; bounded: boolean } {
   const { opts, records, skills } = run;
-  const { id, call, result, ms, resourceUri, held, refused, heldReason, schemaRead } = done;
+  const { id, call, result, ms, view, held, refused, heldReason, schemaRead } = done;
   const { name } = call;
+  const resourceUri = viewUri(view);
   const outputText = extractTextForModel(result.content);
   const modelOutput = held
     ? outputText
-    : boundToolResultForModel(outputText, { hasUiResource: !!resourceUri });
+    : boundToolResultForModel(outputText, { hasUiResource: view !== undefined });
   const bounded = modelOutput !== outputText;
   const resourceLinks = extractResourceLinks(result.content);
   const heldFields = {
@@ -676,7 +684,7 @@ function recordDone(
       id,
       finalResult: result,
       ms,
-      resourceUri: held ? undefined : resourceUri,
+      view,
       outputText,
       bounded,
       modelOutput,
