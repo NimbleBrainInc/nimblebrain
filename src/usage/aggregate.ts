@@ -22,6 +22,10 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
+import {
+  type ConnectorRecordsOwner,
+  connectorSourceOwner,
+} from "../connectors/catalog/connector-identity.ts";
 import { getProviderFromModel } from "../model/catalog.ts";
 import {
   USAGE_GROUP_BYS,
@@ -185,7 +189,12 @@ export interface ToolUsageTotal {
    * `client` row of calls that named no client. Absent without `toolGroupBy`.
    */
   key?: string | null;
+  /** See {@link ToolCallTotal.server}. */
   server: string;
+  /** See {@link ToolCallTotal.connector}. */
+  connector?: string;
+  /** See {@link ToolCallTotal.title}. */
+  title: string;
   meter: string;
   unit: string;
   quantity: string;
@@ -202,7 +211,12 @@ export interface ToolUsageTotal {
  * server absent here reported nothing, which is unknown rather than free.
  */
 export interface ToolServerSummary {
+  /** See {@link ToolCallTotal.server}. */
   server: string;
+  /** See {@link ToolCallTotal.connector}. */
+  connector?: string;
+  /** See {@link ToolCallTotal.title}. */
+  title: string;
   entries: number;
 }
 
@@ -217,7 +231,22 @@ export interface ToolCallTotal {
    * no meter). Absent without `toolGroupBy`.
    */
   key?: string | null;
+  /**
+   * The source name the calls went to. A row of a catalog connector merges its
+   * installs, and names the first of their source names in sort order.
+   */
   server: string;
+  /**
+   * The connector's catalog id, which the row is grouped by. Absent for a
+   * custom connector, and for lines written before lines carried it, which
+   * group by `server`.
+   */
+  connector?: string;
+  /**
+   * What to call the connector: its catalog entry's title, or `server` when it
+   * is custom or its catalog entry is no longer offered.
+   */
+  title: string;
   /** Completed calls. */
   calls: number;
   /** Of `calls`, those that failed. */
@@ -623,7 +652,21 @@ export interface AggregateUsageOptions {
   labelKey?: string;
   /** The label key `toolGroupBy: "label"` groups by. */
   toolLabelKey?: string;
+  /**
+   * The display titles of catalog connectors. Without it every row is titled
+   * by its `server`.
+   */
+  connectorTitles?: ConnectorTitles;
 }
+
+/**
+ * The catalog titles of `wanted`'s connectors, by catalog id: each id with the
+ * owners whose lines named it, whose catalogs may hold an entry no listing
+ * does. An id left out is titled by its row's source name.
+ */
+export type ConnectorTitles = (
+  wanted: ReadonlyMap<string, readonly ConnectorRecordsOwner[]>,
+) => Promise<ReadonlyMap<string, string>>;
 
 export interface UsageFilters {
   /** Only calls bound to this workspace. */
@@ -884,6 +927,7 @@ export async function aggregateUsage(
   options: AggregateUsageOptions = {},
 ): Promise<UsageReport> {
   const { from, to, ownerFilter, filters, stackBy, toolGroupBy, labelKey, toolLabelKey } = options;
+  const { connectorTitles } = options;
   const refused = labelDimensionRefusal({ groupBy, stackBy, labelKey, toolGroupBy, toolLabelKey });
   if (refused) throw new Error(refused);
   const range = resolveDateRange(period, from, to);
@@ -891,6 +935,7 @@ export async function aggregateUsage(
 
   const lines = await readLedger(workDir, range, ownerFilter, filters);
   const { records, toolLines, callLines } = splitByKind(lines);
+  const titleOf = await connectorTitler([...toolLines, ...callLines], connectorTitles);
   // Derive totals
   const totals: UsageTotals = {
     tokens: createTokenBreakdown(),
@@ -949,9 +994,9 @@ export async function aggregateUsage(
     // characters past the cut, so the one consumer that needs to know the rows
     // are partial is the one consumer that would never see it.
     ...(Object.keys(truncatedBreakdowns).length > 0 ? { truncatedBreakdowns } : {}),
-    tools: aggregateToolUsage(toolLines, toolGroupBy, toolLabelKey),
-    servers: reportingServers(toolLines),
-    calls: aggregateToolCalls(callLines, toolGroupBy, toolLabelKey),
+    tools: aggregateToolUsage(toolLines, toolGroupBy, toolLabelKey, titleOf),
+    servers: reportingServers(toolLines, titleOf),
+    calls: aggregateToolCalls(callLines, toolGroupBy, toolLabelKey, titleOf),
     models,
     labelKeys: labelKeysOf(lines),
     breakdown,
@@ -963,6 +1008,54 @@ export async function aggregateUsage(
 // Tool usage
 // ---------------------------------------------------------------------------
 
+/** A tool or call line: the connector lines rows are grouped from. */
+type ConnectorLine = ToolUsageLedgerEntry | CallLedgerEntry;
+
+/**
+ * Which connector a line's call went to: its catalog id, the same across every
+ * workspace's and person's install, or its source name for a custom connector
+ * and a line written before lines carried the id.
+ */
+function connectorOf(line: ConnectorLine): string {
+  return line.connector ?? line.server;
+}
+
+/** A row's title from its catalog id and (representative) source name. */
+type TitleOf = (row: { connector?: string; server: string }) => string;
+
+/**
+ * The titler for `lines`' rows: each catalog connector's title, read once for
+ * the report, or the row's source name when there is none.
+ */
+async function connectorTitler(
+  lines: readonly ConnectorLine[],
+  connectorTitles: ConnectorTitles | undefined,
+): Promise<TitleOf> {
+  const wanted = new Map<string, Map<string, ConnectorRecordsOwner>>();
+  for (const line of lines) {
+    if (!line.connector) continue;
+    const owners = wanted.get(line.connector) ?? new Map<string, ConnectorRecordsOwner>();
+    const { owner } = connectorSourceOwner(line.server, line);
+    if (owner) owners.set(JSON.stringify(owner), owner);
+    wanted.set(line.connector, owners);
+  }
+  const titles =
+    connectorTitles && wanted.size > 0
+      ? await connectorTitles(
+          new Map([...wanted].map(([id, owners]) => [id, [...owners.values()]] as const)),
+        )
+      : new Map<string, string>();
+  return (row) => (row.connector ? titles.get(row.connector) : undefined) ?? row.server;
+}
+
+/**
+ * The source name a merged row names: the first in sort order, so a report
+ * reads the same whichever install's line came first.
+ */
+function representative(current: string, next: string): string {
+  return next.localeCompare(current) < 0 ? next : current;
+}
+
 /**
  * Sum tool lines by (server, meter, unit) and by the currency of their reported
  * cost, then fold each group's unpriced entries into its one priced row, when
@@ -973,15 +1066,19 @@ function aggregateToolUsage(
   lines: readonly ToolUsageLedgerEntry[],
   groupBy: UsageToolGroupBy | undefined,
   labelKey: string | undefined,
+  titleOf: TitleOf,
 ): ToolUsageTotal[] {
   const groups = new Map<string, ToolUsageTotal[]>();
   for (const row of sumToolLines(lines, groupBy, labelKey)) {
-    const key = JSON.stringify([row.key ?? null, row.server, row.meter, row.unit]);
+    const key = JSON.stringify([row.key ?? null, row.connector ?? row.server, row.meter, row.unit]);
     const group = groups.get(key);
     if (group) group.push(row);
     else groups.set(key, [row]);
   }
-  return [...groups.values()].flatMap(mergeUnpriced).sort(byToolRow);
+  return [...groups.values()]
+    .flatMap(mergeUnpriced)
+    .map((row) => ({ ...row, title: titleOf(row) }))
+    .sort(byToolRow);
 }
 
 /**
@@ -997,7 +1094,7 @@ function toolKeyFor(
     case "label":
       return labelOf(line, labelKey);
     case "server":
-      return line.server;
+      return connectorOf(line);
     case "meter":
       return line.meter;
     case "workspace":
@@ -1022,7 +1119,7 @@ function sumToolLines(
     const key = groupBy ? toolKeyFor(line, groupBy, labelKey) : undefined;
     const rowKey = JSON.stringify([
       key ?? null,
-      line.server,
+      connectorOf(line),
       line.meter,
       line.unit,
       line.cost?.unit ?? null,
@@ -1032,6 +1129,7 @@ function sumToolLines(
       row = emptyToolRow(line, groupBy ? { key: key ?? null } : {});
       rows.set(rowKey, row);
     }
+    row.server = representative(row.server, line.server);
     row.quantity = addDecimal(row.quantity, line.quantity);
     row.entries++;
     if (line.cost && row.cost) row.cost.amount = addDecimal(row.cost.amount, line.cost.amount);
@@ -1046,6 +1144,8 @@ function emptyToolRow(line: ToolUsageLedgerEntry, keyed: { key?: string | null }
   return {
     ...keyed,
     server: line.server,
+    ...(line.connector ? { connector: line.connector } : {}),
+    title: line.server,
     meter: line.meter,
     unit: line.unit,
     quantity: "0",
@@ -1068,6 +1168,7 @@ function mergeUnpriced(group: ToolUsageTotal[]): ToolUsageTotal[] {
   return [
     {
       ...only,
+      server: representative(only.server, unpriced.server),
       quantity: addDecimal(only.quantity, unpriced.quantity),
       entries: only.entries + unpriced.entries,
       unpricedEntries: only.unpricedEntries + unpriced.unpricedEntries,
@@ -1075,13 +1176,30 @@ function mergeUnpriced(group: ToolUsageTotal[]): ToolUsageTotal[] {
   ];
 }
 
-/** Each server that reported, with its entry count, by name. */
-function reportingServers(lines: readonly ToolUsageLedgerEntry[]): ToolServerSummary[] {
-  const counts = new Map<string, number>();
-  for (const line of lines) counts.set(line.server, (counts.get(line.server) ?? 0) + 1);
-  return [...counts]
-    .map(([server, entries]) => ({ server, entries }))
-    .sort((a, b) => a.server.localeCompare(b.server));
+/** Each connector that reported, with its entry count, by title. */
+function reportingServers(
+  lines: readonly ToolUsageLedgerEntry[],
+  titleOf: TitleOf,
+): ToolServerSummary[] {
+  const rows = new Map<string, ToolServerSummary>();
+  for (const line of lines) {
+    const id = connectorOf(line);
+    const row = rows.get(id);
+    if (row) {
+      row.server = representative(row.server, line.server);
+      row.entries++;
+    } else {
+      rows.set(id, {
+        server: line.server,
+        ...(line.connector ? { connector: line.connector } : {}),
+        title: line.server,
+        entries: 1,
+      });
+    }
+  }
+  return [...rows.values()]
+    .map((row) => ({ ...row, title: titleOf(row) }))
+    .sort((a, b) => byConnector(a, b));
 }
 
 /** A call line's value of a `toolGroupBy` dimension; null where the dimension does not describe a call. */
@@ -1094,7 +1212,7 @@ function callKeyFor(
     case "label":
       return labelOf(line, labelKey);
     case "server":
-      return line.server;
+      return connectorOf(line);
     case "meter":
       return null;
     case "workspace":
@@ -1113,36 +1231,57 @@ function aggregateToolCalls(
   lines: readonly CallLedgerEntry[],
   groupBy: UsageToolGroupBy | undefined,
   labelKey: string | undefined,
+  titleOf: TitleOf,
 ): ToolCallTotal[] {
   const rows = new Map<string, ToolCallTotal>();
   for (const line of lines) {
     const key = groupBy ? callKeyFor(line, groupBy, labelKey) : undefined;
-    const rowKey = JSON.stringify([key ?? null, line.server]);
+    const rowKey = JSON.stringify([key ?? null, connectorOf(line)]);
     let row = rows.get(rowKey);
     if (!row) {
-      row = {
-        ...(groupBy ? { key: key ?? null } : {}),
-        server: line.server,
-        calls: 0,
-        failed: 0,
-        reported: 0,
-      };
+      row = emptyCallRow(line, groupBy ? { key: key ?? null } : {});
       rows.set(rowKey, row);
     }
+    row.server = representative(row.server, line.server);
     row.calls++;
     if (!line.ok) row.failed++;
     if (line.reported) row.reported++;
   }
-  return [...rows.values()].sort(
-    (a, b) => compareKeys(a.key, b.key) || a.server.localeCompare(b.server),
+  return [...rows.values()]
+    .map((row) => ({ ...row, title: titleOf(row) }))
+    .sort((a, b) => compareKeys(a.key, b.key) || byConnector(a, b));
+}
+
+/** A zero calls row for `line`'s connector, with its key when grouped. */
+function emptyCallRow(line: CallLedgerEntry, keyed: { key?: string | null }): ToolCallTotal {
+  return {
+    ...keyed,
+    server: line.server,
+    ...(line.connector ? { connector: line.connector } : {}),
+    title: line.server,
+    calls: 0,
+    failed: 0,
+    reported: 0,
+  };
+}
+
+/** By title, then source name, then catalog id (a custom connector first). */
+function byConnector(
+  a: { title: string; server: string; connector?: string },
+  b: { title: string; server: string; connector?: string },
+): number {
+  return (
+    a.title.localeCompare(b.title) ||
+    a.server.localeCompare(b.server) ||
+    (a.connector ?? "").localeCompare(b.connector ?? "")
   );
 }
 
-/** By key (a null key last), then server, meter, unit and currency. */
+/** By key (a null key last), then connector, meter, unit and currency. */
 function byToolRow(a: ToolUsageTotal, b: ToolUsageTotal): number {
   return (
     compareKeys(a.key, b.key) ||
-    a.server.localeCompare(b.server) ||
+    byConnector(a, b) ||
     a.meter.localeCompare(b.meter) ||
     a.unit.localeCompare(b.unit) ||
     (a.cost?.unit ?? "").localeCompare(b.cost?.unit ?? "")

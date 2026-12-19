@@ -25,6 +25,7 @@ import { effectiveRunLimits, type ResolvedRunsConfig, resolveRunsConfig } from "
 import { resolveWorkspacesConfig } from "../config/workspaces.ts";
 import { bindCatalogEntry } from "../connectors/catalog/binding.ts";
 import { ConnectorCatalog } from "../connectors/catalog/catalog.ts";
+import type { ConnectorCatalogIds } from "../connectors/catalog/connector-identity.ts";
 import { getNimbleBrainHostMeta } from "../connectors/catalog/host-meta.ts";
 import type { ServerDetail } from "../connectors/catalog/server-detail.ts";
 import type { ConnectorCatalogEntry } from "../connectors/catalog/types.ts";
@@ -310,7 +311,6 @@ import { approxTokens } from "../skills/tokens.ts";
 import { MAX_SKILL_BODY_CHARS, truncateMarkdownToBudget } from "../skills/truncate.ts";
 import type { Skill, SkillBodyLoad } from "../skills/types.ts";
 import { captureAutomationCreated } from "../telemetry/automation.ts";
-import { telemetryCatalogId } from "../telemetry/catalog-id.ts";
 import { TelemetryManager } from "../telemetry/manager.ts";
 import { PostHogEventSink } from "../telemetry/posthog-sink.ts";
 import { type BuiltinSources, createBuiltinSources } from "../tools/builtin-sources.ts";
@@ -1195,8 +1195,16 @@ export class Runtime {
     // One set of the kernel's own sources for every sink that tells a
     // connector's call from the kernel's: telemetry and the usage ledger.
     const builtinSources = createBuiltinSources();
+    // A connector's identity is its catalog id, never the name it was installed
+    // under, which someone may have chosen. The lifecycle holds it, decided
+    // when each connector is seeded or started; identified telemetry and the
+    // usage ledger read it from there. No connector exists before the lifecycle.
+    let connectorCatalogIds: ConnectorCatalogIds = () => undefined;
+    const catalogIds: ConnectorCatalogIds = (owner, serverName) =>
+      connectorCatalogIds(owner, serverName);
     const telemetrySink = new PostHogEventSink(telemetryManager, builtinSources);
-    const events = buildRuntimeEventSink(declaredConfig, telemetrySink, builtinSources);
+    telemetrySink.setConnectorCatalogIds(catalogIds);
+    const events = buildRuntimeEventSink(declaredConfig, telemetrySink, builtinSources, catalogIds);
     registerBuiltinCredentialStoreBackends();
     const credentialStore = createCredentialStore({
       workDir,
@@ -1358,6 +1366,7 @@ export class Runtime {
     // Create placement registry and lifecycle manager
     const placementRegistry = new PlacementRegistry();
     const lifecycle = new ConnectorLifecycleManager(events, allowInsecureRemotes);
+    connectorCatalogIds = (owner, serverName) => lifecycle.connectorCatalogId(owner, serverName);
     lifecycle.setPlacementRegistry(placementRegistry);
     // Connector-skill cleanup on uninstall resolves the `connector-skills/`
     // store from this same workDir that install + the per-turn loader use, so
@@ -1625,20 +1634,6 @@ export class Runtime {
       // Telemetry and the usage ledger count calls to connector tools apart
       // from the kernel's own.
       builtinSources.add(platformSources.map((s) => s.name));
-      // Identified telemetry names a connector by its catalog id, never by the
-      // name it was installed under, which someone may have chosen.
-      telemetrySink.setConnectorResolver(async (owner, serverName) => {
-        const ref =
-          "workspaceId" in owner
-            ? rt.getLifecycle().getInstance(serverName, owner.workspaceId)?.ref
-            : await new IdentityConnectorStore({ workDir }).get(owner.userId, serverName);
-        if (!ref) return undefined;
-        const catalogOwner: PluginOwner =
-          "workspaceId" in owner
-            ? { kind: "workspace", wsId: owner.workspaceId }
-            : { kind: "person", userId: owner.userId };
-        return telemetryCatalogId(ref, await rt.getConnectorCatalog(catalogOwner).catalogEntries());
-      });
       // Make the host-resources factory accessible on `rt` so non-lifecycle
       // install paths (connector-tools, boot reload) can pull deps directly.
       rt._connectorMcpDepsFactory = connectorMcpDepsFactory;
@@ -8009,12 +8004,13 @@ function buildRuntimeEventSink(
   config: Pick<RuntimeConfig, "workDir" | "events" | "logging">,
   telemetry: PostHogEventSink,
   builtinSources: BuiltinSources,
+  catalogIds: ConnectorCatalogIds,
 ): EventSink {
   // Always attached: a person can turn telemetry on while the runtime runs, and
   // the sink drops every event while it is off or undecided.
   return new MultiEventSink([
     buildEventSink(config),
-    new MetricsEventSink(builtinSources),
+    new MetricsEventSink(builtinSources, catalogIds),
     telemetry,
   ]);
 }

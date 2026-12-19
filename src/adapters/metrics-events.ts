@@ -11,6 +11,7 @@ import {
   toolCallsTotal,
   toolPromotionsTotal,
 } from "../api/metrics.ts";
+import type { ConnectorCatalogIds } from "../connectors/catalog/connector-identity.ts";
 import { dispatchEngineEvent, type EngineEventHandlers } from "../engine/event-dispatch.ts";
 import type {
   BridgeToolDonePayload,
@@ -62,7 +63,11 @@ export class MetricsEventSink implements EventSink {
    * The kernel's own sources, shared with telemetry: a call to any other source
    * is a connector call, and writes a call line to the usage ledger.
    */
-  constructor(private readonly builtinSources: BuiltinSources = createBuiltinSources()) {}
+  constructor(
+    private readonly builtinSources: BuiltinSources = createBuiltinSources(),
+    /** Which catalog entry each live connector is, stamped on its usage lines. */
+    private readonly catalogIds?: ConnectorCatalogIds,
+  ) {}
 
   /** Per-event-type metric handlers; event types with no metric are absent. */
   private readonly handlers: EngineEventHandlers = {
@@ -143,9 +148,14 @@ export class MetricsEventSink implements EventSink {
    * so neither writes a call line.
    */
   private onToolDone(data: ToolDonePayload): void {
-    if (data.usage) recordToolUsage(data.name, data.usage);
+    if (data.usage) recordToolUsage(data.name, data.usage, undefined, this.catalogIds);
     if (!data.held && !data.refused && this.builtinSources.isConnectorCall(data.name)) {
-      recordToolCall(data.name, { ok: data.ok, ms: data.ms, reported: Boolean(data.usage) });
+      recordToolCall(
+        data.name,
+        { ok: data.ok, ms: data.ms, reported: Boolean(data.usage) },
+        undefined,
+        this.catalogIds,
+      );
     }
     toolCallsTotal.inc({ ok: data.ok ? "true" : "false", door: "run" });
     this.run(data.runId).called.add(data.name);
@@ -165,7 +175,7 @@ export class MetricsEventSink implements EventSink {
       workspaceId: data.workspaceId,
       ...(data.clientName ? { clientName: data.clientName } : {}),
     };
-    if (data.usage) recordToolUsage(data.name, data.usage, attribution);
+    if (data.usage) recordToolUsage(data.name, data.usage, attribution, this.catalogIds);
     if (data.via === "shell") return;
     toolCallsTotal.inc({ ok: data.ok ? "true" : "false", door: data.via });
     if (this.builtinSources.isConnectorCall(data.name)) {
@@ -173,6 +183,7 @@ export class MetricsEventSink implements EventSink {
         data.name,
         { ok: data.ok, ms: data.ms, reported: Boolean(data.usage) },
         attribution,
+        this.catalogIds,
       );
     }
   }

@@ -174,7 +174,7 @@ describe("connector sign-in, from connection transitions", () => {
   it("reads started, completed, failed and lost, naming the catalog connector only", async () => {
     const { events, manager } = setup(true);
     const sink = new PostHogEventSink(manager);
-    sink.setConnectorResolver(async (owner, name) => {
+    sink.setConnectorCatalogIds((owner, name) => {
       if ("workspaceId" in owner) return name === "linear" ? "app.linear/linear" : undefined;
       return name === "gmail" ? "com.google/gmail" : undefined;
     });

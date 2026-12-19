@@ -1018,6 +1018,7 @@ describe("tool usage lines", () => {
     expect(tools).toEqual([
       {
         server: "fetch",
+        title: "fetch",
         meter: "page.render",
         unit: "page",
         quantity: "2",
@@ -1026,6 +1027,7 @@ describe("tool usage lines", () => {
       },
       {
         server: "search",
+        title: "search",
         meter: "search.request",
         unit: "request",
         quantity: "3.3",
@@ -1035,6 +1037,7 @@ describe("tool usage lines", () => {
       },
       {
         server: "search",
+        title: "search",
         meter: "search.result",
         unit: "result",
         quantity: "10",
@@ -1270,7 +1273,7 @@ describe("tool usage grouped by toolGroupBy", () => {
       filters: { userId: "usr_b" },
     });
     expect(user.tools.map((t) => [t.key, t.quantity])).toEqual([["search", "2"]]);
-    expect(user.servers).toEqual([{ server: "search", entries: 1 }]);
+    expect(user.servers).toEqual([{ server: "search", title: "search", entries: 1 }]);
   });
 
   it("leaves the rows exactly as they were without toolGroupBy", async () => {
@@ -1280,6 +1283,7 @@ describe("tool usage grouped by toolGroupBy", () => {
     expect(tools).toEqual([
       {
         server: "acme-search",
+        title: "acme-search",
         meter: "page.render",
         unit: "page",
         quantity: "8",
@@ -1288,6 +1292,7 @@ describe("tool usage grouped by toolGroupBy", () => {
       },
       {
         server: "search",
+        title: "search",
         meter: "search.request",
         unit: "request",
         quantity: "7",
@@ -1305,8 +1310,8 @@ describe("tool usage grouped by toolGroupBy", () => {
     writeRecord(dir, {});
     const { servers } = await aggregateUsage(dir, "all", "day");
     expect(servers).toEqual([
-      { server: "acme-search", entries: 1 },
-      { server: "search", entries: 3 },
+      { server: "acme-search", title: "acme-search", entries: 1 },
+      { server: "search", title: "search", entries: 3 },
     ]);
   });
 });
@@ -1353,7 +1358,9 @@ describe("connector call lines", () => {
     const a = await aggregateUsage(plain, "all", groupBys);
     const b = await aggregateUsage(mixed, "all", groupBys);
     expect({ ...b, calls: [] }).toEqual(a);
-    expect(b.calls).toEqual([{ server: "acme-mail", calls: 2, failed: 0, reported: 0 }]);
+    expect(b.calls).toEqual([
+      { server: "acme-mail", title: "acme-mail", calls: 2, failed: 0, reported: 0 },
+    ]);
   });
 
   it("are not counted in a run's metering", () => {
@@ -1377,8 +1384,8 @@ describe("connector call lines", () => {
 
     const { calls, tools } = await aggregateUsage(dir, "all", "day");
     expect(calls).toEqual([
-      { server: "acme-crm", calls: 3, failed: 1, reported: 2 },
-      { server: "acme-mail", calls: 2, failed: 1, reported: 0 },
+      { server: "acme-crm", title: "acme-crm", calls: 3, failed: 1, reported: 2 },
+      { server: "acme-mail", title: "acme-mail", calls: 2, failed: 1, reported: 0 },
     ]);
     expect(tools).toEqual([]);
   });
@@ -1606,5 +1613,114 @@ describe("run labels", () => {
     const b = await aggregateUsage(labelled, "all", ["day", "model", "origin"], options);
     expect({ ...b, labelKeys: [] }).toEqual(a);
     expect(b.labelKeys).toEqual(["campaign"]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Connector identity: rows group by the catalog id a line carries
+// ---------------------------------------------------------------------------
+
+describe("connector identity", () => {
+  const WS_A = "ws_00aaaaaaaaaaaaaa";
+  const WS_B = "ws_00bbbbbbbbbbbbbb";
+
+  /** One catalog connector installed twice, a person's own copy, and a custom one. */
+  function seedInstalls(dir: string): void {
+    for (const write of [writeCallLine, writeToolLine]) {
+      write(dir, { server: "acme-search", connector: "com.acme/search", workspaceId: WS_A });
+      write(dir, { server: "search-2", connector: "com.acme/search", workspaceId: WS_B });
+      write(dir, { server: "my_search", connector: "com.acme/search", userId: "usr_b" });
+      write(dir, { server: "acme-search", workspaceId: WS_B });
+    }
+  }
+
+  const titles = async (wanted: ReadonlyMap<string, readonly unknown[]>) =>
+    new Map(
+      [...wanted.keys()].filter((id) => id === "com.acme/search").map((id) => [id, "Search"]),
+    );
+
+  it("merges a catalog connector's installs into one row with its catalog title", async () => {
+    const dir = makeTmpDir();
+    seedInstalls(dir);
+    const report = await aggregateUsage(dir, "all", "day", { connectorTitles: titles });
+    expect(report.calls).toEqual([
+      { server: "acme-search", title: "acme-search", calls: 1, failed: 0, reported: 0 },
+      {
+        server: "acme-search",
+        connector: "com.acme/search",
+        title: "Search",
+        calls: 3,
+        failed: 0,
+        reported: 0,
+      },
+    ]);
+    expect(report.tools.map((t) => [t.title, t.server, t.connector, t.quantity])).toEqual([
+      ["acme-search", "acme-search", undefined, "1"],
+      ["Search", "acme-search", "com.acme/search", "3"],
+    ]);
+    expect(report.servers).toEqual([
+      { server: "acme-search", title: "acme-search", entries: 1 },
+      { server: "acme-search", connector: "com.acme/search", title: "Search", entries: 3 },
+    ]);
+  });
+
+  it("asks for each catalog id's title with the owners whose lines named it", async () => {
+    const dir = makeTmpDir();
+    seedInstalls(dir);
+    let asked: ReadonlyMap<string, readonly unknown[]> | undefined;
+    await aggregateUsage(dir, "all", "day", {
+      connectorTitles: async (wanted) => {
+        asked = wanted;
+        return new Map();
+      },
+    });
+    expect([...(asked?.keys() ?? [])]).toEqual(["com.acme/search"]);
+    expect(asked?.get("com.acme/search")).toEqual([
+      { workspaceId: WS_A },
+      { workspaceId: WS_B },
+      { userId: "usr_b" },
+    ]);
+  });
+
+  it("titles a catalog id no catalog resolves by its source name", async () => {
+    const dir = makeTmpDir();
+    seedInstalls(dir);
+    const { calls } = await aggregateUsage(dir, "all", "day", {
+      connectorTitles: async () => new Map(),
+    });
+    expect(calls.map((c) => [c.title, c.connector, c.calls])).toEqual([
+      ["acme-search", undefined, 1],
+      ["acme-search", "com.acme/search", 3],
+    ]);
+  });
+
+  it("groups lines that carry no catalog id by their source name", async () => {
+    const dir = makeTmpDir();
+    writeCallLine(dir, { server: "acme-mail" });
+    writeCallLine(dir, { server: "acme-mail", workspaceId: WS_B });
+    writeCallLine(dir, { server: "acme-crm" });
+    const { calls } = await aggregateUsage(dir, "all", "day", { connectorTitles: titles });
+    expect(calls.map((c) => [c.title, c.server, c.calls])).toEqual([
+      ["acme-crm", "acme-crm", 1],
+      ["acme-mail", "acme-mail", 2],
+    ]);
+    for (const row of calls) expect(row).not.toHaveProperty("connector");
+  });
+
+  it("groups toolGroupBy server by the catalog id, or the source name of a custom connector", async () => {
+    const dir = makeTmpDir();
+    seedInstalls(dir);
+    const report = await aggregateUsage(dir, "all", "day", {
+      toolGroupBy: "server",
+      connectorTitles: titles,
+    });
+    expect(report.calls.map((c) => [c.key, c.title, c.calls])).toEqual([
+      ["acme-search", "acme-search", 1],
+      ["com.acme/search", "Search", 3],
+    ]);
+    expect(report.tools.map((t) => [t.key, t.title, t.quantity])).toEqual([
+      ["acme-search", "acme-search", "1"],
+      ["com.acme/search", "Search", "3"],
+    ]);
   });
 });

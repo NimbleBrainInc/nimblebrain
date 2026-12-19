@@ -112,8 +112,6 @@ export declare const UsageBreakdownEntry: import("@sinclair/typebox").TObject<{
 }>;
 export type UsageBreakdownEntry = Static<typeof UsageBreakdownEntry>;
 export declare const UsageToolEntry: import("@sinclair/typebox").TObject<{
-    key: TOptional<import("@sinclair/typebox").TUnion<[import("@sinclair/typebox").TString, import("@sinclair/typebox").TNull]>>;
-    server: import("@sinclair/typebox").TString;
     meter: import("@sinclair/typebox").TString;
     unit: import("@sinclair/typebox").TString;
     quantity: import("@sinclair/typebox").TString;
@@ -123,19 +121,27 @@ export declare const UsageToolEntry: import("@sinclair/typebox").TObject<{
     }>>;
     entries: import("@sinclair/typebox").TInteger;
     unpricedEntries: import("@sinclair/typebox").TInteger;
+    server: import("@sinclair/typebox").TString;
+    connector: TOptional<import("@sinclair/typebox").TString>;
+    title: import("@sinclair/typebox").TString;
+    key: TOptional<import("@sinclair/typebox").TUnion<[import("@sinclair/typebox").TString, import("@sinclair/typebox").TNull]>>;
 }>;
 export type UsageToolEntry = Static<typeof UsageToolEntry>;
 export declare const UsageToolServer: import("@sinclair/typebox").TObject<{
-    server: import("@sinclair/typebox").TString;
     entries: import("@sinclair/typebox").TInteger;
+    server: import("@sinclair/typebox").TString;
+    connector: TOptional<import("@sinclair/typebox").TString>;
+    title: import("@sinclair/typebox").TString;
 }>;
 export type UsageToolServer = Static<typeof UsageToolServer>;
 export declare const UsageToolCalls: import("@sinclair/typebox").TObject<{
-    key: TOptional<import("@sinclair/typebox").TUnion<[import("@sinclair/typebox").TString, import("@sinclair/typebox").TNull]>>;
-    server: import("@sinclair/typebox").TString;
     calls: import("@sinclair/typebox").TInteger;
     failed: import("@sinclair/typebox").TInteger;
     reported: import("@sinclair/typebox").TInteger;
+    server: import("@sinclair/typebox").TString;
+    connector: TOptional<import("@sinclair/typebox").TString>;
+    title: import("@sinclair/typebox").TString;
+    key: TOptional<import("@sinclair/typebox").TUnion<[import("@sinclair/typebox").TString, import("@sinclair/typebox").TNull]>>;
 }>;
 export type UsageToolCalls = Static<typeof UsageToolCalls>;
 export declare const UsageReportOutput: import("@sinclair/typebox").TObject<{
@@ -167,8 +173,6 @@ export declare const UsageReportOutput: import("@sinclair/typebox").TObject<{
         cacheHitRate: TOptional<import("@sinclair/typebox").TNumber>;
     }>;
     tools: import("@sinclair/typebox").TArray<import("@sinclair/typebox").TObject<{
-        key: TOptional<import("@sinclair/typebox").TUnion<[import("@sinclair/typebox").TString, import("@sinclair/typebox").TNull]>>;
-        server: import("@sinclair/typebox").TString;
         meter: import("@sinclair/typebox").TString;
         unit: import("@sinclair/typebox").TString;
         quantity: import("@sinclair/typebox").TString;
@@ -178,17 +182,25 @@ export declare const UsageReportOutput: import("@sinclair/typebox").TObject<{
         }>>;
         entries: import("@sinclair/typebox").TInteger;
         unpricedEntries: import("@sinclair/typebox").TInteger;
+        server: import("@sinclair/typebox").TString;
+        connector: TOptional<import("@sinclair/typebox").TString>;
+        title: import("@sinclair/typebox").TString;
+        key: TOptional<import("@sinclair/typebox").TUnion<[import("@sinclair/typebox").TString, import("@sinclair/typebox").TNull]>>;
     }>>;
     servers: import("@sinclair/typebox").TArray<import("@sinclair/typebox").TObject<{
-        server: import("@sinclair/typebox").TString;
         entries: import("@sinclair/typebox").TInteger;
+        server: import("@sinclair/typebox").TString;
+        connector: TOptional<import("@sinclair/typebox").TString>;
+        title: import("@sinclair/typebox").TString;
     }>>;
     calls: import("@sinclair/typebox").TArray<import("@sinclair/typebox").TObject<{
-        key: TOptional<import("@sinclair/typebox").TUnion<[import("@sinclair/typebox").TString, import("@sinclair/typebox").TNull]>>;
-        server: import("@sinclair/typebox").TString;
         calls: import("@sinclair/typebox").TInteger;
         failed: import("@sinclair/typebox").TInteger;
         reported: import("@sinclair/typebox").TInteger;
+        server: import("@sinclair/typebox").TString;
+        connector: TOptional<import("@sinclair/typebox").TString>;
+        title: import("@sinclair/typebox").TString;
+        key: TOptional<import("@sinclair/typebox").TUnion<[import("@sinclair/typebox").TString, import("@sinclair/typebox").TNull]>>;
     }>>;
     models: import("@sinclair/typebox").TArray<import("@sinclair/typebox").TObject<{
         /** The model string with its provider prefix and date suffix stripped. */

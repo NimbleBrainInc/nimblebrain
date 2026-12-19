@@ -1,3 +1,8 @@
+import {
+  type ConnectorCatalogIds,
+  type ConnectorRecordsOwner,
+  connectorSourceOwner,
+} from "../connectors/catalog/connector-identity.ts";
 import { dispatchEngineEvent, type EngineEventHandlers } from "../engine/event-dispatch.ts";
 import type {
   BridgeToolDonePayload,
@@ -13,28 +18,11 @@ import type {
 } from "../engine/schemas/events.ts";
 import type { EngineEvent, EventSink } from "../engine/types.ts";
 import { type BuiltinSources, createBuiltinSources } from "../tools/builtin-sources.ts";
-import {
-  IDENTITY_SOURCES,
-  isPersonalConnectorName,
-  personalConnectorServerName,
-} from "../tools/identity-sources.ts";
+import { IDENTITY_SOURCES } from "../tools/identity-sources.ts";
 import { callCostUsd } from "../usage/cost.ts";
 import type { ToolUsageItem } from "../usage/types.ts";
 import { splitInnerToolName } from "../util/tool-name.ts";
 import type { TelemetryManager } from "./manager.ts";
-
-/** Whose connector records hold a connector: a workspace's, or one person's own plugins. */
-export type ConnectorOwner = { workspaceId: string } | { userId: string };
-
-/**
- * A connector's catalog id, or `undefined` when it is not from the catalog
- * (added by URL, under a name someone chose). The runtime supplies it; the
- * sink never reads connector records itself.
- */
-export type ConnectorCatalogResolver = (
-  owner: ConnectorOwner,
-  serverName: string,
-) => Promise<string | undefined>;
 
 /**
  * The sign-in event a connection's state change means: entering `pending_auth`
@@ -160,9 +148,12 @@ export class PostHogEventSink implements EventSink {
    */
   private readonly builtinSources: BuiltinSources;
 
-  private resolveConnector: ConnectorCatalogResolver = async () => undefined;
-  /** `<wsId>|<serverName>` → its catalog id or `custom`, resolved once. */
-  private readonly connectorIds = new Map<string, Promise<string>>();
+  /**
+   * Which catalog entry each live connector is, decided when it was seeded or
+   * started. The runtime shares it with the usage ledger, so both name a call
+   * alike. Unset, every connector is custom.
+   */
+  private catalogIds: ConnectorCatalogIds = () => undefined;
   /** Each connection's last state, `<owner>|<serverName>|<principal>`, to read a sign-in's outcome from its transition. */
   private readonly connectionStates = new Map<string, string>();
 
@@ -174,10 +165,9 @@ export class PostHogEventSink implements EventSink {
     this.builtinSources = builtinSources;
   }
 
-  /** How a workspace connector maps to its catalog id. Set by the runtime. */
-  setConnectorResolver(resolver: ConnectorCatalogResolver): void {
-    this.resolveConnector = resolver;
-    this.connectorIds.clear();
+  /** How a connector maps to its catalog id. Set by the runtime. */
+  setConnectorCatalogIds(catalogIds: ConnectorCatalogIds): void {
+    this.catalogIds = catalogIds;
   }
 
   /** Whether events may name connectors, tools, skills and models (hosted, identified deployments only). */
@@ -186,21 +176,11 @@ export class PostHogEventSink implements EventSink {
   }
 
   /** A connector's catalog id, or `custom`. Never the name it was installed under, which someone may have chosen. */
-  private connectorId(owner: ConnectorOwner | undefined, serverName: string): Promise<string> {
-    if (!owner) return Promise.resolve(CUSTOM);
-    const key =
-      "workspaceId" in owner
-        ? `ws:${owner.workspaceId}|${serverName}`
-        : `user:${owner.userId}|${serverName}`;
-    let id = this.connectorIds.get(key);
-    if (!id) {
-      id = this.resolveConnector(owner, serverName).then(
-        (found) => found ?? CUSTOM,
-        () => CUSTOM,
-      );
-      this.connectorIds.set(key, id);
-    }
-    return id;
+  private connectorId(
+    owner: ConnectorRecordsOwner | undefined,
+    serverName: string,
+  ): Promise<string> {
+    return Promise.resolve((owner && this.catalogIds(owner, serverName)) ?? CUSTOM);
   }
 
   /**
@@ -210,18 +190,13 @@ export class PostHogEventSink implements EventSink {
   private sourceOwner(
     source: string,
     workspaceId: string | undefined,
-  ): { owner: ConnectorOwner | undefined; serverName: string } {
-    if (isPersonalConnectorName(source)) {
-      const userId = this.telemetry.currentUserId();
-      return {
-        owner: userId ? { userId } : undefined,
-        serverName: personalConnectorServerName(source),
-      };
-    }
-    // A run on an external agent runtime reports its tool calls without the
-    // workspace stamp; the request is bound to that one workspace either way.
-    const ws = workspaceId ?? this.telemetry.currentWorkspaceId();
-    return { owner: ws ? { workspaceId: ws } : undefined, serverName: source };
+  ): { owner: ConnectorRecordsOwner | undefined; serverName: string } {
+    return connectorSourceOwner(source, {
+      userId: this.telemetry.currentUserId(),
+      // A run on an external agent runtime reports its tool calls without the
+      // workspace stamp; the request is bound to that one workspace either way.
+      workspaceId: workspaceId ?? this.telemetry.currentWorkspaceId(),
+    });
   }
 
   addBuiltinSources(names: Iterable<string>): void {
@@ -406,7 +381,7 @@ export class PostHogEventSink implements EventSink {
     if (!event) return;
     const workspace = "wsId" in data ? data.wsId : undefined;
     // A person's own plugin is resolved from their records, a workspace's from its own.
-    const records: ConnectorOwner =
+    const records: ConnectorRecordsOwner =
       "wsId" in data ? { workspaceId: data.wsId } : { userId: data.userId };
     const connector = this.connectorId(records, data.serverName);
     void connector.then((id) =>
@@ -489,8 +464,6 @@ export class PostHogEventSink implements EventSink {
       this.telemetry.capture("connector.installed", base);
       return;
     }
-    // A reinstall may come from a different catalog entry, so resolve afresh.
-    this.connectorIds.delete(`ws:${data.wsId}|${data.serverName}`);
     void this.connectorId({ workspaceId: data.wsId }, data.serverName).then((connector) =>
       this.telemetry.capture("connector.installed", { ...base, connector }),
     );
