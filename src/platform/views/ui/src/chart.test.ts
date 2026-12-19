@@ -87,6 +87,33 @@ async function draw(spec: unknown) {
 
 const bars = (container: Element) => container.querySelectorAll(".mark-rect path").length;
 
+const VEGA = "https://vega.github.io/schema/vega/v6.json";
+
+/** A Vega spec of one square, with the given channels and top-level properties. */
+const squareSpec = (channels: Json, extra: Json = {}): Json => ({
+  $schema: VEGA,
+  data: [{ name: "table", values: [{ paint: `url(${LEAK}/field.svg#p)` }] }],
+  marks: [
+    {
+      type: "rect",
+      from: { data: "table" },
+      encode: {
+        enter: { x: { value: 0 }, y: { value: 0 }, width: { value: 20 }, height: { value: 20 } },
+        update: channels,
+      },
+    },
+  ],
+  ...extra,
+});
+
+const square = (container: Element) => container.querySelector(".mark-rect path");
+
+/** Move the pointer onto `target`, and let the view act on it. */
+async function pointAt(target: Element | null): Promise<void> {
+  target?.dispatchEvent(new dom.window.MouseEvent("pointermove", { bubbles: true }));
+  await settle(3);
+}
+
 const MONTHS = [
   { month: "Mar", total: 3 },
   { month: "Jan", total: 1 },
@@ -160,6 +187,29 @@ describe("a chart is drawn", () => {
     expect(failure).toBeUndefined();
     expect(bars(container)).toBe(3);
     expect(codeUses).toEqual([]);
+  });
+
+  test("with a gradient, which is a paint in its own document", async () => {
+    const gradient = {
+      gradient: "linear",
+      stops: [
+        { offset: 0, color: "#111111" },
+        { offset: 1, color: "#eeeeee" },
+      ],
+    };
+    const { container, refused, failure } = await draw(squareSpec({ fill: { value: gradient } }));
+    expect(failure).toBeUndefined();
+    expect(container.querySelectorAll("linearGradient stop").length).toBe(2);
+    expect(square(container)?.getAttribute("fill")).toMatch(/^url\(.*#gradient_\d+\)$/);
+    expect(refused).toEqual([]);
+    expect(remoteReferences(container)).toEqual([]);
+  });
+
+  test("with the cursor a mark asks for", async () => {
+    const { container, refused } = await draw(squareSpec({ cursor: { value: "pointer" } }));
+    await pointAt(square(container));
+    expect(container.style.cursor).toBe("pointer");
+    expect(refused).toEqual([]);
   });
 
   test("at the size it is given, in the host's theme, under the spec's own config", () => {
@@ -339,6 +389,86 @@ describe("a hostile spec loads nothing and runs nothing", () => {
     expect(new Set(refused)).toEqual(new Set([`${LEAK}/vega.json`, `${LEAK}/vega.png`]));
     expect(dom.network.calls).toEqual([]);
     expect(remoteReferences(container)).toEqual([]);
+  });
+
+  test("a paint that names a URL is not drawn, however the spec spells it", async () => {
+    const paints: Json[] = [
+      { value: `url(${LEAK}/paint.svg#p)` },
+      { value: `URL( "${LEAK}/paint.svg#p" )` },
+      { value: `u\\72l(${LEAK}/paint.svg#p)` },
+      { value: `image-set("${LEAK}/paint.png" 1x)` },
+      { field: "paint" },
+      { signal: `'ur' + 'l(${LEAK}/expression.svg#p)'` },
+      { signal: `['url(${LEAK}/list.svg#p)']` },
+    ];
+    for (const paint of paints) {
+      for (const channel of ["fill", "stroke"]) {
+        const { container, refused, codeUses, failure } = await draw(
+          squareSpec({ [channel]: paint }),
+        );
+        expect(failure).toBeUndefined();
+        expect(square(container)).not.toBeNull();
+        expect(square(container)?.getAttribute(channel)).toBeNull();
+        expect(refused.length).toBeGreaterThan(0);
+        expect(remoteReferences(container)).toEqual([]);
+        expect(container.innerHTML).not.toContain("attacker.example");
+        expect(codeUses).toEqual([]);
+      }
+    }
+    expect(dom.network.calls).toEqual([]);
+  });
+
+  test("a Vega-Lite mark's paint that names a URL is not drawn", async () => {
+    const paint = `url(${LEAK}/paint.svg#p)`;
+    const { container, refused } = await draw(
+      barSpec({ mark: { type: "bar", fill: paint, stroke: paint } }),
+    );
+    expect(bars(container)).toBe(3);
+    expect(new Set(refused)).toEqual(new Set([paint]));
+    expect(remoteReferences(container)).toEqual([]);
+    expect(container.innerHTML).not.toContain("attacker.example");
+  });
+
+  test("a cursor that names a URL is not set, by a mark or by the cursor signal", async () => {
+    const cursors = [`url(${LEAK}/cursor.png), auto`, `image-set("${LEAK}/cursor.png" 1x), auto`];
+    for (const cursor of cursors) {
+      const onMark = await draw(squareSpec({ cursor: { value: cursor } }));
+      await pointAt(square(onMark.container));
+      expect(onMark.refused).toContain(cursor);
+      expect(onMark.container.style.cursor).toBe("default");
+      expect(remoteReferences(onMark.container)).toEqual([]);
+
+      const bySignal = await draw(squareSpec({}, { signals: [{ name: "cursor", value: cursor }] }));
+      await pointAt(square(bySignal.container));
+      expect(bySignal.failure).toBeUndefined();
+      expect(bySignal.container.style.cursor).toBe("default");
+      expect(remoteReferences(bySignal.container)).toEqual([]);
+    }
+    expect(dom.network.calls).toEqual([]);
+  });
+
+  test("a signal's binding draws no input, whatever the spec's config says", async () => {
+    const bind = {
+      input: "image",
+      src: `${LEAK}/input.png`,
+      style: `background: url(${LEAK}/input-style.png)`,
+    };
+    const specs = [
+      squareSpec(
+        {},
+        { signals: [{ name: "level", value: 1, bind }], config: { events: { bind: "any" } } },
+      ),
+      barSpec({ params: [{ name: "level", value: 1, bind }], config: { events: { bind: "any" } } }),
+    ];
+    for (const spec of specs) {
+      const { container, failure } = await draw(spec);
+      expect(failure).toBeUndefined();
+      expect(container.querySelector("svg")).not.toBeNull();
+      expect(container.querySelectorAll("input, form").length).toBe(0);
+      expect(remoteReferences(container)).toEqual([]);
+      expect(container.innerHTML).not.toContain("attacker.example");
+    }
+    expect(dom.network.calls).toEqual([]);
   });
 
   test("an expression that reaches for code does not run", async () => {

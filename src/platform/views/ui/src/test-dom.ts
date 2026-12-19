@@ -81,25 +81,46 @@ export function allElements(root: ParentNode): Element[] {
 
 const URL_ATTRIBUTES = ["src", "href", "xlink:href", "poster", "srcset", "data", "action"];
 
+/** The SVG attributes read as a paint, where `url(…)` names a paint server. */
+const PAINT_ATTRIBUTES = ["fill", "stroke"];
+
+/** Whether a paint points at anything but an element of its own document, as a gradient's does. */
+function isRemotePaint(element: Element, paint: string): boolean {
+  const own = element.ownerDocument.URL.split("#")[0];
+  for (const [, target = ""] of paint.matchAll(/url\(\s*["']?([^"')\s]*)/gi)) {
+    if (!target.startsWith("#") && !target.startsWith(`${own}#`)) return true;
+  }
+  return false;
+}
+
+/** The URLs a browser would load or navigate to for one element. */
+function elementReferences(element: Element): string[] {
+  const tag = element.tagName.toLowerCase();
+  const found: string[] = [];
+  for (const name of URL_ATTRIBUTES) {
+    const value = element.getAttribute(name)?.trim();
+    if (value && !value.startsWith("data:") && !value.startsWith("#")) {
+      found.push(`${tag}[${name}=${value}]`);
+    }
+  }
+  for (const name of PAINT_ATTRIBUTES) {
+    const value = element.getAttribute(name);
+    if (value && isRemotePaint(element, value)) found.push(`${tag}[${name}=${value}]`);
+  }
+  const style = element.getAttribute("style");
+  if (style && /url\(/i.test(style)) found.push(`${tag}[style=${style}]`);
+  return found;
+}
+
 /**
- * The URLs a browser would load or navigate to for the elements under `root`:
- * any URL-bearing attribute that is not a `data:` URL or a fragment, and any
- * inline style that names a URL.
+ * The URLs a browser would load or navigate to for `root` and the elements
+ * under it: any URL-bearing attribute that is not a `data:` URL or a fragment,
+ * any paint that points outside the document, and any inline style that names
+ * a URL.
  */
 export function remoteReferences(root: ParentNode): string[] {
-  const found: string[] = [];
-  for (const element of allElements(root)) {
-    for (const name of URL_ATTRIBUTES) {
-      const value = element.getAttribute(name)?.trim();
-      if (value && !value.startsWith("data:") && !value.startsWith("#")) {
-        found.push(`${element.tagName.toLowerCase()}[${name}=${value}]`);
-      }
-    }
-    const style = element.getAttribute("style");
-    if (style && /url\(/i.test(style))
-      found.push(`${element.tagName.toLowerCase()}[style=${style}]`);
-  }
-  return found;
+  const elements = root instanceof Element ? [root, ...allElements(root)] : allElements(root);
+  return elements.flatMap(elementReferences);
 }
 
 /** Wait for custom elements and effects to settle. */
