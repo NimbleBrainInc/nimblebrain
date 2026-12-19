@@ -39,7 +39,8 @@ import type { TaskRequest, TaskResult } from "../../../src/runtime/types.ts";
 import { createFakeClock, type FakeClock } from "../../../src/scheduling/fake-clock.ts";
 import { createScheduler } from "../../../src/scheduling/scheduler.ts";
 import { MIN_RUN_GAP_MS, type Scheduler } from "../../../src/scheduling/types.ts";
-import { emptyUsage } from "../../../src/usage/types.ts";
+import type { MeteredRun } from "../../../src/usage/aggregate.ts";
+import { emptyUsage, type RunToolUsage } from "../../../src/usage/types.ts";
 
 /** The tasks contract's schemas: every fake answer is held to them, as `BoundServer.call` holds a server's. */
 const TASKS_DOCUMENT = loadContracts().get("ai.nimblebrain.tasks")?.document;
@@ -174,6 +175,7 @@ function harness(
     ) => Record<string, unknown> | Promise<Record<string, unknown>>;
     queue?: WorkQueue;
     dispatch?: (opts: UnattendedDispatchOptions) => Promise<UnattendedDispatchResult>;
+    metered?: () => MeteredRun | undefined;
   } = {},
 ) {
   const spend = createSpendBalances();
@@ -260,7 +262,7 @@ function harness(
     deliver: (workspaceId, notices) => delivered.push({ workspaceId, notices: [...notices] }),
     ended: () => {},
     deliveryRecorded: (workspaceId, ownerId) => recorded.push({ workspaceId, ownerId }),
-    metered: () => undefined,
+    metered: opts.metered ?? (() => undefined),
     dispatch: async (opts_) => {
       dispatched.push(opts_);
       return opts.dispatch ? opts.dispatch(opts_) : { outcome: "ok" };
@@ -376,6 +378,103 @@ describe("run worker — exclusive keys", () => {
     await flush();
     expect(peakWhileHeld).toBe(1);
     expect(h.ends.filter((e) => e.outcome.error?.code === "exclusive_busy").length).toBe(1);
+  });
+});
+
+describe("run worker — tool usage", () => {
+  const row = (i: number): RunToolUsage => ({
+    server: "acme-search",
+    meter: `meter_${i}`,
+    unit: "request",
+    quantity: `${i}`,
+    cost: { amount: "0.01", unit: "USD" },
+    entries: 1,
+    unpricedEntries: 0,
+  });
+  const runAnswer = async () => ({
+    decision: "run",
+    runId: "run-a",
+    taskId: TASK,
+    ownerId: OWNER,
+    work: { kind: "agent", prompt: "go", allowedTools: ["*"] },
+  });
+
+  it("the outcome carries what the run's tool calls reported, beside its model cost", async () => {
+    const h = harness(
+      { begin_run: runAnswer },
+      {
+        execute: async (request) => ({
+          ...taskResult(request.runId ?? "run"),
+          costUsd: 0.5,
+          toolUsage: [row(1), row(2)],
+        }),
+      },
+    );
+    current = h.worker;
+    await h.add("r:a");
+    await h.worker.start();
+    await flush();
+    expect(h.ends[0]?.outcome.stopReason).toBe("complete");
+    expect(h.ends[0]?.outcome.costUsd).toBe(0.5);
+    expect(h.ends[0]?.outcome.toolUsage).toEqual([row(1), row(2)]);
+  });
+
+  it("a run with no tool usage sends none", async () => {
+    const h = harness({ begin_run: runAnswer });
+    current = h.worker;
+    await h.add("r:a");
+    await h.worker.start();
+    await flush();
+    expect(h.ends[0]?.outcome.stopReason).toBe("complete");
+    expect(h.ends[0]?.outcome).not.toHaveProperty("toolUsage");
+  });
+
+  it("keeps the first 64 rows that fit, and never fails the outcome for the rest", async () => {
+    const outOfBounds = { ...row(0), quantity: "1".repeat(40) };
+    const rows = [outOfBounds, ...Array.from({ length: 70 }, (_, i) => row(i + 1))];
+    const h = harness(
+      { begin_run: runAnswer },
+      { execute: async (request) => ({ ...taskResult(request.runId ?? "run"), toolUsage: rows }) },
+    );
+    current = h.worker;
+    await h.add("r:a");
+    await h.worker.start();
+    await flush();
+    const outcome = h.ends[0]?.outcome;
+    expect(outcome?.stopReason).toBe("complete");
+    expect(outcome?.toolUsage?.length).toBe(64);
+    expect(outcome?.toolUsage?.[0]).toEqual(row(1));
+    expect(outcome?.toolUsage?.at(-1)).toEqual(row(64));
+  });
+
+  it("an interrupted run's close carries the tool usage the ledger recorded for it", async () => {
+    useFakeTimers();
+    const h = harness(
+      {
+        begin_run: async () => ({
+          decision: "skip",
+          reason: "an earlier claim received this run",
+          interrupted: { runId: "run-old", token: 1 },
+        }),
+      },
+      {
+        metered: () => ({
+          inputTokens: 10,
+          outputTokens: 5,
+          costUsd: 0.25,
+          firstAt: "2026-04-10T12:00:00.000Z",
+          toolUsage: [row(1)],
+        }),
+      },
+    );
+    current = h.worker;
+    await h.add("r:a");
+    await h.worker.start();
+    await advance(2_000);
+    const outcome = h.ends[0]?.outcome;
+    expect(outcome?.error?.code).toBe("interrupted");
+    expect(outcome?.costUsd).toBe(0.25);
+    expect(outcome?.toolUsage).toEqual([row(1)]);
   });
 });
 

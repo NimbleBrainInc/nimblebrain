@@ -164,6 +164,22 @@ export type RunLabel =
   | "Queued"
   | "Running";
 
+/**
+ * What tool calls reported using: one row per server, meter, unit and cost currency. Decimal
+ * strings, summed by the plugin exactly; the cost is never in `costUsd`.
+ */
+export interface ToolUsageRow {
+  server: string;
+  meter: string;
+  /** request, result, page, token, check, second or byte; another value is shown as written. */
+  unit: string;
+  quantity: string;
+  /** What the provider said it cost, in one ISO 4217 currency. */
+  cost?: { amount: string; unit: string };
+  entries?: number;
+  unpricedEntries?: number;
+}
+
 /** A run, as every run surface returns it. */
 export interface TaskRun {
   id: string;
@@ -195,6 +211,8 @@ export interface TaskRun {
   toolCalls?: number;
   costUsd?: number;
   unpricedCalls?: number;
+  /** What its tool calls reported using; absent when none reported. */
+  toolUsage?: ToolUsageRow[];
   spendAccountId?: string;
   /** The JSON input the run was given. */
   input?: unknown;
@@ -286,6 +304,8 @@ export interface TaskBatch {
   sharing?: number;
   budgetUsd?: number;
   costUsd?: number;
+  /** What its items' runs' tool calls reported using, summed. */
+  toolUsage?: ToolUsageRow[];
   stopWhen?: { minPassRate: number; afterItems: number };
   stopRuleDisarmed?: boolean;
   pause?: { reason: string; message?: string; at?: string };
@@ -308,6 +328,8 @@ export interface BatchItemResult {
   degraded?: boolean;
   inputSummary?: string;
   costUsd?: number;
+  /** What its runs' tool calls reported using, summed across reruns. */
+  toolUsage?: ToolUsageRow[];
   error?: string;
   errorCode?: string;
   output?: Record<string, string | number | boolean | null>;

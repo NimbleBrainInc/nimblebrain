@@ -244,6 +244,10 @@ the sidebar placement (`HOST_META`), through the server SDK's `declareHostMeta`.
 - **Unrecovered tool failures are judged per tool name**, since the outcome carries no call
   input: a failed call is recovered by any later success of the same tool (a `bad_input` call
   by the next call that is not itself `bad_input`).
+- **Tool usage is the host's figure** (`src/tool-usage.ts`, CONTRACT.md §8): a run keeps the
+  outcome's `toolUsage` rows as sent; a batch item sums its runs' (reruns add) and a batch view
+  sums its items' when read, as `costOf` does, each per server, meter, unit and currency with
+  this package's exact decimal adder. Never added to `costUsd`, never converted.
 - **Batch runs leave the task's schedule alone**: they count toward its runs and token budget,
   never its last run, next occurrence or failure streak. A batch's default concurrency is 2.
 - **`delete` of an absent task answers `deleted: false`**; `cancel` of an unknown run is

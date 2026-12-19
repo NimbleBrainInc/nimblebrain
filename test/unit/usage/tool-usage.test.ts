@@ -33,6 +33,7 @@ import {
 } from "../../../src/usage/record.ts";
 import {
   addDecimal,
+  createToolUsageTally,
   readUsageReport,
   USAGE_META_KEY,
   withoutUsageReport,
@@ -195,6 +196,112 @@ describe("the reader", () => {
     expect(addDecimal("99999999999999999999", "1")).toBe("100000000000000000000");
     expect(addDecimal("1.5", "2")).toBe("3.5");
     expect(addDecimal("0", "0")).toBe("0");
+  });
+});
+
+describe("a run's tool usage tally", () => {
+  const usd = (amount: string) => ({ amount, unit: "USD" });
+  const item = (fields: Partial<ToolUsageItem> = {}): ToolUsageItem => ({
+    meter: "search.request",
+    quantity: "1",
+    unit: "request",
+    status: "final",
+    ...fields,
+  });
+
+  test("sums each call's entries exactly, per server, meter, unit and currency", () => {
+    const tally = createToolUsageTally();
+    tally.addCall({
+      name: "acme-search__find",
+      usage: [item({ quantity: "0.1", cost: usd("0.1") })],
+    });
+    tally.addCall({
+      name: "acme-search__find",
+      usage: [item({ quantity: "0.2", cost: usd("0.2") })],
+    });
+    tally.addCall({
+      name: "acme-search__fetch",
+      usage: [
+        item({ quantity: "3" }),
+        item({ quantity: "2", cost: { amount: "1", unit: "EUR" } }),
+        item({ meter: "page.render", unit: "page", quantity: "4" }),
+        item({ quantity: "5", unit: "result" }),
+      ],
+    });
+    tally.addCall({
+      name: "acme-mail__send",
+      usage: [item({ quantity: "1", cost: usd("0.001") })],
+    });
+    expect(tally.list()).toEqual([
+      {
+        server: "acme-search",
+        meter: "search.request",
+        unit: "request",
+        quantity: "0.3",
+        cost: usd("0.3"),
+        entries: 2,
+        unpricedEntries: 0,
+      },
+      {
+        server: "acme-search",
+        meter: "search.request",
+        unit: "request",
+        quantity: "3",
+        entries: 1,
+        unpricedEntries: 1,
+      },
+      {
+        server: "acme-search",
+        meter: "search.request",
+        unit: "request",
+        quantity: "2",
+        cost: { amount: "1", unit: "EUR" },
+        entries: 1,
+        unpricedEntries: 0,
+      },
+      {
+        server: "acme-search",
+        meter: "page.render",
+        unit: "page",
+        quantity: "4",
+        entries: 1,
+        unpricedEntries: 1,
+      },
+      {
+        server: "acme-search",
+        meter: "search.request",
+        unit: "result",
+        quantity: "5",
+        entries: 1,
+        unpricedEntries: 1,
+      },
+      {
+        server: "acme-mail",
+        meter: "search.request",
+        unit: "request",
+        quantity: "1",
+        cost: usd("0.001"),
+        entries: 1,
+        unpricedEntries: 0,
+      },
+    ]);
+  });
+
+  test("skips a held call and a call that reported nothing", () => {
+    const tally = createToolUsageTally();
+    tally.addCall({ name: "acme-search__find", usage: [item()], held: true });
+    tally.addCall({ name: "acme-search__find" });
+    expect(tally.list()).toEqual([]);
+    tally.addCall({ name: "acme-search__find", usage: [item()] });
+    expect(tally.list().map((row) => row.entries)).toEqual([1]);
+  });
+
+  test("hands out copies, so a reader cannot change the tally", () => {
+    const tally = createToolUsageTally();
+    tally.addCall({ name: "acme-search__find", usage: [item({ cost: usd("1") })] });
+    const [row] = tally.list();
+    if (row?.cost) row.cost.amount = "99";
+    expect(tally.list()[0]?.cost?.amount).toBe("1");
   });
 });
 

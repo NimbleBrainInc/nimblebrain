@@ -28,6 +28,7 @@ import { newRunId, taskByUid } from "./records.ts";
 import { executionOf, isAssessable } from "./runs.ts";
 import { BUDGET_ACCOUNT_PREFIX } from "./schedule.ts";
 import type { Tx } from "./store.ts";
+import { sumToolUsage, type ToolUsageRow } from "./tool-usage.ts";
 
 export const BATCH_ACCOUNT_PREFIX = "task-batch:";
 
@@ -41,6 +42,11 @@ export function sharingOf(batch: Pick<Batch, "concurrency" | "sharing">): number
 
 export function costOf(batch: Batch): number {
   return batch.items.reduce((sum, item) => sum + (item.costUsd ?? 0), 0);
+}
+
+/** What the batch's runs' tool calls reported using, summed exactly across its items. */
+export function toolUsageOf(batch: Batch): ToolUsageRow[] | undefined {
+  return sumToolUsage(...batch.items.map((item) => item.toolUsage));
 }
 
 /** The batch's spend account for a run beginning now, when it has a budget. */
@@ -119,6 +125,7 @@ function inFlight(batch: Batch): number {
 function backToPending(item: BatchItem): BatchItem {
   const next: BatchItem = { state: "pending" };
   if (item.costUsd !== undefined) next.costUsd = item.costUsd;
+  if (item.toolUsage) next.toolUsage = item.toolUsage;
   const previous = [...(item.previousRunIds ?? []), ...(item.runId ? [item.runId] : [])];
   if (previous.length > 0) next.previousRunIds = previous;
   return next;
@@ -244,6 +251,8 @@ function outcomeOf(item: BatchItem, run: RunRecord): BatchItem {
   if (verdict) out.verdict = verdict;
   if (run.status === "degraded" || run.unrecoveredToolFailures?.length) out.degraded = true;
   out.costUsd = (item.costUsd ?? 0) + (run.costUsd ?? 0);
+  const toolUsage = sumToolUsage(item.toolUsage, run.toolUsage);
+  if (toolUsage) out.toolUsage = toolUsage;
   if (run.error) out.error = run.error;
   return out;
 }

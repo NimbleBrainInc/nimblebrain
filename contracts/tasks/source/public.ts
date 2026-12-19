@@ -331,6 +331,58 @@ export const LabelKey = {
   pattern: LABEL_KEY_PATTERN,
 } as const;
 
+/**
+ * Tool usage (CONTRACT.md §8): what a run's tool calls reported using, as the host summed it
+ * per (server, meter, unit, cost currency). The entry bounds are those of the usage report
+ * schema (`schemas/usage/v1/usage.schema.json`); a unit test holds them equal.
+ */
+export const MAX_RUN_TOOL_USAGE = 64;
+export const MAX_TOOL_USAGE_SERVER_LENGTH = 256;
+export const MAX_USAGE_METER_LENGTH = 64;
+export const USAGE_METER_PATTERN = "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)*$";
+export const MAX_USAGE_DECIMAL_LENGTH = 32;
+export const USAGE_DECIMAL_PATTERN = "^(0|[1-9][0-9]*)(\\.[0-9]+)?$";
+export const USAGE_UNITS = [
+  "request",
+  "result",
+  "page",
+  "token",
+  "check",
+  "second",
+  "byte",
+] as const;
+export const CURRENCY_PATTERN = "^[A-Z]{3}$";
+
+/** One summed row of a run's tool usage, in a public output (open, its unit a known value). */
+const TaskToolUsageRow = Type.Object({
+  server: Type.String({ description: "The connector's server name the calls went to." }),
+  meter: Type.String({ description: "The server's dotted meter name, shown as text." }),
+  unit: OpenString(USAGE_UNITS, { description: "What one of quantity is." }),
+  quantity: Type.String({
+    description: "A non-negative decimal string: the exact sum of the entries' quantities.",
+  }),
+  cost: Type.Optional(
+    Type.Object(
+      {
+        amount: Type.String({ description: "A non-negative decimal string, summed exactly." }),
+        unit: Type.String({ description: "An ISO 4217 currency code." }),
+      },
+      {
+        description:
+          "What the provider said the entries cost, in one currency. Never converted, and never in costUsd.",
+      },
+    ),
+  ),
+  entries: Type.Optional(Type.Integer({ minimum: 1, description: "Report entries summed." })),
+  unpricedEntries: Type.Optional(
+    Type.Integer({ minimum: 0, description: "Of those, the entries with no cost." }),
+  ),
+});
+
+/** A run's, an item's or a batch's tool usage in a public output. */
+export const TaskToolUsage = (description: string) =>
+  Type.Optional(Type.Array(TaskToolUsageRow, { description }));
+
 const LabelsField = Type.Unsafe<Record<string, string>>({
   type: "object",
   maxProperties: MAX_RUN_LABELS - AUTOMATIC_LABELS.length,
@@ -966,6 +1018,9 @@ const TaskRunView = Type.Object(
     toolCalls: Type.Optional(Type.Number({ description: "How many tool calls it made." })),
     costUsd: Type.Optional(Type.Number()),
     unpricedCalls: Type.Optional(Type.Integer({ minimum: 1 })),
+    toolUsage: TaskToolUsage(
+      "What its tool calls reported using, one row per server, meter, unit and currency; absent when none reported.",
+    ),
     spendAccountId: Type.Optional(Type.String()),
     input: Type.Optional(Type.Unknown()),
     idempotencyKey: Type.Optional(Type.String()),
@@ -1072,6 +1127,9 @@ const TaskBatchView = Type.Object({
   sharing: Type.Optional(Type.Number()),
   budgetUsd: Type.Optional(Type.Number()),
   costUsd: Type.Optional(Type.Number()),
+  toolUsage: TaskToolUsage(
+    "What its items' runs' tool calls reported using, summed; absent when none reported.",
+  ),
   stopWhen: Type.Optional(Type.Object({ minPassRate: Type.Number(), afterItems: Type.Number() })),
   stopRuleDisarmed: Type.Optional(Type.Boolean()),
   pause: Type.Optional(
@@ -1099,6 +1157,9 @@ const TaskBatchItemView = Type.Object({
   degraded: Type.Optional(Degraded),
   inputSummary: Type.Optional(Type.String()),
   costUsd: Type.Optional(Type.Number()),
+  toolUsage: TaskToolUsage(
+    "What its runs' tool calls reported using, summed across reruns; absent when none reported.",
+  ),
   error: Type.Optional(Type.String()),
   errorCode: Type.Optional(
     OpenString(["exceeds_share"] as const, {
