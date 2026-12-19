@@ -191,7 +191,10 @@ export function createEchoModel(options?: EchoModelOptions): LanguageModelV4 {
     },
 
     async doStream(callOptions) {
-      const result = buildResult(callOptions);
+      const result =
+        !options?.scriptTitles && isTitleCall(callOptions)
+          ? titleResult()
+          : buildResult(callOptions);
       const parts: LanguageModelV4StreamPart[] = [];
 
       // stream-start

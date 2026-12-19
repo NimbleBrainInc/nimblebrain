@@ -15,7 +15,7 @@ import { rejectionOf } from "../../helpers/acp/rejection.ts";
 import { createScriptedAgent, scriptedDriver } from "../../helpers/acp/scripted-agent.ts";
 
 // `nb_agent_runtime_failures_total` counts a run its agent runtime failed, once,
-// by code, from the run's `run.error`. Each case runs a real ACP runtime against
+// by code, from the run's `run.error`, under source `turn`. Each case runs a real ACP runtime against
 // an in-process agent or a broken transport, with the metrics sink as the run's
 // event sink, so the count comes from the path every door's run takes.
 
@@ -28,9 +28,14 @@ const CODES = [
   "agent_other",
 ] as const;
 
+/** Each code's count for a turn (`source` `turn`): every run here is one. */
 async function counts(): Promise<Record<string, number>> {
   const metric = await agentRuntimeFailuresTotal.get();
-  return Object.fromEntries(metric.values.map((s) => [String(s.labels.code), s.value]));
+  return Object.fromEntries(
+    metric.values
+      .filter((s) => s.labels.source === "turn")
+      .map((s) => [String(s.labels.code), s.value]),
+  );
 }
 
 /** How each code moved across `act`. */

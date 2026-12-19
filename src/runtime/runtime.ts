@@ -117,13 +117,13 @@ import { sweepIntakeSpool } from "../files/multipart.ts";
 import { type RehydrateFiles, rehydrateUserResources } from "../files/rehydrate.ts";
 import { DEFAULT_FILE_CONFIG, type FileConfig, READ_TEXT_BOUND } from "../files/types.ts";
 import { fileIdToUri } from "../files/uri.ts";
-import { generateTitleWith } from "../history/auto-title.ts";
+import { generateTitle } from "../history/auto-title.ts";
 import {
   compactConversationMessages,
   planCompaction,
   summarizeMessages,
 } from "../history/compaction.ts";
-import { type Complete, completeWithModel } from "../history/completion.ts";
+import type { Complete, CompletionSource } from "../history/completion.ts";
 import {
   collectSuppressedSkillNames,
   extractOperatorTurns,
@@ -3037,18 +3037,26 @@ export class Runtime {
   }
 
   /**
-   * The door's own model work (a title, a history fold's summary) for `slot`.
-   * The door decides it; who executes it follows the same rule as a turn. A
-   * default runtime that brings its own model (`ownModel`, a CLI signed in to
-   * a person's subscription) runs it, since nothing else can spend that
-   * access. Otherwise the runtime calls the slot's model, so the door does too.
-   * Throws when the slot does not resolve.
+   * The door's own model work (a title, a history fold's summary) on `slot`'s
+   * model, as an internal run on the default runtime, whichever runtime that
+   * is (ADR-0088): the runtime never calls a model itself. A runtime that
+   * brings its own model (`ownModel`, a CLI signed in to a person's
+   * subscription) keeps the one its agent picks for the work. The run's model
+   * credential is the door's, as a turn's: naming the run that caused the work,
+   * with no grant, expiring at the work's own bound.
    */
-  private auxCompletion(slot: string): Complete {
+  private auxCompletion(slot: string, source: CompletionSource): Complete {
     const runtime = this.agentRuntimes.select(this.config.execution?.default);
-    const own = runtime.capabilities.ownModel;
-    if (own) return completeOnRuntime(runtime, own);
-    return completeWithModel(this.resolveModelFn(slot));
+    const runKey = this._runKey;
+    return completeOnRuntime({
+      runtime,
+      model: runtime.capabilities.ownModel ?? slot,
+      source,
+      credential: ({ subject, workspaceId, boundMs }) =>
+        runKey && this.mintsModelCredential(runtime)
+          ? runKey.mintModelCredential({ runId: subject, workspaceId, maxRunDurationMs: boundMs })
+          : undefined,
+    });
   }
 
   /**
@@ -3869,22 +3877,12 @@ export class Runtime {
     store: ConversationEventStore,
   ): void {
     if (conversation.title !== null) return;
-    const titleSlot = this.getModelSlot("fast");
     // Resolved under the conversation workspace's `models.fast` override, since
-    // this runs inside the turn's request context. A workspace naming an
-    // unconfigured provider throws here — synchronously, ahead of the promise
-    // chain whose `.catch` handles every other failure — and would surface as a
-    // 500 on a turn that already completed. Titling is best-effort; skip it.
-    let titleModel: Complete;
-    try {
-      titleModel = this.auxCompletion(titleSlot);
-    } catch (err) {
-      log.error("[runtime] title generation skipped — fast slot did not resolve", {
-        titleSlot,
-        error: err instanceof Error ? err.message : String(err),
-      });
-      return;
-    }
+    // this runs inside the turn's request context. The run on the default
+    // runtime fails on a model it cannot reach, and the title falls back to
+    // one cut from the message.
+    const titleSlot = this.getModelSlot("fast");
+    const titleModel = this.auxCompletion(titleSlot, "title");
     const titleInput =
       request.message ||
       `[Uploaded: ${request.fileRefs?.map((f) => f.filename).join(", ") || "files"}]`;
@@ -3892,8 +3890,8 @@ export class Runtime {
     // usage as an aux.usage event so it isn't invisible to cost accounting.
     const appendTitleUsage = store.appendEvent?.bind(store);
     // From the message alone: the title starts with the turn, before any reply.
-    void generateTitleWith(titleModel, titleInput, "", (usage, llmMs, model = titleSlot) => {
-      recordLlmCall({ source: "title", model, usage, llmMs });
+    void generateTitle(titleModel, titleInput, "", (usage, llmMs, model = titleSlot, runtime) => {
+      recordAuxLlmCall(runtime, { source: "title", model, usage, llmMs });
       appendTitleUsage?.(conversation.id, {
         ts: new Date().toISOString(),
         type: "aux.usage",
@@ -6784,22 +6782,12 @@ export class Runtime {
     // `compactConversationMessages` with the same inputs, so the decision agrees.
     if (!planCompaction(history, { budget }).shouldCompact) return null;
     const appendEvent = store.appendEvent.bind(store);
-    const fastSlot = this.getModelSlot("fast");
     // The slot resolves under the conversation workspace's `models.fast`
-    // override, because this runs inside the turn's request context. That means
-    // a workspace can name a model whose provider is not configured, and
-    // resolution throws — which must not reject the turn. Skipping the fold
-    // leaves the full history, exactly as the best-effort contract above says.
-    let model: Complete;
-    try {
-      model = this.auxCompletion(fastSlot);
-    } catch (err) {
-      log.error("[runtime] history compaction skipped — fast slot did not resolve", {
-        fastSlot,
-        error: err instanceof Error ? err.message : String(err),
-      });
-      return null;
-    }
+    // override, because this runs inside the turn's request context. A run that
+    // fails (a model the runtime cannot reach, a pool at capacity) skips the
+    // fold and leaves the full history, as the best-effort contract above says.
+    const fastSlot = this.getModelSlot("fast");
+    const model = this.auxCompletion(fastSlot, "compaction");
     // Operator (user-authored) turns, verbatim from the append-only event log —
     // NOT `history` (the compacted projection, which has already folded older
     // ones into the summary). Re-deriving from the immutable log on every
@@ -6823,8 +6811,15 @@ export class Runtime {
       // The summarizer runs the `fast` slot outside the agentic loop, so it
       // emits no llm.response. Persist its usage as an aux.usage event so the
       // fold's cost isn't invisible to the usage aggregator.
-      onUsage: (usage, llmMs, answeredBy) =>
-        this.billCompactionUsage(store, conversationId, answeredBy ?? fastSlot, usage, llmMs),
+      onUsage: (usage, llmMs, answeredBy, runtime) =>
+        this.billCompactionUsage(
+          store,
+          conversationId,
+          answeredBy ?? fastSlot,
+          usage,
+          llmMs,
+          runtime,
+        ),
     });
     // No-op contract: the helper returns the SAME array reference when nothing
     // was compacted (below threshold or best-effort failure). A future helper
@@ -6845,8 +6840,9 @@ export class Runtime {
     model: string,
     usage: TokenUsage,
     llmMs: number,
+    runtime?: string,
   ): void {
-    recordLlmCall({ source: "compaction", model, usage, llmMs });
+    recordAuxLlmCall(runtime, { source: "compaction", model, usage, llmMs });
     store.appendEvent(conversationId, {
       ts: new Date().toISOString(),
       type: "aux.usage",
@@ -6871,10 +6867,17 @@ export class Runtime {
   ): Promise<string> {
     const fastSlot = this.getModelSlot("fast");
     try {
-      return await summarizeMessages(this.resolveModelFn(fastSlot), messages, {
+      return await summarizeMessages(this.auxCompletion(fastSlot, "compaction"), messages, {
         summarizerContextTokens: getModelByString(fastSlot)?.limits.context,
-        onUsage: (usage, llmMs) =>
-          this.billCompactionUsage(store, conversationId, fastSlot, usage, llmMs),
+        onUsage: (usage, llmMs, answeredBy, runtime) =>
+          this.billCompactionUsage(
+            store,
+            conversationId,
+            answeredBy ?? fastSlot,
+            usage,
+            llmMs,
+            runtime,
+          ),
         ...(signal ? { signal } : {}),
       });
     } catch (err) {
@@ -8169,6 +8172,23 @@ function agentExecutionContext(reqCtx: RequestContext, agentRuntime: AgentRuntim
   return agentRuntime.capabilities.usage === "reported"
     ? { ...reqCtx, agentRuntime: agentRuntime.id }
     : reqCtx;
+}
+
+/**
+ * Record the door's own model work's usage (a title, a fold's summary) in the
+ * caller's context, naming the agent runtime that counted it when its agent
+ * reports its own (`Completion.runtime`), as a turn's lines name it.
+ */
+function recordAuxLlmCall(
+  runtime: string | undefined,
+  call: Parameters<typeof recordLlmCall>[0],
+): void {
+  const ctx = getRequestContext();
+  if (runtime && ctx) {
+    runWithRequestContext({ ...ctx, agentRuntime: runtime }, () => recordLlmCall(call));
+  } else {
+    recordLlmCall(call);
+  }
 }
 
 /**

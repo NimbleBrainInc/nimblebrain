@@ -5,11 +5,12 @@ import {
   sanitizeGeneratedTitle,
 } from "../../src/history/auto-title.ts";
 
+import { completeWithModel } from "../helpers/complete-with-model.ts";
 import { createMockModel } from "../helpers/mock-model.ts";
 
 /** These tests script the title call itself, so the helper must pass it through. */
 const titleModel = (fn: Parameters<typeof createMockModel>[0]) =>
-  createMockModel(fn, { scriptTitles: true });
+  completeWithModel(createMockModel(fn, { scriptTitles: true }));
 
 describe("fallbackTitle", () => {
   it("returns full message when under 60 chars", () => {

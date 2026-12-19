@@ -352,13 +352,22 @@ export const AGENT_RUNTIME_FAILURE_CODES = [
 export type AgentRuntimeFailureCode = (typeof AGENT_RUNTIME_FAILURE_CODES)[number];
 
 /**
- * Runs (a chat turn or a task run, from any door) that ended because their
- * agent runtime failed, by `code`:
+ * What a failed run was for, the `source` of `nb_agent_runtime_failures_total`:
+ * a turn (a chat turn or a task run), or the door's own model work run as an
+ * internal run (a conversation's title, a history fold's summary), which emits
+ * no `run.error` into any turn's sink.
+ */
+export const AGENT_RUNTIME_FAILURE_SOURCES = ["turn", "title", "compaction"] as const;
+export type AgentRuntimeFailureSource = (typeof AGENT_RUNTIME_FAILURE_SOURCES)[number];
+
+/**
+ * Runs (a chat turn or a task run, from any door, and the door's own internal
+ * runs) that ended because their agent runtime failed, by `code` and `source`:
  *
  *   `agent_busy`              — every agent worker stayed at its session cap
- *                               for the whole wait. The contention alert: a
- *                               sustained rate means the worker pool is too
- *                               small for the load.
+ *                               for the whole wait (an internal run does not
+ *                               wait). The contention alert: a sustained rate
+ *                               means the worker pool is too small for the load.
  *   `agent_unreachable`       — the worker never answered `initialize`.
  *   `agent_contract_mismatch` — the agent answered, and its driver refused it
  *                               (an agent release the runtime was not tested with).
@@ -367,24 +376,33 @@ export type AgentRuntimeFailureCode = (typeof AGENT_RUNTIME_FAILURE_CODES)[numbe
  *   `agent_other`             — a failure the agent classified itself
  *                               (`agent_signed_out`, `agent_plan_limit`, ...).
  *
- * Counted once per run, from the run's `run.error`, which every door's run on
- * an agent runtime emits when it fails. A run its own signal ended (a cancel,
- * its deadline) records no failure, so it is not counted; nor is a run on the
- * native engine, whose failures are `nb_llm_errors_total`'s. Every code starts
- * at 0, so the first failure after boot moves `increase()`.
+ * Counted once per run, from the run's `run.error`, which every run on an agent
+ * runtime emits when it fails: a turn's reaches the metrics sink (`source`
+ * `turn`), an internal run's is counted by the door (`src/runtime/aux-run.ts`)
+ * under its work. A run its own signal ended (a cancel, its deadline) records
+ * no failure, so it is not counted; nor is a run on the native engine, whose
+ * failures are `nb_llm_errors_total`'s. Every series starts at 0, so the first
+ * failure after boot moves `increase()`.
  */
 export const agentRuntimeFailuresTotal = new Counter({
   name: "nb_agent_runtime_failures_total",
-  help: "Runs that ended because their agent runtime failed, by code (agent_busy, agent_unreachable, agent_contract_mismatch, agent_model_unavailable, agent_connection_lost, agent_other).",
-  labelNames: ["code"] as const,
+  help: "Runs that ended because their agent runtime failed, by code (agent_busy, agent_unreachable, agent_contract_mismatch, agent_model_unavailable, agent_connection_lost, agent_other) and source (turn, title, compaction).",
+  labelNames: ["code", "source"] as const,
   registers: [metricsRegistry],
 });
-for (const code of AGENT_RUNTIME_FAILURE_CODES) agentRuntimeFailuresTotal.inc({ code }, 0);
+for (const code of AGENT_RUNTIME_FAILURE_CODES) {
+  for (const source of AGENT_RUNTIME_FAILURE_SOURCES) {
+    agentRuntimeFailuresTotal.inc({ code, source }, 0);
+  }
+}
 
 /** Count one run its agent runtime failed, its `code` bounded to the closed set. */
-export function recordAgentRuntimeFailure(code: string): void {
+export function recordAgentRuntimeFailure(
+  code: string,
+  source: AgentRuntimeFailureSource = "turn",
+): void {
   const known = (AGENT_RUNTIME_FAILURE_CODES as readonly string[]).includes(code);
-  agentRuntimeFailuresTotal.inc({ code: known ? code : "agent_other" });
+  agentRuntimeFailuresTotal.inc({ code: known ? code : "agent_other", source });
 }
 
 /** The run terms a default agent runtime may be unable to hold, for `nb_native_fallback_total`. */

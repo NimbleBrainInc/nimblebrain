@@ -17,7 +17,8 @@ import {
   AGENT_CONTRACT_META_KEY,
   contractValidator,
 } from "../../../src/execution/acp/drivers/nimblebrain-agent-contract.ts";
-import type { ResolvedRun } from "../../../src/execution/types.ts";
+import type { AgentRuntime, ResolvedRun } from "../../../src/execution/types.ts";
+import { completeOnRuntime } from "../../../src/runtime/aux-run.ts";
 
 const COPY = join(
   import.meta.dir,
@@ -75,6 +76,45 @@ describe("nimblebrain-agent's contract", () => {
     expect(options(agentSessionMeta(run)[AGENT_SESSION_META_KEY])).toBe(true);
     const { compaction: _, ...off } = run;
     expect(options(agentSessionMeta(off)[AGENT_SESSION_META_KEY])).toBe(true);
+  });
+
+  test("the door's own model work asks for thinking off, one iteration and no fold, within the contract", async () => {
+    let sent: Record<string, unknown> | undefined;
+    const capture: AgentRuntime = {
+      id: "nimblebrain-agent",
+      capabilities: { spendGate: false, usage: "reported", promotesTools: false },
+      async execute(run) {
+        sent = agentSessionMeta(run)[AGENT_SESSION_META_KEY] as Record<string, unknown>;
+        return {
+          output: "A Title",
+          toolCalls: [],
+          iterations: 1,
+          usage: { inputTokens: 1, outputTokens: 1 },
+          llmMs: 0,
+          stopReason: "complete",
+        };
+      },
+    };
+    await completeOnRuntime({
+      runtime: capture,
+      model: "anthropic:claude-haiku-4-5",
+      source: "title",
+    })({
+      system: "Title it.",
+      text: "transcript",
+      maxOutputTokens: 30,
+      boundMs: 45_000,
+      signal: new AbortController().signal,
+    });
+    expect(sent).toMatchObject({
+      model: "anthropic:claude-haiku-4-5",
+      maxIterations: 1,
+      maxOutputTokens: 30,
+      thinking: { mode: "off" },
+      compaction: false,
+      history: "[]",
+    });
+    expect(contractValidator("SessionOptions")(sent)).toBe(true);
   });
 
   test("an agent of this major is admitted, any other refused before a session opens", () => {
