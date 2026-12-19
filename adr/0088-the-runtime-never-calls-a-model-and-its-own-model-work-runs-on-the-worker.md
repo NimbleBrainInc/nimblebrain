@@ -105,8 +105,9 @@ run as an internal run. Anything else (embeddings, classification with its own
 model, structured extraction) is a connector's tool, not a model call of the
 runtime's.
 
-**The in-process engine is removed in six steps, each shippable on its own.** Each
-names what must hold before it lands.
+**The in-process engine is removed in four steps.** Steps 1 to 3 are independent and
+land in any order; step 4 lands after all three. Each names what must hold before it
+lands.
 
 1. **Door work runs on the default runtime for every runtime.** `auxCompletion` drops
    its `completeWithModel` branch, and `completeWithModel` goes. On a native default
@@ -124,34 +125,20 @@ names what must hold before it lands.
    in-process end-to-end scenarios run on it. Before it lands: the scripted agent plays
    every script those tests give the echo model, including folds and reported usage.
    The parity tests and the live parity eval stay while the native engine does.
-3. **A native default is deprecated.** A boot whose default is the native engine
-   (`execution.default` unset or `native`, `NB_AGENT_RUNTIME=native`) succeeds, logs a
-   warning that names the fix (set `NB_AGENT_RUNTIME` and `NB_AGENT_RUNTIME_URL`, or
-   `execution` in `nimblebrain.json`, to a worker), and `nb__about` shows it. The
-   CHANGELOG names the deprecation and the minor release that removes it. The docs
-   stop calling the native engine the default or a worker runtime experimental:
-   `execution` in `nimblebrain.json`, `NB_AGENT_RUNTIME` in the environment reference,
-   the `serve` page, and the README's `bun run start`, each saying that the runtime
-   alone (the image's `serve`, `bun run start`) needs a worker named. Before it lands:
-   every install path that ships already starts and names a worker. Every hosted
-   installation already sets `execution.default` to a worker pool with a model
-   gateway. The Compose file a release ships runs the `agent` service and defaults
-   `NB_AGENT_RUNTIME` to it, which also covers the CLI, which installs that file and
-   empties the variable to return to it. Every `dev:*` launcher that serves the API
-   goes through `scripts/dev.ts`, which starts the worker unless `--native`,
-   `NB_AGENT_RUNTIME` or the config's `execution` says otherwise.
-4. **The runtime refuses to start without a worker runtime,** in the next minor
-   release after step 3. The same configurations fail the boot with the step 3
-   warning's text as the error. The dev launcher loses `--native`.
-5. **NimbleBrain owns its message types.** The subset of the AI SDK's V4 message,
+3. **NimbleBrain owns its message types.** The subset of the AI SDK's V4 message,
    content-part and usage types the runtime uses becomes NimbleBrain's own, in one
    module every layer may import, structurally compatible with V4. They describe the
    persisted conversation log (`StoredMessage`), the history a runtime is handed
    (`ResolvedRun.messages`) and the agent contract's history, so they are the
    runtime's, not a client library's, and today they arrive only transitively. Every
-   import of `@ai-sdk/provider` outside the code step 6 deletes moves to that module.
+   import of `@ai-sdk/provider` outside the code step 4 deletes moves to that module.
    Before it lands: nothing; it is a type-only change with no stored-data change.
-6. **The native engine and the runtime's model client are deleted.** That is:
+4. **The runtime refuses to start without a worker, and the native engine and the
+   runtime's model client are deleted, in one change.** A boot whose default is the
+   native engine (`execution.default` unset or `native`, `NB_AGENT_RUNTIME=native`)
+   fails with an error that names the fix: set `NB_AGENT_RUNTIME` and
+   `NB_AGENT_RUNTIME_URL`, or `execution` in `nimblebrain.json`, to a worker. The dev
+   launcher loses `--native`. Deleted:
    - the loop in `src/engine/` and the modules only it imports, and
      `src/execution/native-runtime.ts`;
    - the stream and model-call code in `src/model/` (`stream.ts` and the provider
@@ -184,13 +171,25 @@ names what must hold before it lands.
    subscription CLI then holds a run key it does not use, which costs nothing.
 
    The parity tests become the record the scripted agent must leave, and native
-   wording leaves the CLI and the docs. The root package (version `0.0.0-dev`, which
-   exports `src/` to source consumers; the published package is the CLI) stops
-   exporting `AgentEngine`, `callModel`, `buildRegistry` and `buildModelResolver`, a
-   CHANGELOG Breaking line with no deprecation window.
+   wording leaves the CLI. The docs stop calling the native engine the default or a
+   worker runtime experimental (`execution` in `nimblebrain.json`, `NB_AGENT_RUNTIME`
+   in the environment reference, the `serve` page, the README's `bun run start`), and
+   say that the runtime alone (the image's `serve`, `bun run start`) needs a worker
+   named. The root package (version `0.0.0-dev`, which exports `src/` to source
+   consumers; the published package is the CLI) stops exporting `AgentEngine`,
+   `callModel`, `buildRegistry` and `buildModelResolver`. The CHANGELOG records the
+   boot refusal and the removed exports under Breaking, and the engine, the provider
+   clients and `--native` under Removed. There is no deprecation window.
 
-   Before it lands: steps 1 to 5, and `nb_native_fallback_total` at zero on every
-   hosted installation, so no budgeted run still needs the native runtime.
+   Before it lands: steps 1 to 3, and `nb_native_fallback_total` at zero on every
+   hosted installation, so no budgeted run still needs the native runtime. Every
+   install path that ships already starts and names a worker: every hosted
+   installation sets `execution.default` to a worker pool with a model gateway; the
+   Compose file a release ships runs the `agent` service and defaults
+   `NB_AGENT_RUNTIME` to it, which also covers the CLI, which installs that file and
+   empties the variable to return to it; and every `dev:*` launcher that serves the
+   API goes through `scripts/dev.ts`, which starts the worker unless the config's
+   `execution` or `NB_AGENT_RUNTIME` names another.
 
 ## Consequences
 
@@ -209,9 +208,10 @@ names what must hold before it lands.
   a turn that loses the race to a title waits as any turn does at capacity.
 - Door work fails when the worker is down, as turns already do, with the same
   fallbacks, and the failures are counted by source.
-- A runtime cannot start without a worker after step 4. An installation that runs the
-  runtime alone has one minor release of warnings to name one. A local install runs
-  one more process, which ADR-0082 already requires.
+- A runtime cannot start without a worker once step 4 lands. An installation that runs
+  the runtime alone names one on upgrade, with no release of warnings first; the boot
+  error says how. A local install runs one more process, which ADR-0082 already
+  requires.
 - The root package stops exporting the engine and the model client; a source consumer
   that drove a model through the runtime drives an agent runtime instead.
 
