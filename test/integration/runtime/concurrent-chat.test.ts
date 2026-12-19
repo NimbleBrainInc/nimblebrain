@@ -162,14 +162,14 @@ describe("concurrent chat rejection", () => {
     ).rejects.toThrow();
 
     // The refused call released the lock: the owner's next turn runs.
-    await expect(
-      runtime.chat({
+    expect(
+      await runtime.chat({
         message: "after",
         conversationId: convId,
         identity: alice,
         workspaceId: TEST_WORKSPACE_ID,
       }),
-    ).resolves.toBeDefined();
+    ).toBeDefined();
 
     await runtime.shutdown();
   });
