@@ -38,6 +38,12 @@ export interface AgentDriverConfig {
    * provider. Default: the provider's.
    */
   modelEndpoint?: string;
+  /**
+   * The runtime routes the run's provider over `providers/set`, as it does for a
+   * worker with no gateway, so the child gets no key and no endpoint of its own.
+   * A `local` model is always routed.
+   */
+  routed?: boolean;
 }
 
 export {
@@ -116,7 +122,7 @@ export function agentConnection(
 
 /**
  * The child's environment: its model, the one provider key it needs, and its endpoint if
- * set. A `local` model gets neither key nor endpoint.
+ * set. A routed run, and a `local` model, get neither key nor endpoint.
  */
 export function agentEnvironment(
   config: AgentDriverConfig,
@@ -124,9 +130,10 @@ export function agentEnvironment(
   env: Record<string, string | undefined>,
 ): Record<string, string> {
   const provider = run.config.model.slice(0, run.config.model.indexOf(":"));
-  // A local server has no key or endpoint in the agent's environment: the
-  // runtime routes it per connection (`providers/set`).
-  if (provider === "local") return { PATH: CHILD_PATH, NB_AGENT_MODEL: run.config.model };
+  // A routed provider, and a local server, have no key or endpoint in the
+  // agent's environment: the runtime routes it per connection (`providers/set`).
+  if (config.routed || provider === "local")
+    return { PATH: CHILD_PATH, NB_AGENT_MODEL: run.config.model };
   const keyVar = PROVIDER_KEY_VARS[provider];
   if (!keyVar)
     throw new Error(`nimblebrain-agent driver has no key mapping for provider "${provider}"`);

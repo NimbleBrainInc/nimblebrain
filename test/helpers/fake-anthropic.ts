@@ -29,6 +29,8 @@ export interface FakeAnthropic {
   paths: string[];
   /** Each request's `x-api-key` header (`null` when absent), in the same order. */
   apiKeys: (string | null)[];
+  /** Each request's headers, in the same order. */
+  headers: Headers[];
   /** The `Authorization` header of each `GET /providers`, as a gateway answers it. */
   providerListings: (string | null)[];
   close(): Promise<void>;
@@ -53,6 +55,7 @@ export function startFakeAnthropic(opts: FakeAnthropicOptions): FakeAnthropic {
   const authorizations: (string | null)[] = [];
   const paths: string[] = [];
   const apiKeys: (string | null)[] = [];
+  const headers: Headers[] = [];
   const providerListings: (string | null)[] = [];
   const http = Bun.serve({
     hostname: "127.0.0.1",
@@ -72,6 +75,7 @@ export function startFakeAnthropic(opts: FakeAnthropicOptions): FakeAnthropic {
       authorizations.push(req.headers.get("authorization"));
       paths.push(new URL(req.url).pathname);
       apiKeys.push(req.headers.get("x-api-key"));
+      headers.push(req.headers);
       if (opts.refuseAfter !== undefined && requests.length > opts.refuseAfter) {
         return new Response("rate limit exceeded", {
           status: 429,
@@ -90,6 +94,7 @@ export function startFakeAnthropic(opts: FakeAnthropicOptions): FakeAnthropic {
     authorizations,
     paths,
     apiKeys,
+    headers,
     providerListings,
     close: async () => {
       await http.stop(true);
