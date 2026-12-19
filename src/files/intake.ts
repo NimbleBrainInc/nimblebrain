@@ -24,6 +24,7 @@ import {
   IMAGE_TYPES,
   isAllowedType,
   isTableType,
+  LEGACY_EXCEL_TYPE,
   PDF_TYPE,
 } from "./mime.ts";
 import type { ContentPart, FileRecord, FileReference } from "./types.ts";
@@ -45,10 +46,16 @@ export interface IntakeLimits {
   maxTotalSize: number;
 }
 
-/** The type the intake records a body under: as sent, or `application/octet-stream` when none was. */
-export function intakeType(file: Pick<IntakeBody, "mimeType">): string {
+/**
+ * The type the intake records a body under: as sent, or `application/octet-stream` when none
+ * was. A `.csv` sent as a legacy Excel workbook is `text/csv`: that type says which program
+ * opens the file on the sender's machine, and the name says what it is.
+ */
+export function intakeType(file: Pick<IntakeBody, "filename" | "mimeType">): string {
   const sent = file.mimeType.trim();
-  return sent === "" ? GENERIC_BINARY : sent;
+  if (sent === "") return GENERIC_BINARY;
+  if (bareType(sent) === LEGACY_EXCEL_TYPE && /\.csv$/i.test(file.filename)) return "text/csv";
+  return sent;
 }
 
 /** What one body is checked against before any upload opens: host configuration. */

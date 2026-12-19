@@ -16,6 +16,10 @@
 - A CSV or TSV a tool links to shows in chat as a chip that opens in the Artifacts panel, not as its rows printed in the conversation.
 - Files accepts TSV (`text/tab-separated-values`), and `files.allowedTypes` lists it by default.
 
+### Fixed
+
+- A `.csv` attached or uploaded from a browser on Windows with Excel installed is taken in as `text/csv`. The browser sends it as `application/vnd.ms-excel`, a type the allowlist refuses.
+
 ## [0.98.0] - 2026-12-17
 
 ### Added

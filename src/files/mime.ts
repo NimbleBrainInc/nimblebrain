@@ -53,6 +53,12 @@ export function isAllowedType(mimeType: string, allowed: readonly string[]): boo
 /** The type the host sends for a body whose sender named none. */
 export const GENERIC_BINARY = "application/octet-stream";
 
+/**
+ * A legacy Excel workbook's type, and the one a browser on Windows gives a `.csv` when Excel is
+ * installed: there the type is the one registered for the extension, by the program that opens it.
+ */
+export const LEGACY_EXCEL_TYPE = "application/vnd.ms-excel";
+
 const TEXT_MIMES = new Set([
   "text/plain",
   "text/csv",
