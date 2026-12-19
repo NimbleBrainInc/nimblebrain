@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { join } from "node:path";
 import {
   checkEntry,
   formatStatus,
@@ -395,5 +396,54 @@ describe("check-catalog-dcr discovery follows sign-in", () => {
     expect(formatStatus(r)).toBe(
       "✗ FAIL — no AS metadata advertised registration_endpoint (RFC 7591)",
     );
+  });
+});
+
+/**
+ * The script's argument handling, run as a process. Every case stays offline:
+ * a usage error exits before the catalog is read, and the accepted cases point
+ * at a catalog file with no DCR entry, so the run ends before any probe.
+ */
+describe("check-catalog-dcr arguments", () => {
+  const NO_DCR_CATALOG = join(CONNECTOR_FIXTURE_DIR, "composio.yaml");
+  const REDIRECT = "https://nb.example.com/v1/mcp-auth/callback";
+  const DOCUMENT = "https://nb.example.com/v1/mcp-auth/client-metadata.json";
+
+  async function run(...args: string[]) {
+    const proc = Bun.spawn({
+      cmd: ["bun", "run", "--no-env-file", "scripts/check-catalog-dcr.ts", ...args],
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const [stdout, stderr, exitCode] = await Promise.all([
+      new Response(proc.stdout).text(),
+      new Response(proc.stderr).text(),
+      proc.exited,
+    ]);
+    return { stdout, stderr, exitCode };
+  }
+
+  test.each([
+    ["malformed", "not a url"],
+    ["http", "http://nb.example.com/v1/mcp-auth/client-metadata.json"],
+    ["https with no path", "https://nb.example.com/"],
+  ])("a %s client metadata URL is a usage error", async (_label, url) => {
+    // The catalog path does not exist: reading it would throw, not exit 2.
+    const r = await run(join(CONNECTOR_FIXTURE_DIR, "absent.yaml"), REDIRECT, url);
+    expect(r.exitCode).toBe(2);
+    expect(r.stderr).toContain("Usage: bun run scripts/check-catalog-dcr.ts");
+    expect(r.stdout).toBe("");
+  });
+
+  test("accepts a client metadata document URL", async () => {
+    const r = await run(NO_DCR_CATALOG, REDIRECT, DOCUMENT);
+    expect(r.exitCode).toBe(0);
+    expect(r.stdout).toContain("No DCR entries found");
+  });
+
+  test("accepts no client metadata document URL", async () => {
+    const r = await run(NO_DCR_CATALOG, REDIRECT);
+    expect(r.exitCode).toBe(0);
+    expect(r.stdout).toContain("No DCR entries found");
   });
 });
