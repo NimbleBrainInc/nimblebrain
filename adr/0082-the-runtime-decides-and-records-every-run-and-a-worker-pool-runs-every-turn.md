@@ -1,6 +1,6 @@
 # 0082. The runtime decides and records every run, and a worker pool runs every turn
 
-- Status: Accepted; amended by ADR-0086
+- Status: Accepted; amended by ADR-0086, ADR-0088
 - Date: 2026-12-12
 - Serves: orchestrate remote MCP, secure RBAC
 - Amends: [ADR-0056](./0056-an-agent-runtime-executes-what-the-door-decided.md) (the native engine is no longer the default or the reference, and driving every run over ACP is no longer rejected), [ADR-0057](./0057-an-external-agent-runs-out-of-process-on-credentials-only-the-runtime-mints.md) (nimblebrain-agent is the engine, not a mirror of it), [ADR-0062](./0062-a-run-executes-on-the-default-runtime-only-when-it-can-hold-the-run.md) (the native runtime it routes to is removed once the worker holds every term)
