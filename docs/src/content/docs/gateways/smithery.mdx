@@ -97,7 +97,7 @@ A templated deployment that renders `"namespace": "{{ .Values.smithery.namespace
 
 ## Multi-tenant deployments
 
-Connections carry an owner key built from `NB_TENANT_ID` and the workspace id. Two tenants running the same workspace id would otherwise share one Smithery connection and the upstream grant behind it. Bouncer mode already refuses to start without `NB_TENANT_ID`, so a multi-tenant deployment cannot reach that collision, but single-tenant deployments that later grow into multi-tenant should set the variable before they do.
+Connections carry an owner key built from `NB_TENANT_ID` and the workspace id. Two tenants running the same workspace id would otherwise share one Smithery connection and the upstream grant behind it. Set `NB_TENANT_ID` on every tenant of a deployment that several tenants share, and on a single-tenant deployment before it grows into one; the runtime cannot tell the two apart, so it does not refuse to start without it.
 
 ## What a user sees
 

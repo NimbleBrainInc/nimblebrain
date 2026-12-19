@@ -111,26 +111,16 @@ const { join: joinPath } = await import("node:path");
 const { saveComposioConnection, hasPersistedComposioConnection } = await import(
   "../../src/connectors/providers/composio/connection.ts"
 );
-// The bouncer-config module also caches at process scope. Multi-tenant
-// safety tests need both caches reset to read freshly-set env vars.
-const { _resetBouncerModeForTest } = await import("../../src/oauth/bouncer-config.ts");
 
 // ── Env helpers ─────────────────────────────────────────────────────
 
 const savedEnv: Record<string, string | undefined> = {};
-const TRACKED = [
-  "COMPOSIO_API_KEY",
-  "COMPOSIO_API_BASE_URL",
-  "NB_TENANT_ID",
-  "NB_OAUTH_BOUNCER_CALLBACK_URL",
-  "NB_OAUTH_BOUNCER_TENANT_KEY",
-];
+const TRACKED = ["COMPOSIO_API_KEY", "COMPOSIO_API_BASE_URL", "NB_TENANT_ID"];
 
 beforeEach(() => {
   for (const k of TRACKED) savedEnv[k] = process.env[k];
   for (const k of TRACKED) delete process.env[k];
   _resetComposioConfigForTest();
-  _resetBouncerModeForTest();
   sdkCalls.ctorArgs.length = 0;
   sdkCalls.calls.length = 0;
   sdkCalls.lastCreateConfig = undefined;
@@ -154,7 +144,6 @@ afterEach(() => {
   // would silently replace whatever the next file installs. Teardown, not setup:
   // only a teardown hook protects the file that runs after this one.
   _resetConnectorsConfigForTest();
-  _resetBouncerModeForTest();
 });
 
 // ── composioUserId ──────────────────────────────────────────────────
