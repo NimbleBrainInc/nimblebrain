@@ -22,8 +22,8 @@ import { extractText } from "../../src/engine/content-helpers.ts";
 import { DEV_IDENTITY } from "../../src/identity/providers/dev.ts";
 import { runWithRequestContext } from "../../src/runtime/request-context.ts";
 import { Runtime } from "../../src/runtime/runtime.ts";
+import { onScriptedAgent } from "../helpers/acp/scripted-model-agent.ts";
 import { devProvider } from "../helpers/dev-provider.ts";
-import { createEchoModel } from "../helpers/echo-model.ts";
 import { provisionTestWorkspace, TEST_WORKSPACE_ID } from "../helpers/test-workspace.ts";
 
 const testDir = join(tmpdir(), `nimblebrain-alwayson-cost-${Date.now()}`);
@@ -51,7 +51,7 @@ async function createAlwaysOn(scope: string, name: string, body: string) {
 beforeAll(async () => {
   runtime = await Runtime.start({
     identityProvider: devProvider,
-    languageModel: createEchoModel(),
+    ...onScriptedAgent(),
     logging: { disabled: true },
     workDir: testDir,
     telemetry: { enabled: false },

@@ -19,6 +19,7 @@ import type { ServerHandle } from "../../src/api/server.ts";
 import { startServer } from "../../src/api/server.ts";
 import { DEV_IDENTITY } from "../../src/identity/providers/dev.ts";
 import { Runtime } from "../../src/runtime/runtime.ts";
+import { onScriptedAgent } from "../helpers/acp/scripted-model-agent.ts";
 import { devProvider } from "../helpers/dev-provider.ts";
 import { createMockModel } from "../helpers/mock-model.ts";
 import { provisionTestWorkspace, TEST_WORKSPACE_ID } from "../helpers/test-workspace.ts";
@@ -83,7 +84,7 @@ describe("chat turn — run survives viewer disconnect", () => {
     mkdirSync(workDir, { recursive: true });
     runtime = await Runtime.start({
       identityProvider: devProvider,
-      languageModel: gatedModel,
+      ...onScriptedAgent(gatedModel),
       logging: { disabled: true },
       workDir,
     });

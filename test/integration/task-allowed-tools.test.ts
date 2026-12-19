@@ -17,6 +17,7 @@ import { DeclaredToolsUnavailableError } from "../../src/runtime/errors.ts";
 import { runWithRequestContext } from "../../src/runtime/request-context.ts";
 import { Runtime } from "../../src/runtime/runtime.ts";
 import type { McpSource } from "../../src/tools/mcp-source.ts";
+import { callTo, onScriptedAgent } from "../helpers/acp/scripted-model-agent.ts";
 import { devProvider } from "../helpers/dev-provider.ts";
 import { createEchoModel } from "../helpers/echo-model.ts";
 import {
@@ -62,7 +63,7 @@ describe("an unattended run's allowedTools", () => {
     mkdirSync(dir, { recursive: true });
     runtime = await Runtime.start({
       identityProvider: devProvider,
-      languageModel: createEchoModel({ responses: [...reachForTool(), ...reachForTool()] }),
+      ...onScriptedAgent(createEchoModel({ responses: [...reachForTool(), ...reachForTool()] })),
       logging: { disabled: true },
       workDir: dir,
       telemetry: { enabled: false },
@@ -102,7 +103,7 @@ describe("an unattended run's allowedTools", () => {
     expect(result.toolCalls.find((c) => c.name === "nb__search")?.output).toContain(
       'No tools matched "crm"',
     );
-    expect(result.toolCalls.find((c) => c.name === TOOL)?.ok).toBe(false);
+    expect(callTo(result.toolCalls, TOOL)?.ok).toBe(false);
   });
 
   it("reaches the same tool when the run has no list", async () => {
@@ -188,7 +189,7 @@ describe("an unattended run's allowedTools and the nb__ tools", () => {
     mkdirSync(nbDir, { recursive: true });
     nbRuntime = await Runtime.start({
       identityProvider: devProvider,
-      languageModel: recorded.model,
+      ...onScriptedAgent(recorded.model),
       logging: { disabled: true },
       workDir: nbDir,
       telemetry: { enabled: false },
@@ -210,13 +211,13 @@ describe("an unattended run's allowedTools and the nb__ tools", () => {
       allowedTools: ["files__*"],
     });
 
-    const call = (name: string) => result.toolCalls.find((c) => c.name === name);
+    const call = (name: string) => callTo(result.toolCalls, name);
     expect(call("nb__search")?.ok).toBe(true);
     expect(call("nb__search")?.output).toContain("files__");
     for (const name of ["nb__read_resource", "nb__set_preferences"]) {
       expect(call(name)?.ok).toBe(false);
-      // The run's listing leaves them out, so the engine refuses them before routing.
-      expect(call(name)?.output).toContain("not in this run's tool list");
+      // The run's listing leaves them out, so the run refuses them before routing.
+      expect(call(name)?.output).toContain("not available in this run");
     }
 
     // The model is shown what the router reaches, and no more.
@@ -274,7 +275,7 @@ describe("an unattended run whose declared tools are unavailable", () => {
     mkdirSync(declDir, { recursive: true });
     declRuntime = await Runtime.start({
       identityProvider: devProvider,
-      languageModel: recorded.model,
+      ...onScriptedAgent(recorded.model),
       logging: { disabled: true },
       workDir: declDir,
       telemetry: { enabled: false },

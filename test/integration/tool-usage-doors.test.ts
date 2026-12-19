@@ -27,8 +27,8 @@ import type { TaskOwnerContext, Tool, ToolSource } from "../../src/tools/types.t
 import { usageMonthDir, usageMonthOf } from "../../src/usage/paths.ts";
 import { USAGE_META_KEY } from "../../src/usage/tool-report.ts";
 import type { CallLedgerEntry, ToolUsageLedgerEntry } from "../../src/usage/types.ts";
+import { onScriptedAgent } from "../helpers/acp/scripted-model-agent.ts";
 import { devProvider } from "../helpers/dev-provider.ts";
-import { createEchoModel } from "../helpers/echo-model.ts";
 import { MCP_PROTOCOL_VERSION } from "../helpers/mcp-client.ts";
 import { provisionTestWorkspace, TEST_WORKSPACE_ID } from "../helpers/test-workspace.ts";
 
@@ -156,7 +156,7 @@ beforeAll(async () => {
   workDir = mkdtempSync(join(tmpdir(), "nb-tool-usage-doors-"));
   runtime = await Runtime.start({
     identityProvider: devProvider,
-    languageModel: createEchoModel(),
+    ...onScriptedAgent(),
     logging: { disabled: true },
     workDir,
   });

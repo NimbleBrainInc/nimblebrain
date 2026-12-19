@@ -13,6 +13,7 @@ import { join } from "node:path";
 import { chatResponseBody } from "../../src/runtime/chat-response.ts";
 import { Runtime } from "../../src/runtime/runtime.ts";
 import { estimateCost } from "../../src/usage/cost.ts";
+import { onScriptedAgent } from "../helpers/acp/scripted-model-agent.ts";
 import { devProvider } from "../helpers/dev-provider.ts";
 import { createMockModel } from "../helpers/mock-model.ts";
 import { TEST_IDENTITY } from "../helpers/test-auth-adapter.ts";
@@ -39,24 +40,26 @@ async function start(): Promise<Runtime> {
   let call = 0;
   runtime = await Runtime.start({
     identityProvider: devProvider,
-    languageModel: createMockModel(() => {
-      call++;
-      const last = call % CALLS === 0;
-      return {
-        content: last
-          ? [{ type: "text", text: "done" }]
-          : [
-              {
-                type: "tool-call",
-                toolCallId: `call-${call}`,
-                toolName: "nb__no_such_tool",
-                input: "{}",
-              },
-            ],
-        inputTokens: CALL_INPUT,
-        outputTokens: CALL_OUTPUT,
-      };
-    }),
+    ...onScriptedAgent(
+      createMockModel(() => {
+        call++;
+        const last = call % CALLS === 0;
+        return {
+          content: last
+            ? [{ type: "text", text: "done" }]
+            : [
+                {
+                  type: "tool-call",
+                  toolCallId: `call-${call}`,
+                  toolName: "nb__no_such_tool",
+                  input: "{}",
+                },
+              ],
+          inputTokens: CALL_INPUT,
+          outputTokens: CALL_OUTPUT,
+        };
+      }),
+    ),
     logging: { disabled: true },
     workDir,
     telemetry: { enabled: false },

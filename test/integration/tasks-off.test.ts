@@ -18,8 +18,8 @@ import type { Notification } from "../../src/notifications/types.ts";
 import { runWithRequestContext } from "../../src/runtime/request-context.ts";
 import { Runtime } from "../../src/runtime/runtime.ts";
 import type { RuntimeConfig } from "../../src/runtime/types.ts";
+import { onScriptedAgent } from "../helpers/acp/scripted-model-agent.ts";
 import { devProvider } from "../helpers/dev-provider.ts";
-import { createEchoModel } from "../helpers/echo-model.ts";
 import { answer, callTasks, waitForRun } from "../helpers/tasks-plugin.ts";
 import { provisionTestWorkspace, TEST_WORKSPACE_ID } from "../helpers/test-workspace.ts";
 
@@ -35,7 +35,7 @@ async function start(name: string, plugins: RuntimeConfig["plugins"]): Promise<R
   mkdirSync(workDir, { recursive: true });
   const runtime = await Runtime.start({
     identityProvider: devProvider,
-    languageModel: createEchoModel(),
+    ...onScriptedAgent(),
     logging: { disabled: true },
     workDir,
     plugins,

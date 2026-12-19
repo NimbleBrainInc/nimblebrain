@@ -17,6 +17,7 @@ import { Runtime } from "../../src/runtime/runtime.ts";
 import { aggregateUsage } from "../../src/usage/aggregate.ts";
 import { usageMonthDir, usageMonthOf } from "../../src/usage/paths.ts";
 import type { ModelUsageLedgerEntry } from "../../src/usage/types.ts";
+import { onScriptedAgent } from "../helpers/acp/scripted-model-agent.ts";
 import { devProvider } from "../helpers/dev-provider.ts";
 import { createMockModel } from "../helpers/mock-model.ts";
 import { TEST_IDENTITY } from "../helpers/test-auth-adapter.ts";
@@ -37,9 +38,11 @@ async function start(): Promise<Runtime> {
   mkdirSync(workDir, { recursive: true });
   runtime = await Runtime.start({
     identityProvider: devProvider,
-    languageModel: createMockModel(() => ({
-      content: [{ type: "text", text: "ok" }],
-    })),
+    ...onScriptedAgent(
+      createMockModel(() => ({
+        content: [{ type: "text", text: "ok" }],
+      })),
+    ),
     logging: { disabled: true },
     workDir,
   });

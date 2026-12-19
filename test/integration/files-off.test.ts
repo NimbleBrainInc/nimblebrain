@@ -17,8 +17,8 @@ import type { ApiErrorBody, BootstrapResponse } from "../../src/api/schemas/resp
 import { type ServerHandle, startServer } from "../../src/api/server.ts";
 import { DEV_IDENTITY } from "../../src/identity/providers/dev.ts";
 import { Runtime } from "../../src/runtime/runtime.ts";
+import { onScriptedAgent } from "../helpers/acp/scripted-model-agent.ts";
 import { devProvider } from "../helpers/dev-provider.ts";
-import { createEchoModel } from "../helpers/echo-model.ts";
 import { readJson } from "../helpers/http.ts";
 import { newMcpClient } from "../helpers/mcp-client.ts";
 import { answer, callTasks, waitForRun } from "../helpers/tasks-plugin.ts";
@@ -35,7 +35,7 @@ beforeAll(async () => {
   mkdirSync(testDir, { recursive: true });
   runtime = await Runtime.start({
     identityProvider: devProvider,
-    languageModel: createEchoModel(),
+    ...onScriptedAgent(),
     logging: { disabled: true },
     workDir: testDir,
     plugins: { files: false },

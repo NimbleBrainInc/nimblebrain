@@ -5,8 +5,8 @@ import { join } from "node:path";
 import { DEV_IDENTITY } from "../../src/identity/providers/dev.ts";
 import { Runtime } from "../../src/runtime/runtime.ts";
 import { estimateCost } from "../../src/usage/cost.ts";
+import { onScriptedAgent } from "../helpers/acp/scripted-model-agent.ts";
 import { devProvider } from "../helpers/dev-provider.ts";
-import { createEchoModel } from "../helpers/echo-model.ts";
 import { provisionTestWorkspace, TEST_WORKSPACE_ID } from "../helpers/test-workspace.ts";
 
 const usageTestDir = join(tmpdir(), `nimblebrain-usage-${Date.now()}`);
@@ -23,7 +23,7 @@ describe("ChatResult.usage", () => {
     runtime = await Runtime.start({
       identityProvider: devProvider,
       workDir: usageTestDir,
-      languageModel: createEchoModel(),
+      ...onScriptedAgent(),
       logging: { disabled: true },
     });
     await provisionTestWorkspace(runtime);
@@ -75,7 +75,7 @@ describe("per-conversation token accumulation", () => {
     mkdirSync(workDir, { recursive: true });
     const runtime = await Runtime.start({
       identityProvider: devProvider,
-      languageModel: createEchoModel(),
+      ...onScriptedAgent(),
       logging: { disabled: true },
       workDir,
     });
@@ -130,7 +130,7 @@ describe("per-conversation token accumulation", () => {
     mkdirSync(workDir, { recursive: true });
     const runtime = await Runtime.start({
       identityProvider: devProvider,
-      languageModel: createEchoModel(),
+      ...onScriptedAgent(),
       logging: { disabled: true },
       workDir,
     });

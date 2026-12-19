@@ -11,9 +11,9 @@ import type { ServerHandle } from "../../src/api/server.ts";
 import { startServer } from "../../src/api/server.ts";
 import { DEV_IDENTITY } from "../../src/identity/providers/dev.ts";
 import { Runtime } from "../../src/runtime/runtime.ts";
+import { onScriptedAgent } from "../helpers/acp/scripted-model-agent.ts";
 import { postChatTurn } from "../helpers/chat-turn.ts";
 import { devProvider } from "../helpers/dev-provider.ts";
-import { createEchoModel } from "../helpers/echo-model.ts";
 import { readJson } from "../helpers/http.ts";
 import { createMockModel } from "../helpers/mock-model.ts";
 import { makeTestWorkDir } from "../helpers/test-workdir.ts";
@@ -65,7 +65,7 @@ describe("POST /v1/workspaces/:wsId/chat/start — concurrency protection", () =
     runtime = await Runtime.start({
       identityProvider: devProvider,
       workDir,
-      languageModel: gatedModel,
+      ...onScriptedAgent(gatedModel),
       logging: { disabled: true },
     });
     await provisionTestWorkspace(runtime);
@@ -111,7 +111,7 @@ describe("POST /v1/workspaces/:wsId/chat/start — concurrency protection", () =
     runtime = await Runtime.start({
       identityProvider: devProvider,
       workDir,
-      languageModel: createEchoModel(),
+      ...onScriptedAgent(),
       logging: { disabled: true },
     });
     await provisionTestWorkspace(runtime);

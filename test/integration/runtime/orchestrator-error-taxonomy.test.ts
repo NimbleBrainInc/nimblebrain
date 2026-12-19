@@ -4,7 +4,7 @@
  * Each orchestrator error class carries a distinct `data.reason` discriminator
  * (`invalid_tool_name`, `workspace_access_denied`, `unknown_tool_source`),
  * pinned at the router in `test/unit/orchestrator/route-error-mapping.test.ts`.
- * On the chat door none of these names is in the run's listing, so the engine
+ * On the chat door none of these names is in the run's listing, so the run
  * refuses each before routing, with one answer whatever the name addresses:
  * no workspace is looked up, so nothing about one leaks. These tests use the
  * two-workspace fixture so the routing path matches production.
@@ -29,7 +29,7 @@ describe("runtime.chat — orchestrator error taxonomy", () => {
     }
   });
 
-  const UNLISTED = "not in this run's tool list";
+  const UNLISTED = "is not available in this run";
 
   /**
    * Each test scripts the echo model to emit a tool call that one orchestrator
@@ -96,7 +96,7 @@ describe("runtime.chat — orchestrator error taxonomy", () => {
     expect(tc.ok).toBe(false);
     // Refused before existence is checked: never "unknown workspace" (no existence leak).
     expect(tc.output).toBe(
-      `ws_002cbcedbb32d4b3-crm__search is not available to the agent: it is ${UNLISTED}. Use nb__search to find the tools you can call; a tool whose connector is reconnecting is listed again on a later step.`,
+      `ws_002cbcedbb32d4b3-crm__search ${UNLISTED}. Find the tools you can call with nb__search; a tool whose connector is reconnecting is listed again later.`,
     );
   });
 

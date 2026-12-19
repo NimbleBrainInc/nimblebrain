@@ -23,6 +23,7 @@ import { DEV_IDENTITY } from "../../src/identity/providers/dev.ts";
 import { runWithRequestContext } from "../../src/runtime/request-context.ts";
 import { Runtime } from "../../src/runtime/runtime.ts";
 import { McpSource } from "../../src/tools/mcp-source.ts";
+import { onScriptedAgent } from "../helpers/acp/scripted-model-agent.ts";
 import { devProvider } from "../helpers/dev-provider.ts";
 import { createMockModel } from "../helpers/mock-model.ts";
 import { type RemoteMcpFixture, startRemoteMcpServer } from "../helpers/remote-mcp-fixture.ts";
@@ -156,7 +157,9 @@ beforeAll(async () => {
   mkdirSync(testDir, { recursive: true });
   runtime = await Runtime.start({
     identityProvider: devProvider,
-    languageModel: draftingModel(),
+    // The model reads the tool's instructions before it calls it, as a model on
+    // a worker does, so what the read delivers is in context at the call.
+    ...onScriptedAgent(draftingModel(), { readsAnswer: true }),
     logging: { disabled: true },
     workDir: testDir,
     telemetry: { enabled: false },
@@ -218,7 +221,7 @@ describe("a bound skill governs its tool's first call", () => {
     prompts = [];
     executedAfterPrompt = [];
     // `nb__*` leaves the bundle's tool out of the turn-start set, so nothing is
-    // composed for it up front; the model reaches it by promotion.
+    // composed for it up front; the model reaches it through `nb__call_tool`.
     await runtime.chat({
       identity: DEV_IDENTITY,
       workspaceId: TEST_WORKSPACE_ID,
@@ -228,8 +231,12 @@ describe("a bound skill governs its tool's first call", () => {
     const text = promptAtFirstExecution();
     expect(text).toContain(BUNDLE_MARKER);
     expect(text).toContain(TENANT_MARKER);
-    // Nothing was composed up front, so the first call was held for both.
-    expect(prompts.some((p) => promptText(p).includes(`Not run: ${DRAFT}`))).toBe(true);
+    // Nothing was composed up front, so the first call was a read, held for both.
+    expect(
+      prompts.some((p) =>
+        promptText(p).includes(`Not run: these are the instructions for ${DRAFT}`),
+      ),
+    ).toBe(true);
     expect(executedAfterPrompt).toHaveLength(1);
   });
 

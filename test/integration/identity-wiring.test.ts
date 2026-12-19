@@ -14,8 +14,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DevIdentityProvider } from "../../src/identity/providers/dev.ts";
 import { Runtime } from "../../src/runtime/runtime.ts";
+import { onScriptedAgent } from "../helpers/acp/scripted-model-agent.ts";
 import { devProvider } from "../helpers/dev-provider.ts";
-import { createEchoModel } from "../helpers/echo-model.ts";
 import { provisionTestWorkspace, TEST_WORKSPACE_ID } from "../helpers/test-workspace.ts";
 
 // ---------------------------------------------------------------------------
@@ -47,7 +47,7 @@ describe("Runtime.start() identity wiring under the dev provider", () => {
     const runtime = await Runtime.start({
       identityProvider: devProvider,
       workDir,
-      languageModel: createEchoModel(),
+      ...onScriptedAgent(),
     });
 
     const userStore = runtime.getUserStore();
@@ -72,7 +72,7 @@ describe("Runtime.start() identity wiring under the dev provider", () => {
     const runtime = await Runtime.start({
       identityProvider: devProvider,
       workDir,
-      languageModel: createEchoModel(),
+      ...onScriptedAgent(),
     });
 
     const wsStore = runtime.getWorkspaceStore();
@@ -95,7 +95,7 @@ describe("Runtime.start() identity wiring under the dev provider", () => {
     const runtime = await Runtime.start({
       identityProvider: devProvider,
       workDir,
-      languageModel: createEchoModel(),
+      ...onScriptedAgent(),
     });
 
     expect(runtime.getIdentityProvider()).toBeInstanceOf(DevIdentityProvider);
@@ -115,7 +115,7 @@ describe("Management tools in registry", () => {
     const runtime = await Runtime.start({
       identityProvider: devProvider,
       workDir,
-      languageModel: createEchoModel(),
+      ...onScriptedAgent(),
     });
 
     await provisionTestWorkspace(runtime);
@@ -145,7 +145,7 @@ describe("Chat without a workspace", () => {
     const runtime = await Runtime.start({
       identityProvider: devProvider,
       workDir,
-      languageModel: createEchoModel(),
+      ...onScriptedAgent(),
     });
 
     await expect(

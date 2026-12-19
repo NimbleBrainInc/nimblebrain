@@ -28,8 +28,8 @@ import { McpSource } from "../../src/tools/mcp-source.ts";
 import type { ToolRegistry } from "../../src/tools/registry.ts";
 import { WorkspaceContext } from "../../src/workspace/context.ts";
 import { WorkspaceStore } from "../../src/workspace/workspace-store.ts";
+import { onScriptedAgent } from "../helpers/acp/scripted-model-agent.ts";
 import { devProvider } from "../helpers/dev-provider.ts";
-import { createEchoModel } from "../helpers/echo-model.ts";
 
 const UNREACHABLE = "http://127.0.0.1:1/mcp";
 
@@ -109,7 +109,7 @@ describe("startWorkspaceConnectors — unreachable URL connector at boot", () =>
 
     const runtime = await Runtime.start({
       identityProvider: devProvider,
-      languageModel: createEchoModel(),
+      ...onScriptedAgent(),
       logging: { disabled: true },
       allowInsecureRemotes: true,
       workDir,
@@ -161,7 +161,7 @@ describe("startWorkspaceConnectors — unreachable URL connector at boot", () =>
     try {
       runtime = await Runtime.start({
         identityProvider: devProvider,
-        languageModel: createEchoModel(),
+        ...onScriptedAgent(),
         logging: { disabled: true },
         allowInsecureRemotes: true,
         workDir,

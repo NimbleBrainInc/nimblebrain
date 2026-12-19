@@ -21,8 +21,8 @@ import {
   modelConfigPatch,
   THINKING_DEFAULT,
 } from "../../web/src/pages/settings/model-config-patch.ts";
+import { onScriptedAgent } from "../helpers/acp/scripted-model-agent.ts";
 import { asDevUser, devProvider } from "../helpers/dev-provider.ts";
-import { createEchoModel } from "../helpers/echo-model.ts";
 import { facetEntry, startFacetsSource } from "../helpers/facets-server.ts";
 import { makeIdentity } from "../helpers/identity.ts";
 import { makeInProcessSource } from "../helpers/in-process-source.ts";
@@ -74,7 +74,7 @@ async function makeRuntime(): Promise<Runtime> {
   mkdirSync(workDir, { recursive: true });
   return Runtime.start({
     identityProvider: devProvider,
-    languageModel: createEchoModel(),
+    ...onScriptedAgent(),
     providers: { anthropic: {} },
     workDir,
     logging: { disabled: true },
@@ -194,7 +194,7 @@ describe("Core Source", () => {
 
     const runtime = await Runtime.start({
       identityProvider: devProvider,
-      languageModel: createEchoModel(),
+      ...onScriptedAgent(),
       providers: { anthropic: {} },
       workDir,
       configPath,
@@ -229,7 +229,7 @@ describe("Core Source", () => {
 
     const runtime = await Runtime.start({
       identityProvider: devProvider,
-      languageModel: createEchoModel(),
+      ...onScriptedAgent(),
       providers: { anthropic: {} },
       workDir,
       configPath,
@@ -256,7 +256,7 @@ describe("Core Source", () => {
 
     const runtime = await Runtime.start({
       identityProvider: devProvider,
-      languageModel: createEchoModel(),
+      ...onScriptedAgent(),
       providers: { anthropic: {} },
       workDir,
       configPath,
@@ -284,7 +284,7 @@ describe("Core Source", () => {
 
     const runtime = await Runtime.start({
       identityProvider: devProvider,
-      languageModel: createEchoModel(),
+      ...onScriptedAgent(),
       providers: { anthropic: {} },
       workDir,
       configPath,
@@ -312,7 +312,7 @@ describe("Core Source", () => {
 
     const runtime = await Runtime.start({
       identityProvider: devProvider,
-      languageModel: createEchoModel(),
+      ...onScriptedAgent(),
       providers: { anthropic: {} },
       workDir,
       configPath,
@@ -354,7 +354,7 @@ describe("Core Source", () => {
 
     const runtime = await Runtime.start({
       identityProvider: devProvider,
-      languageModel: createEchoModel(),
+      ...onScriptedAgent(),
       providers: { anthropic: {} },
       workDir,
       configPath,
@@ -383,7 +383,7 @@ describe("Core Source", () => {
 
     const runtime = await Runtime.start({
       identityProvider: devProvider,
-      languageModel: createEchoModel(),
+      ...onScriptedAgent(),
       providers: { anthropic: {} },
       workDir,
       configPath,
@@ -441,7 +441,7 @@ describe("Core Source", () => {
 
     const runtime = await Runtime.start({
       identityProvider: devProvider,
-      languageModel: createEchoModel(),
+      ...onScriptedAgent(),
       providers: { anthropic: {} },
       workDir,
       configPath,
@@ -511,7 +511,7 @@ describe("Core Source", () => {
 
     const runtime = await Runtime.start({
       identityProvider: devProvider,
-      languageModel: createEchoModel(),
+      ...onScriptedAgent(),
       providers: { anthropic: {} },
       workDir,
       configPath,
@@ -540,7 +540,7 @@ describe("Core Source", () => {
 
     const runtime = await Runtime.start({
       identityProvider: devProvider,
-      languageModel: createEchoModel(),
+      ...onScriptedAgent(),
       providers: { anthropic: {} },
       workDir,
       configPath,
@@ -584,7 +584,7 @@ describe("Core Source", () => {
 
     const runtime = await Runtime.start({
       identityProvider: devProvider,
-      languageModel: createEchoModel(),
+      ...onScriptedAgent(),
       providers: { anthropic: {} },
       workDir,
       configPath,
@@ -622,7 +622,7 @@ describe("Core Source", () => {
 
     const runtime = await Runtime.start({
       identityProvider: devProvider,
-      languageModel: createEchoModel(),
+      ...onScriptedAgent(),
       providers: { anthropic: {} },
       workDir,
       configPath,
@@ -662,7 +662,7 @@ describe("Core Source", () => {
 
     const runtime = await Runtime.start({
       identityProvider: devProvider,
-      languageModel: createEchoModel(),
+      ...onScriptedAgent(),
       providers: { anthropic: {} },
       workDir,
       configPath,
@@ -693,7 +693,7 @@ describe("Core Source", () => {
 
     const runtime = await Runtime.start({
       identityProvider: devProvider,
-      languageModel: createEchoModel(),
+      ...onScriptedAgent(),
       providers: { anthropic: {} },
       workDir,
       configPath,
@@ -732,7 +732,7 @@ describe("Core Source", () => {
 
     const runtime = await Runtime.start({
       identityProvider: devProvider,
-      languageModel: createEchoModel(),
+      ...onScriptedAgent(),
       providers: { anthropic: {} },
       workDir,
       configPath,
@@ -763,7 +763,7 @@ describe("Core Source", () => {
       writeFileSync(configPath, JSON.stringify({ version: "1" }));
       const runtime = await Runtime.start({
         identityProvider: devProvider,
-        languageModel: createEchoModel(),
+        ...onScriptedAgent(),
         providers: { anthropic: {} },
         workDir,
         configPath,
@@ -927,7 +927,7 @@ describe("Core Source", () => {
       const runtime = await Runtime.start({
         identityProvider: devProvider,
         ...loaded,
-        languageModel: createEchoModel(),
+        ...onScriptedAgent(),
         providers: { anthropic: {} },
         workDir,
         logging: { disabled: true },
@@ -1187,7 +1187,7 @@ describe("Core Source", () => {
       writeFileSync(configPath, JSON.stringify({ version: "1" }));
       const runtime = await Runtime.start({
         identityProvider: devProvider,
-        languageModel: createEchoModel(),
+        ...onScriptedAgent(),
         providers: { anthropic: {} },
         workDir,
         configPath,
@@ -1366,7 +1366,7 @@ describe("Core Source", () => {
     // First runtime: simulate the operator changing config.
     const r1 = await Runtime.start({
       identityProvider: devProvider,
-      languageModel: createEchoModel(),
+      ...onScriptedAgent(),
       providers: { anthropic: {} },
       workDir,
       configPath,
@@ -1400,7 +1400,7 @@ describe("Core Source", () => {
     const r2 = await Runtime.start({
       identityProvider: devProvider,
       ...loaded,
-      languageModel: createEchoModel(),
+      ...onScriptedAgent(),
       providers: { anthropic: {} },
       workDir,
       logging: { disabled: true },

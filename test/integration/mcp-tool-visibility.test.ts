@@ -28,7 +28,7 @@ import { Runtime } from "../../src/runtime/runtime.ts";
 import type { IdentityStores } from "../../src/runtime/types.ts";
 import { McpSource } from "../../src/tools/mcp-source.ts";
 import { surfaceTools } from "../../src/tools/surfacing.ts";
-import { createEchoModel } from "../helpers/echo-model.ts";
+import { onScriptedAgent } from "../helpers/acp/scripted-model-agent.ts";
 import { newMcpClient } from "../helpers/mcp-client.ts";
 import { type RemoteMcpFixture, startRemoteMcpServer } from "../helpers/remote-mcp-fixture.ts";
 import { provisionTestWorkspace, TEST_WORKSPACE_ID } from "../helpers/test-workspace.ts";
@@ -120,7 +120,7 @@ beforeAll(async () => {
   runtime = await Runtime.start({
     identityProvider: ({ workDir, userStore }: IdentityStores) =>
       new GrantingDevProvider(workDir, userStore),
-    languageModel: createEchoModel(),
+    ...onScriptedAgent(),
     logging: { disabled: true },
     workDir: testDir,
   });

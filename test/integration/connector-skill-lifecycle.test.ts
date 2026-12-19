@@ -8,6 +8,7 @@ import { DEV_IDENTITY } from "../../src/identity/providers/dev.ts";
 import { runWithRequestContext } from "../../src/runtime/request-context.ts";
 import { Runtime } from "../../src/runtime/runtime.ts";
 import { managedSkillRoots, materializeManagedSkill } from "../../src/skills/managed-skills.ts";
+import { onScriptedAgent } from "../helpers/acp/scripted-model-agent.ts";
 import { devProvider } from "../helpers/dev-provider.ts";
 import { makeInProcessSource } from "../helpers/in-process-source.ts";
 import { createMockModel } from "../helpers/mock-model.ts";
@@ -80,7 +81,7 @@ describe("connector-skill binding lifecycle (runtime wiring)", () => {
     const workDir = join(testDir, "bind-cycle");
     const runtime = await Runtime.start({
       identityProvider: devProvider,
-      languageModel: fixtureModel(),
+      ...onScriptedAgent(fixtureModel()),
       workDir,
       logging: { disabled: true },
       telemetry: { enabled: false },
@@ -149,7 +150,7 @@ describe("connector-skill binding lifecycle (runtime wiring)", () => {
 
     const runtime = await Runtime.start({
       identityProvider: devProvider,
-      languageModel: model,
+      ...onScriptedAgent(model),
       workDir,
       logging: { disabled: true },
       telemetry: { enabled: false },

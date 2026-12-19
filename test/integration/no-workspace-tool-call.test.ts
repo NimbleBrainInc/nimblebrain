@@ -21,7 +21,7 @@ import type { ServerHandle } from "../../src/api/server.ts";
 import { startServer } from "../../src/api/server.ts";
 import { Runtime } from "../../src/runtime/runtime.ts";
 import { WORKSPACE_OPTIONAL_META } from "../../src/tools/workspace-optional.ts";
-import { createEchoModel } from "../helpers/echo-model.ts";
+import { onScriptedAgent } from "../helpers/acp/scripted-model-agent.ts";
 import { readJson } from "../helpers/http.ts";
 import { TEST_IDENTITY, testAuthAdapter } from "../helpers/test-auth-adapter.ts";
 
@@ -37,7 +37,7 @@ beforeAll(async () => {
   mkdirSync(testDir, { recursive: true });
   runtime = await Runtime.start({
     identityProvider: testAuthAdapter(API_KEY),
-    languageModel: createEchoModel(),
+    ...onScriptedAgent(),
     logging: { disabled: true },
     workDir: testDir,
   });

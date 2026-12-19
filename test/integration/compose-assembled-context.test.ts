@@ -23,6 +23,7 @@ import { DEV_IDENTITY } from "../../src/identity/providers/dev.ts";
 import type { ComposeAssembledContextOutput } from "../../src/platform/schemas/compose.ts";
 import { runWithRequestContext } from "../../src/runtime/request-context.ts";
 import { Runtime } from "../../src/runtime/runtime.ts";
+import { onScriptedAgent } from "../helpers/acp/scripted-model-agent.ts";
 import { devProvider } from "../helpers/dev-provider.ts";
 import { createMockModel } from "../helpers/mock-model.ts";
 import { provisionTestWorkspace, TEST_WORKSPACE_ID } from "../helpers/test-workspace.ts";
@@ -99,7 +100,7 @@ async function runtimeWithRecordedRun(
   const workDir = join(testDir, subdir);
   const runtime = await Runtime.start({
     identityProvider: devProvider,
-    languageModel: makeModel(),
+    ...onScriptedAgent(makeModel()),
     workDir,
     logging: { disabled: true },
     telemetry: { enabled: false },
@@ -194,7 +195,7 @@ describe("compose__assembled_context — access + resolution", () => {
     const workDir = join(testDir, "not-found");
     const runtime = await Runtime.start({
       identityProvider: devProvider,
-      languageModel: makeModel(),
+      ...onScriptedAgent(makeModel()),
       workDir,
       logging: { disabled: true },
       telemetry: { enabled: false },
@@ -212,7 +213,7 @@ describe("compose__assembled_context — access + resolution", () => {
     const workDir = join(testDir, "no-conv");
     const runtime = await Runtime.start({
       identityProvider: devProvider,
-      languageModel: makeModel(),
+      ...onScriptedAgent(makeModel()),
       workDir,
       logging: { disabled: true },
       telemetry: { enabled: false },

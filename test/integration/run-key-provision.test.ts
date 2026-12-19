@@ -23,8 +23,8 @@ import {
 } from "../../src/runtime/run-key.ts";
 import { Runtime } from "../../src/runtime/runtime.ts";
 import type { RuntimeConfig } from "../../src/runtime/types.ts";
+import { onScriptedAgent } from "../helpers/acp/scripted-model-agent.ts";
 import { devProvider } from "../helpers/dev-provider.ts";
-import { createEchoModel } from "../helpers/echo-model.ts";
 import { readJson } from "../helpers/http.ts";
 import { runKeyJwk, runKeyRingValue, verifyAsGateway } from "../helpers/run-key.ts";
 import { TestAuthAdapter } from "../helpers/test-auth-adapter.ts";
@@ -57,7 +57,7 @@ function workDir(): string {
 async function boot(dir: string, extra: Partial<RuntimeConfig> = {}): Promise<Runtime> {
   const runtime = await Runtime.start({
     identityProvider: () => new TestAuthAdapter("test-key"),
-    languageModel: createEchoModel(),
+    ...onScriptedAgent(),
     logging: { disabled: true },
     workDir: dir,
     ...extra,

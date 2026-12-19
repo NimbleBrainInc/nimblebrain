@@ -44,7 +44,7 @@ import { FIRST_PARTY_GRANT } from "../../src/identity/provider.ts";
 import type { User } from "../../src/identity/user.ts";
 import { Runtime } from "../../src/runtime/runtime.ts";
 import { ensureUserWorkspace } from "../../src/workspace/provisioning.ts";
-import { createEchoModel } from "../helpers/echo-model.ts";
+import { onScriptedAgent } from "../helpers/acp/scripted-model-agent.ts";
 import { makeIdentity } from "../helpers/identity.ts";
 
 const ALICE: UserIdentity = makeIdentity({
@@ -93,7 +93,7 @@ describe("bootstrap ignores X-Workspace-Id", () => {
     mkdirSync(workDir, { recursive: true });
     runtime = await Runtime.start({
       identityProvider: () => new TokenAuthAdapter({ [ALICE_TOKEN]: ALICE }),
-      languageModel: createEchoModel(),
+      ...onScriptedAgent(),
       logging: { disabled: true },
       workDir,
     });

@@ -13,12 +13,12 @@ import { Runtime } from "../../src/runtime/runtime.ts";
 import type { McpSource } from "../../src/tools/mcp-source.ts";
 import { ToolRegistry } from "../../src/tools/registry.ts";
 import { WorkspaceContext } from "../../src/workspace/context.ts";
+import { onScriptedAgent } from "../helpers/acp/scripted-model-agent.ts";
 import {
   installTestCredentialStore,
   resetTestCredentialStore,
 } from "../helpers/credential-store.ts";
 import { devProvider } from "../helpers/dev-provider.ts";
-import { createEchoModel } from "../helpers/echo-model.ts";
 import { provisionTestWorkspace, TEST_WORKSPACE_ID } from "../helpers/test-workspace.ts";
 
 // ---------------------------------------------------------------------------
@@ -271,7 +271,7 @@ describe("Remote integration: registering remote connectors in workspace registr
     const runtime = await Runtime.start({
       identityProvider: devProvider,
       workDir: testDir,
-      languageModel: createEchoModel(),
+      ...onScriptedAgent(),
       logging: { disabled: true },
       allowInsecureRemotes: true,
     });
@@ -304,7 +304,7 @@ describe("Remote integration: registering remote connectors in workspace registr
     const runtime = await Runtime.start({
       identityProvider: devProvider,
       workDir: testDir,
-      languageModel: createEchoModel(),
+      ...onScriptedAgent(),
       logging: { disabled: true },
       allowInsecureRemotes: true,
     });

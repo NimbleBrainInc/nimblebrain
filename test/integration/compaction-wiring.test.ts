@@ -27,6 +27,7 @@ import { reconstructMessages } from "../../src/history/event-reconstructor.ts";
 import { Runtime } from "../../src/runtime/runtime.ts";
 import { usageMonthDir, usageMonthOf } from "../../src/usage/paths.ts";
 import type { ModelUsageLedgerEntry } from "../../src/usage/types.ts";
+import { onScriptedAgent } from "../helpers/acp/scripted-model-agent.ts";
 import { postChatTurn } from "../helpers/chat-turn.ts";
 import { readJson } from "../helpers/http.ts";
 import { createMockModel } from "../helpers/mock-model.ts";
@@ -68,7 +69,7 @@ beforeAll(async () => {
 
   runtime = await Runtime.start({
     identityProvider: testAuthAdapter(API_KEY),
-    languageModel: model,
+    ...onScriptedAgent(model),
     models: { fast: CONFIGURED_FAST_MODEL },
     logging: { disabled: true },
     workDir,

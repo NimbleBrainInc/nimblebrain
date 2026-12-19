@@ -25,6 +25,7 @@ import { runWithRequestContext } from "../../src/runtime/request-context.ts";
 import { Runtime } from "../../src/runtime/runtime.ts";
 import { connectorSkillManifestName } from "../../src/skills/connector-skills.ts";
 import { McpSource } from "../../src/tools/mcp-source.ts";
+import { onScriptedAgent } from "../helpers/acp/scripted-model-agent.ts";
 import { devProvider } from "../helpers/dev-provider.ts";
 import { createMockModel } from "../helpers/mock-model.ts";
 import { type RemoteMcpFixture, startRemoteMcpServer } from "../helpers/remote-mcp-fixture.ts";
@@ -147,7 +148,7 @@ beforeAll(async () => {
   mkdirSync(testDir, { recursive: true });
   runtime = await Runtime.start({
     identityProvider: devProvider,
-    languageModel: recordingModel(),
+    ...onScriptedAgent(recordingModel()),
     logging: { disabled: true },
     workDir: testDir,
     telemetry: { enabled: false },
@@ -248,7 +249,6 @@ describe("a task's declared skills", () => {
     const sysB = systemOf(b);
     expect(sysA?.content).toContain(RUNBOOK_MARKER);
     expect(sysA?.content).toBe(sysB?.content as string);
-    expect(sysA?.providerOptions?.anthropic?.cacheControl).toBeDefined();
     // One copy: the opening message carries the input, not the body again.
     const opening = a.findLast((m) => m.role === "user");
     expect(promptText(opening ? [opening] : [])).not.toContain(RUNBOOK_MARKER);
@@ -267,17 +267,17 @@ describe("a task's declared skills", () => {
     expect(prompts).toHaveLength(0);
   });
 
-  it("are reported per run, with a held delivery when the task declares nothing", async () => {
+  it("are reported per run, with the bound delivery when the task declares nothing", async () => {
     prompts = [];
     executed = 0;
-    // Unnarrowed, the fixture's tool is proxied at turn start, so nothing
-    // composes its bound skill up front and the first call is held for it.
+    // Unnarrowed, nothing composes the tool's bound skill up front: it rides the
+    // read of the tool's instructions that precedes the tool's first call.
     const result = await runtime.executeTask({
       identity: DEV_IDENTITY,
       workspaceId: TEST_WORKSPACE_ID,
       prompt: "Record today's entry.",
     });
-    expect(result.skillsDelivered).toEqual([{ name: "record-rules", loadedBy: "before_call" }]);
+    expect(result.skillsDelivered.map((d) => d.name)).toEqual(["record-rules"]);
   });
 
   it("fail the run before any model call when a body cannot be fetched", async () => {

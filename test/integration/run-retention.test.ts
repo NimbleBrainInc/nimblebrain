@@ -17,8 +17,8 @@ import {
 import { Runtime } from "../../src/runtime/runtime.ts";
 import type { RuntimeConfig } from "../../src/runtime/types.ts";
 import type { Job } from "../../src/scheduling/types.ts";
+import { onScriptedAgent } from "../helpers/acp/scripted-model-agent.ts";
 import { devProvider } from "../helpers/dev-provider.ts";
-import { createEchoModel } from "../helpers/echo-model.ts";
 import { answer, callTasks, type RunView, waitForRun } from "../helpers/tasks-plugin.ts";
 import { provisionTestWorkspace, TEST_WORKSPACE_ID } from "../helpers/test-workspace.ts";
 
@@ -30,7 +30,7 @@ let runtime: Runtime;
 
 const config = (extra: Partial<RuntimeConfig> = {}): RuntimeConfig => ({
   identityProvider: devProvider,
-  languageModel: createEchoModel(),
+  ...onScriptedAgent(),
   logging: { disabled: true },
   workDir: testDir,
   ...extra,

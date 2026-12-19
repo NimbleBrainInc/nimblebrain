@@ -9,9 +9,9 @@ import { ModelAuthError } from "../../src/model/model-auth.ts";
 import { ConversationNotFoundError, RunInProgressError } from "../../src/runtime/errors.ts";
 import type { BufferedRunEvent, RunStatus } from "../../src/runtime/run-bus.ts";
 import { Runtime } from "../../src/runtime/runtime.ts";
+import { onScriptedAgent } from "../helpers/acp/scripted-model-agent.ts";
 import { ownerConversationsDir } from "../helpers/conversation-store.ts";
 import { devProvider } from "../helpers/dev-provider.ts";
-import { createEchoModel } from "../helpers/echo-model.ts";
 import { createMockModel } from "../helpers/mock-model.ts";
 import { provisionTestWorkspace, TEST_WORKSPACE_ID } from "../helpers/test-workspace.ts";
 
@@ -25,7 +25,7 @@ beforeAll(async () => {
   mkdirSync(testDir, { recursive: true });
   runtime = await Runtime.start({
     identityProvider: devProvider,
-    languageModel: createEchoModel(),
+    ...onScriptedAgent(),
     logging: { disabled: true },
     workDir: testDir,
   });
@@ -312,10 +312,12 @@ describe("cancel delivers a terminal frame to live viewers (Stop button)", () =>
     mkdirSync(dir, { recursive: true });
     rt = await Runtime.start({
       identityProvider: devProvider,
-      languageModel: createMockModel(async () => {
-        await gate;
-        return { content: [{ type: "text", text: "unreached" }] };
-      }),
+      ...onScriptedAgent(
+        createMockModel(async () => {
+          await gate;
+          return { content: [{ type: "text", text: "unreached" }] };
+        }),
+      ),
       logging: { disabled: true },
       workDir: dir,
     });
@@ -383,6 +385,9 @@ describe("a missing or rejected model key ends the turn with a structured error 
 
   beforeAll(async () => {
     mkdirSync(dir, { recursive: true });
+    // `model_auth_failed` is the native engine calling a provider with no valid
+    // key; an agent reports its own model failures. This goes with the engine
+    // (ADR-0088).
     rt = await Runtime.start({
       identityProvider: devProvider,
       languageModel: createMockModel(() => {
@@ -484,11 +489,13 @@ describe("shutdown aborts in-flight detached turns (RunBus teardown)", () => {
 
     const rt = await Runtime.start({
       identityProvider: devProvider,
-      languageModel: createMockModel(async (options) => {
-        capturedSignal = options.abortSignal;
-        await gate;
-        return { content: [{ type: "text", text: "unreached" }] };
-      }),
+      ...onScriptedAgent(
+        createMockModel(async (options) => {
+          capturedSignal = options.abortSignal;
+          await gate;
+          return { content: [{ type: "text", text: "unreached" }] };
+        }),
+      ),
       logging: { disabled: true },
       workDir: dir,
     });

@@ -5,8 +5,8 @@ import { join } from "node:path";
 import type { EngineEvent, EventSink } from "../../../src/engine/types.ts";
 import { DEV_IDENTITY } from "../../../src/identity/providers/dev.ts";
 import { Runtime } from "../../../src/runtime/runtime.ts";
+import { onScriptedAgent } from "../../helpers/acp/scripted-model-agent.ts";
 import { devProvider } from "../../helpers/dev-provider.ts";
-import { createEchoModel } from "../../helpers/echo-model.ts";
 import { provisionTestWorkspace, TEST_WORKSPACE_ID } from "../../helpers/test-workspace.ts";
 
 const testDir = join(tmpdir(), `nimblebrain-chat-start-${Date.now()}`);
@@ -22,7 +22,7 @@ describe("chat.start event", () => {
 
     const runtime = await Runtime.start({
       identityProvider: devProvider,
-      languageModel: createEchoModel(),
+      ...onScriptedAgent(),
       workDir,
     });
     await provisionTestWorkspace(runtime);
@@ -48,7 +48,7 @@ describe("chat.start event", () => {
 
     const runtime = await Runtime.start({
       identityProvider: devProvider,
-      languageModel: createEchoModel(),
+      ...onScriptedAgent(),
       workDir,
     });
     await provisionTestWorkspace(runtime);

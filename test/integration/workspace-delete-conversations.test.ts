@@ -18,9 +18,9 @@ import type { Conversation } from "../../src/conversation/types.ts";
 import { DEV_IDENTITY } from "../../src/identity/providers/dev.ts";
 import { runWithRequestContext } from "../../src/runtime/request-context.ts";
 import { Runtime } from "../../src/runtime/runtime.ts";
+import { onScriptedAgent } from "../helpers/acp/scripted-model-agent.ts";
 import { ownerConversationsDir } from "../helpers/conversation-store.ts";
 import { devProvider } from "../helpers/dev-provider.ts";
-import { createEchoModel } from "../helpers/echo-model.ts";
 import { seedWorkspace } from "../helpers/test-workspace.ts";
 
 const WS_ID = "ws_5d1e7e0c0a7a11e5";
@@ -34,7 +34,7 @@ beforeEach(async () => {
   workDir = mkdtempSync(join(tmpdir(), "nb-ws-delete-conversations-"));
   runtime = await Runtime.start({
     identityProvider: devProvider,
-    languageModel: createEchoModel(),
+    ...onScriptedAgent(),
     logging: { disabled: true },
     workDir,
     workspaces: { deletedRetentionDays: 0 },

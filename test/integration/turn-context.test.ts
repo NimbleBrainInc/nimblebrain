@@ -22,6 +22,7 @@ import { RUNTIME_CONTEXT_NOTE } from "../../src/prompt/compose.ts";
 import { Runtime } from "../../src/runtime/runtime.ts";
 import type { AppContext } from "../../src/runtime/types.ts";
 import type { ToolSource } from "../../src/tools/types.ts";
+import { onScriptedAgent } from "../helpers/acp/scripted-model-agent.ts";
 import { devProvider } from "../helpers/dev-provider.ts";
 import { createEchoModel } from "../helpers/echo-model.ts";
 import { seedPluginFile } from "../helpers/files-plugin.ts";
@@ -102,7 +103,7 @@ beforeAll(async () => {
   calls = recorder.calls;
   runtime = await Runtime.start({
     identityProvider: devProvider,
-    languageModel: recorder.model,
+    ...onScriptedAgent(recorder.model),
     logging: { disabled: true },
     workDir,
     telemetry: { enabled: false },

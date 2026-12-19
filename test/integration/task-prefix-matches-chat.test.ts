@@ -16,6 +16,7 @@ import type { LanguageModelV4Message } from "@ai-sdk/provider";
 import { DEV_IDENTITY } from "../../src/identity/providers/dev.ts";
 import { TASK_IDENTITY } from "../../src/prompt/compose.ts";
 import { Runtime } from "../../src/runtime/runtime.ts";
+import { onScriptedAgent } from "../helpers/acp/scripted-model-agent.ts";
 import { devProvider } from "../helpers/dev-provider.ts";
 import { createMockModel } from "../helpers/mock-model.ts";
 import { type RecordedCall, recordingModel } from "../helpers/recording-model.ts";
@@ -49,7 +50,7 @@ beforeAll(async () => {
   calls = recorder.calls;
   runtime = await Runtime.start({
     identityProvider: devProvider,
-    languageModel: recorder.model,
+    ...onScriptedAgent(recorder.model),
     logging: { disabled: true },
     workDir: testDir,
     telemetry: { enabled: false },

@@ -18,8 +18,8 @@ import { join } from "node:path";
 import { SseEventManager } from "../../../src/api/events.ts";
 import type { EngineEvent, EngineEventOf } from "../../../src/engine/types.ts";
 import { Runtime } from "../../../src/runtime/runtime.ts";
+import { onScriptedAgent } from "../../helpers/acp/scripted-model-agent.ts";
 import { devProvider } from "../../helpers/dev-provider.ts";
-import { createEchoModel } from "../../helpers/echo-model.ts";
 import { seedWorkspace } from "../../helpers/test-workspace.ts";
 
 const testDir = join(tmpdir(), `nb-request-workspace-${Date.now()}`);
@@ -41,7 +41,7 @@ async function startDev(name: string, events: EngineEvent[] = []): Promise<Runti
   mkdirSync(workDir, { recursive: true });
   return Runtime.start({
     identityProvider: devProvider,
-    languageModel: createEchoModel(),
+    ...onScriptedAgent(),
     logging: { disabled: true },
     workDir,
     events: [{ emit: (e) => events.push(e) }],
@@ -63,7 +63,7 @@ async function startWithProvider(name: string): Promise<Runtime> {
     }),
   );
   return Runtime.start({
-    languageModel: createEchoModel(),
+    ...onScriptedAgent(),
     logging: { disabled: true },
     workDir,
   });

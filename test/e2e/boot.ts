@@ -40,6 +40,9 @@ export async function bootRuntime(): Promise<Booted> {
   const runtime = await Runtime.start({
     workDir,
     identityProvider: ({ userStore }) => new TokenIdentityProvider(userStore),
+    // The native engine runs these turns: a batch's budget is held by its spend
+    // gate, and a worker default holds one only through a gateway that enforces
+    // grants (ADR-0063), which this boot does not stand up (ADR-0088).
     languageModel: createDirectiveModel(),
     models: { default: SUITE_MODEL, fast: SUITE_MODEL },
     modelPolicy: { allowed: [SUITE_MODEL] },

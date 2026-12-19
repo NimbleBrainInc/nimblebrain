@@ -24,8 +24,8 @@ import { runWithRequestContext } from "../../src/runtime/request-context.ts";
 import { Runtime } from "../../src/runtime/runtime.ts";
 import { stopAllToolSurfaceWatches } from "../../src/tools/connector-surface.ts";
 import { WorkspaceStore } from "../../src/workspace/workspace-store.ts";
+import { onScriptedAgent } from "../helpers/acp/scripted-model-agent.ts";
 import { devProvider } from "../helpers/dev-provider.ts";
-import { createEchoModel } from "../helpers/echo-model.ts";
 import {
   type FixtureCall,
   marked,
@@ -71,7 +71,7 @@ async function bootWith(refs: ConnectorRef[]): Promise<void> {
   await store.update(WS_ID, { connectors: refs });
   runtime = await Runtime.start({
     identityProvider: devProvider,
-    languageModel: createEchoModel(),
+    ...onScriptedAgent(),
     logging: { disabled: true },
     allowInsecureRemotes: true,
     workDir,

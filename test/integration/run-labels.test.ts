@@ -22,6 +22,7 @@ import { aggregateUsage } from "../../src/usage/aggregate.ts";
 import { usageMonthDir, usageMonthOf } from "../../src/usage/paths.ts";
 import { USAGE_META_KEY } from "../../src/usage/tool-report.ts";
 import type { UsageLedgerEntry } from "../../src/usage/types.ts";
+import { onScriptedAgent } from "../helpers/acp/scripted-model-agent.ts";
 import { devProvider } from "../helpers/dev-provider.ts";
 import { createEchoModel } from "../helpers/echo-model.ts";
 import { answer, callTasks, eventually, waitForRun } from "../helpers/tasks-plugin.ts";
@@ -66,12 +67,14 @@ beforeAll(async () => {
   workDir = mkdtempSync(join(tmpdir(), "nb-run-labels-"));
   runtime = await Runtime.start({
     identityProvider: devProvider,
-    languageModel: createEchoModel({
-      responses: [
-        { toolCalls: [{ toolCallId: "call-1", toolName: TOOL, input: "{}" }] },
-        { text: "done" },
-      ],
-    }),
+    ...onScriptedAgent(
+      createEchoModel({
+        responses: [
+          { toolCalls: [{ toolCallId: "call-1", toolName: TOOL, input: "{}" }] },
+          { text: "done" },
+        ],
+      }),
+    ),
     logging: { disabled: true },
     workDir,
     telemetry: { enabled: false },

@@ -36,8 +36,8 @@ import type {
 import { FIRST_PARTY_GRANT } from "../../src/identity/provider.ts";
 import type { User } from "../../src/identity/user.ts";
 import { Runtime } from "../../src/runtime/runtime.ts";
+import { onScriptedAgent } from "../helpers/acp/scripted-model-agent.ts";
 import { ownerConversationsDir } from "../helpers/conversation-store.ts";
-import { createEchoModel } from "../helpers/echo-model.ts";
 import { makeIdentity } from "../helpers/identity.ts";
 
 // ---------------------------------------------------------------------------
@@ -99,7 +99,7 @@ describe("conversation access after the owner is removed from its workspace", ()
     mkdirSync(workDir, { recursive: true });
     runtime = await Runtime.start({
       identityProvider: () => new TokenAuthAdapter({ [ALICE_TOKEN]: ALICE }),
-      languageModel: createEchoModel(),
+      ...onScriptedAgent(),
       logging: { disabled: true },
       workDir,
     });

@@ -35,8 +35,8 @@ import { registerCredentialProvider } from "../../src/tools/credential-provider.
 import { McpSource } from "../../src/tools/mcp-source.ts";
 import { TASKS_EXTENSION_ID } from "../../src/tools/mcp-task-client.ts";
 import { WorkspaceStore } from "../../src/workspace/workspace-store.ts";
+import { onScriptedAgent } from "../helpers/acp/scripted-model-agent.ts";
 import { devProvider } from "../helpers/dev-provider.ts";
-import { createEchoModel } from "../helpers/echo-model.ts";
 import { type RemoteMcpFixture, startRemoteMcpServer } from "../helpers/remote-mcp-fixture.ts";
 import { handleSkillsList, skillEntryFor } from "../helpers/skills-server.ts";
 import { provisionTestWorkspace, TEST_WORKSPACE_ID } from "../helpers/test-workspace.ts";
@@ -461,7 +461,7 @@ describe("a chat in a workspace with a minted connector", () => {
     mkdirSync(dir, { recursive: true });
     runtime = await Runtime.start({
       identityProvider: devProvider,
-      languageModel: createEchoModel(),
+      ...onScriptedAgent(),
       logging: { disabled: true },
       workDir: dir,
       telemetry: { enabled: false },

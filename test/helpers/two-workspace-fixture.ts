@@ -30,6 +30,7 @@ import type { ChatRequest } from "../../src/runtime/types.ts";
 import { defineInProcessApp, type InProcessTool } from "../../src/tools/in-process-app.ts";
 import type { McpSource } from "../../src/tools/mcp-source.ts";
 import type { WorkspaceStore } from "../../src/workspace/workspace-store.ts";
+import { onScriptedAgent } from "./acp/scripted-model-agent.ts";
 import { devProvider } from "./dev-provider.ts";
 import { createEchoModel, type EchoModelOptions } from "./echo-model.ts";
 import { namespacedToolName } from "./namespaced-tool-name.ts";
@@ -334,7 +335,7 @@ export async function createTwoWorkspaceFixture(
 
   const runtime = await Runtime.start({
     identityProvider: devProvider,
-    languageModel: model,
+    ...onScriptedAgent(model),
     logging: { disabled: true },
     workDir,
     events: [sink],

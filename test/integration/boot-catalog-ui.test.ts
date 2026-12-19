@@ -16,9 +16,9 @@ import { slugifyServerName } from "../../src/connectors/runtime/paths.ts";
 import type { ConnectorRef } from "../../src/connectors/runtime/types.ts";
 import { Runtime } from "../../src/runtime/runtime.ts";
 import { WorkspaceStore } from "../../src/workspace/workspace-store.ts";
+import { onScriptedAgent } from "../helpers/acp/scripted-model-agent.ts";
 import { connectorListCatalogs } from "../helpers/connector-list-catalog.ts";
 import { devProvider } from "../helpers/dev-provider.ts";
-import { createEchoModel } from "../helpers/echo-model.ts";
 
 const ID = "ai.example.outbound/mcp";
 // Closed port: the start fails fast and the connector is still seeded.
@@ -84,7 +84,7 @@ describe("boot takes an installed connector's host UI from the catalog", () => {
     const runtime = await Runtime.start({
       catalogs: connectorListCatalogs(join(workDir, "catalog")),
       identityProvider: devProvider,
-      languageModel: createEchoModel(),
+      ...onScriptedAgent(),
       logging: { disabled: true },
       allowInsecureRemotes: true,
       workDir,

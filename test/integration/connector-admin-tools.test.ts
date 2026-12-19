@@ -35,6 +35,7 @@ import { REDACTED_ARGUMENT } from "../../src/permissions/admin-tools.ts";
 import { IdentityToolRouter } from "../../src/runtime/identity-tool-router.ts";
 import { Runtime } from "../../src/runtime/runtime.ts";
 import { stopAllToolSurfaceWatches } from "../../src/tools/connector-surface.ts";
+import { callTo, onScriptedAgent } from "../helpers/acp/scripted-model-agent.ts";
 import { connectorListCatalogs } from "../helpers/connector-list-catalog.ts";
 import { devProvider } from "../helpers/dev-provider.ts";
 import { createEchoModel, type EchoModelResponse } from "../helpers/echo-model.ts";
@@ -103,21 +104,17 @@ async function startSource(wsId: string) {
   return source;
 }
 
-/** The tool names each model call was offered, most recent last. */
-const offered: string[][] = [];
 const responses: EchoModelResponse[] = [];
 
 /**
- * An echo model that records the tool list it is handed and answers each call
- * with the next queued response. `createEchoModel` copies its queue at
+ * An echo model that answers each call with the next queued response. `createEchoModel` copies its queue at
  * construction, so a response queued mid-suite is served by a fresh one.
  */
-function recordingModel(): LanguageModelV4 {
+function queuedModel(): LanguageModelV4 {
   const echo = createEchoModel();
   return {
     ...echo,
     doStream: async (options: LanguageModelV4CallOptions) => {
-      offered.push((options.tools ?? []).map((t) => t.name));
       const next = responses.shift();
       return (next ? createEchoModel({ responses: [next] }) : echo).doStream(options);
     },
@@ -149,7 +146,7 @@ beforeAll(async () => {
   runtime = await Runtime.start({
     catalogs: connectorListCatalogs(catalogDir),
     identityProvider: devProvider,
-    languageModel: recordingModel(),
+    ...onScriptedAgent(queuedModel()),
     logging: { disabled: true },
     events: [auditSink],
     workDir: testDir,
@@ -273,22 +270,28 @@ describe("the chat engine door (IdentityToolRouter)", () => {
   });
 
   it("does not offer a member's focused-app chat the declared tool, and offers an admin's", async () => {
-    // A focused app's tools are offered to the model directly, so the run's
-    // own tool set (not only the searchable one) is what this observes.
-    const offeredIn = async (wsId: string): Promise<string[]> => {
-      offered.length = 0;
-      await runtime.chat({
+    // The model reaches a focused app's tools through `nb__call_tool`, reading
+    // each one's instructions first, so the reads show what the run can reach.
+    const reachableIn = async (wsId: string): Promise<string[]> => {
+      responses.push({
+        toolCalls: [SEARCH, CONFIGURE].map((name, i) => ({
+          toolCallId: `o${i}`,
+          toolName: name,
+          input: "{}",
+        })),
+      });
+      const result = await runtime.chat({
         identity: DEV_IDENTITY,
         message: "hello",
         workspaceId: wsId,
         appContext: { appName: "Acme CRM", serverName: SERVER },
       });
-      return offered[0] ?? [];
+      return [SEARCH, CONFIGURE].filter((name) => callTo(result.toolCalls, name)?.ok === true);
     };
-    const memberTools = await offeredIn(MEMBER_WS);
+    const memberTools = await reachableIn(MEMBER_WS);
     expect(memberTools).toContain(SEARCH);
     expect(memberTools).not.toContain(CONFIGURE);
-    expect(await offeredIn(ADMIN_WS)).toContain(CONFIGURE);
+    expect(await reachableIn(ADMIN_WS)).toContain(CONFIGURE);
   });
 
   it("lets an admin's chat promote and call the declared tool, and never a member's", async () => {

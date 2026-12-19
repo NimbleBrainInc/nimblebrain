@@ -10,9 +10,9 @@ import type {
 import type { ServerHandle } from "../../src/api/server.ts";
 import { startServer } from "../../src/api/server.ts";
 import { Runtime } from "../../src/runtime/runtime.ts";
+import { onScriptedAgent } from "../helpers/acp/scripted-model-agent.ts";
 import { postChatTurn } from "../helpers/chat-turn.ts";
 import { devProvider } from "../helpers/dev-provider.ts";
-import { createEchoModel } from "../helpers/echo-model.ts";
 import { engineEvent, runStartPayload } from "../helpers/engine-events.ts";
 import { readJson } from "../helpers/http.ts";
 import { readConnected } from "../helpers/sse.ts";
@@ -28,7 +28,7 @@ beforeAll(async () => {
   mkdirSync(testDir, { recursive: true });
   runtime = await Runtime.start({
     identityProvider: devProvider,
-    languageModel: createEchoModel(),
+    ...onScriptedAgent(),
     logging: { disabled: true },
     workDir: testDir,
   });
@@ -177,7 +177,7 @@ describe("Bearer token authentication", () => {
     mkdirSync(authDir, { recursive: true });
     authRuntime = await Runtime.start({
       identityProvider: testAuthAdapter(TEST_API_KEY),
-      languageModel: createEchoModel(),
+      ...onScriptedAgent(),
       logging: { disabled: true },
       workDir: authDir,
     });
@@ -479,7 +479,7 @@ describe("auth enforcement on new endpoints", () => {
     mkdirSync(authDir2, { recursive: true });
     authRuntime2 = await Runtime.start({
       identityProvider: testAuthAdapter(TEST_KEY),
-      languageModel: createEchoModel(),
+      ...onScriptedAgent(),
       logging: { disabled: true },
       workDir: authDir2,
     });

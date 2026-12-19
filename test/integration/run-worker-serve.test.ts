@@ -21,8 +21,8 @@ import type { BoundServer } from "../../src/plugins/bound-servers.ts";
 import { runWithRequestContext } from "../../src/runtime/request-context.ts";
 import { DUE_BACKSTOP_MS, TASKS_CONTRACT } from "../../src/runtime/run-worker.ts";
 import { Runtime } from "../../src/runtime/runtime.ts";
+import { onScriptedAgent } from "../helpers/acp/scripted-model-agent.ts";
 import { devProvider } from "../helpers/dev-provider.ts";
-import { createEchoModel } from "../helpers/echo-model.ts";
 import { answer, callTasks, waitForRun } from "../helpers/tasks-plugin.ts";
 
 const OWNER = DEV_IDENTITY;
@@ -36,7 +36,7 @@ beforeAll(async () => {
   workDir = mkdtempSync(join(tmpdir(), "nb-run-worker-serve-"));
   runtime = await Runtime.start({
     identityProvider: devProvider,
-    languageModel: createEchoModel(),
+    ...onScriptedAgent(),
     logging: { disabled: true },
     workDir,
   });

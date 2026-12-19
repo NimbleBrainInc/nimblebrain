@@ -33,7 +33,7 @@ import type { User } from "../../src/identity/user.ts";
 import { runWithRequestContext } from "../../src/runtime/request-context.ts";
 import { Runtime } from "../../src/runtime/runtime.ts";
 import { createCoreToolDefs } from "../../src/tools/core-source.ts";
-import { createEchoModel } from "../helpers/echo-model.ts";
+import { onScriptedAgent } from "../helpers/acp/scripted-model-agent.ts";
 
 /** A model nobody's org default would land on, so a tint is visible. */
 const CHOSEN = "anthropic:claude-opus-4-6";
@@ -87,7 +87,7 @@ describe("the two config routes agree", () => {
     mkdirSync(workDir, { recursive: true });
     runtime = await Runtime.start({
       identityProvider: () => new TokenAuthAdapter({ [TOKEN]: PICKY }),
-      languageModel: createEchoModel(),
+      ...onScriptedAgent(),
       models: { default: "anthropic:claude-sonnet-5", fast: "anthropic:claude-sonnet-5" },
       providers: { anthropic: { apiKey: "k" } },
       logging: { disabled: true },

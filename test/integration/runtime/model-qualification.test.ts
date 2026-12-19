@@ -6,8 +6,8 @@ import type { EngineEvent, EventSink } from "../../../src/engine/types.ts";
 import { DEV_IDENTITY } from "../../../src/identity/providers/dev.ts";
 import { ModelNotQualifiedError } from "../../../src/model/model-id.ts";
 import { Runtime } from "../../../src/runtime/runtime.ts";
+import { onScriptedAgent } from "../../helpers/acp/scripted-model-agent.ts";
 import { devProvider } from "../../helpers/dev-provider.ts";
-import { createEchoModel } from "../../helpers/echo-model.ts";
 import { provisionTestWorkspace, TEST_WORKSPACE_ID } from "../../helpers/test-workspace.ts";
 
 const testDir = join(tmpdir(), `nimblebrain-model-qualification-${Date.now()}`);
@@ -24,7 +24,7 @@ async function startRuntime(
   mkdirSync(workDir, { recursive: true });
   return Runtime.start({
     identityProvider: devProvider,
-    languageModel: createEchoModel(),
+    ...onScriptedAgent(),
     workDir,
     ...extra,
   });

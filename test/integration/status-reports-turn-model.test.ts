@@ -18,6 +18,7 @@ import { join } from "node:path";
 import type { EngineEvent, EventSink } from "../../src/engine/types.ts";
 import type { UserIdentity } from "../../src/identity/provider.ts";
 import { Runtime } from "../../src/runtime/runtime.ts";
+import { onScriptedAgent } from "../helpers/acp/scripted-model-agent.ts";
 import { devProvider } from "../helpers/dev-provider.ts";
 import { createEchoModel } from "../helpers/echo-model.ts";
 import { makeIdentity } from "../helpers/identity.ts";
@@ -91,9 +92,11 @@ describe("what nb__status reports about the running model", () => {
     const runtime = await Runtime.start({
       identityProvider: devProvider,
       events: [sink],
-      languageModel: createEchoModel({
-        responses: [...statusThenReply("call_1"), ...statusThenReply("call_2")],
-      }),
+      ...onScriptedAgent(
+        createEchoModel({
+          responses: [...statusThenReply("call_1"), ...statusThenReply("call_2")],
+        }),
+      ),
       logging: { disabled: true },
       workDir,
       models: { default: PINNED, fast: PINNED },
@@ -149,7 +152,7 @@ describe("what nb__status reports about the running model", () => {
     const runtime = await Runtime.start({
       identityProvider: devProvider,
       events: [sink],
-      languageModel: createEchoModel({ responses: statusThenReply("t_1") }),
+      ...onScriptedAgent(createEchoModel({ responses: statusThenReply("t_1") })),
       logging: { disabled: true },
       workDir,
       // Default deliberately differs from what the run is told to use, or the
@@ -198,24 +201,26 @@ describe("what nb__status reports about the running model", () => {
     const runtime = await Runtime.start({
       identityProvider: devProvider,
       events: [sink],
-      languageModel: createEchoModel({
-        responses: [
-          // Turn 1 binds the conversation, before the default moves.
-          { text: "hello" },
-          // Turn 2 asks, after the default has moved away from the pin.
-          {
-            text: "checking",
-            toolCalls: [
-              {
-                toolCallId: "o_1",
-                toolName: "nb__status",
-                input: JSON.stringify({ scope: "overview" }),
-              },
-            ],
-          },
-          { text: "answered" },
-        ],
-      }),
+      ...onScriptedAgent(
+        createEchoModel({
+          responses: [
+            // Turn 1 binds the conversation, before the default moves.
+            { text: "hello" },
+            // Turn 2 asks, after the default has moved away from the pin.
+            {
+              text: "checking",
+              toolCalls: [
+                {
+                  toolCallId: "o_1",
+                  toolName: "nb__status",
+                  input: JSON.stringify({ scope: "overview" }),
+                },
+              ],
+            },
+            { text: "answered" },
+          ],
+        }),
+      ),
       logging: { disabled: true },
       workDir,
       models: { default: PINNED, fast: PINNED },

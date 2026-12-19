@@ -38,6 +38,7 @@ import { DEV_IDENTITY } from "../../src/identity/providers/dev.ts";
 import { runWithRequestContext } from "../../src/runtime/request-context.ts";
 import { Runtime } from "../../src/runtime/runtime.ts";
 import { McpSource } from "../../src/tools/mcp-source.ts";
+import { onScriptedAgent } from "../helpers/acp/scripted-model-agent.ts";
 import { devProvider } from "../helpers/dev-provider.ts";
 import { seedPluginFile } from "../helpers/files-plugin.ts";
 import { readJson } from "../helpers/http.ts";
@@ -161,7 +162,7 @@ beforeAll(async () => {
   writeFileSync(LEFT_SPOOL, "half an upload");
   runtime = await Runtime.start({
     identityProvider: devProvider,
-    languageModel: model,
+    ...onScriptedAgent(model),
     logging: { disabled: true },
     workDir: testDir,
   });
@@ -224,8 +225,10 @@ describe("a chat turn's attachments", () => {
     expect(text).toContain("--- Attached: notes.txt");
     expect(text).toContain("alpha beta gamma");
     const image = message.content.find((p) => p.type === "file");
-    expect(image).toMatchObject({ type: "file", mediaType: "image/png", filename: "pic.png" });
-    const bytes = (image as { data: { data: Uint8Array } }).data.data;
+    // An image reaches the agent as its bytes and media type (ACP's image block).
+    expect(image).toMatchObject({ type: "file", mediaType: "image/png" });
+    const data = (image as { data: { data: Uint8Array | string } }).data.data;
+    const bytes = typeof data === "string" ? Buffer.from(data, "base64") : data;
     expect([...bytes]).toEqual([...PNG]);
 
     const listed = answer<{
@@ -462,8 +465,12 @@ describe("files__create", () => {
     });
     const store = await runtime.resolveConversationStore(WS, chat.conversationId, OWNER.id);
     const events = await store?.readEvents(chat.conversationId);
+    // The call that ran, after the read of the tool's instructions.
     const done = events?.find(
-      (e) => e.type === "tool.done" && (e as { name?: string }).name === "files__create",
+      (e) =>
+        e.type === "tool.done" &&
+        (e as { name?: string }).name === "files__create" &&
+        !(e as { held?: true }).held,
     ) as { ok?: boolean; resourceLinks?: Array<{ uri: string; name?: string; mimeType?: string }> };
     expect(done?.ok).toBe(true);
     expect(done.resourceLinks).toEqual([

@@ -27,9 +27,9 @@ import { createManageConnectorsTool } from "../../src/tools/connector-tools.ts";
 import { registerCredentialProvider } from "../../src/tools/credential-provider.ts";
 import { McpSource } from "../../src/tools/mcp-source.ts";
 import { WorkspaceStore } from "../../src/workspace/workspace-store.ts";
+import { onScriptedAgent } from "../helpers/acp/scripted-model-agent.ts";
 import { connectorListCatalogs } from "../helpers/connector-list-catalog.ts";
 import { devProvider } from "../helpers/dev-provider.ts";
-import { createEchoModel } from "../helpers/echo-model.ts";
 
 const ID = "ai.example.fleet/mcp";
 // Closed port: no request reaches a server; the provider spy throws first.
@@ -104,7 +104,7 @@ describe("a boot-started minted connector restarts from the current catalog", ()
     const runtime = await Runtime.start({
       catalogs: connectorListCatalogs(join(workDir, "catalog")),
       identityProvider: devProvider,
-      languageModel: createEchoModel(),
+      ...onScriptedAgent(),
       logging: { disabled: true },
       allowInsecureRemotes: true,
       workDir,

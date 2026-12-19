@@ -10,6 +10,7 @@ import { DEV_IDENTITY } from "../../src/identity/providers/dev.ts";
 import { runWithRequestContext } from "../../src/runtime/request-context.ts";
 import { Runtime } from "../../src/runtime/runtime.ts";
 import { McpSource } from "../../src/tools/mcp-source.ts";
+import { onScriptedAgent } from "../helpers/acp/scripted-model-agent.ts";
 import { devProvider } from "../helpers/dev-provider.ts";
 import { createMockModel } from "../helpers/mock-model.ts";
 import { type RemoteMcpFixture, startRemoteMcpServer } from "../helpers/remote-mcp-fixture.ts";
@@ -150,7 +151,7 @@ async function chat(message: string, conversationId?: string): Promise<string> {
 beforeAll(async () => {
   runtime = await Runtime.start({
     identityProvider: devProvider,
-    languageModel: capturingModel(),
+    ...onScriptedAgent(capturingModel()),
     logging: { disabled: true },
     workDir: testDir,
     telemetry: { enabled: false },

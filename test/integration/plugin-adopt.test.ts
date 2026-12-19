@@ -25,9 +25,9 @@ import { createCoreToolDefs } from "../../src/tools/core-source.ts";
 import { adoptExistingInstalls } from "../../src/tools/plugin-adopt.ts";
 import { createManageWorkspacesTool } from "../../src/tools/workspace-mgmt-tools.ts";
 import { WorkspaceStore } from "../../src/workspace/workspace-store.ts";
+import { onScriptedAgent } from "../helpers/acp/scripted-model-agent.ts";
 import { listingBytes } from "../helpers/ai-catalog.ts";
 import { devProvider } from "../helpers/dev-provider.ts";
-import { createEchoModel } from "../helpers/echo-model.ts";
 import {
   artifactEntry,
   type FixtureServer,
@@ -159,7 +159,7 @@ function connectorSkillsDir(): string {
 async function boot(catalog = "test"): Promise<Runtime> {
   const rt = await Runtime.start({
     identityProvider: devProvider,
-    languageModel: createEchoModel(),
+    ...onScriptedAgent(),
     logging: { disabled: true },
     workDir,
     catalogs: [{ source: listingPath, policy: "available", name: catalog }],

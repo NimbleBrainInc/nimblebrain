@@ -20,7 +20,7 @@ import { startServer } from "../../src/api/server.ts";
 import { DevIdentityProvider } from "../../src/identity/providers/dev.ts";
 import { Runtime } from "../../src/runtime/runtime.ts";
 import { McpSource } from "../../src/tools/mcp-source.ts";
-import { createEchoModel } from "../helpers/echo-model.ts";
+import { onScriptedAgent } from "../helpers/acp/scripted-model-agent.ts";
 import { serveSkillsConnector } from "../helpers/skills-connector.ts";
 import { provisionTestWorkspace, TEST_WORKSPACE_ID } from "../helpers/test-workspace.ts";
 
@@ -38,7 +38,7 @@ export async function startGateway(upstream: URL): Promise<Gateway> {
   const workDir = await mkdtemp(join(tmpdir(), "nb-mcp-conformance-"));
   const runtime = await Runtime.start({
     identityProvider: ({ workDir: dir, userStore }) => new DevIdentityProvider(dir, userStore),
-    languageModel: createEchoModel(),
+    ...onScriptedAgent(),
     logging: { disabled: true },
     workDir,
   });

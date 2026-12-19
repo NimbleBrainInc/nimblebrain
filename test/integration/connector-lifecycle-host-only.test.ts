@@ -25,6 +25,7 @@ import { join } from "node:path";
 import type { LanguageModelV4, LanguageModelV4CallOptions } from "@ai-sdk/provider";
 import { type Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { type ServerHandle, startServer } from "../../src/api/server.ts";
+import { unwrapCall } from "../../src/engine/call-tool.ts";
 import { IdentityConnectorStore } from "../../src/identity/connector-store.ts";
 import { DEV_IDENTITY } from "../../src/identity/providers/dev.ts";
 import {
@@ -37,6 +38,7 @@ import { dispatchUnattended } from "../../src/orchestrator/unattended-dispatch.t
 import { IdentityToolRouter } from "../../src/runtime/identity-tool-router.ts";
 import { Runtime } from "../../src/runtime/runtime.ts";
 import { stopAllToolSurfaceWatches } from "../../src/tools/connector-surface.ts";
+import { onScriptedAgent } from "../helpers/acp/scripted-model-agent.ts";
 import { connectorListCatalogs } from "../helpers/connector-list-catalog.ts";
 import { devProvider } from "../helpers/dev-provider.ts";
 import { createEchoModel, type EchoModelResponse } from "../helpers/echo-model.ts";
@@ -108,17 +110,14 @@ async function startSource(wsId: string, server: string) {
   return source;
 }
 
-/** The tool names each model call was offered, most recent last. */
-const offered: string[][] = [];
 const responses: EchoModelResponse[] = [];
 
-/** An echo model that records the tools it is offered and serves queued responses. */
-function recordingModel(): LanguageModelV4 {
+/** An echo model that serves queued responses. */
+function queuedModel(): LanguageModelV4 {
   const echo = createEchoModel();
   return {
     ...echo,
     doStream: async (options: LanguageModelV4CallOptions) => {
-      offered.push((options.tools ?? []).map((t) => t.name));
       const next = responses.shift();
       return (next ? createEchoModel({ responses: [next] }) : echo).doStream(options);
     },
@@ -137,7 +136,7 @@ beforeAll(async () => {
   runtime = await Runtime.start({
     catalogs: connectorListCatalogs(catalogDir),
     identityProvider: devProvider,
-    languageModel: recordingModel(),
+    ...onScriptedAgent(queuedModel()),
     logging: { disabled: true },
     workDir: testDir,
     // The personal connector's fake server binds on localhost.
@@ -202,16 +201,26 @@ describe("listings", () => {
     const role = wsId === ADMIN_WS ? "an admin" : "a member";
 
     it(`leaves both handlers out of ${role}'s model tool list`, async () => {
-      offered.length = 0;
-      await runtime.chat({
+      // The model reaches the focused app's tools through `nb__call_tool`,
+      // reading each one's instructions first: the run can read the app's
+      // tool, and cannot read either handler.
+      const names = [`${SCOPED}__search`, ...HANDLERS.map((h) => `${SCOPED}__${h}`)];
+      responses.push({
+        toolCalls: names.map((name, i) => ({ toolCallId: `l${i}`, toolName: name, input: "{}" })),
+      });
+      const result = await runtime.chat({
         identity: DEV_IDENTITY,
         message: "hello",
         workspaceId: wsId,
         appContext: { appName: "Acme Scope", serverName: SCOPED },
       });
-      const tools = offered[0] ?? [];
-      expect(tools).toContain(`${SCOPED}__search`);
-      for (const h of HANDLERS) expect(tools).not.toContain(`${SCOPED}__${h}`);
+      const read = (name: string) =>
+        result.toolCalls.find((c) => unwrapCall(c.name, c.input).name === name);
+      expect(read(`${SCOPED}__search`)?.ok).toBe(true);
+      for (const h of HANDLERS) {
+        expect(read(`${SCOPED}__${h}`)?.ok).toBe(false);
+        expect(read(`${SCOPED}__${h}`)?.output).toContain("not available in this run");
+      }
     });
 
     it(`leaves both handlers out of ${role}'s nb__search`, async () => {

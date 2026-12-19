@@ -22,7 +22,7 @@ import {
 } from "../../src/identity/provider.ts";
 import type { User } from "../../src/identity/user.ts";
 import { Runtime } from "../../src/runtime/runtime.ts";
-import { createEchoModel } from "../helpers/echo-model.ts";
+import { onScriptedAgent } from "../helpers/acp/scripted-model-agent.ts";
 import { makeTestWorkDir } from "../helpers/test-workdir.ts";
 
 const ADMIN: UserIdentity = {
@@ -77,7 +77,7 @@ describe("the server authenticates with the runtime's identity provider", () => 
   beforeAll(async () => {
     runtime = await Runtime.start({
       identityProvider: () => provider,
-      languageModel: createEchoModel(),
+      ...onScriptedAgent(),
       logging: { disabled: true },
       workDir,
     });

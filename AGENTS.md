@@ -139,7 +139,7 @@ Nested `AGENTS.md` files (each with a `CLAUDE.md` symlink) hold the rules for on
 
 ## Testing
 
-Tests use `createEchoModel()` from `test/helpers/echo-model.ts` and `StaticToolRouter` to avoid LLM calls. No mocking of LLM providers needed.
+A test that runs turns boots its runtime on the scripted agent: `...onScriptedAgent(model)` (`test/helpers/acp/scripted-model-agent.ts`), an in-process agent under the nimblebrain-agent driver whose model is the test's script (`createEchoModel()`, `createMockModel()`), so turns take the worker path with no model and no key. Tests of the native engine itself use the engine directly and go with it (ADR-0088).
 
 | Tier | Directory | Command | What belongs here |
 |------|-----------|---------|-------------------|

@@ -6,8 +6,8 @@ import type { InstanceConfig } from "../../../src/identity/instance.ts";
 import { DevIdentityProvider } from "../../../src/identity/providers/dev.ts";
 import { OidcIdentityProvider } from "../../../src/identity/providers/oidc.ts";
 import { Runtime } from "../../../src/runtime/runtime.ts";
+import { onScriptedAgent } from "../../helpers/acp/scripted-model-agent.ts";
 import { devProvider } from "../../helpers/dev-provider.ts";
-import { createEchoModel } from "../../helpers/echo-model.ts";
 import { provisionTestWorkspace, TEST_WORKSPACE_ID } from "../../helpers/test-workspace.ts";
 
 // ---------------------------------------------------------------------------
@@ -39,7 +39,7 @@ describe("Runtime identity stores wiring", () => {
     const rt = await Runtime.start({
       identityProvider: devProvider,
       workDir,
-      languageModel: createEchoModel(),
+      ...onScriptedAgent(),
     });
 
     expect(rt.getIdentityProvider()).toBeInstanceOf(DevIdentityProvider);
@@ -77,7 +77,7 @@ describe("Runtime identity stores wiring", () => {
 
     const rt = await Runtime.start({
       workDir,
-      languageModel: createEchoModel(),
+      ...onScriptedAgent(),
     });
 
     expect(rt.getIdentityProvider()).toBeInstanceOf(OidcIdentityProvider);
@@ -91,7 +91,7 @@ describe("Runtime identity stores wiring", () => {
     const rt = await Runtime.start({
       identityProvider: devProvider,
       workDir,
-      languageModel: createEchoModel(),
+      ...onScriptedAgent(),
     });
 
     const userStore = rt.getUserStore();
@@ -117,7 +117,7 @@ describe("Runtime identity stores wiring", () => {
     const rt = await Runtime.start({
       identityProvider: devProvider,
       workDir,
-      languageModel: createEchoModel(),
+      ...onScriptedAgent(),
     });
 
     const workspaceStore = rt.getWorkspaceStore();
@@ -141,7 +141,7 @@ describe("Runtime identity stores wiring", () => {
     const rt = await Runtime.start({
       identityProvider: devProvider,
       workDir,
-      languageModel: createEchoModel(),
+      ...onScriptedAgent(),
     });
 
     await provisionTestWorkspace(rt);
