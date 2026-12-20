@@ -96,12 +96,6 @@ export interface ReportedModelCall {
   usage: TokenUsage;
   /** The call's wall time in milliseconds, when the agent reports it. Absent means untimed. */
   llmMs?: number;
-  /**
-   * Milliseconds from the call's stream start to its first output part, when
-   * the agent reports it. Absent when the call streamed none, or the agent does
-   * not time it.
-   */
-  ttftMs?: number;
 }
 
 /**

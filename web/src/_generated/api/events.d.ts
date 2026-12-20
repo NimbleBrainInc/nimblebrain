@@ -290,7 +290,6 @@ export interface LlmDoneEvent {
     content: unknown[];
     usage: TokenUsage;
     llmMs: number;
-    ttftMs?: number;
     estimatedInputTokens: number;
     finishReason: FinishReason;
     finishReasonRaw?: string;

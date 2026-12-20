@@ -47,11 +47,10 @@
  *    before it fails a turn, so the call failed terminally. A cancelled turn,
  *    a spend limit (the gateway refusing the run's budget, not a provider
  *    failing) and a failure that was not a model call's record no `llm.error`.
- *  - A model call carries the `llmMs` and `ttftMs` its agent reported for it.
- *    ACP reports no per-call timing, and the agent's calls run outside the
- *    runtime, so a call the agent did not time, and a segment that is not a
- *    call, carry `llmMs` 0, which means untimed, and no `ttftMs`. Latency
- *    consumers skip a call with 0.
+ *  - A model call carries the `llmMs` its agent reported for it. ACP reports
+ *    no per-call timing, and the agent's calls run outside the runtime, so a
+ *    call the agent did not time, and a segment that is not a call, carry 0,
+ *    which means untimed. Latency consumers skip a call with 0.
  */
 
 import type * as acp from "@agentclientprotocol/sdk/unstable";
@@ -157,7 +156,7 @@ export function createAcpRunRecorder(
     usage: TokenUsage,
     finish: FinishReason,
     callModel: string = model,
-    timing: CallTiming = UNTIMED,
+    llmMs = 0,
   ) => {
     segments++;
     events.emit({
@@ -167,7 +166,7 @@ export function createAcpRunRecorder(
         model: callModel,
         content,
         usage,
-        ...timing,
+        llmMs,
         estimatedInputTokens: 0,
         finishReason: finish,
       },
@@ -197,7 +196,7 @@ export function createAcpRunRecorder(
   // segment already recorded: priced, but no segment of its own. Empty content
   // with finish `stop` replays as nothing (`reconstructMessages`); any other
   // finish would replay as a truncation marker.
-  const emitUsage = (callModel: string, usage: TokenUsage, timing: CallTiming = UNTIMED) => {
+  const emitUsage = (callModel: string, usage: TokenUsage, llmMs = 0) => {
     events.emit({
       type: "llm.done",
       data: {
@@ -205,7 +204,7 @@ export function createAcpRunRecorder(
         model: callModel,
         content: [],
         usage,
-        ...timing,
+        llmMs,
         estimatedInputTokens: 0,
         finishReason: "stop",
       },
@@ -282,8 +281,8 @@ export function createAcpRunRecorder(
     const loopCalls = reported.filter((c) => c.purpose === "turn");
     const last = loopCalls.at(-1);
     if (last) {
-      for (const call of loopCalls.slice(0, -1)) emitUsage(call.model, call.usage, timingOf(call));
-      emitSegment(content, last.usage, finishReason, last.model, timingOf(last));
+      for (const call of loopCalls.slice(0, -1)) emitUsage(call.model, call.usage, callMs(call));
+      emitSegment(content, last.usage, finishReason, last.model, callMs(last));
       return { usage: sumUsage(loopCalls), iterations: loopCalls.length };
     }
     const usage = turnTotal;
@@ -304,7 +303,7 @@ export function createAcpRunRecorder(
       if (call.purpose === "summary") io.billSummary(call.model, call.usage, callMs(call));
     }
     const loopCalls = reported.filter((c) => c.purpose === "turn");
-    for (const call of loopCalls) emitUsage(call.model, call.usage, timingOf(call));
+    for (const call of loopCalls) emitUsage(call.model, call.usage, callMs(call));
     if (loopCalls.length === 0 && turnTotal.inputTokens + turnTotal.outputTokens > 0) {
       emitUsage(model, turnTotal);
     }
@@ -514,14 +513,6 @@ function finishReasonOf(stop: acp.StopReason): FinishReason {
   }
 }
 
-/** A model call's timing, as its `llm.done` carries it. */
-interface CallTiming {
-  llmMs: number;
-  ttftMs?: number;
-}
-
-const UNTIMED: CallTiming = { llmMs: 0 };
-
 /**
  * The wall time an agent reported for a call, whole milliseconds. A value that
  * is not a positive finite number is untimed (0): the agent's report is input,
@@ -530,19 +521,6 @@ const UNTIMED: CallTiming = { llmMs: 0 };
 function callMs(call: ReportedModelCall): number {
   const ms = call.llmMs;
   return typeof ms === "number" && Number.isFinite(ms) && ms > 0 ? Math.round(ms) : 0;
-}
-
-/**
- * The timing an agent reported for a loop call: its wall time, and its time to
- * first token when that is a finite number no less than 0. A time to first
- * token that is not is left out, so a latency consumer skips it.
- */
-function timingOf(call: ReportedModelCall): CallTiming {
-  const llmMs = callMs(call);
-  const ttft = call.ttftMs;
-  return typeof ttft === "number" && Number.isFinite(ttft) && ttft >= 0
-    ? { llmMs, ttftMs: Math.round(ttft) }
-    : { llmMs };
 }
 
 function sumUsage(calls: { usage: TokenUsage }[]): TokenUsage {
