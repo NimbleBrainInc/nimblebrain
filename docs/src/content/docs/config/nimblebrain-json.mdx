@@ -604,7 +604,7 @@ It is declarable because nothing persisted points at where it lives. A connector
 
 Settings resolve from this block only — there is no environment fallback for them. The **broker credential** is the exception: `apiKey` also reads `COMPOSIO_API_KEY` / `SMITHERY_API_KEY`, because a secret has a legitimate home in the environment. One value, one source, with that single documented exception.
 
-`NB_TENANT_ID` is likewise not part of this block. It is a deployment identity, stays env-only, and is still required when the OAuth bouncer is configured.
+`NB_TENANT_ID` is likewise not part of this block. It is a deployment identity and stays env-only.
 
 ## notifications
 

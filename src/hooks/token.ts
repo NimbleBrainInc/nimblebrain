@@ -7,7 +7,7 @@ import { publicOrigin } from "../oauth/public-origin.ts";
  * retire.
  *
  * It rides the SAME MAC envelope construction as the login assertion and the
- * tenant-key mint request (`signMacEnvelope` / `verifyMacEnvelope`), with its
+ * tenant-key mint request (`signMacEnvelope`), with its
  * own payload schema. One crypto construction, three schemas — not three
  * constructions.
  *

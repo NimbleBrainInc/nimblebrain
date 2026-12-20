@@ -5,7 +5,7 @@
  *
  *   - WorkOS login redirect   (`${publicOrigin()}/v1/auth/callback`)
  *   - Composio connector callback (`${publicOrigin()}/v1/composio-auth/callback`)
- *   - Non-bouncer MCP static-auth callback (`${publicOrigin()}/v1/mcp-auth/callback`)
+ *   - MCP OAuth callback (`${publicOrigin()}/v1/mcp-auth/callback`)
  *   - Post-callback connectors return URL (`connectors-redirect.ts`)
  *   - `appOrigin` (post-login landing)
  *
@@ -43,7 +43,7 @@
  * **Fails closed.** The result is asserted to be a bare `https` origin (or a
  * `localhost` `http` origin in dev) with no path/query/fragment. A malformed
  * value throws at first call — same eager-validation posture as
- * `validateComposioConfig` / `getBouncerMode` — so a misconfigured deploy
+ * `validateComposioConfig` — so a misconfigured deploy
  * crashes at startup instead of minting broken callback URLs at first click.
  *
  * Recomputed per call (deliberately uncached) so it always reflects current

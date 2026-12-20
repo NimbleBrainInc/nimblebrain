@@ -1413,9 +1413,9 @@ export class ConnectorLifecycleManager {
       owner: { type: "workspace", wsId },
       serverName,
       workspaceContext: new WorkspaceContext({ wsId, workDir: opts.workDir }),
-      // Resolve through the single source of truth (bouncer-aware), same as
-      // boot-start and `initiate`. Although revocation doesn't run an
-      // authorize round-trip, constructing the provider loads client.json
+      // Resolve through the single source of truth, same as boot-start
+      // and `initiate`. Although revocation doesn't run an authorize
+      // round-trip, constructing the provider loads client.json
       // and runs the DCR drift check against this `callbackUrl` — a
       // placeholder (the old `http://_/`) never matches the registered
       // redirect_uri, so it spuriously discards the client, mints a new

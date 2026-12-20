@@ -7,6 +7,7 @@
 - The runtime refuses to start without an agent worker: set `NB_AGENT_RUNTIME` and `NB_AGENT_RUNTIME_URL`, or `execution` in `nimblebrain.json` (the Compose file and dev launchers start one) (ADR-0088, [docs](https://docs.nimblebrain.ai/config/nimblebrain-json/#execution)).
 - A run with spend accounts or an input-token cap is held only by a model gateway that enforces grants: with no `execution.modelGateway` it is refused before it starts (`budget_needs_gateway`), behind a gateway that does not enforce grants likewise (`budget_needs_grants`), and `runs.maxRunInputTokens` with no gateway fails the boot (ADR-0086, ADR-0088).
 - The root package no longer exports `AgentEngine`, `callModel`, `buildRegistry` or `buildModelResolver`.
+- The connector OAuth `redirect_uri` is always the instance's own `/v1/mcp-auth/callback`; the OAuth callback bouncer mode is gone and `NB_OAUTH_BOUNCER_*` are no longer read ([docs](https://docs.nimblebrain.ai/config/environment/#public-origin-and-callbacks)).
 
 ### Added
 

@@ -124,10 +124,8 @@ function connectorsReturnUrl(
 }
 
 export function composioAuthRoutes(ctx: AppContext) {
-  // Eager startup validation — same pattern as `getBouncerMode()` in
-  // `mcpAuthRoutes`. A misconfigured base URL or missing `NB_TENANT_ID`
-  // in multi-tenant mode throws here, at server start, not on the first
-  // user click.
+  // Eager startup validation: a misconfigured base URL throws here, at server
+  // start, not on the first user click.
   validateComposioConfig();
 
   const app = new Hono<AppEnv>();

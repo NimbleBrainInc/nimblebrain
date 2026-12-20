@@ -249,8 +249,8 @@ export async function buildUrlOAuthProvider(
   }
   const wsId = wsContext.workspaceId;
   const workDir = wsContext.workDir;
-  // Resolve the OAuth callback through the single source of truth
-  // (bouncer-aware). Boot-start MUST register the same redirect_uri the
+  // Resolve the OAuth callback through the single source of truth.
+  // Boot-start MUST register the same redirect_uri the
   // interactive `initiate` flow uses — otherwise the provider's DCR
   // drift check discards client.json, re-registration mints a new
   // client_id, and the stored refresh token is orphaned (silent refresh
@@ -258,7 +258,7 @@ export async function buildUrlOAuthProvider(
   // that times out at boot). See src/oauth/mcp-callback-url.ts.
   const callbackUrl = mcpAuthCallbackUrl();
   // Startup warning when a URL-ref connector is being wired with no externally
-  // reachable origin and no bouncer — the callback resolved to localhost.
+  // reachable origin — the callback resolved to localhost.
   // Only safe for local dev; in prod the authorization server would get a
   // redirect_uri pointing at the pod's localhost. One log per process.
   if (callbackUrl.startsWith("http://localhost")) {
