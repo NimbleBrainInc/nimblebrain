@@ -153,7 +153,7 @@ On pod startup, look for this log line:
 
 If you see `integration: not configured` instead, no API key is reaching the pod.
 
-If the platform refuses to start with `NB_TENANT_ID is required when running in bouncer (multi-tenant) mode` or `must be http(s)`, the deployment config is malformed — fix per the error message.
+If the platform refuses to start with `must be http(s)`, the configured `baseUrl` is malformed — fix per the error message.
 
 <Aside type="caution">
   **Rotating an `ac_…` requires a pod restart.** The platform reads and validates Composio config once at startup and caches the result for the process lifetime. After you update an auth-config secret in your store, force the secret reconciler to refresh the in-pod value, then roll the deployment. A stale id won't fail at boot — it'll fail at first install with `400 Invalid auth config IDs`.

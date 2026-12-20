@@ -18,17 +18,11 @@
  * business.
  *
  * Validation is applied to the *resolved* values regardless of source:
- *
- *   - `baseUrl` must parse as http(s) (a non-http scheme would turn
- *     `/v1/composio-auth/proxy` into an open redirect)
- *   - bouncer (multi-tenant) mode requires `NB_TENANT_ID`, or two tenants with
- *     the same `wsId` would share one Composio `user_id` namespace
- *
- * Both throw at startup so a misconfigured deploy fails at deploy time rather
- * than on the first user click.
+ * `baseUrl` must parse as http(s), since a non-http scheme would turn
+ * `/v1/composio-auth/proxy` into an open redirect. It throws at startup so a
+ * misconfigured deploy fails at deploy time rather than on the first user click.
  */
 
-import { getBouncerMode } from "../../../oauth/bouncer-config.ts";
 import { log } from "../../../observability/log.ts";
 import { declaredProviderConfig } from "../config.ts";
 
@@ -81,7 +75,10 @@ function resolveComposioConfig(): ComposioConfig {
   }
 
   const baseUrl = resolveBaseUrl(declared?.baseUrl);
-  const tid = requireTenantIdInBouncerMode();
+  // The Composio `user_id` formula prefixes the tenant id when set
+  // (`composioUserId` in `sdk.ts`). It is a deployment identity, not provider
+  // config, so it stays env-only.
+  const tid = process.env.NB_TENANT_ID?.trim();
 
   log.info(`[composio] integration: configured (base=${baseUrl}${tid ? `, tid=${tid}` : ""})`);
 
@@ -120,31 +117,10 @@ function resolveBaseUrl(declaredRaw: string | undefined): string {
 }
 
 /**
- * Multi-tenant safety: the Composio `user_id` formula prefixes `NB_TENANT_ID`
- * when set. An active bouncer config is the reliable signal of a multi-tenant
- * deploy, where a missing prefix would collapse every tenant into one Composio
- * namespace. The tenant id is a deployment identity, not provider config — it
- * stays env-only.
- */
-function requireTenantIdInBouncerMode(): string | undefined {
-  const tid = process.env.NB_TENANT_ID?.trim();
-  if (getBouncerMode() && !tid) {
-    throw new Error(
-      "[composio] NB_TENANT_ID is required when running in bouncer (multi-tenant) mode. " +
-        "Without a tenant prefix, Composio `user_id` collisions could leak connected " +
-        "accounts across tenants. Set NB_TENANT_ID via the deployment env to a stable " +
-        "per-pod tenant identifier.",
-    );
-  }
-  return tid;
-}
-
-/**
  * Test-only. Drop the cached resolution so the next call re-reads config + env.
  *
  * Production reads config once at startup and never re-reads — operators restart
  * the platform after changing `nimblebrain.json` or the `COMPOSIO_*` env.
- * Mirrors the bouncer-config caching contract.
  */
 export function _resetComposioConfigForTest(): void {
   _cached = undefined;

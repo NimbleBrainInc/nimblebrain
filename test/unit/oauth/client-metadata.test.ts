@@ -1,6 +1,4 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { randomBytes } from "node:crypto";
-import { _resetBouncerModeForTest } from "../../../src/oauth/bouncer-config.ts";
 import {
   MCP_CLIENT_METADATA_PATH,
   mcpClientMetadataDocument,
@@ -10,8 +8,6 @@ import {
 // The instance's Client ID Metadata Document: where it lives, when the
 // instance offers one, and what it tells an authorization server.
 const ENV_KEYS = [
-  "NB_OAUTH_BOUNCER_CALLBACK_URL",
-  "NB_OAUTH_BOUNCER_TENANT_KEY",
   "NB_TENANT_ID",
   "NB_PUBLIC_ORIGIN",
   "NB_PLATFORM_HOST",
@@ -32,7 +28,6 @@ describe("the MCP client metadata document", () => {
   beforeEach(() => {
     saved = Object.fromEntries(ENV_KEYS.map((k) => [k, process.env[k]]));
     for (const k of ENV_KEYS) delete process.env[k];
-    _resetBouncerModeForTest();
   });
 
   afterEach(() => {
@@ -41,7 +36,6 @@ describe("the MCP client metadata document", () => {
       if (v === undefined) delete process.env[k];
       else process.env[k] = v;
     }
-    _resetBouncerModeForTest();
   });
 
   it("lives on the public origin, and its client_id is its own URL", () => {
@@ -71,18 +65,6 @@ describe("the MCP client metadata document", () => {
     const document = mcpClientMetadataDocument({ name: "Acme Assistant" });
     expect(document).not.toHaveProperty("client_uri");
     expect(document).not.toHaveProperty("logo_uri");
-  });
-
-  it("lists the shared callback when callbacks go through one, served from the public origin", () => {
-    const shared = "https://connect.example.com/v1/mcp-auth/callback";
-    process.env.NB_OAUTH_BOUNCER_CALLBACK_URL = shared;
-    process.env.NB_OAUTH_BOUNCER_TENANT_KEY = randomBytes(32).toString("base64");
-    process.env.NB_TENANT_ID = "tenant-a";
-    process.env.NB_PLATFORM_HOST = "nb.example.com";
-    _resetBouncerModeForTest();
-    const document = mcpClientMetadataDocument(IDENTITY);
-    expect(document?.client_id).toBe(`https://nb.example.com${MCP_CLIENT_METADATA_PATH}`);
-    expect(document?.redirect_uris).toEqual([shared]);
   });
 
   it("is not offered on an http origin: a client_id URL must be https", () => {

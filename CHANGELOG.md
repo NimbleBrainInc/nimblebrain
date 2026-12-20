@@ -5,6 +5,7 @@
 ### Breaking
 
 - On an agent worker default with no `execution.modelGateway`, a run with spend accounts or an input-token cap is refused before it starts (`budget_needs_gateway`) instead of running on the built-in engine, and `runs.maxRunInputTokens` fails the boot (ADR-0086, [docs](https://docs.nimblebrain.ai/config/nimblebrain-json/#execution)).
+- The connector OAuth `redirect_uri` is always the instance's own `/v1/mcp-auth/callback`; the OAuth callback bouncer mode is gone and `NB_OAUTH_BOUNCER_*` are no longer read ([docs](https://docs.nimblebrain.ai/config/environment/#public-origin-and-callbacks)).
 
 ### Added
 

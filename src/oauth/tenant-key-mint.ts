@@ -17,9 +17,8 @@ import { ALLOWED_TID_PATTERN, EnvelopeError, isUniformByte, signMacEnvelope } fr
  * token (`aud=<service>`, `workspace_id=<workspace>`). RLS in the service fences
  * the data by `(tenant_id, workspace_id)`.
  *
- * The request rides the SAME MAC envelope as the OAuth callback state
- * (`signEnvelope`) — one crypto construction, `signMacEnvelope` — with a payload
- * of `(workspace, audience, scope)`, plus `user: { id, email }` when the request
+ * The request rides the MAC envelope (`signMacEnvelope`, `envelope.ts`) with a
+ * payload of `(workspace, audience, scope)`, plus `user: { id, email }` when the request
  * acts for a person. The authorizer verifies it with `verifyMintRequest`, and
  * mints `user` as the `user_id` and `email` claims for the audiences it allows
  * to carry a person; its allowlist is the one place that decides which do.
