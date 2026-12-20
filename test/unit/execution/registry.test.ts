@@ -58,9 +58,9 @@ describe("createAgentRuntimes", () => {
     expect(NO_AGENT_RUNTIME_MESSAGE).toContain("execution in nimblebrain.json");
   });
 
-  test("refuses a default naming the removed in-process engine as a runtime it does not have", () => {
+  test("refuses execution.default native, the removed in-process engine, as a boot with no worker", () => {
     expect(() => createAgentRuntimes(pooled({ default: "native" }), [], deps())).toThrow(
-      'execution.default names "native", which is not a configured runtime',
+      NO_AGENT_RUNTIME_MESSAGE,
     );
   });
 
@@ -102,46 +102,30 @@ describe("a configured worker, at boot", () => {
     expect(runtimes.select("pool").id).toBe("pool");
   });
 
-  test("needs no model gateway under the dev identity provider", () => {
+  test("needs no model gateway", () => {
     const runtimes = createAgentRuntimes(
       pooled({ modelGateway: undefined, default: "pool" }),
       [],
-      deps({ connectionCredential: null, dev: true }),
+      deps({ dev: true }),
     );
     expect(runtimes.select("pool").id).toBe("pool");
   });
 
-  test("needs the run key outside the dev identity provider", () => {
-    expect(() =>
-      createAgentRuntimes(
-        pooled({ modelGateway: undefined }),
-        [],
-        deps({ connectionCredential: null }),
-      ),
-    ).toThrow(/needs the installation's run key to sign the connection credential/);
-  });
-
-  test("a model gateway needs the run key, which mints the turn's credential, even in dev", () => {
-    expect(() =>
-      createAgentRuntimes(pooled(), [], deps({ connectionCredential: null, dev: true })),
-    ).toThrow(/modelGateway needs the installation's run key/);
-  });
-
-  test("in dev, a worker on the developer's machine needs neither", () => {
+  test("in dev, a worker on the developer's machine boots", () => {
     const runtimes = createAgentRuntimes(
       { default: "local", runtimes: { local: worker({ url: "http://127.0.0.1:8080/acp" }) } },
       [],
-      deps({ connectionCredential: null, dev: true }),
+      deps({ dev: true }),
     );
     expect(runtimes.select("local").id).toBe("local");
   });
 
-  test("a gateway with only a supplied runtime is not checked", () => {
+  test("a gateway with only a supplied runtime boots", () => {
     expect(() =>
       createAgentRuntimes(
         { modelGateway: GATEWAY, default: "scripted" },
         [stubRuntime("scripted")],
-        deps({ connectionCredential: null }),
+        deps(),
       ),
     ).not.toThrow();
   });
@@ -182,11 +166,7 @@ describe("a subscription CLI worker", () => {
   });
 
   test("under dev, records its runs under its own model", () => {
-    const runtimes = createAgentRuntimes(
-      cli("claude-code"),
-      [],
-      deps({ dev: true, connectionCredential: null }),
-    );
+    const runtimes = createAgentRuntimes(cli("claude-code"), [], deps({ dev: true }));
     expect(runtimes.select("claude-code").capabilities).toMatchObject({
       ownModel: "claude-code-subscription",
       usage: "reported",
@@ -194,11 +174,7 @@ describe("a subscription CLI worker", () => {
   });
 
   test("under dev, Codex boots although it keeps a shell of its own", () => {
-    const runtimes = createAgentRuntimes(
-      cli("codex"),
-      [],
-      deps({ dev: true, connectionCredential: null }),
-    );
+    const runtimes = createAgentRuntimes(cli("codex"), [], deps({ dev: true }));
     expect(runtimes.select("codex").capabilities.ownModel).toBe("codex-subscription");
   });
 });

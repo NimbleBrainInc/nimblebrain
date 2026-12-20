@@ -123,10 +123,10 @@ export type AboutModelGateway = Static<typeof AboutModelGateway>;
  * Who holds a run with a spend budget (spend accounts or an input-token cap):
  * `gateway`, the model gateway, to the run's grant; `no_grants`, nothing, since
  * the gateway does not hold the default runtime's runs to a grant, so such a
- * run is refused; `refused`, nothing, so such a run is refused until a model
- * gateway is configured.
+ * run is refused; `no_gateway`, nothing, so such a run is refused until a
+ * model gateway is configured.
  */
-export declare const AboutBudgetedRuns: import("@sinclair/typebox").TUnion<[import("@sinclair/typebox").TLiteral<"gateway">, import("@sinclair/typebox").TLiteral<"no_grants">, import("@sinclair/typebox").TLiteral<"refused">]>;
+export declare const AboutBudgetedRuns: import("@sinclair/typebox").TUnion<[import("@sinclair/typebox").TLiteral<"gateway">, import("@sinclair/typebox").TLiteral<"no_grants">, import("@sinclair/typebox").TLiteral<"no_gateway">]>;
 export type AboutBudgetedRuns = Static<typeof AboutBudgetedRuns>;
 export declare const AboutOutput: import("@sinclair/typebox").TObject<{
     agentRuntime: import("@sinclair/typebox").TObject<{
@@ -170,6 +170,6 @@ export declare const AboutOutput: import("@sinclair/typebox").TObject<{
          */
         enforcesGrants: import("@sinclair/typebox").TOptional<import("@sinclair/typebox").TBoolean>;
     }>;
-    budgetedRuns: import("@sinclair/typebox").TUnion<[import("@sinclair/typebox").TLiteral<"gateway">, import("@sinclair/typebox").TLiteral<"no_grants">, import("@sinclair/typebox").TLiteral<"refused">]>;
+    budgetedRuns: import("@sinclair/typebox").TUnion<[import("@sinclair/typebox").TLiteral<"gateway">, import("@sinclair/typebox").TLiteral<"no_grants">, import("@sinclair/typebox").TLiteral<"no_gateway">]>;
 }>;
 export type AboutOutput = Static<typeof AboutOutput>;

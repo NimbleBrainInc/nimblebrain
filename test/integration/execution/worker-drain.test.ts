@@ -124,7 +124,7 @@ describe("a worker that drains mid-turn", () => {
     const runtime = createAcpRuntime(
       "pool",
       createNimbleBrainAgentDriver(),
-      createHttpConnection({ url: service.url, credential: null }),
+      createHttpConnection({ url: service.url, credential: () => "connection-jwt" }),
     );
     // The tool runs while a rollout drains the worker holding the run: it
     // leaves the Service, and the tool returns once the worker has closed an

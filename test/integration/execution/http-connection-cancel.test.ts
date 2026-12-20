@@ -45,7 +45,10 @@ test("cancelling while the worker stalls on initialize aborts the request and en
   const runtime = createAcpRuntime(
     "worker",
     createNimbleBrainAgentDriver(),
-    createHttpConnection({ url: `http://127.0.0.1:${server.port}/acp`, credential: null }),
+    createHttpConnection({
+      url: `http://127.0.0.1:${server.port}/acp`,
+      credential: () => "connection-jwt",
+    }),
   );
 
   const execution = runtime.execute(run, {
@@ -95,7 +98,10 @@ test("cancelling before the connection opens ends the run without waiting on the
   const runtime = createAcpRuntime(
     "worker",
     createNimbleBrainAgentDriver(),
-    createHttpConnection({ url: `http://127.0.0.1:${server.port}/acp`, credential: null }),
+    createHttpConnection({
+      url: `http://127.0.0.1:${server.port}/acp`,
+      credential: () => "connection-jwt",
+    }),
   );
 
   const execution = runtime.execute(run, {

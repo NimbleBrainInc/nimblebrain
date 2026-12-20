@@ -59,7 +59,16 @@ const config: RuntimeConfig = {
   logging: { disabled: true },
   workDir,
   execution: { default: "scripted-acp" },
-  agentRuntimes: [echoing("scripted-acp", agentLog), echoing("second-acp", secondLog)],
+  agentRuntimes: [
+    echoing("scripted-acp", agentLog),
+    echoing("second-acp", secondLog),
+    // A runtime that takes the run's model credential, as nimblebrain-agent does.
+    createAcpRuntime(
+      "credentialed-acp",
+      { ...scriptedDriver(), capabilities: { modelCredential: "session" } },
+      scriptedConnection({ script: () => [{ text: "ok" }], log: emptyLog() }),
+    ),
+  ],
 };
 let runtime: Runtime;
 
@@ -215,6 +224,27 @@ describe("runtime selection", () => {
     expect(title?.runtime).toBe("scripted-acp");
   });
 
+  test("a gateway that has not answered may yet hold a run on a default that takes its credential", async () => {
+    let thrown: unknown;
+    await withExecution({ default: "credentialed-acp", modelGateway: GATEWAY }, async () => {
+      try {
+        await runtime.executeTask(
+          {
+            prompt: "refused",
+            workspaceId: TEST_WORKSPACE_ID,
+            identity: USER,
+            maxRunInputTokens: 1_000_000,
+          },
+          { emit: () => {} },
+        );
+      } catch (err) {
+        thrown = err;
+      }
+    });
+    expect(thrown).toBeInstanceOf(BudgetNeedsGrantsError);
+    expect((thrown as BudgetNeedsGrantsError).transient).toBe(true);
+  });
+
   const budgets: [BudgetTerm, Pick<TaskRequest, "spendAccounts" | "maxRunInputTokens">][] = [
     [
       "spend_accounts",
@@ -242,8 +272,8 @@ describe("runtime selection", () => {
       const refusal = thrown as BudgetNeedsGrantsError;
       expect(refusal.code).toBe("budget_needs_grants");
       expect(refusal.term).toBe(term);
-      // The gateway never answered, so a later run may still be held.
-      expect(refusal.gatewayAnswered).toBe(false);
+      // This default takes no model credential, so no later run is held either.
+      expect(refusal.transient).toBe(false);
       expect(refusal.message).not.toContain("Configure execution.modelGateway");
       expect(refusal.message).toContain("a model gateway that enforces grants");
       expect(events).toEqual([]);

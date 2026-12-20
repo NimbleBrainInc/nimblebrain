@@ -127,7 +127,7 @@ describe("nb__about's agent runtime", () => {
         createAcpRuntime(
           "cli",
           createSubscriptionCliDriver("claude-code"),
-          createHttpConnection({ url: DEAD_WORKER, credential: null }),
+          createHttpConnection({ url: DEAD_WORKER, credential: () => "connection-jwt" }),
         ),
       ),
     );
@@ -211,7 +211,7 @@ describe("nb__about's budgeted runs", () => {
 
   test("are refused on a worker default with no gateway", async () => {
     const out = await about(await startOn(agentAnnouncing("1.4")));
-    expect(out.budgetedRuns).toBe("refused");
+    expect(out.budgetedRuns).toBe("no_gateway");
   });
 
   test("are refused behind a gateway that holds no grant", async () => {

@@ -176,7 +176,7 @@ describe("a subscription runtime's agent, described and failing", () => {
     const dead = createAcpRuntime(
       "claude-code",
       createSubscriptionCliDriver("claude-code"),
-      createHttpConnection({ url: "http://127.0.0.1:1/acp", credential: null }),
+      createHttpConnection({ url: "http://127.0.0.1:1/acp", credential: () => "connection-jwt" }),
     );
     const err = await dead.probe?.().catch((e: unknown) => e);
     expect(err).toBeInstanceOf(AgentRuntimeError);
@@ -194,7 +194,10 @@ describe("a subscription runtime's agent, described and failing", () => {
         createAcpRuntime(
           "own",
           createSubscriptionCliDriver("claude-code"),
-          createHttpConnection({ url: "http://127.0.0.1:1/acp", credential: null }),
+          createHttpConnection({
+            url: "http://127.0.0.1:1/acp",
+            credential: () => "connection-jwt",
+          }),
         ),
       ],
     });

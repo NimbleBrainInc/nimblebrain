@@ -106,7 +106,7 @@ function runtimeFor(fetchImpl: typeof fetch, busyBackoff?: Partial<BusyBackoff>,
     createNimbleBrainAgentDriver(),
     createHttpConnection({
       url,
-      credential: null,
+      credential: () => "connection-jwt",
       fetch: fetchImpl,
       ...(busyBackoff ? { busyBackoff } : {}),
     }),

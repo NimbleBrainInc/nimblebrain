@@ -603,32 +603,37 @@ export type DeclaredRuntimeConfig = Pick<RuntimeConfig, PreStoreConfigKey> &
   WithCredentialRefs<Omit<RuntimeConfig, PreStoreConfigKey>>;
 
 /**
- * Read the installation's run key at boot: from the environment variable
- * `secrets.runKeyEnv` names, or else from the instance scope of the credential
- * store.
+ * The installation's run key, read or made at boot: every installation runs a
+ * worker, which checks a connection credential signed with it, so there is
+ * always one.
  *
- * A named variable is the only source: a managed deployment delivers the key
- * from its secret manager into the environment, as it does every per-tenant key,
- * and a stored copy would be a second value nobody rotates. Named but unset is a
- * deployment that asked for a key and did not get one, so the runtime refuses to
- * start rather than start without it.
+ * - `secrets.runKeyEnv` named: that variable is the only source. A managed
+ *   deployment delivers the key from its secret manager into the environment,
+ *   as it does every per-tenant key, and a stored copy would be a second value
+ *   nobody rotates. Named but unset is a deployment that asked for a key and
+ *   did not get one, so the runtime refuses to start rather than start without
+ *   it.
+ * - Otherwise the instance secret {@link RUN_KEY_CREDENTIAL}, and when none is
+ *   stored, a key made now and stored there through the configured store (a
+ *   sealing backend holds it sealed), so a later boot reuses it and a local
+ *   install with a worker beside it starts under any identity provider. Only
+ *   the `kid` is logged.
  *
- * With no variable named, absent is a legitimate state here: an installation that
- * runs no external agent needs no key, so it starts with none and mints nothing,
- * and one that runs its own worker gets a key made for it once the identity
- * provider is known ({@link provisionRunKey}).
- * Present, the key either opens and parses or the runtime refuses to start: a
- * sealed value that does not open throws on `reveal()` (ADR-0035), and a
- * malformed ring throws in the parse, so no key is served that this runtime
- * cannot sign with.
+ * A key that is present either opens and parses or the runtime refuses to
+ * start: a sealed value that does not open throws on `reveal()` (ADR-0035),
+ * and a malformed ring throws in the parse, so no key is served that this
+ * runtime cannot sign with.
  */
-async function loadRunKey(
+async function runKey(
   store: CredentialStore,
   config: Pick<RuntimeConfig, "runs" | "secrets">,
-): Promise<RunKey | null> {
+): Promise<RunKey> {
   const ringJson = await readRunKeyRingJson(store, config.secrets?.runKeyEnv);
-  if (ringJson === null) return null;
-  return runKeyFromRing(ringJson, config);
+  if (ringJson !== null) return runKeyFromRing(ringJson, config);
+  const { value, kid } = generateRunKeyRing();
+  await store.put({ kind: "instance" }, RUN_KEY_CREDENTIAL, value);
+  log.info("[run-key] made and stored the installation's run key for its worker", { kid });
+  return runKeyFromRing(value, config);
 }
 
 function runKeyFromRing(ringJson: string, config: Pick<RuntimeConfig, "runs">): RunKey {
@@ -639,34 +644,6 @@ function runKeyFromRing(ringJson: string, config: Pick<RuntimeConfig, "runs">): 
     // installation allows; a model credential outlives it by the leeway only.
     maxRunMs: resolveRunsConfig(config.runs).maxRunDurationMs,
   });
-}
-
-/**
- * The run key {@link loadRunKey} found, or else a run key made now and stored as
- * the instance secret {@link RUN_KEY_CREDENTIAL}.
- *
- * Only when nothing else supplies one: no `secrets.runKeyEnv` (a named variable
- * is the only source, and the operator rotates it) and no stored key (read by
- * {@link loadRunKey}, so a later boot reuses this one). Every installation runs
- * a worker, so a local install with one beside it starts under any identity
- * provider, the dev one included, and the worker verifies against the set the
- * runtime serves. An install whose only worker is a subscription CLI holds a
- * key it does not use, which costs nothing.
- *
- * The key goes through the configured store, so a sealing backend holds it
- * sealed. Only the `kid` is logged.
- */
-async function provisionRunKey(
-  loaded: RunKey | null,
-  store: CredentialStore,
-  config: Pick<RuntimeConfig, "runs" | "secrets">,
-): Promise<RunKey | null> {
-  if (loaded) return loaded;
-  if (config.secrets?.runKeyEnv !== undefined) return null;
-  const { value, kid } = generateRunKeyRing();
-  await store.put({ kind: "instance" }, RUN_KEY_CREDENTIAL, value);
-  log.info("[run-key] made and stored the installation's run key for its worker", { kid });
-  return runKeyFromRing(value, config);
 }
 
 /**
@@ -921,7 +898,7 @@ export class Runtime {
   private _permissionStore: PermissionStore | null = null;
   private _credentialStore: CredentialStore | null = null;
   /** The installation's run key; see {@link getRunKey}. */
-  private _runKey: RunKey | null = null;
+  private readonly _runKey: RunKey;
   /** Which providers the model gateway serves, when there is one (`watchGatewayProviders`). */
   private _gatewayProviders: GatewayProviders | null = null;
   private _managedConnectorRegistry: ManagedConnectorRegistry | null = null;
@@ -1099,6 +1076,7 @@ export class Runtime {
   private _workQueue?: WorkQueue;
 
   private constructor(
+    runKey: RunKey,
     agentRuntimes: AgentRuntimes,
     skillMatcher: SkillMatcher,
     config: RuntimeConfig,
@@ -1117,6 +1095,7 @@ export class Runtime {
     systemSource: ToolSource | null,
     currentWorkspaceId: () => string | null,
   ) {
+    this._runKey = runKey;
     this.agentRuntimes = agentRuntimes;
     this.skillMatcher = skillMatcher;
     this.config = config;
@@ -1215,11 +1194,7 @@ export class Runtime {
     assertQualifiedModelConfig(config);
     // Every installation runs a worker, which checks a connection credential
     // signed with the run key; one is made and stored when none is supplied.
-    const runKey = await provisionRunKey(
-      await loadRunKey(credentialStore, config),
-      credentialStore,
-      config,
-    );
+    const installationRunKey = await runKey(credentialStore, config);
     // `loadConfig` already did this for a file-backed boot; a config built in
     // code reaches here without it, and the brand is process state every
     // reader below shares, so the composition root installs it too.
@@ -1278,7 +1253,7 @@ export class Runtime {
     // result yet; every plugin turned off reads nothing.
     const resolvedPlugins = instancePlugins(config, workDir);
 
-    const gateway = modelGatewayAccess(config, runKey);
+    const gateway = modelGatewayAccess(config, installationRunKey);
     // A local model server's models enter the catalog from config, with the
     // limits the operator gave, so every reader of the catalog sees them.
     setConfiguredModels("local", "Local", localCatalogModels(config.providers?.local ?? {}));
@@ -1513,7 +1488,7 @@ export class Runtime {
     // runtime entry that cannot run as configured fails the boot.
     const dev = identityProvider instanceof DevIdentityProvider;
     const agentRuntimes = createAgentRuntimes(config.execution, config.agentRuntimes ?? [], {
-      connectionCredential: runKey ? () => runKey.mintConnectionCredential() : null,
+      connectionCredential: () => installationRunKey.mintConnectionCredential(),
       dev,
       providerEndpoints: workerProviderEndpoints(config, gateway),
     });
@@ -1521,6 +1496,7 @@ export class Runtime {
     assertRunCapIsHeld(config, agentRuntimes.select(config.execution?.default));
     warnOfLegacyData(workDir);
     const rt = new Runtime(
+      installationRunKey,
       agentRuntimes,
       skillMatcher,
       config,
@@ -1561,7 +1537,6 @@ export class Runtime {
       // The runtime shares the store `start` opened above rather than building a
       // second one — same instance, same sink, same audit trail.
       rt._credentialStore = credentialStore;
-      rt._runKey = runKey;
       rt._gatewayProviders = gatewayProviders;
       rt._scheduler = scheduler;
       // The `credential` transport credential resolves a secret from the
@@ -3004,7 +2979,7 @@ export class Runtime {
 
   /** Whether a run on this runtime carries a per-run model credential the door mints. */
   private mintsModelCredential(agentRuntime: AgentRuntime): boolean {
-    return agentRuntime.capabilities.modelCredential === "session" && this._runKey !== null;
+    return agentRuntime.capabilities.modelCredential === "session";
   }
 
   /**
@@ -3019,7 +2994,7 @@ export class Runtime {
     deadline: RunDeadline,
     grant: number | undefined,
   ): { modelCredential?: string } {
-    if (!this._runKey || !this.mintsModelCredential(agentRuntime)) return {};
+    if (!this.mintsModelCredential(agentRuntime)) return {};
     return {
       modelCredential: this._runKey.mintModelCredential({
         runId,
@@ -3047,7 +3022,7 @@ export class Runtime {
       model: runtime.capabilities.ownModel ?? slot,
       source,
       credential: ({ subject, workspaceId, boundMs }) =>
-        runKey && this.mintsModelCredential(runtime)
+        this.mintsModelCredential(runtime)
           ? runKey.mintModelCredential({ runId: subject, workspaceId, maxRunDurationMs: boundMs })
           : undefined,
     });
@@ -3080,8 +3055,13 @@ export class Runtime {
       Boolean(this.config.execution?.modelGateway),
     );
     if (holder === "gateway") return preferred;
-    if (holder === "refused") throw new BudgetNeedsGatewayError(term);
-    throw new BudgetNeedsGrantsError(term, this._gatewayProviders?.served() !== undefined);
+    if (holder === "no_gateway") throw new BudgetNeedsGatewayError(term);
+    // A later run may be held only when the default takes the run's credential
+    // and the gateway has not yet said whether it enforces grants.
+    throw new BudgetNeedsGrantsError(
+      term,
+      this.mintsModelCredential(preferred) && this._gatewayProviders?.served() === undefined,
+    );
   }
 
   /**
@@ -5619,12 +5599,11 @@ export class Runtime {
   }
 
   /**
-   * The installation's run key, or `null` when none is configured: the key
-   * the door mints a turn's credentials with, and whose public halves the
-   * runtime serves for a gateway to verify them (ADR-0057). Absent, the runtime
-   * runs every turn in process and mints nothing.
+   * The installation's run key: the key the door mints a worker's connection
+   * credential and a turn's model credential with, and whose public halves the
+   * runtime serves for a worker and a gateway to verify them (ADR-0057).
    */
-  getRunKey(): RunKey | null {
+  getRunKey(): RunKey {
     return this._runKey;
   }
 
@@ -7726,20 +7705,11 @@ async function seedWorkspaceConnectorInstances(
 /**
  * The installation's model gateway, when it has one: the runtime asks it which
  * providers it serves with a single-use credential minted with the run key, and
- * a worker's model calls carry the turn's. A gateway without the run key
- * refuses the boot, since nothing could reach it.
+ * a worker's model calls carry the turn's.
  */
-function modelGatewayAccess(
-  config: RuntimeConfig,
-  runKey: RunKey | null,
-): ModelGatewayAccess | undefined {
+function modelGatewayAccess(config: RuntimeConfig, runKey: RunKey): ModelGatewayAccess | undefined {
   const gatewayUrl = config.execution?.modelGateway;
   if (!gatewayUrl) return undefined;
-  if (!runKey) {
-    throw new Error(
-      "execution.modelGateway needs the installation's run key, which mints each model call's credential",
-    );
-  }
   return {
     url: gatewayUrl,
     credential: () =>
@@ -8786,22 +8756,28 @@ function budgetTermOf(spec: RunSpec): BudgetTerm | undefined {
  * Who holds a budgeted run on the default runtime (ADR-0086, ADR-0088):
  * `gateway`, the model gateway, to the grant the run's credential carries
  * (ADR-0063); `no_grants`, nothing, where a gateway exists but does not hold the
- * default's runs to a grant; `refused`, nothing, where there is no gateway. A
+ * default's runs to a grant; `no_gateway`, nothing, where there is no gateway. A
  * run that only the gateway could hold is refused at the door in both last cases.
  */
 function budgetHolder(heldByGrant: boolean, hasGateway: boolean): AboutBudgetedRuns {
   if (heldByGrant) return "gateway";
-  return hasGateway ? "no_grants" : "refused";
+  return hasGateway ? "no_grants" : "no_gateway";
 }
 
 /**
  * Refuse a boot whose every task would be refused at the door: `runs.maxRunInputTokens`
- * caps every task, and only a model gateway can hold that cap. Whether a gateway
- * enforces grants is its `GET /providers` answer, learned after boot, so the boot
- * reads every gateway as one that may.
+ * caps every task, and only a model gateway's grant can hold that cap, carried by
+ * a credential the default runtime takes. Whether the default takes one is known
+ * now; whether a gateway enforces grants is its `GET /providers` answer, learned
+ * after boot, so the boot reads every gateway as one that may.
  */
 function assertRunCapIsHeld(config: RuntimeConfig, defaultRuntime: AgentRuntime): void {
   if (resolveRunsConfig(config.runs).maxRunInputTokens === undefined) return;
+  if (defaultRuntime.capabilities.modelCredential !== "session") {
+    throw new Error(
+      `runs.maxRunInputTokens caps every task, and the default agent runtime (${defaultRuntime.id}) takes no model credential from this installation, so no gateway can hold that cap. Make the default a runtime that takes one (nimblebrain-agent), or remove runs.maxRunInputTokens.`,
+    );
+  }
   if (config.execution?.modelGateway) return;
   throw new Error(
     `runs.maxRunInputTokens caps every task, and the default agent runtime (${defaultRuntime.id}) can hold that cap only through a model gateway. Configure execution.modelGateway, or remove runs.maxRunInputTokens.`,

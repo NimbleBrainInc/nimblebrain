@@ -83,13 +83,13 @@ export type AboutModelGateway = Static<typeof AboutModelGateway>;
  * Who holds a run with a spend budget (spend accounts or an input-token cap):
  * `gateway`, the model gateway, to the run's grant; `no_grants`, nothing, since
  * the gateway does not hold the default runtime's runs to a grant, so such a
- * run is refused; `refused`, nothing, so such a run is refused until a model
- * gateway is configured.
+ * run is refused; `no_gateway`, nothing, so such a run is refused until a
+ * model gateway is configured.
  */
 export const AboutBudgetedRuns = Type.Union([
   Type.Literal("gateway"),
   Type.Literal("no_grants"),
-  Type.Literal("refused"),
+  Type.Literal("no_gateway"),
 ]);
 export type AboutBudgetedRuns = Static<typeof AboutBudgetedRuns>;
 

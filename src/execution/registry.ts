@@ -6,7 +6,15 @@
  * (ADR-0088), so a boot with no worker named as the default is refused.
  */
 
-import type { AgentRuntimeConfig, ExecutionConfig } from "../config/execution.ts";
+import {
+  type AgentRuntimeConfig,
+  type ExecutionConfig,
+  NO_AGENT_RUNTIME_MESSAGE,
+  REMOVED_RUNTIME,
+} from "../config/execution.ts";
+
+export { NO_AGENT_RUNTIME_MESSAGE };
+
 import type { ProviderEndpoint } from "../model/registry.ts";
 import { type AcpRuntimeOptions, createAcpRuntime } from "./acp/acp-runtime.ts";
 import type { AcpDriver } from "./acp/driver.ts";
@@ -24,15 +32,12 @@ export interface AgentRuntimes {
 }
 
 export interface AgentRuntimeDeps {
+  /** Mints the credential presented to a worker on every request, signed with the run key. */
+  connectionCredential: () => string;
   /**
-   * Mints the credential presented to an external worker on every request,
-   * or null where the installation has no run key.
-   */
-  connectionCredential: (() => string) | null;
-  /**
-   * Whether the instance runs the `dev` identity provider: the one case an
-   * external runtime may run without a run key, against a worker on the
-   * developer's own machine (ADR-0057).
+   * Whether the instance runs the `dev` identity provider: the only one under
+   * which a subscription CLI's worker may run, since it bills one person's
+   * subscription, and under which it is not a shared pool (ADR-0057).
    */
   dev: boolean;
   /**
@@ -45,21 +50,13 @@ export interface AgentRuntimeDeps {
 }
 
 /**
- * What a boot with no worker as its default is refused with: every run executes
- * on an agent worker, and the fix is naming one.
- */
-export const NO_AGENT_RUNTIME_MESSAGE =
-  "No agent runtime is configured, and every run executes on an agent worker. " +
-  "Set NB_AGENT_RUNTIME=nimblebrain-agent and NB_AGENT_RUNTIME_URL to the worker's ACP URL, " +
-  "or set execution in nimblebrain.json to a worker (execution.runtimes and execution.default). " +
-  "The Compose file and the dev launchers start a worker and name it.";
-
-/**
  * Refuse a boot that names no default runtime, before anything is read, made
  * or stored: `execution.default` is how every installation names its worker.
  */
 export function assertDefaultRuntimeNamed(config: { default?: unknown } | undefined): void {
-  if (config?.default === undefined) throw new Error(NO_AGENT_RUNTIME_MESSAGE);
+  if (config?.default === undefined || config.default === REMOVED_RUNTIME) {
+    throw new Error(NO_AGENT_RUNTIME_MESSAGE);
+  }
 }
 
 /**
@@ -81,7 +78,7 @@ export function createAgentRuntimes(
     runtimes.set(runtime.id, runtime);
   };
   const entries = Object.entries(config?.runtimes ?? {});
-  if (entries.length > 0) assertRunnable(config ?? {}, deps);
+  assertGatewayUrl(config?.modelGateway);
   for (const [id, entry] of entries) {
     if (!isHttpUrl(entry.url))
       throw new Error(`execution.runtimes.${id}.url must be an http(s) URL`);
@@ -103,7 +100,10 @@ export function createAgentRuntimes(
   for (const runtime of injected) add(runtime);
 
   const select = (defaultId: string | undefined): AgentRuntime => {
-    if (defaultId === undefined) throw new Error(NO_AGENT_RUNTIME_MESSAGE);
+    // The in-process engine is gone: a default naming it is a boot with no worker.
+    if (defaultId === undefined || (defaultId === REMOVED_RUNTIME && !runtimes.has(defaultId))) {
+      throw new Error(NO_AGENT_RUNTIME_MESSAGE);
+    }
     const runtime = runtimes.get(defaultId);
     if (!runtime)
       throw new Error(`execution.default names "${defaultId}", which is not a configured runtime`);
@@ -151,27 +151,10 @@ function modelAccessFor(
   return { providerEndpoints: deps.providerEndpoints ?? {} };
 }
 
-/**
- * A worker accepts only a connection credential signed with the installation's
- * run key, so outside the dev identity provider external runtimes need it. A
- * gateway needs it too, since it mints the turn's model credential. Without a
- * gateway a worker reaches the installation's own providers (`modelAccessFor`).
- */
-function assertRunnable(config: ExecutionConfig, deps: AgentRuntimeDeps): void {
-  const gateway = config.modelGateway;
+/** Refuse a model gateway that is not an http(s) URL. */
+function assertGatewayUrl(gateway: string | undefined): void {
   if (gateway !== undefined && !isHttpUrl(gateway)) {
     throw new Error("execution.modelGateway must be an http(s) URL");
-  }
-  if (gateway && !deps.connectionCredential) {
-    throw new Error(
-      "execution.modelGateway needs the installation's run key, which mints the turn's model credential",
-    );
-  }
-  if (deps.dev) return;
-  if (!deps.connectionCredential) {
-    throw new Error(
-      "execution.runtimes needs the installation's run key to sign the connection credential a worker checks; set it (the nimblebrain.run_key secret at instance scope)",
-    );
   }
 }
 

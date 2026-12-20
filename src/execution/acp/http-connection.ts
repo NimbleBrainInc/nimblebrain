@@ -39,12 +39,8 @@ import { type ChosenWorker, createWorkerPool, type WorkerPool } from "./worker-p
 export interface HttpConnectionOptions {
   /** The worker's ACP endpoint. */
   url: string;
-  /**
-   * Mints the connection credential presented on every request, or null where
-   * the installation has no run key (dev only: the worker then runs on
-   * loopback with no connection check).
-   */
-  credential: (() => string) | null;
+  /** Mints the connection credential presented on every request, signed with the run key. */
+  credential: () => string;
   /** The fetch the transport uses. Default: the global one. */
   fetch?: typeof fetch;
   /** How a run waits for a worker at its cap. Default: `AGENT_BUSY_BACKOFF`. */
@@ -95,9 +91,7 @@ export function createHttpConnection(opts: HttpConnectionOptions): AcpConnection
   const pool = opts.pool ?? createWorkerPool(opts.url);
   return {
     async open(run) {
-      const headers: Record<string, string> = opts.credential
-        ? { authorization: `Bearer ${opts.credential()}` }
-        : {};
+      const headers: Record<string, string> = { authorization: `Bearer ${opts.credential()}` };
       // A probe asks one worker once: it is bounded to well under the budget,
       // and a busy worker still says nothing about the agent. An internal run
       // (the door's own model work) tries each worker once and never waits:

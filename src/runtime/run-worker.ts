@@ -564,9 +564,9 @@ function thrownOutcome(err: unknown, cause: StopCause | undefined, startedAt: Da
     return notStarted("internal", false, err.message, startedAt);
   }
   // A gateway that holds no grant for the default: refused the same way until
-  // the operator changes it, unless the gateway has not answered yet.
+  // the operator changes it, unless the gateway may yet say it enforces grants.
   if (err instanceof BudgetNeedsGrantsError) {
-    return notStarted("internal", !err.gatewayAnswered, err.message, startedAt);
+    return notStarted("internal", err.transient, err.message, startedAt);
   }
   if (err instanceof DeclaredToolsUnavailableError) {
     return notStarted("tools_unavailable", false, err.message, startedAt);

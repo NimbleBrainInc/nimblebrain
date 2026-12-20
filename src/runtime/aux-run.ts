@@ -67,7 +67,7 @@ export interface InternalRunOptions {
   source: CompletionSource;
   /**
    * Mint the run's model credential, or `undefined` where the runtime takes
-   * none or the installation has no run key.
+   * none.
    */
   credential?: (subject: InternalRunCredential) => string | undefined;
 }

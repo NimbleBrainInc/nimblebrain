@@ -462,7 +462,7 @@ function renderAboutText(about: AboutOutput): string {
 const BUDGETED_RUNS_TEXT: Record<AboutOutput["budgetedRuns"], string> = {
   gateway: "held by the model gateway",
   no_grants: "refused: the model gateway does not hold them to a grant",
-  refused: "refused until a model gateway is configured",
+  no_gateway: "refused until a model gateway is configured",
 };
 
 function renderAboutProbe(title: string, probe: AboutProbe): string {

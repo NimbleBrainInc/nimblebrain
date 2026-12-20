@@ -65,7 +65,7 @@ describe("a subscription worker without a gateway", () => {
       },
       [],
       {
-        connectionCredential: null,
+        connectionCredential: () => "connection-jwt",
         dev: true,
         providerEndpoints: providerEndpoints(
           { providers: { anthropic: { apiKey: "sk-ant-install" }, openai: { apiKey: "sk-oai" } } },

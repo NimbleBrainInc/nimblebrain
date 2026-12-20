@@ -116,7 +116,13 @@ function connection(
   busyBackoff: Partial<BusyBackoff> = fakeClock(),
   url = URL_,
 ) {
-  return createHttpConnection({ url, credential: null, fetch: served.fetch, pool, busyBackoff });
+  return createHttpConnection({
+    url,
+    credential: () => "connection-jwt",
+    fetch: served.fetch,
+    pool,
+    busyBackoff,
+  });
 }
 
 /** Send `initialize` on a fresh connection and read what came back. */

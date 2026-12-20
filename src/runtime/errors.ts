@@ -248,14 +248,15 @@ export class BudgetNeedsGatewayError extends Error {
  * runtime's runs to a grant: the gateway has not said it enforces grants (its
  * `GET /providers` answer carries no `"grants": true`), or the runtime takes no
  * model credential from the door (ADR-0063, ADR-0088). Configuring a gateway is
- * not the fix, so the message says what is. `gatewayAnswered` is false while
- * the gateway has not answered at all, when a later run may be held.
+ * not the fix, so the message says what is. `transient` when a later run may
+ * be held: the default takes the run's model credential and the gateway has not
+ * yet said whether it enforces grants.
  */
 export class BudgetNeedsGrantsError extends Error {
   readonly code = "budget_needs_grants";
   constructor(
     public readonly term: BudgetTerm,
-    public readonly gatewayAnswered: boolean,
+    public readonly transient: boolean,
   ) {
     super(
       `This run has a spend budget (${budgetOf(term)}), and the model gateway does not hold the default agent runtime's runs to a grant. Run a model gateway that enforces grants, with an agent runtime that takes the run's model credential, or remove the budget.`,

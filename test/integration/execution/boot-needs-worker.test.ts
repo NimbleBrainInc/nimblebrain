@@ -32,7 +32,7 @@ function boot(over: Partial<RuntimeConfig>): Promise<Runtime> {
 }
 
 describe("a boot with no agent worker", () => {
-  test("is refused naming NB_AGENT_RUNTIME, NB_AGENT_RUNTIME_URL and execution", async () => {
+  test("is refused naming NB_AGENT_RUNTIME, NB_AGENT_RUNTIME_URL, execution, and how to run a worker", async () => {
     const refusal = await rejectionOf(boot({}));
     expect(refusal).toBeInstanceOf(Error);
     expect((refusal as Error).message).toBe(NO_AGENT_RUNTIME_MESSAGE);
@@ -40,6 +40,9 @@ describe("a boot with no agent worker", () => {
       "NB_AGENT_RUNTIME",
       "NB_AGENT_RUNTIME_URL",
       "execution in nimblebrain.json",
+      "NB_AGENT_AUTH_JWKS_URL",
+      "/.well-known/run-keys.json",
+      "https://docs.nimblebrain.ai/deploy/docker/#the-agent-worker",
     ]) {
       expect(NO_AGENT_RUNTIME_MESSAGE).toContain(fix);
     }
@@ -51,7 +54,7 @@ describe("a boot with no agent worker", () => {
     expect(existsSync(join(dir, "credentials", "secrets", "nimblebrain.run_key"))).toBe(false);
   });
 
-  test("names the runtime it does not have when the default is the removed engine", async () => {
+  test("is refused the same way when the default names the removed engine", async () => {
     const refusal = await rejectionOf(
       boot({
         execution: {
@@ -60,6 +63,6 @@ describe("a boot with no agent worker", () => {
         },
       }),
     );
-    expect(String(refusal)).toContain('execution.default names "native"');
+    expect((refusal as Error).message).toBe(NO_AGENT_RUNTIME_MESSAGE);
   });
 });

@@ -3,7 +3,8 @@
  * only through the model gateway's grant. Without a gateway every task would be
  * refused at the door, so the boot fails instead, naming the fix (ADR-0086).
  * With a gateway it boots: whether the gateway enforces grants is learned after
- * boot (ADR-0088).
+ * boot (ADR-0088). A default that takes no model credential carries no grant, so
+ * it fails the boot whatever the gateway.
  */
 
 import { afterEach, describe, expect, test } from "bun:test";
@@ -28,7 +29,10 @@ afterEach(async () => {
 });
 
 /** Boot with a worker runtime injected and the operator's input-token cap set. */
-async function boot(execution: RuntimeConfig["execution"]): Promise<Runtime> {
+async function boot(
+  execution: RuntimeConfig["execution"],
+  takesCredential = true,
+): Promise<Runtime> {
   workDir = join(tmpdir(), `nb-run-cap-gateway-${Date.now()}-${Math.random()}`);
   mkdirSync(workDir, { recursive: true });
   runtime = await Runtime.start({
@@ -37,7 +41,14 @@ async function boot(execution: RuntimeConfig["execution"]): Promise<Runtime> {
     workDir,
     runs: { maxRunInputTokens: 1_000_000 },
     agentRuntimes: [
-      createAcpRuntime("worker", scriptedDriver(), scriptedConnection({ script: () => [] })),
+      createAcpRuntime(
+        "worker",
+        {
+          ...scriptedDriver(),
+          ...(takesCredential ? { capabilities: { modelCredential: "session" as const } } : {}),
+        },
+        scriptedConnection({ script: () => [] }),
+      ),
     ],
     execution,
   });
@@ -55,5 +66,14 @@ describe("runs.maxRunInputTokens at boot", () => {
   test("boots on a worker default with a model gateway", async () => {
     const rt = await boot({ default: "worker", modelGateway: "http://model-gateway.invalid" });
     expect(rt).toBeInstanceOf(Runtime);
+  });
+
+  test("fails the boot, even with a gateway, on a default that takes no model credential", async () => {
+    const refusal = await rejectionOf(
+      boot({ default: "worker", modelGateway: "http://model-gateway.invalid" }, false),
+    );
+    expect(String(refusal)).toMatch(
+      /runs\.maxRunInputTokens caps every task.*takes no model credential.*or remove runs\.maxRunInputTokens\./,
+    );
   });
 });

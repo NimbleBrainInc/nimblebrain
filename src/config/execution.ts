@@ -14,6 +14,27 @@
  * mints per turn, or without one to the installation's own providers.
  */
 
+/** Where the docs say how to run a worker beside the runtime. */
+export const RUN_A_WORKER_DOCS = "https://docs.nimblebrain.ai/deploy/docker/#the-agent-worker";
+
+/**
+ * What a boot with no worker as its default is refused with: every run executes
+ * on an agent worker, and the fix is naming one.
+ */
+export const NO_AGENT_RUNTIME_MESSAGE =
+  "No agent runtime is configured, and every run executes on an agent worker. " +
+  "Set NB_AGENT_RUNTIME=nimblebrain-agent and NB_AGENT_RUNTIME_URL to the worker's ACP URL, " +
+  "or set execution in nimblebrain.json to a worker (execution.runtimes and execution.default). " +
+  "The Compose file and the dev launchers start a worker and name it. To run one yourself " +
+  "(the nimblebrain-agent image, with NB_AGENT_AUTH_JWKS_URL set to this runtime's " +
+  `/.well-known/run-keys.json): ${RUN_A_WORKER_DOCS}`;
+
+/**
+ * The name the removed in-process engine went by. A boot that still names it
+ * names no worker, so it is refused with {@link NO_AGENT_RUNTIME_MESSAGE}.
+ */
+export const REMOVED_RUNTIME = "native";
+
 /** One runtime: a worker serving an ACP agent. */
 export interface AgentRuntimeConfig {
   /** The agent the worker serves, which names the driver that speaks to it. */

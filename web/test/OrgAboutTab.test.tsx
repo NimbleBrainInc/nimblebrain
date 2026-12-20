@@ -106,7 +106,7 @@ describe("Org → About", () => {
     answer = answering({
       agentRuntime: ADMITTED,
       modelGateway: NO_GATEWAY,
-      budgetedRuns: "refused",
+      budgetedRuns: "no_gateway",
     });
     const page = await render();
     expect(calls).toEqual(["nb__about"]);
@@ -124,7 +124,7 @@ describe("Org → About", () => {
     answer = answering({
       agentRuntime: ADMITTED,
       modelGateway: NO_GATEWAY,
-      budgetedRuns: "refused",
+      budgetedRuns: "no_gateway",
     });
     version = { version: "abc1234", buildSha: "abc1234" };
     expect(facts(await render()).Version).toBe("abc1234");
@@ -182,7 +182,7 @@ describe("Org → About", () => {
         "Claude Code",
       ),
       modelGateway: NO_GATEWAY,
-      budgetedRuns: "refused",
+      budgetedRuns: "no_gateway",
     });
     const shown = facts(await render());
     expect(shown.Agent).toBe("Claude Code · not answering");

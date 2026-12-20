@@ -87,7 +87,7 @@ function gatewayLine(gateway: AboutModelGateway, providers: string[]): string {
 const BUDGETS_LINE: Record<AboutBudgetedRuns, string> = {
   gateway: "Held by the gateway",
   no_grants: "Refused: the gateway does not enforce run limits",
-  refused: "Refused: configure a model gateway",
+  no_gateway: "Refused: configure a model gateway",
 };
 
 function Fact({ label, children }: { label: string; children: ReactNode }) {
