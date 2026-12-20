@@ -6,6 +6,7 @@ import { createAcpRuntime } from "../../../src/execution/acp/acp-runtime.ts";
 import type { AcpDriver, AcpSessionPlan } from "../../../src/execution/acp/driver.ts";
 import {
   AGENT_MODEL_ERROR_KEY,
+  AGENT_STOP_REASON_META_KEY,
   AGENT_USAGE_META_KEY,
   createNimbleBrainAgentDriver,
 } from "../../../src/execution/acp/drivers/nimblebrain-agent.ts";
@@ -414,6 +415,49 @@ describe("a model call the gateway refused for a spent run budget", () => {
     expect(await rejectionOf(result)).toMatchObject({
       message: expect.stringContaining("model call failed with status 429"),
     });
+  });
+});
+
+describe("a turn the agent ended itself with spend_limit, naming no account", () => {
+  async function spentTurn(access: {
+    modelGateway?: string;
+    providerEndpoints?: Record<string, ProviderEndpoint>;
+  }) {
+    const runtime = createAcpRuntime(
+      "std",
+      createNimbleBrainAgentDriver(),
+      scriptedConnection({
+        script: () => [{ text: "Partial answer." }],
+        providers: [provider("anthropic", ["anthropic"])],
+        turnAnswer: () => ({
+          stopReason: "end_turn",
+          _meta: { [AGENT_STOP_REASON_META_KEY]: "spend_limit" },
+        }),
+        initMeta: { [AGENT_CONTRACT_META_KEY]: "1.0" },
+      }),
+      access,
+    );
+    return runtime.execute(resolvedRun(), {
+      tools: new StaticToolRouter([], () => ({ content: [], isError: false })),
+      events: { emit: () => {} },
+      billSummary: () => {},
+    });
+  }
+
+  test("is told as the gateway's refusal when the run's model access went to the gateway", async () => {
+    const r = await spentTurn({ modelGateway: GATEWAY });
+    expect(r.stopReason).toBe("spend_limit");
+    expect(r.spendAccountId).toBe(MODEL_GATEWAY_BUDGET_ACCOUNT);
+  });
+
+  test("names no account when the run's model access went to the installation's own provider", async () => {
+    const r = await spentTurn({
+      providerEndpoints: {
+        anthropic: { baseURL: "https://api.anthropic.com/v1", headers: { "x-api-key": "k" } },
+      },
+    });
+    expect(r.stopReason).toBe("spend_limit");
+    expect(r.spendAccountId).toBeUndefined();
   });
 });
 
