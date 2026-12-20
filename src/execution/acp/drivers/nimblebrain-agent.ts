@@ -74,6 +74,10 @@ export function agentSessionMeta(run: ResolvedRun): Record<string, unknown> {
       maxIterations: run.config.maxIterations,
       maxInputTokens: run.config.maxInputTokens,
       maxOutputTokens: run.config.maxOutputTokens,
+      // The gateway's grant, so the agent stops short of it with an answer
+      // rather than being refused mid-task. Sent to a 1.0 agent too, which
+      // ignores an option its contract does not name.
+      ...(run.runTokenGrant !== undefined ? { runTokenGrant: run.runTokenGrant } : {}),
       ...(run.config.thinking ? { thinking: run.config.thinking } : {}),
       compaction: run.compaction ?? false,
     },
