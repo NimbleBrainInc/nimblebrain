@@ -50,7 +50,11 @@ export const AGENT_RUNTIME_ENV = {
   configDir: "NB_AGENT_WORKER_CONFIG_DIR",
 } as const;
 
-/** `none`: `.env` names no worker on this machine, so the runtime takes the one Compose names. */
+/**
+ * `none`: `.env` names no worker on this machine. `agentRuntimeState` reports
+ * it only when the release runs no agent service either: a release before
+ * v0.99.0, whose turns run on its built-in engine.
+ */
 export type AgentRuntimeName = "none" | SubscriptionRuntime;
 
 /** `<home>/agent-worker.json`: the installed worker, so a later run can find and remove it. */
