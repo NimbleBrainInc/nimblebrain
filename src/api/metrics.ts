@@ -199,9 +199,10 @@ export const llmTtftSeconds = new Histogram({
 });
 
 /**
- * LLM calls that failed terminally — the provider call threw and the engine's
- * in-call retry (3 attempts with backoff) was exhausted, or a context overflow
- * could not be recovered. User-initiated cancellations (abort signal) are NOT
+ * LLM calls that failed terminally — the provider call threw and the agent's
+ * in-call retry was exhausted, or a context overflow could not be recovered,
+ * counted from the `llm.error` the run recorder emits for a turn its agent
+ * reports failed on a model call. User-initiated cancellations (abort signal) are NOT
  * counted — they aren't provider failures. Pairs with `nb_llm_calls_total`
  * (which counts successes) to form the error rate `errors / (errors + calls)`
  * the alert thresholds on. No error dimension, to keep cardinality bounded; a

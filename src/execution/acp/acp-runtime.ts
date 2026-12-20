@@ -116,6 +116,9 @@ async function executeOverAcp(
   const cleanup: (() => Promise<void>)[] = [];
   // Whether the worker lost the connection, once one is open.
   const link: ConnectionLink = { lost: () => false };
+  // The model call that failed the turn, as the agent reported it in its
+  // `session/prompt` error, read before anything wraps that error.
+  let modelFailed: AcpModelFailure | undefined;
   try {
     signal?.throwIfAborted();
     const turn = await openSession(
@@ -151,6 +154,7 @@ async function executeOverAcp(
         prompt: turnPrompt(driver, run, turn.delivered),
       })
       .catch((err: unknown) => {
+        if (!signal?.aborted) modelFailed = driver.modelFailure?.(err);
         const spent = signal?.aborted ? undefined : budgetRefusal(driver, turn.viaGateway, err);
         if (!spent)
           throw (!signal?.aborted && keyRefusal(driver, run, turn.viaInstallation, err)) || err;
@@ -175,7 +179,7 @@ async function executeOverAcp(
     }
     return recorder.finish(response, outcomeOf(driver, response), turn.projection.calls());
   } catch (err) {
-    throw runFailure(run, driver, recorder, link, err);
+    throw runFailure(run, driver, recorder, link, err, modelFailed);
   } finally {
     for (const step of cleanup.reverse()) {
       await step().catch((err) =>
@@ -193,6 +197,8 @@ interface ConnectionLink {
 /**
  * Record a run that threw, and return what it fails with. A run its own signal
  * ended (a cancel, its deadline) is cancelled, and is never a lost connection.
+ * A turn the agent reports a model call failed (`modelFailed`) records that
+ * call's failure.
  */
 function runFailure(
   run: ResolvedRun,
@@ -200,6 +206,7 @@ function runFailure(
   recorder: AcpRunRecorder,
   link: ConnectionLink,
   caught: unknown,
+  modelFailed?: AcpModelFailure,
 ): unknown {
   const signal = run.config.signal;
   const err = signal?.aborted
@@ -210,7 +217,7 @@ function runFailure(
   if (!recorder.ended()) {
     // A turn that failed as it was cancelled still reports the calls it made.
     if (signal?.aborted) recorder.cancelled(undefined, driver.modelFailure?.(err)?.outcome);
-    else recorder.failed(err);
+    else recorder.failed(err, modelFailed);
   }
   return signal?.aborted ? (signal.reason ?? err) : err;
 }
