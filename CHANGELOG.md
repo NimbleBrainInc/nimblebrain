@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+## [0.99.0] - 2026-12-20
+
+Every run executes on an agent worker: the in-process engine is gone and the runtime makes no model call of its own (ADR-0088). **Read [Upgrading from v0.98.x](#upgrading-from-v098x) if you self-host.**
+
+### Upgrading from v0.98.x
+
+- **Docker Compose or `npx nimblebrain`:** `npx nimblebrain update` (or this release's `docker-compose.yml`) runs the `nimblebrain-agent` worker beside the runtime; nothing else to set.
+- **The runtime image alone, `bun run start`, or your own orchestration:** run a worker and point the runtime at it (`NB_AGENT_RUNTIME=nimblebrain-agent`, `NB_AGENT_RUNTIME_URL`), with the worker's `NB_AGENT_AUTH_JWKS_URL` set to the runtime's `/.well-known/run-keys.json` ([docs](https://docs.nimblebrain.ai/deploy/docker/#the-agent-worker)). Without one the runtime refuses to start and says so.
+- **Budgeted runs** (spend accounts, `runs.maxRunInputTokens`) need a model gateway that enforces grants.
+
 ### Breaking
 
 - The runtime refuses to start without an agent worker: set `NB_AGENT_RUNTIME` and `NB_AGENT_RUNTIME_URL`, or `execution` in `nimblebrain.json` (the Compose file and dev launchers start one) (ADR-0088, [docs](https://docs.nimblebrain.ai/config/nimblebrain-json/#execution)).
@@ -26,6 +36,7 @@
 
 ### Fixed
 
+- Runs on the worker use `nimblebrain-agent` v0.8.1: a title or history fold no longer carries the final-step reminder, the reminder rides the last tool result (some providers refuse a user message after a tool result), and a tool call may run up to 30 minutes, reset by progress, instead of failing at 60 seconds.
 - A `.csv` attached or uploaded from a browser on Windows with Excel installed is taken in as `text/csv`. The browser sends it as `application/vnd.ms-excel`, a type the allowlist refuses.
 
 ### Removed
