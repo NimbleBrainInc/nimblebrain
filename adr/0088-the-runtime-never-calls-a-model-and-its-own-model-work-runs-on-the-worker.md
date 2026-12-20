@@ -1,6 +1,6 @@
 # 0088. The runtime never calls a model, and its own model work runs on the worker
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-19
 - Serves: orchestrate remote MCP, secure RBAC
 - Amends: [ADR-0086](./0086-the-native-engine-is-removed-once-every-installation-runs-a-worker-and-the-ledger-keeps-the-agents-report.md) (what removing the in-process engine takes, and in what order), [ADR-0082](./0082-the-runtime-decides-and-records-every-run-and-a-worker-pool-runs-every-turn.md) (the door's own model calls leave the runtime's model client)
