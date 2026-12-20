@@ -238,7 +238,9 @@ function render(result: Ok | Failure, json: boolean, cli: string, command?: stri
       ? openLines(result)
       : command === "use"
         ? useLines(result)
-        : genericLines(result);
+        : command === "logs"
+          ? logsLines(result)
+          : genericLines(result);
   return { stdout: `${lines.join("\n")}\n`, code };
 }
 
@@ -351,6 +353,12 @@ function openLines(r: Ok): string[] {
       ? `  Opened ${String(r.url)} in your browser.`
       : `  Open ${String(r.url)} in your browser; none could be started here.`,
   ];
+}
+
+/** `logs`' answer as Compose printed it: one row per line, prefix and all. */
+function logsLines(r: Ok): string[] {
+  const lines = r.lines as string[];
+  return lines.length > 0 ? lines : ["  no log lines yet"];
 }
 
 /** Whether a coding agent is connected, and whether it has the skill, or how to connect one by hand. */
