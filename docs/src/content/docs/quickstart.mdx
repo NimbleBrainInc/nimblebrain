@@ -66,7 +66,7 @@ One command does all of this: `npx nimblebrain` checks your machine, starts Nimb
          - internal
 
      agent:
-       image: ghcr.io/nimblebraininc/nimblebrain-agent:v0.8.0
+       image: ghcr.io/nimblebraininc/nimblebrain-agent:v0.8.1
        restart: unless-stopped
        environment:
          - NB_AGENT_AUTH_JWKS_URL=http://platform:27247/.well-known/run-keys.json
