@@ -36,6 +36,9 @@ function logToolDone(data: ToolDonePayload): void {
 
 /** Logs an LLM call completion with token usage and latency. */
 function logLlmDone(data: LlmDonePayload): void {
+  // A transcript segment of an external agent's turn is not a call; the calls
+  // it reported arrive as their own `llm.done`.
+  if (data.transcriptOnly) return;
   // Append TTFT only when present — an empty completion has no first-output
   // timestamp, and `Math.round(undefined)` would print `NaNms ttft`.
   const ttft = data.ttftMs !== undefined ? `, ${Math.round(data.ttftMs)}ms ttft` : "";

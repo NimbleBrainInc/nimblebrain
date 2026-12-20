@@ -112,6 +112,23 @@ describe("logs", () => {
     });
     expect((await json(["logs"], m)).body.lines).toEqual(["a"]);
   });
+
+  test("print one row per line in text mode, as Compose printed them", async () => {
+    const out = "platform-1  | a, b\nagent-1  | c\n\nplatform-1  | d\n";
+    const m = installed(AGENT_COMPOSE, {
+      exec: { "docker compose logs --no-color --tail 100 platform agent": ok(out) },
+    });
+    const { stdout, code } = await run(["logs"], m.deps);
+    expect(code).toBe(0);
+    expect(stdout).toBe("platform-1  | a, b\nagent-1  | c\nplatform-1  | d\n");
+  });
+
+  test("say there are none in text mode when Compose printed nothing", async () => {
+    const m = installed(NO_AGENT_COMPOSE, {
+      exec: { "docker compose logs --no-color --tail 100 platform": ok("") },
+    });
+    expect((await run(["logs"], m.deps)).stdout).toBe("  no log lines yet\n");
+  });
 });
 
 describe("status", () => {

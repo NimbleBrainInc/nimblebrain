@@ -41,4 +41,8 @@ describe("llm.done console line", () => {
     // positions is unaffected.
     expect(line.indexOf("est")).toBeGreaterThan(line.indexOf("ttft"));
   });
+
+  it("prints nothing for a transcript-only record, which is not a call", () => {
+    expect(emitLlmDone({ transcriptOnly: true })).toBe("");
+  });
 });
