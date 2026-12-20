@@ -140,7 +140,9 @@ describe("questions about a ledger in Files", () => {
     const result = await ask(
       "Draw me a bar chart of net expense (debits minus credits) by month from my 2026 general ledger. Count journal entries only: leave out the opening balance, the subtotals and the total.",
     );
-    const chart = result.toolCalls.find((c) => c.name === "datasets__chart" && c.ok);
+    // The last call is the one that drew: a call to a tool not yet loaded answers the tool's
+    // instructions, and that counts as a call that succeeded.
+    const chart = result.toolCalls.findLast((c) => c.name === "datasets__chart" && c.ok);
     if (!chart) throw new Error(`no datasets__chart call succeeded:\n${calls(result)}`);
     // The call's text is the rows the chart drew: a row a month, each with that month's net.
     const drawn = JSON.parse(chart.output) as { rows: Array<Array<string | null>> };
