@@ -1,6 +1,6 @@
-import { textContent } from "../engine/content-helpers.ts";
-import type { ToolPromotionControls, ToolPromotionResult, ToolResult } from "../engine/types.ts";
 import { ManageToolsInput } from "../platform/schemas/manage-tools.ts";
+import { textContent } from "../run/content-helpers.ts";
+import type { ToolPromotionControls, ToolPromotionResult, ToolResult } from "../run/types.ts";
 import { type InProcessTool, typedTool } from "./in-process-app.ts";
 
 interface BatchResult {

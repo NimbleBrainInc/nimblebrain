@@ -2,7 +2,6 @@ import { describe, expect, test } from "bun:test";
 import type * as acp from "@agentclientprotocol/sdk/unstable";
 import { RequestError } from "@agentclientprotocol/sdk/unstable";
 import { StaticToolRouter } from "../../../src/adapters/static-router.ts";
-import type { EngineEvent } from "../../../src/engine/types.ts";
 import { createAcpRuntime } from "../../../src/execution/acp/acp-runtime.ts";
 import type { AcpDriver, AcpSessionPlan } from "../../../src/execution/acp/driver.ts";
 import {
@@ -14,7 +13,9 @@ import { AGENT_CONTRACT_META_KEY } from "../../../src/execution/acp/drivers/nimb
 import { AgentRuntimeError } from "../../../src/execution/agent-runtime-error.ts";
 import type { ResolvedRun } from "../../../src/execution/types.ts";
 import { MODEL_GATEWAY_BUDGET_ACCOUNT } from "../../../src/model/gateway-refusal.ts";
+import { ModelAuthError, ModelProviderNotConfiguredError } from "../../../src/model/model-auth.ts";
 import { type ProviderEndpoint, providerEndpoints } from "../../../src/model/registry.ts";
+import type { EngineEvent } from "../../../src/run/types.ts";
 import { rejectionOf } from "../../helpers/acp/rejection.ts";
 import {
   emptyLog,
@@ -278,13 +279,20 @@ describe("providers without a gateway", () => {
     expect(log.providerCalls.map((c) => c.method)).toEqual(["set"]);
   });
 
-  test("turns off every provider when the installation configured none", async () => {
+  test("turns off every provider when the installation configured none, and fails the run naming the fix", async () => {
     const { result, log } = await execute(
       { providers: [provider("anthropic", ["anthropic"])] },
       { providerEndpoints: {} },
     );
-    await result;
+    const refusal = await rejectionOf(result);
     expect(log.providerCalls).toEqual([{ method: "disable", params: { providerId: "anthropic" } }]);
+    expect(refusal).toBeInstanceOf(ModelProviderNotConfiguredError);
+    expect(refusal).toMatchObject({
+      code: "model_auth_failed",
+      message: expect.stringContaining("No model provider is configured"),
+    });
+    // The agent was never asked to run the turn.
+    expect(log.prompts).toEqual([]);
   });
 
   test("refuses the run when the agent requires a provider the installation has not configured", async () => {
@@ -409,6 +417,72 @@ describe("a model call the gateway refused for a spent run budget", () => {
   });
 });
 
+describe("a model call the provider refused for the installation's key", () => {
+  const INSTALLED = {
+    anthropic: { baseURL: "https://api.anthropic.com/v1", headers: { "x-api-key": "k" } },
+  };
+  const failing = (status: number, reason: string) => () =>
+    new RequestError(-32603, `Internal error: model call failed with status ${status}`, {
+      [AGENT_MODEL_ERROR_KEY]: { status, reason },
+    });
+
+  async function failedTurn(
+    failTurn: () => unknown,
+    access: { modelGateway?: string; providerEndpoints?: Record<string, ProviderEndpoint> },
+    model = "anthropic:claude-sonnet-4-6",
+  ) {
+    const providers = [provider("anthropic", ["anthropic"]), provider("google", ["gemini"])];
+    const runtime = createAcpRuntime(
+      "std",
+      createNimbleBrainAgentDriver(),
+      scriptedConnection({
+        script: () => [{ text: "x" }],
+        providers,
+        failTurn,
+        initMeta: { [AGENT_CONTRACT_META_KEY]: "1.0" },
+      }),
+      access,
+    );
+    const events: EngineEvent[] = [];
+    const result = runtime.execute(resolvedRun({ config: { ...resolvedRun().config, model } }), {
+      tools: new StaticToolRouter([], () => ({ content: [], isError: false })),
+      events: { emit: (e) => events.push(e) },
+      billSummary: () => {},
+    });
+    return { error: await rejectionOf(result), events };
+  }
+
+  test("fails as model_auth_failed naming the provider, so the chat says to set a key", async () => {
+    const { error, events } = await failedTurn(failing(401, "invalid x-api-key"), {
+      providerEndpoints: INSTALLED,
+    });
+    expect(error).toBeInstanceOf(ModelAuthError);
+    expect(error).toMatchObject({
+      code: "model_auth_failed",
+      message: expect.stringContaining("Set one for anthropic"),
+    });
+    expect(events.map((e) => e.type)).toContain("run.error");
+  });
+
+  test("reads Gemini's 400 API_KEY_INVALID as the same refusal", async () => {
+    const { error } = await failedTurn(
+      failing(400, "API_KEY_INVALID"),
+      { providerEndpoints: { google: { baseURL: "https://g.example/v1beta", headers: {} } } },
+      "google:gemini-3-pro",
+    );
+    expect(error).toBeInstanceOf(ModelAuthError);
+  });
+
+  test("leaves a 401 through the gateway, and any other status, as the agent reported it", async () => {
+    const viaGateway = await failedTurn(failing(401, "bad credential"), {
+      modelGateway: GATEWAY,
+    });
+    expect(viaGateway.error).not.toBeInstanceOf(ModelAuthError);
+    const other = await failedTurn(failing(500, "overloaded"), { providerEndpoints: INSTALLED });
+    expect(other.error).not.toBeInstanceOf(ModelAuthError);
+  });
+});
+
 describe("an agent that speaks another major of nimblebrain-agent's contract", () => {
   test("is refused before any session opens, as agent_contract_mismatch", async () => {
     const events: EngineEvent[] = [];
@@ -486,7 +560,7 @@ describe("the run's model, through the session's model option", () => {
   // A driver that declares the provider its agent runs; only for such an agent is the model chosen.
   const choosing: AcpDriver = {
     ...scriptedDriver(),
-    capabilities: { spendGate: false, modelProvider: "anthropic" },
+    capabilities: { modelProvider: "anthropic" },
   };
 
   test("is set when the agent takes it, and left alone when it is already current", async () => {

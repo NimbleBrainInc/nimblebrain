@@ -1,5 +1,5 @@
-import type { ToolResult } from "../../engine/types.ts";
 import { log } from "../../observability/log.ts";
+import type { ToolResult } from "../../run/types.ts";
 import type { ToolSource } from "../../tools/types.ts";
 import { type AccountLookup, isRecord } from "../catalog/account-lookup.ts";
 

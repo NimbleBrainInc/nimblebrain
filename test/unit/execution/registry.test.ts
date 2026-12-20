@@ -4,14 +4,12 @@ import {
   type AgentRuntimeDeps,
   assertPoolable,
   createAgentRuntimes,
-  needsConnectionCredential,
+  NO_AGENT_RUNTIME_MESSAGE,
 } from "../../../src/execution/registry.ts";
 import type { AgentRuntime } from "../../../src/execution/types.ts";
-import { createEchoModel } from "../../helpers/echo-model.ts";
 
 const signed = () => "connection-jwt";
 const deps = (over: Partial<AgentRuntimeDeps> = {}): AgentRuntimeDeps => ({
-  resolveModel: () => createEchoModel(),
   connectionCredential: signed,
   dev: false,
   ...over,
@@ -20,7 +18,7 @@ const deps = (over: Partial<AgentRuntimeDeps> = {}): AgentRuntimeDeps => ({
 function stubRuntime(id: string): AgentRuntime {
   return {
     id,
-    capabilities: { spendGate: false, usage: "reported", promotesTools: false },
+    capabilities: { usage: "reported", promotesTools: false },
     execute: () => Promise.reject(new Error("not run")),
   };
 }
@@ -41,29 +39,49 @@ const pooled = (over: Partial<ExecutionConfig> = {}): ExecutionConfig => ({
 });
 
 describe("createAgentRuntimes", () => {
-  test("selects a supplied runtime by id, and native by default", () => {
-    const runtimes = createAgentRuntimes(undefined, [stubRuntime("scripted")], deps());
+  test("selects a supplied runtime by id", () => {
+    const runtimes = createAgentRuntimes(
+      { default: "scripted" },
+      [stubRuntime("scripted")],
+      deps(),
+    );
     expect(runtimes.select("scripted").id).toBe("scripted");
-    expect(runtimes.select(undefined).id).toBe("native");
   });
 
-  test("rejects two runtimes with the same id, or one named native", () => {
-    expect(() =>
-      createAgentRuntimes(undefined, [stubRuntime("scripted"), stubRuntime("scripted")], deps()),
-    ).toThrow('execution.runtimes: "scripted" is named twice');
-    expect(() => createAgentRuntimes(undefined, [stubRuntime("native")], deps())).toThrow(
-      '"native" is named twice',
+  test("refuses the boot with no default runtime, naming how to name a worker", () => {
+    for (const config of [undefined, {}, pooled()]) {
+      expect(() => createAgentRuntimes(config, [stubRuntime("scripted")], deps())).toThrow(
+        NO_AGENT_RUNTIME_MESSAGE,
+      );
+    }
+    expect(NO_AGENT_RUNTIME_MESSAGE).toContain("NB_AGENT_RUNTIME");
+    expect(NO_AGENT_RUNTIME_MESSAGE).toContain("execution in nimblebrain.json");
+  });
+
+  test("refuses execution.default native, the removed in-process engine, as a boot with no worker", () => {
+    expect(() => createAgentRuntimes(pooled({ default: "native" }), [], deps())).toThrow(
+      NO_AGENT_RUNTIME_MESSAGE,
     );
+  });
+
+  test("rejects two runtimes with the same id", () => {
+    expect(() =>
+      createAgentRuntimes(
+        { default: "scripted" },
+        [stubRuntime("scripted"), stubRuntime("scripted")],
+        deps(),
+      ),
+    ).toThrow('execution.runtimes: "scripted" is named twice');
     expect(() => createAgentRuntimes(pooled(), [stubRuntime("pool")], deps())).toThrow(
       '"pool" is named twice',
     );
   });
 
-  test("builds a configured worker as an ACP runtime that takes a session credential and holds no spend gate", () => {
+  test("builds a configured worker as an ACP runtime that takes a session credential", () => {
     const runtimes = createAgentRuntimes(pooled({ default: "pool" }), [], deps());
     expect(runtimes.select("pool")).toMatchObject({
       id: "pool",
-      capabilities: { spendGate: false, modelCredential: "session", usage: "reported" },
+      capabilities: { modelCredential: "session", usage: "reported" },
     });
   });
 
@@ -84,43 +102,31 @@ describe("a configured worker, at boot", () => {
     expect(runtimes.select("pool").id).toBe("pool");
   });
 
-  test("needs no model gateway under the dev identity provider", () => {
+  test("needs no model gateway", () => {
     const runtimes = createAgentRuntimes(
-      pooled({ modelGateway: undefined }),
+      pooled({ modelGateway: undefined, default: "pool" }),
       [],
-      deps({ connectionCredential: null, dev: true }),
+      deps({ dev: true }),
     );
     expect(runtimes.select("pool").id).toBe("pool");
   });
 
-  test("needs the run key outside the dev identity provider", () => {
-    expect(() =>
-      createAgentRuntimes(
-        pooled({ modelGateway: undefined }),
-        [],
-        deps({ connectionCredential: null }),
-      ),
-    ).toThrow(/needs the installation's run key to sign the connection credential/);
-  });
-
-  test("a model gateway needs the run key, which mints the turn's credential, even in dev", () => {
-    expect(() =>
-      createAgentRuntimes(pooled(), [], deps({ connectionCredential: null, dev: true })),
-    ).toThrow(/modelGateway needs the installation's run key/);
-  });
-
-  test("in dev, a worker on the developer's machine needs neither", () => {
+  test("in dev, a worker on the developer's machine boots", () => {
     const runtimes = createAgentRuntimes(
-      { runtimes: { local: worker({ url: "http://127.0.0.1:8080/acp" }) } },
+      { default: "local", runtimes: { local: worker({ url: "http://127.0.0.1:8080/acp" }) } },
       [],
-      deps({ connectionCredential: null, dev: true }),
+      deps({ dev: true }),
     );
     expect(runtimes.select("local").id).toBe("local");
   });
 
-  test("a gateway with no runtimes configured is not checked", () => {
+  test("a gateway with only a supplied runtime boots", () => {
     expect(() =>
-      createAgentRuntimes({ modelGateway: GATEWAY }, [], deps({ connectionCredential: null })),
+      createAgentRuntimes(
+        { modelGateway: GATEWAY, default: "scripted" },
+        [stubRuntime("scripted")],
+        deps(),
+      ),
     ).not.toThrow();
   });
 
@@ -159,40 +165,16 @@ describe("a subscription CLI worker", () => {
     ).toThrow(/bills one person's subscription, so it runs only under the dev identity provider/);
   });
 
-  test("under dev, records its runs under its own model and holds no spend gate", () => {
-    const runtimes = createAgentRuntimes(
-      cli("claude-code"),
-      [],
-      deps({ dev: true, connectionCredential: null }),
-    );
+  test("under dev, records its runs under its own model", () => {
+    const runtimes = createAgentRuntimes(cli("claude-code"), [], deps({ dev: true }));
     expect(runtimes.select("claude-code").capabilities).toMatchObject({
-      spendGate: false,
       ownModel: "claude-code-subscription",
       usage: "reported",
     });
   });
 
   test("under dev, Codex boots although it keeps a shell of its own", () => {
-    const runtimes = createAgentRuntimes(
-      cli("codex"),
-      [],
-      deps({ dev: true, connectionCredential: null }),
-    );
+    const runtimes = createAgentRuntimes(cli("codex"), [], deps({ dev: true }));
     expect(runtimes.select("codex").capabilities.ownModel).toBe("codex-subscription");
-  });
-});
-
-describe("needsConnectionCredential", () => {
-  const only = (entry: AgentRuntimeConfig): ExecutionConfig => ({ runtimes: { w: entry } });
-
-  test("a worker needs one, under any identity provider", () => {
-    expect(needsConnectionCredential(only(worker()))).toBe(true);
-  });
-
-  test("no worker, or only a subscription CLI, needs none", () => {
-    expect(needsConnectionCredential(undefined)).toBe(false);
-    expect(needsConnectionCredential({})).toBe(false);
-    expect(needsConnectionCredential(only(worker({ driver: "claude-code" })))).toBe(false);
-    expect(needsConnectionCredential(only(worker({ driver: "codex" })))).toBe(false);
   });
 });

@@ -14,10 +14,10 @@
  */
 
 import { afterEach, describe, expect, test } from "bun:test";
-import { A2UI_EXTENSION_ID } from "../../src/engine/call-view.ts";
-import { textContent } from "../../src/engine/content-helpers.ts";
 import { HOST_RESOURCES_CAPABILITY_KEY } from "../../src/host-resources/capability.ts";
 import { VIEW_CATALOG_IDS } from "../../src/platform/views/catalogs.ts";
+import { A2UI_EXTENSION_ID } from "../../src/run/call-view.ts";
+import { textContent } from "../../src/run/content-helpers.ts";
 import { FACETS_EXTENSION_ID } from "../../src/services/facets-extension.ts";
 import { SKILLS_EXTENSION_ID } from "../../src/skills/skills-extension.ts";
 import { APPS_EXTENSION_ID, MCP_APP_MIME_TYPE } from "../../src/tools/apps-extension.ts";

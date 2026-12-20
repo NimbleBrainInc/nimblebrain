@@ -1,40 +1,43 @@
 /**
- * The runtimes an installation can execute runs on, built once at boot. The
- * native engine is always present; each external runtime `execution.runtimes`
- * configures is an agent worker the runtime dials (ADR-0057); an embedder or a
- * test may hand in more (`RuntimeConfig.agentRuntimes`).
+ * The runtimes an installation can execute runs on, built once at boot. Each
+ * runtime `execution.runtimes` configures is an agent worker the runtime dials
+ * (ADR-0057); an embedder or a test may hand in more
+ * (`RuntimeConfig.agentRuntimes`). The runtime never runs a model itself
+ * (ADR-0088), so a boot with no worker named as the default is refused.
  */
 
-import type { LanguageModelV4 } from "@ai-sdk/provider";
-import type { AgentRuntimeConfig, ExecutionConfig } from "../config/execution.ts";
+import {
+  type AgentRuntimeConfig,
+  type ExecutionConfig,
+  NO_AGENT_RUNTIME_MESSAGE,
+  REMOVED_RUNTIME,
+} from "../config/execution.ts";
+
+export { NO_AGENT_RUNTIME_MESSAGE };
+
 import type { ProviderEndpoint } from "../model/registry.ts";
 import { type AcpRuntimeOptions, createAcpRuntime } from "./acp/acp-runtime.ts";
 import type { AcpDriver } from "./acp/driver.ts";
 import { createNimbleBrainAgentDriver } from "./acp/drivers/nimblebrain-agent.ts";
 import { createSubscriptionCliDriver } from "./acp/drivers/subscription-cli.ts";
 import { createHttpConnection } from "./acp/http-connection.ts";
-import { createNativeRuntime, NATIVE_RUNTIME_ID } from "./native-runtime.ts";
 import type { AgentRuntime } from "./types.ts";
 
 export interface AgentRuntimes {
   /**
-   * The runtime `execution.default` names (`native` when unset). Read per
-   * run, so changing the default retargets the next run.
+   * The runtime `execution.default` names. Read per run, so changing the
+   * default retargets the next run.
    */
   select(defaultId: string | undefined): AgentRuntime;
 }
 
 export interface AgentRuntimeDeps {
-  resolveModel(model: string): LanguageModelV4;
+  /** Mints the credential presented to a worker on every request, signed with the run key. */
+  connectionCredential: () => string;
   /**
-   * Mints the credential presented to an external worker on every request,
-   * or null where the installation has no run key.
-   */
-  connectionCredential: (() => string) | null;
-  /**
-   * Whether the instance runs the `dev` identity provider: the one case an
-   * external runtime may run without a run key, against a worker on the
-   * developer's own machine (ADR-0057).
+   * Whether the instance runs the `dev` identity provider: the only one under
+   * which a subscription CLI's worker may run, since it bills one person's
+   * subscription, and under which it is not a shared pool (ADR-0057).
    */
   dev: boolean;
   /**
@@ -47,18 +50,27 @@ export interface AgentRuntimeDeps {
 }
 
 /**
+ * Refuse a boot that names no default runtime, before anything is read, made
+ * or stored: `execution.default` is how every installation names its worker.
+ */
+export function assertDefaultRuntimeNamed(config: { default?: unknown } | undefined): void {
+  if (config?.default === undefined || config.default === REMOVED_RUNTIME) {
+    throw new Error(NO_AGENT_RUNTIME_MESSAGE);
+  }
+}
+
+/**
  * Index every runtime. Throws when a configured runtime cannot run as
- * configured, or when `execution.default` names a runtime that does not
- * exist: a misconfiguration fails the boot, not the first run.
+ * configured, when no runtime is the default, or when `execution.default`
+ * names a runtime that does not exist: a misconfiguration fails the boot, not
+ * the first run.
  */
 export function createAgentRuntimes(
   config: ExecutionConfig | undefined,
   injected: AgentRuntime[],
   deps: AgentRuntimeDeps,
 ): AgentRuntimes {
-  const runtimes = new Map<string, AgentRuntime>([
-    [NATIVE_RUNTIME_ID, createNativeRuntime(deps.resolveModel)],
-  ]);
+  const runtimes = new Map<string, AgentRuntime>();
   const add = (runtime: AgentRuntime) => {
     if (runtimes.has(runtime.id)) {
       throw new Error(`execution.runtimes: "${runtime.id}" is named twice`);
@@ -66,7 +78,7 @@ export function createAgentRuntimes(
     runtimes.set(runtime.id, runtime);
   };
   const entries = Object.entries(config?.runtimes ?? {});
-  if (entries.length > 0) assertRunnable(config ?? {}, deps);
+  assertGatewayUrl(config?.modelGateway);
   for (const [id, entry] of entries) {
     if (!isHttpUrl(entry.url))
       throw new Error(`execution.runtimes.${id}.url must be an http(s) URL`);
@@ -88,10 +100,13 @@ export function createAgentRuntimes(
   for (const runtime of injected) add(runtime);
 
   const select = (defaultId: string | undefined): AgentRuntime => {
-    const id = defaultId ?? NATIVE_RUNTIME_ID;
-    const runtime = runtimes.get(id);
+    // The in-process engine is gone: a default naming it is a boot with no worker.
+    if (defaultId === undefined || (defaultId === REMOVED_RUNTIME && !runtimes.has(defaultId))) {
+      throw new Error(NO_AGENT_RUNTIME_MESSAGE);
+    }
+    const runtime = runtimes.get(defaultId);
     if (!runtime)
-      throw new Error(`execution.default names "${id}", which is not a configured runtime`);
+      throw new Error(`execution.default names "${defaultId}", which is not a configured runtime`);
     return runtime;
   };
   select(config?.default);
@@ -136,40 +151,11 @@ function modelAccessFor(
   return { providerEndpoints: deps.providerEndpoints ?? {} };
 }
 
-/**
- * A worker accepts only a connection credential signed with the installation's
- * run key, so outside the dev identity provider external runtimes need it. A
- * gateway needs it too, since it mints the turn's model credential. Without a
- * gateway a worker reaches the installation's own providers (`modelAccessFor`).
- */
-function assertRunnable(config: ExecutionConfig, deps: AgentRuntimeDeps): void {
-  const gateway = config.modelGateway;
+/** Refuse a model gateway that is not an http(s) URL. */
+function assertGatewayUrl(gateway: string | undefined): void {
   if (gateway !== undefined && !isHttpUrl(gateway)) {
     throw new Error("execution.modelGateway must be an http(s) URL");
   }
-  if (gateway && !deps.connectionCredential) {
-    throw new Error(
-      "execution.modelGateway needs the installation's run key, which mints the turn's model credential",
-    );
-  }
-  if (deps.dev) return;
-  if (!deps.connectionCredential) {
-    throw new Error(
-      "execution.runtimes needs the installation's run key to sign the connection credential a worker checks; set it (the nimblebrain.run_key secret at instance scope)",
-    );
-  }
-}
-
-/**
- * Whether the configured runtimes need the run key to sign a connection
- * credential: any worker that is not a subscription CLI, under every identity
- * provider. A worker in a container serves no connection unchecked (it skips
- * the check only on loopback), and the Compose install runs the dev identity
- * provider, so dev needs the credential too. A subscription CLI's worker runs
- * on the person's loopback, checks nothing, and is refused outside dev.
- */
-export function needsConnectionCredential(config: ExecutionConfig | undefined): boolean {
-  return Object.values(config?.runtimes ?? {}).some((entry) => !isSubscriptionCli(entry));
 }
 
 /**

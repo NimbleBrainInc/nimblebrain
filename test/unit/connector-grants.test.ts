@@ -14,8 +14,6 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { NoopEventSink } from "../../src/adapters/noop-events.ts";
-import { StaticToolRouter } from "../../src/adapters/static-router.ts";
 import type { AccountLookup } from "../../src/connectors/catalog/account-lookup.ts";
 import type { ConnectorCatalog } from "../../src/connectors/catalog/catalog.ts";
 import type { ConnectorCatalogEntry } from "../../src/connectors/catalog/types.ts";
@@ -28,11 +26,10 @@ import type { ManagedConnectorRegistry } from "../../src/connectors/providers/re
 import type { ConnectorLifecycleManager } from "../../src/connectors/runtime/lifecycle.ts";
 import { slugifyServerName } from "../../src/connectors/runtime/paths.ts";
 import type { ConnectorInstance } from "../../src/connectors/runtime/types.ts";
-import { AgentEngine } from "../../src/engine/engine.ts";
-import { type EngineEvent, isModelVisible, type ToolSchema } from "../../src/engine/types.ts";
 import { IdentityConnectorStore } from "../../src/identity/connector-store.ts";
 import type { UserIdentity } from "../../src/identity/provider.ts";
 import { PermissionStore } from "../../src/permissions/permission-store.ts";
+import { type EngineEvent, isModelVisible } from "../../src/run/types.ts";
 import type { Runtime } from "../../src/runtime/runtime.ts";
 import {
   createManageConnectorsTool,
@@ -46,7 +43,6 @@ import {
   installTestCredentialStore,
   resetTestCredentialStore,
 } from "../helpers/credential-store.ts";
-import { createMockModel } from "../helpers/mock-model.ts";
 import { stub } from "../helpers/stub.ts";
 import { seedWorkspace } from "../helpers/test-workspace.ts";
 
@@ -797,61 +793,9 @@ describe("manage_connectors — only the owner grants (ADR-0069)", () => {
   });
 
   /** The tool as the chat door lists it: the `nb` source's wire name, its own schema and meta. */
-  function wireSchema(tool: Harness["tool"]): ToolSchema {
-    return {
-      name: "nb__manage_connectors",
-      description: tool.description,
-      inputSchema: tool.inputSchema,
-      ...(tool.meta ? { meta: tool.meta } : {}),
-    };
-  }
-
   test("the tool is app-only, so no door lists it to an agent", async () => {
     h = await buildHarness({ personalConnectors: ["granola"] });
     expect(isModelVisible(h.tool)).toBe(false);
-  });
-
-  test("a model's grant_connector is refused and writes no grant", async () => {
-    h = await buildHarness({ personalConnectors: ["granola"] });
-    let turns = 0;
-    const model = createMockModel(() => {
-      turns++;
-      if (turns > 1) return { content: [{ type: "text", text: "done" }] };
-      return {
-        content: [
-          {
-            type: "tool-call",
-            toolCallId: "call_grant",
-            toolName: "nb__manage_connectors",
-            input: JSON.stringify({
-              action: "grant_connector",
-              serverName: "granola",
-              wsId: SHARED_WS,
-            }),
-          },
-        ],
-        finishReason: "tool-calls",
-      };
-    });
-    let dispatched = 0;
-    const tool = h.tool;
-    const router = new StaticToolRouter([wireSchema(tool)], (call) => {
-      dispatched++;
-      return tool.handler(call.input);
-    });
-    const engine = new AgentEngine(model, router, new NoopEventSink());
-
-    const result = await engine.run(
-      { model: "test-model", maxIterations: 4, maxInputTokens: 500_000, maxOutputTokens: 16_384 },
-      "",
-      [{ role: "user", content: [{ type: "text", text: "turn on granola here" }] }],
-      [wireSchema(tool)],
-    );
-
-    expect(dispatched).toBe(0);
-    const call = result.toolCalls.find((c) => c.name === "nb__manage_connectors");
-    expect(call?.ok).toBe(false);
-    expect(await h.store.getConnectorGrants(ALICE.id, "granola")).toEqual([]);
   });
 
   test("the person's own client grants, and revokes", async () => {

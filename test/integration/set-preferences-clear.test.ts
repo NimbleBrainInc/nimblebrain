@@ -21,7 +21,7 @@ import { composeSystemPrompt } from "../../src/prompt/compose.ts";
 import { runWithRequestContext } from "../../src/runtime/request-context.ts";
 import { Runtime } from "../../src/runtime/runtime.ts";
 import { createCoreToolDefs } from "../../src/tools/core-source.ts";
-import { validateToolInput } from "../../src/tools/validate-input.ts";
+import { validateToolInput } from "../../src/util/validate-input.ts";
 import { onScriptedAgent } from "../helpers/acp/scripted-model-agent.ts";
 import { devProvider } from "../helpers/dev-provider.ts";
 import { provisionTestWorkspace } from "../helpers/test-workspace.ts";

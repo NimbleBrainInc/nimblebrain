@@ -18,6 +18,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DEV_IDENTITY } from "../../src/identity/providers/dev.ts";
 import { Runtime } from "../../src/runtime/runtime.ts";
+import { onPinnedAgent } from "../helpers/acp/nimblebrain-agent-driver.ts";
 import { devProvider } from "../helpers/dev-provider.ts";
 import { provisionTestWorkspace, TEST_WORKSPACE_ID } from "../helpers/test-workspace.ts";
 
@@ -50,18 +51,20 @@ beforeAll(async () => {
     },
   });
   mkdirSync(testDir, { recursive: true });
+  const localProviders = {
+    local: {
+      baseURL: `http://localhost:${server.port}/v1`,
+      models: ["m"],
+      contextWindow: 32_768,
+    },
+  };
   runtime = await Runtime.start({
     identityProvider: devProvider,
     logging: { disabled: true },
     workDir: testDir,
     telemetry: { enabled: false },
-    providers: {
-      local: {
-        baseURL: `http://localhost:${server.port}/v1`,
-        models: ["m"],
-        contextWindow: 32_768,
-      },
-    },
+    providers: localProviders,
+    ...onPinnedAgent(localProviders),
     models: { default: "local:m", fast: "local:m" },
   });
   await provisionTestWorkspace(runtime);

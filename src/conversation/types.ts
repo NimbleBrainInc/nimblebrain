@@ -1,12 +1,12 @@
-import type { ResourceLinkInfo } from "../engine/content-helpers.ts";
-import type { SchemaRead } from "../engine/schemas/events.ts";
+import type { PluginRequestAnswer } from "../platform/schemas/plugins.ts";
+import type { ResourceLinkInfo } from "../run/content-helpers.ts";
+import type { SchemaRead } from "../run/events.ts";
 import type {
   ContextAssembledSource,
   EventSink,
   SkillsLoadedEntry,
   TOOL_SCHEMA_PENDING,
-} from "../engine/types.ts";
-import type { PluginRequestAnswer } from "../platform/schemas/plugins.ts";
+} from "../run/types.ts";
 import type { Message, ProviderOptions, ResponseContent, TextPart } from "./message.ts";
 
 /** Re-exported for the runtime, which does not import `platform/` (AGENTS.md, Layering). */
@@ -18,7 +18,7 @@ import { CONTRACTS_DIR } from "../plugins/contracts.ts";
 import type { TokenUsage } from "../usage/types.ts";
 
 // Re-export so conversation-event consumers don't need to know these
-// originate in engine/types.ts. Engine emits them; conversation persists
+// originate in run/types.ts. Runtimes emit them; conversation persists
 // them; one definition keeps the wire shape from drifting.
 export type { ContextAssembledSource, SkillsLoadedEntry };
 

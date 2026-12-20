@@ -14,8 +14,8 @@
 import { describe, expect, it } from "bun:test";
 import type { Client } from "@modelcontextprotocol/client";
 import type { CallToolResult } from "@modelcontextprotocol/server";
-import type { EventSink } from "../../src/engine/types.ts";
-import { NON_ADVANCING_META_KEY } from "../../src/engine/types.ts";
+import type { EventSink } from "../../src/run/types.ts";
+import { NON_ADVANCING_META_KEY } from "../../src/run/types.ts";
 import { runWithRequestContext } from "../../src/runtime/request-context.ts";
 import { McpSource } from "../../src/tools/mcp-source.ts";
 import { USAGE_META_KEY } from "../../src/usage/tool-report.ts";

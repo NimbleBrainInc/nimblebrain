@@ -80,7 +80,7 @@ export const httpRequestDurationSeconds = new Histogram({
  * (the cache-cost story: a large `cache_read` next to small `fresh` is the
  * cheap-re-read pattern; a spike in `cache_write` is a prefix re-write). For
  * `cache_write`, `ttl` tiers the write by breakpoint stability: `1h` = the stable
- * prefix (system + tools), `5m` = the rolling history (see `model/cache-policy.ts`).
+ * prefix (system + tools), `5m` = the rolling history.
  * A high `cache_write{ttl="1h"}` rate is the smoking gun for a system-prompt prefix
  * rewritten every turn. `ttl="none"` on
  * non-write kinds. `sum`ing `kind="cache_write"` without grouping by `ttl` still
@@ -331,7 +331,7 @@ export const taskRunsTotal = new Counter({
 
 // ---------------------------------------------------------------------------
 // Agent runtimes (`src/execution/`) — the runtime a run executes on, and how
-// one that is not the native engine fails. No runtime, workspace or model
+// it fails. No runtime, workspace or model
 // label: one pod per tenant attributes the scrape, and `execution.default` is
 // one runtime per installation.
 // ---------------------------------------------------------------------------
@@ -380,8 +380,7 @@ export type AgentRuntimeFailureSource = (typeof AGENT_RUNTIME_FAILURE_SOURCES)[n
  * runtime emits when it fails: a turn's reaches the metrics sink (`source`
  * `turn`), an internal run's is counted by the door (`src/runtime/aux-run.ts`)
  * under its work. A run its own signal ended (a cancel, its deadline) records
- * no failure, so it is not counted; nor is a run on the native engine, whose
- * failures are `nb_llm_errors_total`'s. Every series starts at 0, so the first
+ * no failure, so it is not counted. Every series starts at 0, so the first
  * failure after boot moves `increase()`.
  */
 export const agentRuntimeFailuresTotal = new Counter({
@@ -404,33 +403,6 @@ export function recordAgentRuntimeFailure(
   const known = (AGENT_RUNTIME_FAILURE_CODES as readonly string[]).includes(code);
   agentRuntimeFailuresTotal.inc({ code: known ? code : "agent_other", source });
 }
-
-/** The run terms a default agent runtime may be unable to hold, for `nb_native_fallback_total`. */
-export const NATIVE_FALLBACK_TERMS = ["spend_accounts", "max_run_input_tokens"] as const;
-export type NativeFallbackTerm = (typeof NATIVE_FALLBACK_TERMS)[number];
-
-/**
- * Runs the door sent to the native runtime because the installation's default
- * (`execution.default`) cannot hold their terms, by the `term` it could not
- * hold: `spend_accounts` (the run names spend accounts) or
- * `max_run_input_tokens` (the run caps its input tokens). A runtime holds them
- * with a spend gate, or when its model calls cross a gateway that holds the
- * run to its grant. Only an installation with a gateway that does not hold it
- * falls back; without a gateway the door refuses the run
- * (`budget_needs_gateway`), which is not counted here.
- *
- * The retirement signal for the native path an agent-runtime installation keeps
- * only for these runs: once it reads 0 over a long window, nothing needs it.
- * An installation whose default is the native runtime never counts, since
- * nothing falls back there. Every term starts at 0.
- */
-export const nativeFallbackTotal = new Counter({
-  name: "nb_native_fallback_total",
-  help: "Runs sent to the native runtime because the default agent runtime cannot hold their terms, by term (spend_accounts, max_run_input_tokens).",
-  labelNames: ["term"] as const,
-  registers: [metricsRegistry],
-});
-for (const term of NATIVE_FALLBACK_TERMS) nativeFallbackTotal.inc({ term }, 0);
 
 /**
  * App-server notifications relayed to the server's own views, by outcome.

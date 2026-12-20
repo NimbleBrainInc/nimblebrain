@@ -1,35 +1,10 @@
 import type { HookDeclaration } from "../../hooks/types.ts";
 import type { NotificationsDeclaration } from "../../notifications/types.ts";
+import type { ConnectorUiMeta, PlacementDeclaration } from "../../run/event-fields.ts";
 import type { CredentialRef, CredentialValue } from "../../tools/credential-ref.ts";
 import type { Connection, ConnectionState } from "./connection.ts";
 
-/**
- * Declaration of a UI placement in the shell layout.
- *
- * Sidebar slot convention:
- *   "sidebar" (priority < 10)  → ungrouped core nav (Conversations, Files, Tasks)
- *   "sidebar" (priority >= 10) → grouped under "general"
- *   "sidebar.<group>"          → named group with label (e.g., "sidebar.apps" → "Apps")
- *   "sidebar.bottom"           → pinned to bottom zone
- *   "main"                     → app route (page content, not a nav item)
- *   "settings"                 → the component rendered on the connector's settings page.
- *                                Claims no navigation. The host renders the first by
- *                                priority; `route` and `label` are ignored.
- */
-export interface PlacementDeclaration {
-  /** Which slot this UI fills (e.g., "sidebar", "sidebar.apps", "sidebar.bottom", "main", "settings"). */
-  slot: string;
-  /** ui:// resource URI served by this MCP server. */
-  resourceUri: string;
-  /** Display priority within the slot (lower = higher). Default: 100. For sidebar: 0-9 = ungrouped core nav, 10+ = grouped. */
-  priority?: number;
-  /** Human-readable label (for sidebar items, tabs, etc.). */
-  label?: string;
-  /** Lucide icon name, shown on a `sidebar.bottom` entry. A connector's other sidebar entries show its catalog `icons`. */
-  icon?: string;
-  /** Route path. Registers as /app/<path> (or "/" for Home). Works in sidebar and main slots. */
-  route?: string;
-}
+export type { ConnectorUiMeta, PlacementDeclaration } from "../../run/event-fields.ts";
 
 /**
  * A delivery a server offers: one call of one of its own tools that a scheduled
@@ -64,11 +39,6 @@ export interface PlacementEntry extends PlacementDeclaration {
   priority: number; // Always resolved (defaults to 100)
   /** Workspace ID this placement belongs to (undefined = global/protected). */
   wsId?: string;
-}
-
-/** UI metadata stored on a connector entry (from the catalog's host block). */
-export interface ConnectorUiMeta {
-  placements?: PlacementDeclaration[];
 }
 
 /** Transport configuration for remote MCP servers (url-based connectors). */

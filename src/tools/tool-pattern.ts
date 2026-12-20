@@ -10,7 +10,7 @@
  * literally. It is the only thing separating the caller's own account from a
  * same-named workspace source, so `gmail__*` does not reach `my_gmail__send`.
  */
-import { CALL_TOOL_NAME } from "../engine/call-tool.ts";
+import { CALL_TOOL_NAME } from "../execution/call-tool.ts";
 
 /**
  * Whether `toolName` matches `pattern`.

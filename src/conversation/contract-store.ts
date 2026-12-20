@@ -62,7 +62,6 @@
  *   `events`, which tells a corrupted conversation from an absent one.
  */
 
-import type { EngineEvent, ToolResult } from "../engine/types.ts";
 import { reconstructMessages } from "../history/event-reconstructor.ts";
 import { log } from "../observability/log.ts";
 import {
@@ -70,6 +69,7 @@ import {
   ContractToolError,
   refuseAnswer,
 } from "../plugins/contract-answers.ts";
+import type { EngineEvent, ToolResult } from "../run/types.ts";
 import { ConversationCorruptedError } from "../runtime/errors.ts";
 import { assertNoBinaryPayloads } from "./binary-guard.ts";
 import { conversationEventOf, messageEvents } from "./events.ts";

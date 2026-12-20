@@ -4,11 +4,11 @@
  * A server offers a layout to a client that says it draws one, and writes it in
  * a catalog the client names. The host draws layouts with one renderer of its
  * own (`src/platform/views/`), so the claim is that renderer's catalogs and
- * nothing else. Which view a call has is `src/engine/call-view.ts`.
+ * nothing else. Which view a call has is `src/run/call-view.ts`.
  */
 
-import { A2UI_EXTENSION_ID } from "../engine/call-view.ts";
 import { VIEW_CATALOG_IDS } from "../platform/views/catalogs.ts";
+import { A2UI_EXTENSION_ID } from "../run/call-view.ts";
 
 /** The A2UI protocol version the renderer speaks, the key of its capabilities. */
 export const A2UI_PROTOCOL_VERSION = "1.0";

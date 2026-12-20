@@ -9,7 +9,7 @@
  * drops what they carried; it rewrites the prefix anyway.
  */
 import type { StoredMessage } from "../conversation/types.ts";
-import { unwrapCall } from "../engine/call-tool.ts";
+import { unwrapCall } from "../execution/call-tool.ts";
 
 export interface ConversationCarry {
   /** The text of each user message, oldest first. */

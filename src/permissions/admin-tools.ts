@@ -1,11 +1,11 @@
 import type { AdminToolsDeclaration } from "../connectors/catalog/types.ts";
 import type { HostManifestMeta } from "../connectors/runtime/types.ts";
-import { textContent } from "../engine/content-helpers.ts";
-import type { ToolResult } from "../engine/types.ts";
 import type { HookDeclaration } from "../hooks/types.ts";
 import type { UserIdentity } from "../identity/provider.ts";
 import { LIFECYCLE_EVENTS, type LifecycleBinding } from "../lifecycle/types.ts";
 import { log } from "../observability/log.ts";
+import { textContent } from "../run/content-helpers.ts";
+import type { ToolResult } from "../run/types.ts";
 import { summarizeToolNames } from "../tools/connector-surface.ts";
 import type { Tool } from "../tools/types.ts";
 import { splitInnerToolName } from "../util/tool-name.ts";

@@ -1,5 +1,5 @@
 /**
- * Tests for `src/engine/token-estimate.ts` — the part-aware pre-flight token
+ * Tests for `src/history/token-estimate.ts` — the part-aware pre-flight token
  * estimator that replaced `approxTokens(JSON.stringify(message))`.
  *
  * Regression anchor: a `file` part with `data: new Uint8Array(207_007)`
@@ -15,8 +15,8 @@ import {
   estimateMessageTokens,
   estimateToolDescriptionTokens,
   imageTokensFromDimensions,
-} from "../../src/engine/token-estimate.ts";
-import type { ToolSchema } from "../../src/engine/types.ts";
+} from "../../src/history/token-estimate.ts";
+import type { ToolSchema } from "../../src/run/types.ts";
 
 /** Build a minimal 1×1 PNG byte buffer so dimension decoding hits the PNG branch. */
 function makeTinyPng(): Uint8Array {

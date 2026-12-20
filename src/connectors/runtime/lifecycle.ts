@@ -8,12 +8,12 @@ import {
   type ManagedConnectorRegistry,
   managedConnectorRegistryOf,
 } from "../../connectors/providers/registry.ts";
-import type { EventSink } from "../../engine/types.ts";
 import type { ConnectorOwner } from "../../identity/connector-owner.ts";
 import { IdentityConnectorStore } from "../../identity/connector-store.ts";
 import { mcpClientMetadataUrl } from "../../oauth/client-metadata.ts";
 import { mcpAuthCallbackUrl } from "../../oauth/mcp-callback-url.ts";
 import { log } from "../../observability/log.ts";
+import type { EventSink } from "../../run/types.ts";
 import type { PlacementRegistry } from "../../runtime/placement-registry.ts";
 import {
   CONNECTOR_SKILLS_SUBDIR,

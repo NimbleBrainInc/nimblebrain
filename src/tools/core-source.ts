@@ -3,8 +3,6 @@ import { readFile, rename, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { artifactResolutionsTotal } from "../api/metrics.ts";
 import { OVERRIDE_WRITABLE_KEYS } from "../config/overrides.ts";
-import { structuredContent, textContent } from "../engine/content-helpers.ts";
-import type { ThinkingEffort, ToolResult } from "../engine/types.ts";
 import {
   type ArtifactListItem,
   type ArtifactListOptions,
@@ -19,6 +17,8 @@ import type { UserPreferences } from "../identity/user.ts";
 import { getAvailableModels, isModelAllowed, isModelInPolicy } from "../model/catalog.ts";
 import { unqualifiedModelIdError } from "../model/model-id.ts";
 import { isModelSlot, MODEL_SLOTS } from "../model/slots.ts";
+import { structuredContent, textContent } from "../run/content-helpers.ts";
+import type { ThinkingEffort, ToolResult } from "../run/types.ts";
 import type { Runtime } from "../runtime/runtime.ts";
 import { TelemetryLockedError } from "../telemetry/manager.ts";
 import { type InProcessTool, READ_ONLY, typedTool } from "./in-process-app.ts";
@@ -460,10 +460,9 @@ function renderAboutText(about: AboutOutput): string {
 
 /** Who holds a run with a spend budget, as `nb__about` and the About tab say it. */
 const BUDGETED_RUNS_TEXT: Record<AboutOutput["budgetedRuns"], string> = {
-  runtime: "held by the agent runtime",
   gateway: "held by the model gateway",
-  native: "run on the native engine",
-  refused: "refused until a model gateway is configured",
+  no_grants: "refused: the model gateway does not hold them to a grant",
+  no_gateway: "refused until a model gateway is configured",
 };
 
 function renderAboutProbe(title: string, probe: AboutProbe): string {
@@ -822,7 +821,7 @@ export function createCoreToolDefs(runtime: Runtime): InProcessTool[] {
       name: "about",
       annotations: READ_ONLY,
       description:
-        "Describe what runs this installation's turns, asked live: the default agent runtime (the native engine, or a worker's agent with its name and version, the contract version it announces, and whether this runtime admits it or it is not answering), whether a model gateway is configured and enforces a run's grant, and who holds a run with a spend budget (the agent runtime, the gateway, the native engine, or nobody, so it is refused). Names no URL or host. Read by the org settings About tab.",
+        "Describe what runs this installation's turns, asked live: the default agent runtime (a worker's agent with its name and version, the contract version it announces, and whether this runtime admits it or it is not answering), whether a model gateway is configured and enforces a run's grant, and who holds a run with a spend budget (the gateway, or nobody, so it is refused). Names no URL or host. Read by the org settings About tab.",
       meta: { ui: { visibility: ["app"] }, ...WORKSPACE_OPTIONAL_META },
       inputSchema: AboutInput,
       outputSchema: AboutOutput,

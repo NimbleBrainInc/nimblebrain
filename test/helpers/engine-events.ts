@@ -12,8 +12,8 @@ import type {
   LlmDonePayload,
   RunStartPayload,
   ToolDonePayload,
-} from "../../src/engine/schemas/events.ts";
-import type { EngineEvent, EngineEventOf, EngineEventType } from "../../src/engine/types.ts";
+} from "../../src/run/events.ts";
+import type { EngineEvent, EngineEventOf, EngineEventType } from "../../src/run/types.ts";
 
 /** An event of type `K` with its catalog payload. */
 export function engineEvent<K extends EngineEventType>(

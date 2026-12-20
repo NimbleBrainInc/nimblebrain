@@ -1,6 +1,5 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import { artifactResolutionsTotal } from "../../../src/api/metrics.ts";
-import type { ToolResult } from "../../../src/engine/types.ts";
 import type { ArtifactResolver } from "../../../src/host-resources/artifacts/artifact-resolver.ts";
 import {
   ArtifactNotFoundError,
@@ -8,6 +7,7 @@ import {
   InvalidArtifactUriError,
   setArtifactResolver,
 } from "../../../src/host-resources/artifacts/index.ts";
+import type { ToolResult } from "../../../src/run/types.ts";
 import type { Runtime } from "../../../src/runtime/runtime.ts";
 import { createCoreToolDefs } from "../../../src/tools/core-source.ts";
 import { stub } from "../../helpers/stub.ts";

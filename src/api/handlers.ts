@@ -3,7 +3,6 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { isToolEnabled, isToolVisibleToRole, type ResolvedFeatures } from "../config/features.ts";
 import { CONVERSATION_ID_RE } from "../conversation/types.ts";
-import type { EventSink, ToolResult } from "../engine/types.ts";
 import { FILE_URI_SCHEME } from "../files/uri.ts";
 import {
   ArtifactNotFoundError,
@@ -26,6 +25,7 @@ import { ModelNotQualifiedError } from "../model/model-id.ts";
 import { publicOrigin } from "../oauth/public-origin.ts";
 import { log } from "../observability/log.ts";
 import { resolveGrantedPersonalConnector } from "../orchestrator/index.ts";
+import type { EventSink, ToolResult } from "../run/types.ts";
 import {
   ConversationAccessDeniedError,
   ConversationCorruptedError,
@@ -36,17 +36,17 @@ import {
 import { type RequestContext, runWithRequestContext } from "../runtime/request-context.ts";
 import type { Runtime } from "../runtime/runtime.ts";
 import type { ChatRequest } from "../runtime/types.ts";
-import { coerceInputForSchema } from "../tools/coerce-input.ts";
 import { isPersonalConnectorName, personalConnectorServerName } from "../tools/identity-sources.ts";
 import { parseNamespacedSourceName } from "../tools/namespace.ts";
 import { preferenceDefaults } from "../tools/preferences.ts";
 import type { ToolRegistry } from "../tools/registry.ts";
 import type { ResourceData, ToolSource } from "../tools/types.ts";
-import { validateToolInput } from "../tools/validate-input.ts";
 import { isWorkspaceOptional } from "../tools/workspace-optional.ts";
 import { readUsageReport } from "../usage/tool-report.ts";
 import { bytesToBase64 } from "../util/base64.ts";
+import { coerceInputForSchema } from "../util/coerce-input.ts";
 import { splitInnerToolName } from "../util/tool-name.ts";
+import { validateToolInput } from "../util/validate-input.ts";
 import { ensureUserWorkspace } from "../workspace/provisioning.ts";
 import type { WorkspaceStore } from "../workspace/workspace-store.ts";
 import type { SseEventManager } from "./events.ts";
@@ -840,7 +840,7 @@ function normalizeRestToolName(tool: string, server: string): string {
 
 /**
  * Validate a REST tools/call against the source's declared JSON Schema, coercing
- * nested string-encoded values first (see src/tools/coerce-input.ts). Returns the
+ * nested string-encoded values first (see src/util/coerce-input.ts). Returns the
  * coerced arguments, or an error Response (tool-not-found / invalid-input).
  */
 async function validateRestToolInput(

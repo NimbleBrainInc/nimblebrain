@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
-import type { ContentBlock, ToolResult } from "../engine/types.ts";
+import type { ContentBlock, ToolResult } from "../run/types.ts";
 
 /**
  * Give the model a remote tool's structured data.

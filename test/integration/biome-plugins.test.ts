@@ -189,7 +189,7 @@ describe("biome.json import bans", () => {
     "src/probe.ts",
     "src/runtime/probe.ts",
     "src/config/probe.ts",
-    "src/engine/probe.ts",
+    "src/run/probe.ts",
     "src/execution/acp/probe.ts",
   ];
   for (const path of srcPaths) {
@@ -203,6 +203,43 @@ describe("biome.json import bans", () => {
       );
     }
   }
+
+  // src/run/ is the kernel's shared vocabulary: it imports only the leaf modules its allowlist names.
+  test(
+    "src/run/ may not import a layer above it",
+    () => {
+      for (const from of [
+        "../tools/types.ts",
+        "../runtime/runtime.ts",
+        "../connectors/runtime/types.ts",
+      ]) {
+        const source = `import type { X } from "${from}";\n\nexport type A = X;\n`;
+        expect(repoLintCategories("src/run/probe.ts", source)).toContain(
+          "lint/style/noRestrictedImports",
+        );
+      }
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  test(
+    "src/run/ may import its allowlist",
+    () => {
+      const source = [
+        'import type { Message } from "../conversation/message.ts";',
+        'import { MAX_TOOL_RESULT_CHARS } from "../limits.ts";',
+        'import type { TokenUsage } from "../usage/types.ts";',
+        'import { toolName } from "../util/tool-name.ts";',
+        "",
+        "export type A = Message | TokenUsage | typeof MAX_TOOL_RESULT_CHARS | typeof toolName;",
+        "",
+      ].join("\n");
+      expect(repoLintCategories("src/run/probe.ts", source)).not.toContain(
+        "lint/style/noRestrictedImports",
+      );
+    },
+    SPAWN_TIMEOUT_MS,
+  );
 
   test(
     "test/ may import nimblebrain-agent",

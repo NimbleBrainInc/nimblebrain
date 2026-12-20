@@ -88,12 +88,12 @@ import {
 import type { ConnectorLifecycleManager } from "../../src/connectors/runtime/lifecycle.ts";
 import { slugifyServerName } from "../../src/connectors/runtime/paths.ts";
 import type { ConnectorInstance } from "../../src/connectors/runtime/types.ts";
-import type { EventSink } from "../../src/engine/types.ts";
 import type { ConnectorOwner } from "../../src/identity/connector-owner.ts";
 import { IdentityConnectorStore } from "../../src/identity/connector-store.ts";
 import { FIRST_PARTY_GRANT, type IdentityProvider } from "../../src/identity/provider.ts";
 import { DEV_IDENTITY } from "../../src/identity/providers/dev.ts";
 import { mintBrowserBinding } from "../../src/oauth/flow-binding.ts";
+import type { EventSink } from "../../src/run/types.ts";
 import type { Runtime } from "../../src/runtime/runtime.ts";
 import type { ToolSource } from "../../src/tools/types.ts";
 import type { WorkspaceStore } from "../../src/workspace/workspace-store.ts";

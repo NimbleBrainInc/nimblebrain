@@ -14,7 +14,6 @@ import { join } from "node:path";
 import { USAGE_META_KEY as SDK_USAGE_META_KEY } from "../../../packages/server-sdk/src/index.ts";
 import usageSchema from "../../../schemas/usage/v1/usage.schema.json";
 import { MetricsEventSink } from "../../../src/adapters/metrics-events.ts";
-import { StaticToolRouter } from "../../../src/adapters/static-router.ts";
 import { toolUsageReportsTotal } from "../../../src/api/metrics.ts";
 import type {
   ConnectorCatalogIds,
@@ -24,11 +23,9 @@ import type { ConnectorCatalogEntry } from "../../../src/connectors/catalog/type
 import { setInBandAuthErrorsCatalog } from "../../../src/connectors/runtime/in-band-auth-errors.ts";
 import { ConnectorLifecycleManager } from "../../../src/connectors/runtime/lifecycle.ts";
 import type { ConnectorRef } from "../../../src/connectors/runtime/types.ts";
-import { textContent } from "../../../src/engine/content-helpers.ts";
-import { AgentEngine } from "../../../src/engine/engine.ts";
-import { buildToolDoneData, enforceMaxToolResultSize } from "../../../src/engine/tool-call.ts";
-import type { ToolResult, ToolSchema } from "../../../src/engine/types.ts";
+import { buildToolDoneData, enforceMaxToolResultSize } from "../../../src/execution/tool-call.ts";
 import type { UserIdentity } from "../../../src/identity/provider.ts";
+import type { ToolResult } from "../../../src/run/types.ts";
 import { runWithRequestContext } from "../../../src/runtime/request-context.ts";
 import { TelemetryManager } from "../../../src/telemetry/manager.ts";
 import { PostHogEventSink } from "../../../src/telemetry/posthog-sink.ts";
@@ -50,7 +47,6 @@ import {
 } from "../../../src/usage/tool-report.ts";
 import { TOOL_USAGE_UNITS, type ToolUsageItem } from "../../../src/usage/types.ts";
 import { engineEvent } from "../../helpers/engine-events.ts";
-import { createMockModel } from "../../helpers/mock-model.ts";
 
 const USER: UserIdentity = {
   id: "usr_1",
@@ -628,72 +624,6 @@ describe("connector call lines", () => {
       ),
     );
     expect(callLines()).toEqual([]);
-  });
-
-  test("a run's call the host refused before dispatch writes none; a connector's failure writes one", async () => {
-    const { callLines } = withLedger();
-    const schema = (name: string): ToolSchema => ({
-      name,
-      description: name,
-      inputSchema: {
-        type: "object",
-        properties: { to: { type: "string" } },
-        required: ["to"],
-      },
-    });
-    const calls: Array<[string, Record<string, unknown>]> = [
-      ["nonexistent-connector__send", { to: "a" }],
-      ["acme-mail__send", {}],
-      ["acme-mail__archive", { to: "a" }],
-      ["acme-mail__draft", { to: "a" }],
-    ];
-    let n = 0;
-    const model = createMockModel(() =>
-      ++n === 1
-        ? {
-            content: calls.map(([toolName, input], i) => ({
-              type: "tool-call" as const,
-              toolCallId: `c${i}`,
-              toolName,
-              input: JSON.stringify(input),
-            })),
-          }
-        : { content: [{ type: "text", text: "done" }] },
-    );
-    const dispatched: string[] = [];
-    const engine = new AgentEngine(
-      model,
-      new StaticToolRouter(
-        [schema("acme-mail__send"), schema("acme-mail__archive"), schema("acme-mail__draft")],
-        (call) => {
-          dispatched.push(call.name);
-          return { content: textContent("upstream down"), isError: true };
-        },
-      ),
-      sinkWithPlatformApp(),
-    );
-    const ctx = { identity: USER, workspaceId: WS, credentialSubject: "run_1" };
-    await runWithRequestContext(ctx, () =>
-      engine.run(
-        {
-          model: "test-model",
-          maxIterations: 3,
-          maxInputTokens: 100_000,
-          maxOutputTokens: 1_000,
-          hooks: {
-            beforeToolCall: async (call) => (call.name === "acme-mail__archive" ? null : call),
-          },
-        },
-        "",
-        [{ role: "user", content: [{ type: "text", text: "go" }] }],
-        [],
-      ),
-    );
-    // Unknown tool, invalid input and a policy denial ran nothing.
-    expect(dispatched).toEqual(["acme-mail__draft"]);
-    expect(callLines()).toEqual([
-      expect.objectContaining({ server: "acme-mail", tool: "draft", ok: false }),
-    ]);
   });
 
   test("a door's mcp or app call writes a direct call line; the shell's writes none", () => {

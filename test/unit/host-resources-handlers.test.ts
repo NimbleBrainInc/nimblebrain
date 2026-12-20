@@ -2,7 +2,6 @@ import { beforeEach, describe, expect, it } from "bun:test";
 import { ListResourcesResultSchema, ReadResourceResultSchema } from "@modelcontextprotocol/core";
 import type { ListResourcesResult, ReadResourceResult } from "@modelcontextprotocol/server";
 import { InMemoryTransport, Server } from "@modelcontextprotocol/server";
-import type { EventSink } from "../../src/engine/types.ts";
 import {
   FilesHostResourcesResolver,
   HOST_RESOURCES_LIST_METHOD,
@@ -10,6 +9,7 @@ import {
   TokenBucketRateLimit,
 } from "../../src/host-resources/index.ts";
 import { DEV_IDENTITY } from "../../src/identity/providers/dev.ts";
+import type { EventSink } from "../../src/run/types.ts";
 import { McpSource } from "../../src/tools/mcp-source.ts";
 import { asDevUser } from "../helpers/dev-provider.ts";
 import { createFakeFilesHost, type FakeFilesHost } from "../helpers/fake-files-host.ts";

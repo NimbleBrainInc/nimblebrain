@@ -37,8 +37,6 @@ import {
   type ConversationEvent,
   type SkillsLoadedEvent,
 } from "../../conversation/types.ts";
-import { textContent } from "../../engine/content-helpers.ts";
-import type { EventSink } from "../../engine/types.ts";
 import { collectSuppressedSkillNames } from "../../history/event-reconstructor.ts";
 import { filterAdmittedTools } from "../../permissions/admin-tools.ts";
 import {
@@ -49,6 +47,8 @@ import {
   type WorkspaceContext,
 } from "../../prompt/compose.ts";
 import { wrapContained } from "../../prompt/containment.ts";
+import { textContent } from "../../run/content-helpers.ts";
+import type { EventSink } from "../../run/types.ts";
 import { getRequestContext } from "../../runtime/request-context.ts";
 import type { Runtime } from "../../runtime/runtime.ts";
 import { hashSkillBody } from "../../runtime/skills-loaded-payload.ts";

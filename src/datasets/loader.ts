@@ -9,8 +9,6 @@
  * never sees a files URL, and neither URL reaches a log, an error or an answer.
  */
 
-import { textContent } from "../engine/content-helpers.ts";
-import type { ToolResult } from "../engine/types.ts";
 import type { FilesHost, OwnerScope, Resolved } from "../files/host.ts";
 import { createTransferClient, type TransferClient } from "../files/transfer.ts";
 import { uriToFileId } from "../files/uri.ts";
@@ -18,6 +16,8 @@ import { log } from "../observability/log.ts";
 import type { TransferDestinations } from "../plugins/bound-servers.ts";
 import { ContractToolError } from "../plugins/contract-answers.ts";
 import type { CallLoaderFactory, LoadingServer } from "../plugins/loads.ts";
+import { textContent } from "../run/content-helpers.ts";
+import type { ToolResult } from "../run/types.ts";
 import { getRequestContext } from "../runtime/request-context.ts";
 
 /** A file the files contract resolved. */

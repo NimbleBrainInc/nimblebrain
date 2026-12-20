@@ -58,12 +58,6 @@ import {
 import { z } from "zod";
 import { isToolEnabled, isToolVisibleToRole, type ResolvedFeatures } from "../config/features.ts";
 import type { CatalogOwner } from "../connectors/catalog/binding.ts";
-import {
-  isAgentCallable,
-  isAppCallable,
-  isModelVisible,
-  type ToolResult,
-} from "../engine/types.ts";
 import { humanSize } from "../files/human-size.ts";
 import { FILE_URI_SCHEME, FILE_URI_TEMPLATE } from "../files/uri.ts";
 import type { TokenGrant, UserIdentity } from "../identity/provider.ts";
@@ -79,6 +73,7 @@ import {
 } from "../orchestrator/index.ts";
 import { assertToolAllowed } from "../permissions/assert-tool-allowed.ts";
 import { wrapContained } from "../prompt/containment.ts";
+import { isAgentCallable, isAppCallable, isModelVisible, type ToolResult } from "../run/types.ts";
 import {
   type RequestContext,
   runForNoOne,

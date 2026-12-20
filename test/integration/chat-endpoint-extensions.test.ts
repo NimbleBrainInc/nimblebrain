@@ -2,7 +2,7 @@ import { afterAll, describe, expect, it } from "bun:test";
 import { existsSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { ToolSchema } from "../../src/engine/types.ts";
+import type { ToolSchema } from "../../src/run/types.ts";
 import type { Skill } from "../../src/skills/types.ts";
 import { surfaceTools } from "../../src/tools/surfacing.ts";
 

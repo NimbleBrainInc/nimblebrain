@@ -16,7 +16,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { ConnectorSkillCandidate } from "../../../src/engine/types.ts";
+import type { ConnectorSkillCandidate } from "../../../src/run/types.ts";
 import { collectActivatableSkills, toCatalogEntries } from "../../../src/skills/catalog.ts";
 import { loadScopedSkills } from "../../../src/skills/loader.ts";
 import type { Skill } from "../../../src/skills/types.ts";

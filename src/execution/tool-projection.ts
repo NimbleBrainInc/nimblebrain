@@ -2,11 +2,10 @@
  * The tool projection: a run's walled tool router, served as an MCP endpoint
  * that lives exactly as long as the run.
  *
- * A runtime outside the engine loop reaches NimbleBrain's tools through this
- * and nothing else. Every call dispatches through the router the door built
- * for the run, so the workspace wall, `allowedTools`, the unattended policy and
- * connector permissions hold for an external agent exactly as for the native
- * engine. `/mcp/<wsId>` is not used: it serves a person's attended surface, not
+ * An agent runtime reaches NimbleBrain's tools through this and nothing else.
+ * Every call dispatches through the router the door built for the run, so the
+ * workspace wall, `allowedTools`, the unattended policy and connector
+ * permissions hold for every agent. `/mcp/<wsId>` is not used: it serves a person's attended surface, not
  * a run's bound (ADR-0056).
  *
  * The projection is also where the run's tool record comes from. It emits
@@ -17,17 +16,17 @@
  * whichever runtime ran it.
  *
  * It serves exactly the run's own list. Every other tool the run may call is
- * reached through the call tool in that list (`src/engine/call-tool.ts`), which
+ * reached through the call tool in that list (`src/execution/call-tool.ts`), which
  * is unwrapped before any check, so each gate and each record sees the tool it
  * names.
  *
  * Skills bound to tools are delivered here as the engine delivers them, by the
- * same module (`src/engine/skill-delivery.ts`): the first call to a bound tool
+ * same module (`src/execution/skill-delivery.ts`): the first call to a bound tool
  * is held until its guidance has been read, and a call that runs first gets the
  * guidance after it. An external agent's history is its own, so the guidance
- * travels in the call's result. The record is the engine's: the held result in
+ * travels in the call's result. The record is the run's: the held result in
  * `tool.done`, and each body in `connector.skill.injected`, from which a later
- * turn on any runtime replays it in the native engine's position.
+ * turn on any runtime replays it in place.
  *
  * It is served over the agent's own ACP connection ({@link ToolProjection.channel}),
  * as an MCP server on ACP's `acp` transport, and dies with the run. Nothing
@@ -38,39 +37,23 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import type { CallToolResult, Tool } from "@modelcontextprotocol/server";
 import { InMemoryTransport, Server } from "@modelcontextprotocol/server";
 import type { Message } from "../conversation/message.ts";
-import {
-  CALL_TOOL_NAME,
-  createSchemaReads,
-  namingTool,
-  notListedMessage,
-  parseCallTool,
-  type SchemaReads,
-  schemaHash,
-  searchedRead,
-  unavailableInner,
-} from "../engine/call-tool.ts";
+import { estimateToolDescriptionTokens } from "../history/token-estimate.ts";
+import { log } from "../observability/log.ts";
+import { formatConnectorSkillBlock } from "../prompt/containment.ts";
 import {
   type CallView,
   callView,
   contentForAgent,
   startViewUri,
   viewUri,
-} from "../engine/call-view.ts";
+} from "../run/call-view.ts";
 import {
   boundToolResultForModel,
   extractResourceLinks,
   extractTextForModel,
   textContent,
-} from "../engine/content-helpers.ts";
-import type { SchemaRead } from "../engine/schemas/events.ts";
-import { createSkillDelivery, type SkillDelivery } from "../engine/skill-delivery.ts";
-import { estimateToolDescriptionTokens } from "../engine/token-estimate.ts";
-import {
-  buildToolDoneData,
-  coerceAndValidateToolInput,
-  enforceMaxToolResultSize,
-  errorReasonField,
-} from "../engine/tool-call.ts";
+} from "../run/content-helpers.ts";
+import type { SchemaRead } from "../run/events.ts";
 import {
   type ConnectorSkillCandidate,
   type EngineHooks,
@@ -86,14 +69,30 @@ import {
   type ToolResult,
   type ToolRouter,
   type ToolSchema,
-} from "../engine/types.ts";
-import { log } from "../observability/log.ts";
-import { formatConnectorSkillBlock } from "../prompt/containment.ts";
+} from "../run/types.ts";
+import {
+  CALL_TOOL_NAME,
+  createSchemaReads,
+  namingTool,
+  notListedMessage,
+  parseCallTool,
+  type SchemaReads,
+  schemaHash,
+  searchedRead,
+  unavailableInner,
+} from "./call-tool.ts";
+import { createSkillDelivery, type SkillDelivery } from "./skill-delivery.ts";
+import {
+  buildToolDoneData,
+  coerceAndValidateToolInput,
+  enforceMaxToolResultSize,
+  errorReasonField,
+} from "./tool-call.ts";
 
 /**
- * Tools an external loop cannot use, because they act on the native engine's
- * own state: promotion edits the engine's active tool set, which an agent
- * reached over a protocol does not have.
+ * Tools an agent's loop cannot use, because they act on a promoting runtime's
+ * own state: promotion edits its active tool set, which an agent reached over
+ * a protocol does not have.
  */
 const ENGINE_STATE_TOOLS = new Set(["nb__manage_tools"]);
 
@@ -583,8 +582,8 @@ async function dispatch(
     schemaRead,
   });
 
-  // The agent's model sees what the native engine's model would: the bounded
-  // text, then any guidance delivered with this call.
+  // The agent's model sees the bounded text, then any guidance delivered with
+  // this call.
   const guidance = (await skills.settle()).map((d) =>
     formatConnectorSkillBlock(d.skillName, d.scope, d.skillBody, d.heldToolCallId !== undefined),
   );

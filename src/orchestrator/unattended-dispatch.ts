@@ -45,12 +45,15 @@
  * here would be a copy that drifts from the door it describes.
  */
 
-import type { EventSink, ToolResult } from "../engine/types.ts";
 import type { UserIdentity } from "../identity/provider.ts";
+import type { UnattendedDispatchClassification } from "../run/event-fields.ts";
+import type { EventSink, ToolResult } from "../run/types.ts";
 import { IdentityToolRouter } from "../runtime/identity-tool-router.ts";
 import { runWithRequestContext } from "../runtime/request-context.ts";
 import { isUnattendedForbiddenTool } from "../tools/unattended-policy.ts";
 import type { OrchestratorRuntime } from "./route.ts";
+
+export type { UnattendedDispatchClassification } from "../run/event-fields.ts";
 
 /**
  * Wall-clock ceiling on one dispatch, matching the stock MCP request timeout
@@ -98,34 +101,6 @@ export interface UnattendedDispatchOptions {
 }
 
 export type UnattendedDispatchOutcome = "ok" | "denied" | "skipped" | "error";
-
-/**
- * Why, for every outcome but `ok`.
- *
- * The `denied` set is "a gate refused": the principal may not do this, and
- * retrying changes nothing until configuration does. The `error` set is "the
- * call did not complete": a source that is down or absent, a tool that failed,
- * a bound that was hit — all of which a caller may reasonably retry.
- * `unknown_tool_source` sits on the error side deliberately, because it also
- * means "installed but transiently absent" (see `resolveWorkspaceSource`).
- */
-export type UnattendedDispatchClassification =
-  // skipped
-  | "owner_not_member"
-  // denied
-  | "tool_not_allowed"
-  | "invalid_tool_name"
-  | "workspace_access_denied"
-  | "connector_grant_denied"
-  | "tool_permission_denied"
-  | "workspace_admin_required"
-  | "host_only_tool"
-  // error
-  | "unknown_tool_source"
-  | "unknown_identity_source"
-  | "tool_error"
-  | "timeout"
-  | "result_too_large";
 
 export interface UnattendedDispatchResult {
   outcome: UnattendedDispatchOutcome;

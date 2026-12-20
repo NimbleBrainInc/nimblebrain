@@ -26,6 +26,15 @@ async function waitForHealth(port: number, opts: { timeoutMs: number }): Promise
   return false;
 }
 
+/**
+ * A worker for `serve` to name: every run executes on one, and the boot refuses
+ * without it. Nothing here runs a turn, so it is never dialed.
+ */
+const WORKER_ENV = {
+  NB_AGENT_RUNTIME: "nimblebrain-agent",
+  NB_AGENT_RUNTIME_URL: "http://127.0.0.1:1/acp",
+};
+
 describe("serve entry", () => {
   it("the deploy command (`serve`) boots and serves /v1/health", async () => {
     const workDir = mkdtempSync(join(tmpdir(), "nb-serve-"));
@@ -44,7 +53,7 @@ describe("serve entry", () => {
         ".environments/empty/nimblebrain.json",
       ],
       {
-        env: { ...process.env, NB_WORK_DIR: workDir, DO_NOT_TRACK: "1" },
+        env: { ...process.env, ...WORKER_ENV, NB_WORK_DIR: workDir, DO_NOT_TRACK: "1" },
         stdout: "pipe",
         stderr: "pipe",
       },
@@ -73,7 +82,7 @@ describe("serve entry", () => {
         ".environments/empty/nimblebrain.json",
       ],
       {
-        env: { ...process.env, NB_WORK_DIR: workDir, DO_NOT_TRACK: "1" },
+        env: { ...process.env, ...WORKER_ENV, NB_WORK_DIR: workDir, DO_NOT_TRACK: "1" },
         stdout: "pipe",
         stderr: "pipe",
       },
@@ -119,6 +128,7 @@ describe("serve listen address", () => {
       {
         env: {
           ...process.env,
+          ...WORKER_ENV,
           NB_HOST: "",
           PORT: "",
           ...opts.env,

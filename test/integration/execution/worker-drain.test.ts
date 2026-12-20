@@ -1,11 +1,11 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { StaticToolRouter } from "../../../src/adapters/static-router.ts";
-import type { EngineEvent, EngineEventOf, ToolSchema } from "../../../src/engine/types.ts";
 import { createAcpRuntime } from "../../../src/execution/acp/acp-runtime.ts";
 import { AgentConnectionLostError } from "../../../src/execution/acp/connection-lost.ts";
 import { createNimbleBrainAgentDriver } from "../../../src/execution/acp/drivers/nimblebrain-agent.ts";
 import { createHttpConnection } from "../../../src/execution/acp/http-connection.ts";
 import type { ResolvedRun } from "../../../src/execution/types.ts";
+import type { EngineEvent, EngineEventOf, ToolSchema } from "../../../src/run/types.ts";
 import { type ServedWorker, startWorker } from "../../helpers/acp/worker.ts";
 import { type FakeAnthropic, startFakeAnthropic } from "../../helpers/fake-anthropic.ts";
 
@@ -124,7 +124,7 @@ describe("a worker that drains mid-turn", () => {
     const runtime = createAcpRuntime(
       "pool",
       createNimbleBrainAgentDriver(),
-      createHttpConnection({ url: service.url, credential: null }),
+      createHttpConnection({ url: service.url, credential: () => "connection-jwt" }),
     );
     // The tool runs while a rollout drains the worker holding the run: it
     // leaves the Service, and the tool returns once the worker has closed an

@@ -1,5 +1,5 @@
 import { isToolEnabled, isToolVisibleToRole, type ResolvedFeatures } from "../config/features.ts";
-import { isModelVisible, type ToolSchema } from "../engine/types.ts";
+import { isModelVisible, type ToolSchema } from "../run/types.ts";
 
 export function isToolEligibleForPromotion(
   tool: ToolSchema,

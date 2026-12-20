@@ -39,34 +39,14 @@
  */
 
 import { AsyncLocalStorage } from "node:async_hooks";
-import type {
-  NotificationMethod,
-  ResourceListChangedNotification,
-} from "@modelcontextprotocol/client";
 import { serverNotificationsRelayedTotal } from "../api/metrics.ts";
-import type { EventSink } from "../engine/types.ts";
+import type { RelayedServerNotificationMethod } from "../run/event-fields.ts";
+import type { EventSink } from "../run/types.ts";
 import { isIdentitySource, isPersonalConnectorName } from "./identity-sources.ts";
 import type { ToolSource } from "./types.ts";
 
-/** `notifications/resources/list_changed`, typed from the SDK so a spec rename fails the build. */
-export const RESOURCES_LIST_CHANGED: ResourceListChangedNotification["method"] =
-  "notifications/resources/list_changed";
-
-/**
- * The server notifications a host relays to that server's views, each a spec
- * method the SDK parses against its own schema before the handler runs. This
- * is the one home for the list: `McpSource` registers a handler per entry, and
- * the bridge advertises a capability per entry.
- *
- * `tools/list_changed` and `prompts/list_changed` are also forwardable under
- * MCP Apps, but only behind capabilities this host does not advertise, so they
- * are not listed. Adding one here is the whole change on the runtime side.
- */
-export const RELAYED_SERVER_NOTIFICATIONS = [
-  RESOURCES_LIST_CHANGED,
-] as const satisfies readonly NotificationMethod[];
-
-export type RelayedServerNotificationMethod = (typeof RELAYED_SERVER_NOTIFICATIONS)[number];
+export type { RelayedServerNotificationMethod } from "../run/event-fields.ts";
+export { RELAYED_SERVER_NOTIFICATIONS, RESOURCES_LIST_CHANGED } from "../run/event-fields.ts";
 
 /** One relayed notification, as a view receives it. */
 export interface ServerNotification {

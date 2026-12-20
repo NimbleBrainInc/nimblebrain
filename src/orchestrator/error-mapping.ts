@@ -29,7 +29,7 @@
  * surfacing as a thrown engine error rather than masking as a tool error.
  */
 
-import type { ToolResult } from "../engine/types.ts";
+import type { ToolResult } from "../run/types.ts";
 import {
   ConnectorGrantDenied,
   UnknownIdentitySource,

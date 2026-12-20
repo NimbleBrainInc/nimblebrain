@@ -1,11 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import type { ConnectorRef } from "../../../src/connectors/runtime/types.ts";
-import type { ToolResult } from "../../../src/engine/types.ts";
 import type {
   InstalledPluginRecord,
   PluginOwner,
   PluginRecordStore,
 } from "../../../src/plugins/installed/record.ts";
+import type { ToolResult } from "../../../src/run/types.ts";
 import type { Runtime } from "../../../src/runtime/runtime.ts";
 import { createCoreToolDefs } from "../../../src/tools/core-source.ts";
 import type { Workspace } from "../../../src/workspace/types.ts";

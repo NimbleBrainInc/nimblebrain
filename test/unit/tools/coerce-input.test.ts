@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { coerceInputForSchema } from "../../../src/tools/coerce-input.ts";
+import { coerceInputForSchema } from "../../../src/util/coerce-input.ts";
 
 describe("coerceInputForSchema — nested object recovery", () => {
   const schema = {

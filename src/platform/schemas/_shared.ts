@@ -19,7 +19,7 @@
 // USE `Type.Union([Type.Literal(...)])` (TypeBox-native):
 //   - Schemas walked by TypeBox's `Value.Check` directly — bridge
 //     postMessage envelopes (`web/src/bridge/schemas.ts`), SSE event
-//     payloads (`src/engine/schemas/events.ts`). `Type.Unsafe` omits
+//     payloads (`src/run/events.ts`). `Type.Unsafe` omits
 //     the `Kind` discriminator that `Value.Check` requires; using
 //     `StringEnum` here causes `error: Unknown type` at runtime.
 //

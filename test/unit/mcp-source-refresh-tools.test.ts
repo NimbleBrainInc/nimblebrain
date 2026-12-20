@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import type { Client } from "@modelcontextprotocol/client";
-import type { EventSink } from "../../src/engine/types.ts";
+import type { EventSink } from "../../src/run/types.ts";
 import {
   classifyConnectionFailure,
   McpSource,

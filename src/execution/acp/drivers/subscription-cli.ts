@@ -5,8 +5,8 @@
  * calls its vendor with its own login, so:
  *
  * - It takes no model credential and no gateway route: the run's spend is the
- *   subscription's, which nothing here can cap, so the door gives it no spend
- *   gate and sends a budgeted run to the native engine (ADR-0062).
+ *   subscription's, which nothing here can cap, so the door refuses a budgeted
+ *   run on it (ADR-0086, ADR-0088).
  * - It reports each model call under a name the catalog does not price
  *   (`<cli>-subscription:<model>`), so the ledger counts tokens at $0.
  * - Claude Code's only tools are the run's projection; Codex keeps a read-only
@@ -37,7 +37,6 @@ export function createSubscriptionCliDriver(cli: "claude-code" | "codex"): AcpDr
       "Start it on this machine with `npx nimblebrain up`, then send your message again.",
     // Claude Code runs the Anthropic model each run names; Codex runs its own.
     capabilities: {
-      spendGate: false,
       ownModel: `${cli}-subscription`,
       ...(cli === "claude-code" ? { modelProvider: "anthropic" } : {}),
     },

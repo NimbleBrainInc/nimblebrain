@@ -360,8 +360,17 @@ export const tasksRuns: Scenario = {
     });
 
     await t.check("a tool outside allowedTools is not reachable from the run", () => {
-      const row = log.find((r) => r.name === "conversations__list");
+      // An agent reaches a tool it was not listed through nb__call_tool, which
+      // the run refuses for a tool it may not call, so the row names the call tool.
+      const row =
+        log.find((r) => r.name === "conversations__list") ??
+        log.find((r) => r.name === "nb__call_tool" && r.ok === false);
       expect(row && row.ok === false, "conversations__list did not run", log);
+      expect(
+        !log.some((r) => r.name === "conversations__list" && r.ok),
+        "conversations__list never ran",
+        log,
+      );
       return row;
     });
 

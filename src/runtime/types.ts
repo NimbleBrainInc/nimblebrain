@@ -1,4 +1,3 @@
-import type { LanguageModelV4 } from "@ai-sdk/provider";
 import type { Brand } from "../brand/index.ts";
 import type { CatalogConfig } from "../config/catalogs.ts";
 import type { ExecutionConfig } from "../config/execution.ts";
@@ -10,13 +9,13 @@ import type { SecretsConfig } from "../config/secrets.ts";
 import type { WorkspacesConfig } from "../config/workspaces.ts";
 import type { ConnectorsConfig } from "../connectors/providers/config.ts";
 import type { PluginRequestAnswer } from "../conversation/types.ts";
-import type { EventSink, ThinkingEffort, WrapUpLimit } from "../engine/types.ts";
 import type { AgentRuntime } from "../execution/types.ts";
 import type { ContentPart, FileReference } from "../files/types.ts";
 import type { IdentityProvider, UserIdentity } from "../identity/provider.ts";
 import type { UserStore } from "../identity/user.ts";
 import type { ProvidersConfig } from "../model/registry.ts";
 import type { NotificationsPollConfig } from "../notifications/poll-config.ts";
+import type { EventSink, ThinkingEffort, WrapUpLimit } from "../run/types.ts";
 import type { RunToolUsage, TokenUsage } from "../usage/types.ts";
 import type { WorkspaceStore } from "../workspace/workspace-store.ts";
 import type { AdmissionLease } from "./admission.ts";
@@ -39,14 +38,6 @@ export interface IdentityStores {
 }
 
 export interface RuntimeConfig {
-  /**
-   * One model that serves every model string, in place of the provider
-   * registry. For tests and embedders that bring their own adapter; it has no
-   * `nimblebrain.json` form. Slots, policy and provider listings still read
-   * `models` and `providers`.
-   */
-  languageModel?: LanguageModelV4;
-
   /** Provider configuration. Absent means Anthropic, keyed from the environment. */
   providers?: ProvidersConfig["providers"];
 

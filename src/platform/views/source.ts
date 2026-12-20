@@ -12,7 +12,7 @@
  * resources a model or a person sees.
  */
 
-import type { EventSink } from "../../engine/types.ts";
+import type { EventSink } from "../../run/types.ts";
 import { MCP_APP_MIME_TYPE } from "../../tools/apps-extension.ts";
 import { VIEWS_SOURCE_NAME } from "../../tools/host-document-sources.ts";
 import { defineInProcessApp, type InProcessResource } from "../../tools/in-process-app.ts";

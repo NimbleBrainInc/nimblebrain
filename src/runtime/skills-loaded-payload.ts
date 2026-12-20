@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { SkillsLoadedPayload } from "../engine/types.ts";
+import type { SkillsLoadedPayload } from "../run/types.ts";
 import { parseConnectorSkillName } from "../skills/connector-skills.ts";
 import { readSkillMtime } from "../skills/loader.ts";
 import type { SkillMatch } from "../skills/matcher.ts";

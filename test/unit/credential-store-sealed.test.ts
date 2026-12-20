@@ -16,7 +16,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { WorkspaceLogSink } from "../../src/adapters/workspace-log-sink.ts";
-import type { EngineEvent } from "../../src/engine/types.ts";
+import type { EngineEvent } from "../../src/run/types.ts";
 import { type CredentialSealer, createCredentialSealer } from "../../src/tools/credential-seal.ts";
 import {
   type CredentialScope,

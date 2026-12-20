@@ -2,7 +2,6 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { StaticToolRouter } from "../../../src/adapters/static-router.ts";
 import { agentRuntimeFailuresTotal } from "../../../src/api/metrics.ts";
 import type { StoredMessage } from "../../../src/conversation/types.ts";
-import type { EngineEvent } from "../../../src/engine/types.ts";
 import { createAcpRuntime } from "../../../src/execution/acp/acp-runtime.ts";
 import { createNimbleBrainAgentDriver } from "../../../src/execution/acp/drivers/nimblebrain-agent.ts";
 import {
@@ -18,6 +17,7 @@ import {
 import type { ResolvedRun } from "../../../src/execution/types.ts";
 import { generateTitle } from "../../../src/history/auto-title.ts";
 import { compactConversationMessages } from "../../../src/history/compaction.ts";
+import type { EngineEvent } from "../../../src/run/types.ts";
 import { completeOnRuntime } from "../../../src/runtime/aux-run.ts";
 import { rejectionOf } from "../../helpers/acp/rejection.ts";
 import { freePort, type ServedWorker, startWorker } from "../../helpers/acp/worker.ts";
@@ -106,7 +106,7 @@ function runtimeFor(fetchImpl: typeof fetch, busyBackoff?: Partial<BusyBackoff>,
     createNimbleBrainAgentDriver(),
     createHttpConnection({
       url,
-      credential: null,
+      credential: () => "connection-jwt",
       fetch: fetchImpl,
       ...(busyBackoff ? { busyBackoff } : {}),
     }),

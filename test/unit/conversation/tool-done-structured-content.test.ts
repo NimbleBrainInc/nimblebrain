@@ -10,7 +10,7 @@ import {
   conversationEventOf,
   MAX_STORED_STRUCTURED_CONTENT_CHARS,
 } from "../../../src/conversation/events.ts";
-import type { ToolDonePayload } from "../../../src/engine/schemas/events.ts";
+import type { ToolDonePayload } from "../../../src/run/events.ts";
 
 function stored(over: Partial<ToolDonePayload>): Record<string, unknown> {
   const data: ToolDonePayload = {

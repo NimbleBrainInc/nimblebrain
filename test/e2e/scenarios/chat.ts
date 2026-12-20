@@ -109,7 +109,7 @@ export const chatTurn: Scenario = {
 
     await t.check("a tool call runs inside the turn and its result feeds the next call", () => {
       const seen = types(turn.events);
-      for (const want of ["tool.preparing", "tool.start", "tool.done"]) {
+      for (const want of ["tool.start", "tool.done"]) {
         expect(seen.includes(want), `a ${want} frame`, seen);
       }
       const calls = turn.done?.toolCalls ?? [];
@@ -124,9 +124,11 @@ export const chatTurn: Scenario = {
     });
 
     await t.check("a failing tool is an error result and the turn goes on", () => {
-      const failed = turn.done?.toolCalls.find((c) => c.name === "files__info") as
-        | { ok?: boolean; isError?: boolean }
-        | undefined;
+      // The first call to a tool the model has not read is held for its schema
+      // and runs nothing; the call that ran is the one that failed.
+      const failed = turn.done?.toolCalls.find(
+        (c) => c.name === "files__info" && !(c as { held?: boolean }).held,
+      ) as { ok?: boolean; isError?: boolean } | undefined;
       expect(failed, "the failing call is recorded", turn.done?.toolCalls);
       expect(failed.ok === false || failed.isError === true, "marked as an error", failed);
       expectEq(turn.done?.stopReason, "complete", "the turn completed");

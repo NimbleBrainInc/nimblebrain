@@ -4,8 +4,8 @@
  * run until it ends.
  */
 
-import type { ToolResult } from "../../src/engine/types.ts";
 import type { UserIdentity } from "../../src/identity/provider.ts";
+import type { ToolResult } from "../../src/run/types.ts";
 import { type RequestContext, runWithRequestContext } from "../../src/runtime/request-context.ts";
 import type { Runtime } from "../../src/runtime/runtime.ts";
 

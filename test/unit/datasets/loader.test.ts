@@ -7,7 +7,6 @@
 
 import { afterAll, afterEach, describe, expect, it, spyOn } from "bun:test";
 import { createDatasetsLoader, type LoadingFiles } from "../../../src/datasets/loader.ts";
-import type { ToolResult } from "../../../src/engine/types.ts";
 import type { Resolved } from "../../../src/files/host.ts";
 import { TransferError } from "../../../src/files/transfer.ts";
 import type { FileRecord } from "../../../src/files/types.ts";
@@ -15,6 +14,7 @@ import { log } from "../../../src/observability/log.ts";
 import type { HostScope } from "../../../src/plugins/bound-servers.ts";
 import { ContractToolError } from "../../../src/plugins/contract-answers.ts";
 import type { LoadingServer } from "../../../src/plugins/loads.ts";
+import type { ToolResult } from "../../../src/run/types.ts";
 import { runWithRequestContext } from "../../../src/runtime/request-context.ts";
 
 const WS = "ws_0123456789abcdef";

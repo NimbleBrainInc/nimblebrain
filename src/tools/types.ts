@@ -1,5 +1,5 @@
 import type { ClientCapabilities, ToolAnnotations } from "@modelcontextprotocol/server";
-import type { ToolResult, ToolSchema } from "../engine/types.ts";
+import type { ToolResult, ToolSchema } from "../run/types.ts";
 import type { ServerNotification } from "./server-notifications.ts";
 
 /** A tool with source tracking. Extends ToolSchema with a source field. */
@@ -159,7 +159,7 @@ export interface ToolSource {
   subscribeServerNotifications?(listener: (notification: ServerNotification) => void): () => void;
 }
 
-export type { ToolResult } from "../engine/types.ts";
+export type { ToolResult } from "../run/types.ts";
 
 /** Structured resource content returned by MCP resource reads. */
 export interface ResourceData {

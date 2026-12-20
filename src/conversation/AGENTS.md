@@ -21,10 +21,9 @@ bound to `ai.nimblebrain.conversations` (ADR-0076): by default the built-in plug
   over the plugin in process (`test/helpers/conversation-store.ts`).
 - **`message.ts` holds the message vocabulary every layer shares** (`Message` and its parts,
   `ResponseContent`, `ModelUsage`): what a stored message and an agent's history are made of.
-  It imports nothing. Its shapes stay structurally the AI SDK's V4 ones while the engine and
-  the model client still take those; `message-compat.ts` fails `bun run check` if either side
-  moves. A change to a shape here is a change to stored data.
-- **`events.ts` is what a turn stores**: one function maps an engine event to its stored event
+  It imports nothing. Its shapes are structurally the AI SDK's V4 ones, which nimblebrain-agent's
+  contract takes for a history. A change to a shape here is a change to stored data.
+- **`events.ts` is what a turn stores**: one function maps a run event to its stored event
   (`conversationEventOf`), one a stored message (`messageEvents`).
 - **Per-conversation state is keyed by scope and id, never the id alone** (`conversationKey`
   in `contract-store.ts`): an id is unique within its workspace (CONTRACT.md §4), and every

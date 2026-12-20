@@ -1,8 +1,8 @@
 import { describe, expect, it } from "bun:test";
-import type { ToolSchema } from "../../../src/engine/types.ts";
 import { DEFAULT_MAX_DIRECT_TOOLS } from "../../../src/limits.ts";
 import type { PromptAppInfo } from "../../../src/prompt/compose.ts";
 import { composeSystemPrompt } from "../../../src/prompt/compose.ts";
+import type { ToolSchema } from "../../../src/run/types.ts";
 import { runToolSurface } from "../../../src/runtime/runtime.ts";
 import type { Skill } from "../../../src/skills/types.ts";
 import { callToolSurface, suggestedTools, surfaceTools } from "../../../src/tools/surfacing.ts";

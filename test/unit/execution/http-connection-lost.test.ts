@@ -69,7 +69,7 @@ async function connect(worker: Worker): Promise<{
 }> {
   const target = await createHttpConnection({
     url: "http://worker.test/acp",
-    credential: null,
+    credential: () => "connection-jwt",
     fetch: worker.fetch,
   }).open(RUN);
   const stream = target.target as acp.Stream;
@@ -130,7 +130,7 @@ describe("a worker connection", () => {
     const worker = scriptedWorker(() => new Response(null, { status: 202 }), 503);
     const target = await createHttpConnection({
       url: "http://worker.test/acp",
-      credential: null,
+      credential: () => "connection-jwt",
       fetch: worker.fetch,
     }).open(RUN);
     const writer = (target.target as acp.Stream).writable.getWriter();

@@ -14,20 +14,12 @@ import { describe, expect, it } from "bun:test";
 import { mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { NoopEventSink } from "../../src/adapters/noop-events.ts";
-import { StaticToolRouter } from "../../src/adapters/static-router.ts";
 // NB-004: SSRF
 import { validateConnectorUrl } from "../../src/connectors/runtime/url-validator.ts";
-// NB-001: Conversation ID path traversal
-import { textContent } from "../../src/engine/content-helpers.ts";
-// NB-003: Engine input validation
-import { AgentEngine } from "../../src/engine/engine.ts";
-import type { EngineConfig, ToolSchema } from "../../src/engine/types.ts";
 // NB-002: Prompt injection — skill body XML containment
 // NB-007: App guide trust gating
 import { composeSystemPrompt, type FocusedAppInfo } from "../../src/prompt/compose.ts";
 import { conversationStore } from "../helpers/conversation-store.ts";
-import { createEchoModel } from "../helpers/echo-model.ts";
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -39,13 +31,6 @@ function freshTmpDir(prefix: string): string {
   mkdirSync(dir, { recursive: true });
   return dir;
 }
-
-const defaultEngineConfig: EngineConfig = {
-  model: "test-model",
-  maxIterations: 10,
-  maxInputTokens: 500_000,
-  maxOutputTokens: 16_384,
-};
 
 // ---------------------------------------------------------------------------
 // NB-001: Conversation ID path traversal
@@ -213,100 +198,6 @@ describe("Security Hardening Regression Tests", () => {
   // ---------------------------------------------------------------------------
   // NB-003: Engine-level input validation
   // ---------------------------------------------------------------------------
-
-  describe("NB-003: Invalid tool input rejected by engine before execution", () => {
-    // Primary coverage: test/unit/engine.test.ts
-    // (covers schema violation → isError, valid input → execution, no-schema passthrough)
-
-    const schema: ToolSchema = {
-      name: "test__action",
-      description: "Does something",
-      inputSchema: {
-        type: "object",
-        properties: {
-          target: { type: "string" },
-          count: { type: "number" },
-        },
-        required: ["target"],
-      },
-    };
-
-    it("rejects tool call with wrong type and does not execute handler", async () => {
-      let handlerCalled = false;
-      const model = createEchoModel({
-        responses: [
-          {
-            toolCalls: [
-              {
-                toolCallId: "c1",
-                toolName: "test__action",
-                input: JSON.stringify({ target: 42 }),
-              },
-            ],
-          },
-          { text: "done" },
-        ],
-      });
-
-      const engine = new AgentEngine(
-        model,
-        new StaticToolRouter([schema], () => {
-          handlerCalled = true;
-          return { content: textContent("ok"), isError: false };
-        }),
-        new NoopEventSink(),
-      );
-
-      const result = await engine.run(
-        defaultEngineConfig,
-        "",
-        [{ role: "user", content: [{ type: "text", text: "go" }] }],
-        [schema],
-      );
-
-      expect(handlerCalled).toBe(false);
-      expect(result.toolCalls[0]!.ok).toBe(false);
-      expect(result.toolCalls[0]!.output).toContain("Invalid tool input");
-    });
-
-    it("rejects tool call missing required field", async () => {
-      let handlerCalled = false;
-      const model = createEchoModel({
-        responses: [
-          {
-            toolCalls: [
-              {
-                toolCallId: "c2",
-                toolName: "test__action",
-                input: JSON.stringify({ count: 5 }),
-              },
-            ],
-          },
-          { text: "done" },
-        ],
-      });
-
-      const engine = new AgentEngine(
-        model,
-        new StaticToolRouter([schema], () => {
-          handlerCalled = true;
-          return { content: textContent("ok"), isError: false };
-        }),
-        new NoopEventSink(),
-      );
-
-      const result = await engine.run(
-        defaultEngineConfig,
-        "",
-        [{ role: "user", content: [{ type: "text", text: "go" }] }],
-        [schema],
-      );
-
-      expect(handlerCalled).toBe(false);
-      expect(result.toolCalls[0]!.ok).toBe(false);
-      expect(result.toolCalls[0]!.output).toContain("Invalid tool input");
-    });
-  });
 
   // ---------------------------------------------------------------------------
   // NB-006: CSP does not contain unsafe-eval

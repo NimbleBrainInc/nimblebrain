@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import type { Client } from "@modelcontextprotocol/client";
 import type { CallToolResult, Task } from "@modelcontextprotocol/server";
-import type { EventSink } from "../../src/engine/types.ts";
+import type { EventSink } from "../../src/run/types.ts";
 import { McpSource } from "../../src/tools/mcp-source.ts";
 import {
   TASKS_EXTENSION_ID,

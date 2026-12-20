@@ -7,7 +7,7 @@
  * placements and config in one place.)
  */
 
-import type { EventSink } from "../../engine/types.ts";
+import type { EventSink } from "../../run/types.ts";
 import type { ToolRegistry } from "../../tools/registry.ts";
 import { WorkspaceContext } from "../../workspace/context.ts";
 import type { CatalogEntriesReader } from "../catalog/binding.ts";

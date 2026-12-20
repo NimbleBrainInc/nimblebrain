@@ -71,9 +71,9 @@ export declare const AboutProbe: import("@sinclair/typebox").TUnion<[import("@si
     message: import("@sinclair/typebox").TOptional<import("@sinclair/typebox").TString>;
 }>]>;
 export type AboutProbe = Static<typeof AboutProbe>;
-/** The runtime every run executes on unless the door routes it elsewhere (`execution.default`). */
+/** The runtime every run executes on (`execution.default`). */
 export declare const AboutAgentRuntime: import("@sinclair/typebox").TObject<{
-    /** The name a person knows it by (`Native engine`, `Claude Code`); its id when it has none. */
+    /** The name a person knows it by (`Claude Code`); its id when it has none. */
     title: import("@sinclair/typebox").TString;
     /** For a runtime whose agent runs on a worker, what that agent answered just now. */
     probe: import("@sinclair/typebox").TOptional<import("@sinclair/typebox").TUnion<[import("@sinclair/typebox").TObject<{
@@ -121,16 +121,16 @@ export declare const AboutModelGateway: import("@sinclair/typebox").TObject<{
 export type AboutModelGateway = Static<typeof AboutModelGateway>;
 /**
  * Who holds a run with a spend budget (spend accounts or an input-token cap):
- * `runtime`, the default runtime's own spend gate; `gateway`, the model
- * gateway, to the run's grant; `native`, the native engine the run is sent to;
- * `refused`, nothing, so such a run is refused until a model gateway is
- * configured.
+ * `gateway`, the model gateway, to the run's grant; `no_grants`, nothing, since
+ * the gateway does not hold the default runtime's runs to a grant, so such a
+ * run is refused; `no_gateway`, nothing, so such a run is refused until a
+ * model gateway is configured.
  */
-export declare const AboutBudgetedRuns: import("@sinclair/typebox").TUnion<[import("@sinclair/typebox").TLiteral<"runtime">, import("@sinclair/typebox").TLiteral<"gateway">, import("@sinclair/typebox").TLiteral<"native">, import("@sinclair/typebox").TLiteral<"refused">]>;
+export declare const AboutBudgetedRuns: import("@sinclair/typebox").TUnion<[import("@sinclair/typebox").TLiteral<"gateway">, import("@sinclair/typebox").TLiteral<"no_grants">, import("@sinclair/typebox").TLiteral<"no_gateway">]>;
 export type AboutBudgetedRuns = Static<typeof AboutBudgetedRuns>;
 export declare const AboutOutput: import("@sinclair/typebox").TObject<{
     agentRuntime: import("@sinclair/typebox").TObject<{
-        /** The name a person knows it by (`Native engine`, `Claude Code`); its id when it has none. */
+        /** The name a person knows it by (`Claude Code`); its id when it has none. */
         title: import("@sinclair/typebox").TString;
         /** For a runtime whose agent runs on a worker, what that agent answered just now. */
         probe: import("@sinclair/typebox").TOptional<import("@sinclair/typebox").TUnion<[import("@sinclair/typebox").TObject<{
@@ -170,6 +170,6 @@ export declare const AboutOutput: import("@sinclair/typebox").TObject<{
          */
         enforcesGrants: import("@sinclair/typebox").TOptional<import("@sinclair/typebox").TBoolean>;
     }>;
-    budgetedRuns: import("@sinclair/typebox").TUnion<[import("@sinclair/typebox").TLiteral<"runtime">, import("@sinclair/typebox").TLiteral<"gateway">, import("@sinclair/typebox").TLiteral<"native">, import("@sinclair/typebox").TLiteral<"refused">]>;
+    budgetedRuns: import("@sinclair/typebox").TUnion<[import("@sinclair/typebox").TLiteral<"gateway">, import("@sinclair/typebox").TLiteral<"no_grants">, import("@sinclair/typebox").TLiteral<"no_gateway">]>;
 }>;
 export type AboutOutput = Static<typeof AboutOutput>;

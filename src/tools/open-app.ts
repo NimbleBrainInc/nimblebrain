@@ -23,8 +23,8 @@
 
 import type { PlacementEntry } from "../connectors/runtime/types.ts";
 import { uriToConversationId } from "../conversation/uri.ts";
-import { textContent } from "../engine/content-helpers.ts";
-import type { ToolResult } from "../engine/types.ts";
+import { textContent } from "../run/content-helpers.ts";
+import type { ToolResult } from "../run/types.ts";
 import type { Runtime } from "../runtime/runtime.ts";
 import { expandsFrom } from "../util/uri-template.ts";
 import { isIdentitySource } from "./identity-sources.ts";

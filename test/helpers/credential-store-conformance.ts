@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import type { EngineEvent } from "../../src/engine/types.ts";
+import type { EngineEvent } from "../../src/run/types.ts";
 import type { CredentialScope, CredentialStore } from "../../src/tools/credential-store.ts";
 import { Redacted } from "../../src/tools/redacted.ts";
 import { payloadsOf } from "./engine-events.ts";

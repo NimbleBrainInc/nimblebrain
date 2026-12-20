@@ -1,12 +1,12 @@
 import { catalogEntryForRef } from "../connectors/catalog/catalog.ts";
 import { serverNameFromRef } from "../connectors/runtime/paths.ts";
 import type { ConnectorRef } from "../connectors/runtime/types.ts";
-import { textContent } from "../engine/content-helpers.ts";
-import type { ToolResult } from "../engine/types.ts";
 import type { UserIdentity } from "../identity/provider.ts";
 import { ORG_ADMIN_ROLES } from "../identity/types.ts";
 import type { UserStore } from "../identity/user.ts";
 import { log } from "../observability/log.ts";
+import { textContent } from "../run/content-helpers.ts";
+import type { ToolResult } from "../run/types.ts";
 import type { Runtime, WorkspacePurgeResult } from "../runtime/runtime.ts";
 import { isHttpUrl } from "../util/url.ts";
 import {

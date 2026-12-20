@@ -12,9 +12,10 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { join } from "node:path";
-import type { EngineEvent, EventSink } from "../engine/types.ts";
 import { IdentityContext } from "../identity/context.ts";
 import { log } from "../observability/log.ts";
+import type { SealFailureReason } from "../run/event-fields.ts";
+import type { EngineEvent, EventSink } from "../run/types.ts";
 import { assertWorkspaceRootExists, WorkspaceContext } from "../workspace/context.ts";
 import { type CredentialValue, isCredentialRef } from "./credential-ref.ts";
 import {
@@ -25,6 +26,8 @@ import {
   parseSealedValue,
 } from "./credential-seal.ts";
 import { Redacted } from "./redacted.ts";
+
+export type { SealFailureReason } from "../run/event-fields.ts";
 
 /**
  * The scope a secret belongs to — which is to say, who owns it.
@@ -254,18 +257,6 @@ function isMissingDirectory(err: unknown): boolean {
   const code = (err as NodeJS.ErrnoException | undefined)?.code;
   return code === "ENOENT" || code === "ENOTDIR";
 }
-
-/**
- * Every way a stored secret can fail to become a usable value, as one closed
- * set — the codec's three, plus the two only the store can see. It is what the
- * audit line carries, so a query over the log can group by cause without
- * parsing prose.
- */
-export type SealFailureReason =
-  | CredentialSealFailure
-  | "no_sealer"
-  | "plaintext_refused"
-  | "reseal_skipped";
 
 /**
  * The closed set above as values, for a consumer that must reject anything

@@ -30,8 +30,8 @@ import {
 } from "@modelcontextprotocol/client";
 import { TASKS_EXTENSION_ID } from "../../src/api/mcp-modern-tasks.ts";
 import { type ServerHandle, startServer } from "../../src/api/server.ts";
-import { textContent } from "../../src/engine/content-helpers.ts";
-import type { ToolResult } from "../../src/engine/types.ts";
+import { textContent } from "../../src/run/content-helpers.ts";
+import type { ToolResult } from "../../src/run/types.ts";
 import { Runtime } from "../../src/runtime/runtime.ts";
 import type { TaskOwnerContext, Tool, ToolSource } from "../../src/tools/types.ts";
 import { usageMonthDir, usageMonthOf } from "../../src/usage/paths.ts";

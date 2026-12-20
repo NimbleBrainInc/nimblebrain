@@ -7,7 +7,12 @@
 import { describe, expect, test } from "bun:test";
 import { Client } from "@modelcontextprotocol/client";
 import { StaticToolRouter } from "../../../src/adapters/static-router.ts";
-import { CALL_TOOL, CALL_TOOL_NAME, searchedInstructions } from "../../../src/engine/call-tool.ts";
+import {
+  CALL_TOOL,
+  CALL_TOOL_NAME,
+  searchedInstructions,
+} from "../../../src/execution/call-tool.ts";
+import { openToolProjection, type ToolProjection } from "../../../src/execution/tool-projection.ts";
 import {
   type EngineEvent,
   MODEL_MESSAGE_ID_META_KEY,
@@ -15,8 +20,7 @@ import {
   type ToolCall,
   type ToolResult,
   type ToolSchema,
-} from "../../../src/engine/types.ts";
-import { openToolProjection, type ToolProjection } from "../../../src/execution/tool-projection.ts";
+} from "../../../src/run/types.ts";
 import { channelMcpServer } from "../../helpers/acp/mcp-tool-router.ts";
 
 const schema = (name: string, extra: Partial<ToolSchema> = {}): ToolSchema => ({
@@ -227,7 +231,7 @@ describe("the call tool over the projection", () => {
   });
 
   test("a read carried from an earlier turn lets the first call run", async () => {
-    const { schemaHash } = await import("../../../src/engine/call-tool.ts");
+    const { schemaHash } = await import("../../../src/execution/call-tool.ts");
     const ran: ToolCall[] = [];
     const projection = await openToolProjection({
       runId: "run_ct2",

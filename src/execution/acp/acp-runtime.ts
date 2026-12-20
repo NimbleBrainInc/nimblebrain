@@ -26,12 +26,14 @@
  */
 
 import * as acp from "@agentclientprotocol/sdk/unstable";
-import type { EngineResult } from "../../engine/types.ts";
+import { getProviderFromModel } from "../../model/catalog.ts";
 import {
   isGatewayBudgetRefusal,
   MODEL_GATEWAY_BUDGET_ACCOUNT,
 } from "../../model/gateway-refusal.ts";
+import { ModelAuthError, ModelProviderNotConfiguredError } from "../../model/model-auth.ts";
 import { log } from "../../observability/log.ts";
+import type { EngineResult } from "../../run/types.ts";
 import { AGENT_BUSY_MESSAGE, AgentRuntimeError } from "../agent-runtime-error.ts";
 import { collectToolCallIds, openToolProjection, type ToolProjection } from "../tool-projection.ts";
 import type { AgentRuntime, ResolvedRun, RunIO, RuntimeDescription } from "../types.ts";
@@ -91,7 +93,6 @@ export function createAcpRuntime(
     // An agent with its own loop counts its own model calls, and is served its
     // tools by the projection, whatever its driver.
     capabilities: {
-      spendGate: false,
       ...driver.capabilities,
       usage: "reported",
       promotesTools: false,
@@ -151,7 +152,8 @@ async function executeOverAcp(
       })
       .catch((err: unknown) => {
         const spent = signal?.aborted ? undefined : budgetRefusal(driver, turn.viaGateway, err);
-        if (!spent) throw err;
+        if (!spent)
+          throw (!signal?.aborted && keyRefusal(driver, run, turn.viaInstallation, err)) || err;
         log.warn(
           "[execution] the model gateway refused the agent's call: the run's budget is spent",
           {
@@ -256,6 +258,55 @@ function budgetRefusal(
   return failure && isGatewayBudgetRefusal(failure.status, failure.reason) ? failure : undefined;
 }
 
+/**
+ * The agent's report of a model call its provider refused for the key, as
+ * `ModelAuthError` naming the provider, so the person reads "set a key" rather
+ * than the provider's status. Only when the run's model access went to the
+ * installation's own providers: the key is then the installation's, so fixing
+ * it is the operator's. Behind a gateway a 401 is the gateway's, and an agent
+ * that brings its own model holds no key of the installation's.
+ */
+function keyRefusal(
+  driver: AcpDriver,
+  run: ResolvedRun,
+  viaInstallation: boolean,
+  err: unknown,
+): ModelAuthError | undefined {
+  if (!viaInstallation) return undefined;
+  const failure = driver.modelFailure?.(err);
+  const provider = getProviderFromModel(run.config.model);
+  if (!failure || !isKeyRefusal(provider, failure)) return undefined;
+  return new ModelAuthError(provider, { cause: err });
+}
+
+/**
+ * Refuse a run whose model's provider the installation did not configure, when
+ * its model access goes to the installation's own providers: the agent was
+ * turned off from it, so the turn could only fail, and the fix is the
+ * operator's (`ModelProviderNotConfiguredError`, `model_auth_failed`).
+ */
+function assertProviderRouted(
+  run: ResolvedRun,
+  endpoints: Readonly<Record<string, unknown>>,
+): void {
+  const provider = getProviderFromModel(run.config.model);
+  if (Object.hasOwn(endpoints, provider)) return;
+  throw new ModelProviderNotConfiguredError(provider, Object.keys(endpoints).length === 0);
+}
+
+/**
+ * Whether a provider refused a call for its key: 401, or Gemini's 400 whose
+ * reason is `API_KEY_INVALID` (Gemini answers a key it does not accept that way).
+ */
+function isKeyRefusal(provider: string, failure: AcpModelFailure): boolean {
+  if (failure.status === 401) return true;
+  return (
+    provider === "google" &&
+    failure.status === 400 &&
+    /API_KEY_INVALID|API key not valid/.test(failure.reason ?? "")
+  );
+}
+
 /** What the driver read from its agent's response, or nothing for a driver that reads none. */
 function outcomeOf(driver: AcpDriver, response: acp.PromptResponse): AcpOutcome {
   return driver.outcome?.(response) ?? {};
@@ -283,6 +334,8 @@ async function openSession(
   delivered: AcpStandardDelivery;
   /** Whether the run's model access went to the installation's gateway. */
   viaGateway: boolean;
+  /** Whether it went to the installation's own providers, with its keys. */
+  viaInstallation: boolean;
   /** Close the connection, rejecting what is in flight with `reason`. */
   close(reason?: unknown): void;
   /** Stop closing the connection on an abort: the session exists, so an abort cancels its turn. */
@@ -338,6 +391,7 @@ async function openSession(
   const capabilities = init.agentCapabilities;
   const systemPrompt = standardSystemPrompt(capabilities, run);
   const modelAccess = await deliverModelAccess(agent, capabilities, run, opts);
+  if (modelAccess === "installation") assertProviderRouted(run, opts.providerEndpoints ?? {});
   const sent = delivered(systemPrompt, modelAccess);
   const sessionMeta = driver.sessionMeta?.(run, { mcpServers, delivered: sent });
   const newSession: acp.NewSessionRequest = {
@@ -368,6 +422,7 @@ async function openSession(
     projection,
     delivered: sent,
     viaGateway: modelAccess === "gateway",
+    viaInstallation: modelAccess === "installation",
     close: (reason) => connection.close(reason),
     releaseSetupAbort,
   };

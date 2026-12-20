@@ -21,10 +21,10 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { NoopEventSink } from "../../../../src/adapters/noop-events.ts";
-import type { EngineEvent, EventSink } from "../../../../src/engine/types.ts";
-import { isModelVisible } from "../../../../src/engine/types.ts";
 import type { UserIdentity } from "../../../../src/identity/provider.ts";
 import { createSkillsSource } from "../../../../src/platform/skills/source.ts";
+import type { EngineEvent, EventSink } from "../../../../src/run/types.ts";
+import { isModelVisible } from "../../../../src/run/types.ts";
 import { runWithRequestContext } from "../../../../src/runtime/request-context.ts";
 import type { Runtime } from "../../../../src/runtime/runtime.ts";
 import { parseSkillContent } from "../../../../src/skills/loader.ts";

@@ -22,7 +22,7 @@ replace one with another implementation of the same contract, written in any lan
 ┌──────────────────────────────── kernel ─────────────────────────────────┐
 │  doors      REST /v1 · chat stream · /mcp/<workspace> · inbound hooks   │
 │  identity and workspaces: who is calling, and which one workspace       │
-│  run door ──► engine (agent loop) ──► tool router                       │
+│  run door ──► agent runtime (worker) ──► tool router                    │
 │  plugin binding: contract documents, host context, supervision          │
 │  scheduler (kernel jobs) · run worker · providers (work queue)          │
 │  kernel-owned data                                                      │
@@ -58,14 +58,14 @@ names, plus the caller's own tools and connections. No tool name, header or body
 another workspace, so a caller has no way to write a request that reaches one. See
 [Workspaces](/using/workspaces/).
 
-### The run door and the engine
+### The run door and the agent runtime
 
 Every agent run passes one door, whether a person typed a message or a scheduled task fired. The
 door decides the run: its workspace, who it acts as, its tools and skills, its model, its limits
-and spend accounts, and which agent runtime executes it. The **engine** then runs the agent loop
-described in [Core Concepts](/concepts/#agent-loop): call the model, run the tools it asked
-for, repeat until it answers. The built-in runtime runs the loop in the kernel. For an external
-agent runtime, the kernel hands the same decided run to a worker over the network.
+and spend accounts, and which agent runtime executes it. The kernel hands the decided run to an
+agent worker over the network, which runs the agent loop described in
+[Core Concepts](/concepts/#agent-loop): call the model, run the tools it asked for through the
+kernel, repeat until it answers. The kernel runs no model itself.
 
 A run may also carry **labels**, named by whatever started it: at most 8 key-value pairs, each key
 1 to 64 characters of lowercase letters, digits, `.`, `_` and `-` starting with a letter, each value 1 to 256 characters.
@@ -382,8 +382,8 @@ rewrite or multiply work that outlives it, and no run records consent. See
                                                       ▼
                                               run door: tools in both the consent
                                               and the work, skills, model, limits,
-                                              spend accounts; the engine runs the
-                                              agent as the owner, unattended
+                                              spend accounts; the agent runtime runs
+                                              the agent as the owner, unattended
                        ◄─── end_run ────────
    notices ──────────────────────────────►   deliver notices to the workspace inbox,
                                               settle the queue item

@@ -67,7 +67,7 @@ User message
 │  1. Skill matching (triggers → keywords)│
 │  2. System prompt composition           │
 │  3. Tool filtering (per-skill scoping)  │
-│  4. AgentEngine loop:                   │
+│  4. Run on the agent worker:            │
 │     LLM call → tool execution → repeat  │
 │  5. Conversation persistence            │
 └─────────────────────────────────────────┘
@@ -76,7 +76,7 @@ User message
 ChatResult { response, toolCalls, tokens, ... }
 ```
 
-The engine loops until the model stops calling tools, hits the iteration limit (default 10, max 25), or exceeds the token budget.
+The agent loops until the model stops calling tools, hits the iteration limit (default 10, max 25), or exceeds the token budget.
 
 ## How to Test and Verify
 
@@ -269,10 +269,10 @@ The runtime is launched with `bun` (there is no `nb` binary):
 
 ```bash
 bun run start    # serve: HTTP API server (production)
-bun run dev      # dev mode: API with file watching + web HMR
+bun run dev      # dev mode: API with file watching + web HMR, and an agent worker
 ```
 
-`bun run start` is `bun run src/cli/index.ts serve`; that explicit form (with `--config`, `--port`) is exactly what the container runs. Everything else — connectors, skills, credentials, tasks, telemetry — is managed from the web UI and the agent's tools, not the CLI.
+`bun run start` is `bun run src/cli/index.ts serve`; that explicit form (with `--config`, `--port`) is exactly what the container runs. The runtime alone runs no agent: every turn runs on an agent worker, so `bun run start` (and the runtime image on its own) refuses to start until one is named, with `NB_AGENT_RUNTIME` and `NB_AGENT_RUNTIME_URL` or `execution` in `nimblebrain.json`. `bun run dev` and the Compose file start a worker and name it. Everything else — connectors, skills, credentials, tasks, telemetry — is managed from the web UI and the agent's tools, not the CLI.
 
 ### Flags
 
@@ -376,11 +376,8 @@ interface ChatResult {
 ```
 src/
 ├── index.ts              Public API exports
-├── engine/               Agentic loop (model → tool → repeat)
-│   ├── engine.ts         AgentEngine class
-│   ├── types.ts          ModelPort, ToolRouter, EventSink interfaces
-│   ├── tasks.ts          MCP Tasks client (polling, progress, cancellation)
-│   └── cost.ts           Token cost estimation by model
+├── run/                The kernel's shared vocabulary: the tool-call contract and the event catalog
+├── execution/            Agent runtimes a run executes on (ACP workers), the tool projection
 ├── runtime/              High-level orchestration
 │   ├── runtime.ts        Runtime.start() → runtime.chat()
 │   ├── types.ts          RuntimeConfig, ChatRequest, ChatResult
@@ -433,7 +430,7 @@ src/
 │   └── core/             Core skills (always injected, e.g. bootstrap.md)
 ├── conversation/         The kernel's conversation store
 │   ├── contract-store.ts The store over the conversations contract, called on its bound plugin
-│   ├── events.ts         What a turn stores: engine events and messages as conversation events
+│   ├── events.ts         What a turn stores: run events and messages as conversation events
 │   └── types.ts          ConversationEventStore interface
 ├── prompt/               System prompt composition
 │   └── compose.ts        Multi-layer: identity → core skills → apps → skill
@@ -477,7 +474,7 @@ This section contains detailed internal architecture documentation for contribut
 
 ### Token Budget Behavior
 
-`maxInputTokens` bounds the context of one model call; the runtime windows or compacts history to fit it. A run-wide cap (a task's **Max Input Tokens**) bounds the run: before each call the engine projects that call's input, and ends the run with `stopReason: "max_input_tokens"` if the projection would take the run past the cap. Every tool call from earlier steps has already run.
+`maxInputTokens` bounds the context of one model call; the runtime compacts history between turns, and the agent bounds a turn's history to it. A run-wide cap (a task's **Max Input Tokens**) bounds the run: it becomes the grant on the run's model credential, the model gateway refuses the run's calls past it, and the run ends with `stopReason: "max_input_tokens"`. A run with a cap or spend accounts needs a model gateway that enforces grants, or it is refused before it starts. Every tool call from earlier steps has already run.
 
 ### Tiered Tool Surfacing
 
@@ -507,7 +504,7 @@ When total tools ≤30, all are surfaced directly. Above 30 with no skill matche
 
 ### MCP Tasks Client
 
-`McpSource` (`src/tools/mcp-source.ts`) runs task-augmented MCP tool calls: it follows the task until a terminal state (completed/failed/cancelled), emits a `tool.task_status` event on each status change, and cancels the task on engine abort.
+`McpSource` (`src/tools/mcp-source.ts`) runs task-augmented MCP tool calls: it follows the task until a terminal state (completed/failed/cancelled), emits a `tool.task_status` event on each status change, and cancels the task when the run is aborted.
 
 ### Conversation Storage
 

@@ -18,7 +18,6 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { createContractConversations } from "../../src/conversation/contract-store.ts";
-import type { EventSink } from "../../src/engine/types.ts";
 import { createFilesHost } from "../../src/files/host.ts";
 import {
   type BoundServer,
@@ -27,6 +26,7 @@ import {
 } from "../../src/plugins/bound-servers.ts";
 import { ANSWER_INVALID } from "../../src/plugins/contract-answers.ts";
 import { checkConfiguredPlugins, type ResolvedPlugins } from "../../src/plugins/index.ts";
+import type { EventSink } from "../../src/run/types.ts";
 import type { RunConsentLedger } from "../../src/runtime/run-consent.ts";
 import { SCRIPTED_ANSWERS_ENV, type ScriptedAnswers } from "../helpers/scripted-contract-server.ts";
 

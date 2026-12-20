@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import type { ToolSchema } from "../../src/engine/types.ts";
+import type { ToolSchema } from "../../src/run/types.ts";
 import {
   budgetSafetyMarginTokens,
   MIN_BUDGET_SAFETY_MARGIN_TOKENS,

@@ -85,10 +85,9 @@ function gatewayLine(gateway: AboutModelGateway, providers: string[]): string {
 
 /** Who holds a run with a spend budget (spend accounts or an input-token cap). */
 const BUDGETS_LINE: Record<AboutBudgetedRuns, string> = {
-  runtime: "Held by the agent runtime",
   gateway: "Held by the gateway",
-  native: "Run on the native engine",
-  refused: "Refused: configure a model gateway",
+  no_grants: "Refused: the gateway does not enforce run limits",
+  no_gateway: "Refused: configure a model gateway",
 };
 
 function Fact({ label, children }: { label: string; children: ReactNode }) {

@@ -1,5 +1,5 @@
 import type { Message } from "../conversation/message.ts";
-import { estimateMessageTokens } from "../engine/token-estimate.ts";
+import { estimateMessageTokens } from "./token-estimate.ts";
 
 /**
  * Estimate token count for a message.
@@ -38,8 +38,7 @@ function hasToolResult(msg: Message): boolean {
 
 /**
  * Group messages into atomic units — the units anything that cuts a history
- * has to cut between, whether it drops the middle (windowing, below) or folds
- * the front into a summary (`runtime/mid-turn-compaction.ts`).
+ * has to cut between when it drops the middle (windowing, below).
  *
  * An assistant message with tool-call parts + ALL consecutive following tool
  * messages with tool-result parts form an atomic group that must not be split.
@@ -90,7 +89,7 @@ export function groupMessages(messages: Message[]): Message[][] {
  *     latest assistant message" — is incompatible with prompt caching: the
  *     moment a turn stops being the latest, its reasoning bytes change, which
  *     invalidates the cached prefix from that point. With the rolling
- *     step-anchor (see `model/cache-policy.ts`) that bust lands just behind the
+ *     step-anchor that bust lands just behind the
  *     anchor on EVERY iteration, forcing a full re-write of the growing prefix —
  *     the exact pathology this effort removes. Retained reasoning is written to
  *     cache once and read back cheaply; the strip's savings are dwarfed by the

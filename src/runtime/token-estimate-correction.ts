@@ -4,7 +4,7 @@ import type {
   LlmResponseEvent,
   RunStartEvent,
 } from "../conversation/types.ts";
-import { CUT_OFF_FINISH_RAW } from "../engine/types.ts";
+import { CUT_OFF_FINISH_RAW } from "../run/types.ts";
 
 const DISJOINT_SOURCES = ["system_prompt", "tool_descriptions", "history"] as const;
 export const MAX_TOKEN_ESTIMATE_CORRECTION = 1.5;

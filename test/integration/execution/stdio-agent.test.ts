@@ -2,10 +2,10 @@ import { describe, expect, test } from "bun:test";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { StaticToolRouter } from "../../../src/adapters/static-router.ts";
-import type { EngineEvent } from "../../../src/engine/types.ts";
 import { createAcpRuntime } from "../../../src/execution/acp/acp-runtime.ts";
 import type { AcpConnection } from "../../../src/execution/acp/driver.ts";
 import type { ResolvedRun } from "../../../src/execution/types.ts";
+import type { EngineEvent } from "../../../src/run/types.ts";
 import { spawnStdioAgent } from "../../helpers/acp/stdio-agent-process.ts";
 
 // An ACP agent as a real child process: the transport, the environment a

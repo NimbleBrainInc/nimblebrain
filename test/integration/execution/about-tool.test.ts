@@ -1,7 +1,7 @@
 /**
  * `nb__about`: what runs this installation's turns, each fact asked of its
- * owner when the tool is called. The default runtime's agent is probed (the
- * native engine has nothing to probe), and a probe that fails or times out
+ * owner when the tool is called. The default runtime's agent is probed, and a
+ * probe that fails or times out
  * reads as not answering without failing the call. The model gateway reports
  * whether it enforces a run's grant, from its own answer to `GET /providers`;
  * the providers it serves are the bootstrap's. Nothing in the result names a
@@ -26,7 +26,6 @@ import { createCoreToolDefs } from "../../../src/tools/core-source.ts";
 import type { McpSource } from "../../../src/tools/mcp-source.ts";
 import { scriptedConnection } from "../../helpers/acp/scripted-agent.ts";
 import { asDevUser, devProvider } from "../../helpers/dev-provider.ts";
-import { createEchoModel } from "../../helpers/echo-model.ts";
 import { type FakeAnthropic, startFakeAnthropic } from "../../helpers/fake-anthropic.ts";
 import { makeInProcessSource } from "../../helpers/in-process-source.ts";
 import { runKeyJwk, runKeyRingValue } from "../../helpers/run-key.ts";
@@ -66,11 +65,11 @@ async function start(over: Partial<RuntimeConfig> = {}): Promise<Runtime> {
 }
 
 /** A runtime whose default is `agent`, injected as an embedder would. */
-function startOn(agent: AgentRuntime): Promise<Runtime> {
+function startOn(agent: AgentRuntime, over: Partial<RuntimeConfig> = {}): Promise<Runtime> {
   return start({
-    languageModel: createEchoModel(),
+    ...over,
     agentRuntimes: [agent],
-    execution: { default: agent.id },
+    execution: { ...over.execution, default: agent.id },
   });
 }
 
@@ -99,11 +98,6 @@ function agentAnnouncing(contract: string): AgentRuntime {
 }
 
 describe("nb__about's agent runtime", () => {
-  test("the native engine runs in process and is not probed", async () => {
-    const out = await about(await start({ languageModel: createEchoModel() }));
-    expect(out.agentRuntime).toEqual({ title: "Native engine" });
-  });
-
   test("a worker whose contract this runtime speaks is admitted, with the agent's name and contract", async () => {
     const out = await about(await startOn(agentAnnouncing("1.4")));
     expect(out.agentRuntime).toEqual({
@@ -133,7 +127,7 @@ describe("nb__about's agent runtime", () => {
         createAcpRuntime(
           "cli",
           createSubscriptionCliDriver("claude-code"),
-          createHttpConnection({ url: DEAD_WORKER, credential: null }),
+          createHttpConnection({ url: DEAD_WORKER, credential: () => "connection-jwt" }),
         ),
       ),
     );
@@ -172,7 +166,7 @@ describe("nb__about's agent runtime", () => {
 
 describe("nb__about's model gateway", () => {
   test("is not configured when the installation has none", async () => {
-    const out = await about(await start({ languageModel: createEchoModel() }));
+    const out = await about(await startOn(agentAnnouncing("1.4")));
     expect(out.modelGateway).toEqual({ configured: false });
   });
 
@@ -183,7 +177,7 @@ describe("nb__about's model gateway", () => {
       grants: true,
     });
     process.env[RUN_KEY_ENV] = runKeyRingValue(runKeyJwk("run-1"));
-    const rt = await start({
+    const rt = await startOn(agentAnnouncing("1.4"), {
       secrets: { runKeyEnv: RUN_KEY_ENV },
       execution: { modelGateway: gateway.rootUrl },
     });
@@ -197,7 +191,7 @@ describe("nb__about's model gateway", () => {
 
   test("does not enforce a grant while the gateway has never answered", async () => {
     process.env[RUN_KEY_ENV] = runKeyRingValue(runKeyJwk("run-1"));
-    const rt = await start({
+    const rt = await startOn(agentAnnouncing("1.4"), {
       secrets: { runKeyEnv: RUN_KEY_ENV },
       execution: { modelGateway: "http://127.0.0.1:1" },
     });
@@ -215,17 +209,12 @@ describe("nb__about's budgeted runs", () => {
     }
   }
 
-  test("are held by the native engine's own spend gate when it is the default", async () => {
-    const out = await about(await start({ languageModel: createEchoModel() }));
-    expect(out.budgetedRuns).toBe("runtime");
-  });
-
   test("are refused on a worker default with no gateway", async () => {
     const out = await about(await startOn(agentAnnouncing("1.4")));
-    expect(out.budgetedRuns).toBe("refused");
+    expect(out.budgetedRuns).toBe("no_gateway");
   });
 
-  test("run on the native engine behind a gateway that holds no grant", async () => {
+  test("are refused behind a gateway that holds no grant", async () => {
     process.env[RUN_KEY_ENV] = runKeyRingValue(runKeyJwk("run-1"));
     const rt = await start({
       secrets: { runKeyEnv: RUN_KEY_ENV },
@@ -233,7 +222,7 @@ describe("nb__about's budgeted runs", () => {
       execution: { default: "worker", modelGateway: "http://127.0.0.1:1" },
     });
     const out = await about(rt);
-    expect(out.budgetedRuns).toBe("native");
+    expect(out.budgetedRuns).toBe("no_grants");
   });
 
   test("are held by a gateway that enforces grants", async () => {

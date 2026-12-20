@@ -1,5 +1,5 @@
-import { textContent } from "../engine/content-helpers.ts";
-import type { ToolResult } from "../engine/types.ts";
+import { textContent } from "../run/content-helpers.ts";
+import type { ToolResult } from "../run/types.ts";
 import { isDisallowed, type PermissionOwner, type PermissionStore } from "./permission-store.ts";
 
 /**

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
-import { boundToolResultForModel, estimateContentSize } from "../../src/engine/content-helpers.ts";
-import type { ContentBlock } from "../../src/engine/types.ts";
+import { boundToolResultForModel, estimateContentSize } from "../../src/run/content-helpers.ts";
+import type { ContentBlock } from "../../src/run/types.ts";
 
 describe("estimateContentSize", () => {
   it("returns 0 for empty array", () => {

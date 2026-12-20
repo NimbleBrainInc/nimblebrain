@@ -9,8 +9,7 @@
  * Every shape is structurally the AI SDK's V4 provider shape it is named after
  * (`Message` is `LanguageModelV4Message`, `ResponseContent` is
  * `LanguageModelV4Content`, `ModelUsage` is `LanguageModelV4Usage`), so stored
- * data and the ACP transcript read the same. `message-compat.ts` holds the two
- * assignable both ways while the code that calls a model still takes the SDK's.
+ * data and the ACP transcript read the same.
  *
  * This module imports nothing, so every layer may import it.
  */

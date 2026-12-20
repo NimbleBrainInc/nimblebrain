@@ -1,6 +1,7 @@
 /**
  * A stdio connection that runs nimblebrain-agent (`nimblebrain-agent acp`) as a child
- * process, for the parity tests (the hosted one and the live eval). Test-only: no
+ * process, for tests that need the pinned agent's own calls to a provider and for
+ * the live evals. Test-only: no
  * installation runs an agent as its child (ADR-0056). The driver is
  * the one an installation uses (`src/execution/acp/drivers/nimblebrain-agent.ts`), with
  * no gateway: this child calls its provider with the key in its own environment.
@@ -20,8 +21,12 @@ import { realpathSync } from "node:fs";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createAcpRuntime } from "../../../src/execution/acp/acp-runtime.ts";
 import type { AcpConnection, AcpConnectionTarget } from "../../../src/execution/acp/driver.ts";
+import { createNimbleBrainAgentDriver } from "../../../src/execution/acp/drivers/nimblebrain-agent.ts";
 import type { ResolvedRun } from "../../../src/execution/types.ts";
+import { type ProvidersConfig, providerEndpoints } from "../../../src/model/registry.ts";
+import type { RuntimeConfig } from "../../../src/runtime/types.ts";
 import { spawnStdioAgent } from "./stdio-agent-process.ts";
 
 export interface AgentDriverConfig {
@@ -159,5 +164,26 @@ function withCleanup(connection: AcpConnectionTarget, root: string): AcpConnecti
         await rm(root, { recursive: true, force: true });
       }
     },
+  };
+}
+
+/**
+ * Boot a runtime whose turns run on the pinned nimblebrain-agent, one child per
+ * run, routed `providers` as an installation with no gateway routes a worker's
+ * (`providers/set`). Spread it into a `RuntimeConfig` beside the same `providers`.
+ */
+export function onPinnedAgent(
+  providers: ProvidersConfig["providers"],
+): Pick<RuntimeConfig, "agentRuntimes" | "execution"> {
+  return {
+    execution: { default: "nimblebrain-agent" },
+    agentRuntimes: [
+      createAcpRuntime(
+        "nimblebrain-agent",
+        createNimbleBrainAgentDriver(),
+        agentConnection({ routed: true }),
+        { providerEndpoints: providerEndpoints({ providers }, process.env) },
+      ),
+    ],
   };
 }

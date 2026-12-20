@@ -1,4 +1,4 @@
-import type { ToolSchema } from "../engine/types.ts";
+import type { ToolSchema } from "../run/types.ts";
 
 export type ToolSearchResult = Pick<ToolSchema, "name" | "description">;
 

@@ -50,7 +50,8 @@ export const AGENT_RUNTIME_ENV = {
   configDir: "NB_AGENT_WORKER_CONFIG_DIR",
 } as const;
 
-export type AgentRuntimeName = "native" | SubscriptionRuntime;
+/** `none`: `.env` names no worker on this machine, so the runtime takes the one Compose names. */
+export type AgentRuntimeName = "none" | SubscriptionRuntime;
 
 /** `<home>/agent-worker.json`: the installed worker, so a later run can find and remove it. */
 interface WorkerRecord {
@@ -85,7 +86,7 @@ export interface AgentRuntimeState {
    * (`agent_service`), which needs no worker on this machine.
    */
   name: AgentRuntimeName | typeof AGENT_SERVICE_RUNTIME;
-  /** The worker on this machine that serves it; null for native and the agent service. */
+  /** The worker on this machine that serves it; null for none and the agent service. */
   worker: WorkerState | null;
 }
 
@@ -182,7 +183,7 @@ export function agentRuntimeOf(envText: string): {
   configDir?: string;
 } {
   const name = envText.match(/^NB_AGENT_RUNTIME=(\S*)\r?$/m)?.[1];
-  if (name !== "claude-code" && name !== "codex") return { name: "native" };
+  if (name !== "claude-code" && name !== "codex") return { name: "none" };
   const url = envText.match(/^NB_AGENT_RUNTIME_URL=(\S*)\r?$/m)?.[1] ?? "";
   const port = Number(url.match(/^https?:\/\/[^/]+:(\d+)\//)?.[1]);
   // Only Codex runs a model chosen at `use`. A Claude model left from an older
@@ -230,7 +231,7 @@ async function answers(deps: Deps, port: number): Promise<boolean> {
 export async function agentRuntimeState(deps: Deps, home: string): Promise<AgentRuntimeState> {
   const envText = (await deps.readText(paths(home).env)) ?? "";
   const { name, port } = agentRuntimeOf(envText);
-  if (name === "native") {
+  if (name === "none") {
     const composeText = (await deps.readText(paths(home).compose)) ?? "";
     return {
       name: usesAgentService(composeText, envText) ? AGENT_SERVICE_RUNTIME : name,
@@ -613,7 +614,7 @@ export async function restartWorker(deps: Deps, home: string): Promise<void> {
   const { name, port, model, configDir } = agentRuntimeOf(
     (await deps.readText(paths(home).env)) ?? "",
   );
-  if (name === "native") return;
+  if (name === "none") return;
   const env = workerEnv(deps, name, configDir);
   const account = await preflight(deps, name, env);
   await startWorker(deps, home, name, port ?? WORKER_PORTS[name], account.plan, model, env);
@@ -651,7 +652,7 @@ export function useEnv(deps: Deps, runtime: SubscriptionRuntime): NodeJS.Process
 /**
  * Points the install's `.env` at `runtime`'s worker on `port` with its turn
  * `model` and the login folder this shell names (empty for the default), or at
- * the native engine.
+ * none, which leaves the runtime on the worker Compose names.
  */
 export async function writeAgentRuntime(
   deps: Deps,
@@ -662,7 +663,7 @@ export async function writeAgentRuntime(
 ): Promise<void> {
   const p = paths(home);
   const values =
-    runtime === "native" || port === undefined
+    runtime === "none" || port === undefined
       ? {
           [AGENT_RUNTIME_ENV.runtime]: "",
           [AGENT_RUNTIME_ENV.url]: "",

@@ -17,7 +17,6 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { NoopEventSink } from "../../../src/adapters/noop-events.ts";
-import type { EngineEvent, EventSink } from "../../../src/engine/types.ts";
 import type { NotificationRoute } from "../../../src/notifications/config.ts";
 import { parseNotificationEnvelope } from "../../../src/notifications/envelope.ts";
 import type { TaskEventAnswer, TaskEventOffer } from "../../../src/notifications/routes.ts";
@@ -36,6 +35,7 @@ import type {
   DeliveryRecord,
   NotificationLevel,
 } from "../../../src/platform/schemas/notifications.ts";
+import type { EngineEvent, EventSink } from "../../../src/run/types.ts";
 import { WorkspaceContext } from "../../../src/workspace/context.ts";
 import { WorkspaceStore } from "../../../src/workspace/workspace-store.ts";
 import { stub } from "../../helpers/stub.ts";

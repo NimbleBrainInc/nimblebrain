@@ -3,7 +3,7 @@ import {
   type ConnectorRecordsOwner,
   connectorSourceOwner,
 } from "../connectors/catalog/connector-identity.ts";
-import { dispatchEngineEvent, type EngineEventHandlers } from "../engine/event-dispatch.ts";
+import { dispatchEngineEvent, type EngineEventHandlers } from "../run/event-dispatch.ts";
 import type {
   BridgeToolDonePayload,
   ConnectionStateChangedPayload,
@@ -15,8 +15,8 @@ import type {
   SkillCreatedPayload,
   SkillsLoadedPayload,
   ToolDonePayload,
-} from "../engine/schemas/events.ts";
-import type { EngineEvent, EventSink } from "../engine/types.ts";
+} from "../run/events.ts";
+import type { EngineEvent, EventSink } from "../run/types.ts";
 import { type BuiltinSources, createBuiltinSources } from "../tools/builtin-sources.ts";
 import { IDENTITY_SOURCES } from "../tools/identity-sources.ts";
 import { callCostUsd } from "../usage/cost.ts";

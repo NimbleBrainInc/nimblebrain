@@ -11,12 +11,16 @@
  * `execution` wins whole: the environment adds nothing to it.
  *
  * Nothing here gates who may use it. The registry refuses the `claude-code`
- * and `codex` drivers outside the dev identity provider, and any worker
- * outside it without the run key (`src/execution/registry.ts`), whichever way
- * they were configured.
+ * and `codex` drivers outside the dev identity provider
+ * (`src/execution/registry.ts`), whichever way they were configured.
  */
 
-import type { AgentRuntimeConfig, ExecutionConfig } from "./execution.ts";
+import {
+  type AgentRuntimeConfig,
+  type ExecutionConfig,
+  NO_AGENT_RUNTIME_MESSAGE,
+  REMOVED_RUNTIME,
+} from "./execution.ts";
 
 export const AGENT_RUNTIME_ENV = {
   runtime: "NB_AGENT_RUNTIME",
@@ -42,7 +46,8 @@ export interface AgentRuntimeFromEnv {
  * The `execution` block the environment implies. Throws when it names a
  * runtime without a URL, a URL without a runtime, or a driver it does not
  * know, so a half-set install fails at boot rather than on the
- * first chat. `native`, or neither set, changes nothing.
+ * first chat. `native`, the removed in-process engine, fails as a boot with no
+ * worker. Neither set changes nothing.
  */
 export function agentRuntimeFromEnv(
   execution: ExecutionConfig | undefined,
@@ -50,7 +55,15 @@ export function agentRuntimeFromEnv(
 ): AgentRuntimeFromEnv {
   const runtime = env[AGENT_RUNTIME_ENV.runtime]?.trim() ?? "";
   const url = env[AGENT_RUNTIME_ENV.url]?.trim() ?? "";
-  if (runtime === "native" || (runtime === "" && url === "")) return {};
+  if (runtime === "" && url === "") return {};
+  // The removed in-process engine names no worker: refused as a boot with none,
+  // unless the file's `execution`, which wins, names one.
+  if (runtime === REMOVED_RUNTIME) {
+    if (execution === undefined) throw new Error(NO_AGENT_RUNTIME_MESSAGE);
+    return {
+      ignored: `${AGENT_RUNTIME_ENV.runtime}=${runtime} is ignored: nimblebrain.json sets execution, which wins`,
+    };
+  }
   if (runtime === "") {
     throw new Error(
       `${AGENT_RUNTIME_ENV.url} is set but ${AGENT_RUNTIME_ENV.runtime} is not; name its driver`,
@@ -58,7 +71,7 @@ export function agentRuntimeFromEnv(
   }
   if (!isEnvDriver(runtime)) {
     throw new Error(
-      `${AGENT_RUNTIME_ENV.runtime} must be ${ENV_DRIVERS.join(", ")} or native, got "${runtime}"`,
+      `${AGENT_RUNTIME_ENV.runtime} must be one of ${ENV_DRIVERS.join(", ")}, got "${runtime}"`,
     );
   }
   if (url === "") {

@@ -9,7 +9,7 @@ const STANDARD_METHODS = new Set(["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE
 /**
  * Opens the outer HTTP span for every request, continued from an inbound W3C
  * `traceparent` when present (e.g. the mcp-edge -> runtime hop) so the trace is
- * one across services. The internal `agent.turn` / `llm.call` / `tool.dispatch`
+ * one across services. The internal `agent.turn` / `tool.dispatch`
  * spans nest under it for the synchronous chat path.
  *
  * Identity is deliberately NOT stamped here — auth runs later in the chain, and

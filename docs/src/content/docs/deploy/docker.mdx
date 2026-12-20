@@ -108,6 +108,8 @@ Every turn runs on the `agent` service, a [nimblebrain-agent](https://github.com
 - **It needs no settings of its own.** It trusts the key set at that fixed internal URL, and the platform sends it the providers for each run, so nothing about it changes with `NB_PUBLIC_ORIGIN` or the host port.
 - **Its tag is the release this runtime was tested with.** The image is pinned (`v0.8.0` here); a NimbleBrain release that moves it ships a Compose file with the new tag.
 
+The runtime refuses to start without a worker named. To run the runtime image without this Compose file, run the worker beside it: the `ghcr.io/nimblebraininc/nimblebrain-agent` image at the tag above, with `NB_AGENT_AUTH_JWKS_URL` set to the runtime's `/.well-known/run-keys.json` as the worker reaches it, and name it to the runtime with `NB_AGENT_RUNTIME=nimblebrain-agent` and `NB_AGENT_RUNTIME_URL` set to the worker's `/acp` URL ([environment variables](/config/environment/#agent-runtime)).
+
 To run turns on your own Claude or ChatGPT subscription instead, `npx nimblebrain use claude` (or `use codex`) names that worker in `.env`, which wins over the default; `use api` returns to the `agent` service.
 
 ### Volumes

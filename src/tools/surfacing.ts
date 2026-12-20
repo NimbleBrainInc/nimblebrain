@@ -1,6 +1,6 @@
-import { CALL_TOOL, SEARCH_DESCRIPTION } from "../engine/call-tool.ts";
-import { isModelVisible, type ToolSchema } from "../engine/types.ts";
+import { CALL_TOOL, SEARCH_DESCRIPTION } from "../execution/call-tool.ts";
 import { DEFAULT_MAX_DIRECT_TOOLS } from "../limits.ts";
+import { isModelVisible, type ToolSchema } from "../run/types.ts";
 import type { Skill } from "../skills/types.ts";
 import { toolNameMatchesPattern } from "./tool-pattern.ts";
 
@@ -99,8 +99,8 @@ function isKernelTool(t: ToolSchema): boolean {
  * for the life of a conversation (ADR-0080).
  *
  * A run that declares its own `allowedTools` (a task) also gets the tools that
- * list names, when they fit the direct-tool budget the native surface's Tier 1
- * uses. The declaration is fixed for the whole run, so the list still is.
+ * list names, when they fit the direct-tool budget the promoting surface's
+ * Tier 1 uses. The declaration is fixed for the whole run, so the list still is.
  */
 export function callToolSurface(
   allTools: ToolSchema[],

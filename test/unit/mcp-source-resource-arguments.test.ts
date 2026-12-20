@@ -8,13 +8,13 @@
  */
 import { afterEach, describe, expect, it, spyOn } from "bun:test";
 import { InMemoryTransport, Server } from "@modelcontextprotocol/server";
-import type { EventSink } from "../../src/engine/types.ts";
 import {
   createResourceArgumentsResolver,
   RESOURCE_ARGUMENT_SPAN_EVENT,
   RESOURCE_ARGUMENTS_EXTENSION_ID,
   TokenBucketRateLimit,
 } from "../../src/host-resources/index.ts";
+import type { EventSink } from "../../src/run/types.ts";
 import { callMayUseTool, runWithRequestContext } from "../../src/runtime/request-context.ts";
 import { McpSource } from "../../src/tools/mcp-source.ts";
 import { isReservedResourceScheme } from "../../src/tools/resource-schemes.ts";

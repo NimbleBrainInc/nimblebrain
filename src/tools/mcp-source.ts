@@ -33,18 +33,6 @@ import { brandName } from "../brand/index.ts";
 import { NIMBLEBRAIN_HOST_META_KEY } from "../connectors/catalog/server-detail.ts";
 import { sanitizePlacements } from "../connectors/runtime/defaults.ts";
 import type { PlacementDeclaration, RemoteTransportConfig } from "../connectors/runtime/types.ts";
-import { callView } from "../engine/call-view.ts";
-import { textContent } from "../engine/content-helpers.ts";
-import {
-  type ContentBlock,
-  type EventSink,
-  INFRA_ERROR_META_KEY,
-  NON_ADVANCING_META_KEY,
-  SKILL_ACTIVATED_META_KEY,
-  SKILL_SUPPRESSION_META_KEY,
-  TOOL_SCHEMA_READ_META_KEY,
-  type ToolResult,
-} from "../engine/types.ts";
 import {
   collectResourceArgumentUris,
   HOST_RESOURCES_LIST_METHOD,
@@ -61,6 +49,18 @@ import {
 import { resolveRequestOwnerId } from "../identity/owner.ts";
 import { addSpanEvent, requestIdentityAttrs, withSpan } from "../observability/index.ts";
 import { log } from "../observability/log.ts";
+import { callView } from "../run/call-view.ts";
+import { textContent } from "../run/content-helpers.ts";
+import {
+  type ContentBlock,
+  type EventSink,
+  INFRA_ERROR_META_KEY,
+  NON_ADVANCING_META_KEY,
+  SKILL_ACTIVATED_META_KEY,
+  SKILL_SUPPRESSION_META_KEY,
+  TOOL_SCHEMA_READ_META_KEY,
+  type ToolResult,
+} from "../run/types.ts";
 import { getRequestContext, runForNoOne } from "../runtime/request-context.ts";
 import { facetsClientExtension } from "../services/facets-extension.ts";
 import { lifecycleClientExtension } from "../services/lifecycle-extension.ts";
@@ -71,9 +71,9 @@ import {
   skillsClientExtension,
 } from "../skills/skills-extension.ts";
 import { askingForUsage } from "../usage/tool-report.ts";
+import { coerceInputForSchema } from "../util/coerce-input.ts";
 import { a2uiClientExtension } from "./a2ui-extension.ts";
 import { appsClientExtension } from "./apps-extension.ts";
-import { coerceInputForSchema } from "./coerce-input.ts";
 import { RefusedBeforeSendError } from "./credential-provider.ts";
 import {
   inlineTaskClient,

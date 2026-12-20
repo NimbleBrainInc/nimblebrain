@@ -1,5 +1,8 @@
 import { createCipheriv, createDecipheriv, createHmac, hkdfSync, randomBytes } from "node:crypto";
 import { isUniformByte } from "../oauth/envelope.ts";
+import type { CredentialSealFailure } from "../run/event-fields.ts";
+
+export type { CredentialSealFailure } from "../run/event-fields.ts";
 
 /**
  * The codec that turns a secret into a line of ciphertext, and back.
@@ -92,11 +95,7 @@ export function isSealedValue(raw: string): boolean {
  */
 const SEALED_VALUE_RE = /^NBS1\.[0-9a-f]{16}\.[\w-]+\.[\w-]+\.[\w-]+$/;
 
-/** Why an open failed. The backend turns this into an audit event and an error. */
-export type CredentialSealFailure =
-  | "malformed" // does not match the grammar at all
-  | "unknown_kid" // sealed under a key this ring does not hold
-  | "auth_failed"; // right key, wrong bytes — tampering, or a truncated write
+// right key, wrong bytes — tampering, or a truncated write
 
 export class CredentialSealError extends Error {
   constructor(

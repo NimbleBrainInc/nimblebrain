@@ -8,8 +8,8 @@
 import { describe, expect, it } from "bun:test";
 import type { Client } from "@modelcontextprotocol/client";
 import type { CallToolResult } from "@modelcontextprotocol/server";
-import { extractTextForModel } from "../../src/engine/content-helpers.ts";
-import type { EventSink } from "../../src/engine/types.ts";
+import { extractTextForModel } from "../../src/run/content-helpers.ts";
+import type { EventSink } from "../../src/run/types.ts";
 import { McpSource } from "../../src/tools/mcp-source.ts";
 import { mcpSourceInternals } from "../helpers/mcp-source-internals.ts";
 import { stub } from "../helpers/stub.ts";

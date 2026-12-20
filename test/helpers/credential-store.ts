@@ -1,4 +1,4 @@
-import type { EngineEvent } from "../../src/engine/types.ts";
+import type { EngineEvent } from "../../src/run/types.ts";
 import {
   _resetCredentialStoreForTest,
   type CredentialStore,

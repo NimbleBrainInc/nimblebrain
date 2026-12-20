@@ -5,12 +5,9 @@
  * dependency, `serve`) on loopback and points the API at it with
  * `NB_AGENT_RUNTIME=nimblebrain-agent` and `NB_AGENT_RUNTIME_URL`, unless the
  * developer chose a runtime: an `execution` block in the workdir's
- * `nimblebrain.json`, `--native`, or an `NB_AGENT_RUNTIME` in the environment
- * (shell or `.env`). Then no worker starts and the runtime runs as configured.
- * The file's `execution` wins whole, as the runtime reads it
- * (`src/config/agent-runtime.ts`), so `--native` does not override it.
- * `--native` (or `NB_AGENT_RUNTIME=native`) is temporary: it goes when the
- * in-process engine does.
+ * `nimblebrain.json`, or an `NB_AGENT_RUNTIME` in the environment (shell or
+ * `.env`). Then no worker starts and the runtime runs as configured. The file's
+ * `execution` wins whole, as the runtime reads it (`src/config/agent-runtime.ts`).
  *
  * The worker runs with `NB_AGENT_AUTH=none`, which it accepts only on loopback;
  * under the dev identity provider the launcher writes, the runtime sends no
@@ -41,7 +38,7 @@ export type AgentWorkerPlan =
       start: false;
       /** Why no worker starts, for the launcher's output. */
       reason: string;
-      /** Env the API gets in place of the worker's: `NB_AGENT_RUNTIME=native` for `--native`. */
+      /** Env the API gets in place of the worker's. */
       apiEnv: Record<string, string>;
     };
 
@@ -63,30 +60,20 @@ export function loadLauncherConfig(flags: CliFlags): RuntimeConfig {
 }
 
 /**
- * Whether the launcher starts a worker. `native` is the `--native` flag;
- * `execution` is the file's own `execution` block (`loadLauncherConfig`).
+ * Whether the launcher starts a worker. `execution` is the file's own
+ * `execution` block (`loadLauncherConfig`).
  */
 export function planAgentWorker(
   env: Record<string, string | undefined>,
   execution: unknown,
-  native: boolean,
 ): AgentWorkerPlan {
   // Checked first: the runtime lets a file's `execution` win over any
-  // `NB_AGENT_RUNTIME`, `native` included, so the launcher reports that.
+  // `NB_AGENT_RUNTIME`, so the launcher reports that.
   if (execution !== undefined) {
     return {
       start: false,
-      reason: native
-        ? "nimblebrain.json sets execution, which wins over --native; no worker starts"
-        : "nimblebrain.json sets execution, so no worker starts",
+      reason: "nimblebrain.json sets execution, so no worker starts",
       apiEnv: {},
-    };
-  }
-  if (native) {
-    return {
-      start: false,
-      reason: "--native: the in-process engine, no worker",
-      apiEnv: { NB_AGENT_RUNTIME: "native" },
     };
   }
   const runtime = env.NB_AGENT_RUNTIME?.trim();

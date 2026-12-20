@@ -20,11 +20,10 @@
  * reading is what discloses the capability; rotating only replaces it.
  */
 
-import type { EventSink } from "../../engine/types.ts";
-
 import { ensureHooks } from "../../hooks/reconcile.ts";
 import { isPreviousStillValid, listRegistrations } from "../../hooks/registrations.ts";
 import { buildHookUrl } from "../../hooks/token.ts";
+import type { EventSink } from "../../run/types.ts";
 import type { Runtime } from "../../runtime/runtime.ts";
 import {
   defineInProcessApp,

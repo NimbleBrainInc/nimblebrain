@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { textContent } from "../../../src/engine/content-helpers.ts";
+import { textContent } from "../../../src/run/content-helpers.ts";
 import { ToolRegistry } from "../../../src/tools/registry.ts";
 import { rankToolSearchResults } from "../../../src/tools/search-ranking.ts";
 import { makeInProcessSource } from "../../helpers/in-process-source.ts";

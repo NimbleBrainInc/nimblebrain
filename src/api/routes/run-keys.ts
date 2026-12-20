@@ -1,7 +1,7 @@
 import { Hono } from "hono";
 import { RUN_KEY_SET_PATH } from "../../runtime/run-key.ts";
 import type { Runtime } from "../../runtime/runtime.ts";
-import type { RunKeySetResponse, WellKnownErrorBody } from "../schemas/responses.ts";
+import type { RunKeySetResponse } from "../schemas/responses.ts";
 import { json } from "../types.ts";
 
 /**
@@ -15,20 +15,10 @@ import { json } from "../types.ts";
  * cacheable for that reason, and nothing in it is private. The cache is short
  * because a rotation publishes a new key and waits out this cache before the
  * key signs anything.
- *
- * An installation with no run key answers 404: it mints nothing, so there is
- * nothing to verify.
  */
 export function runKeyRoutes(runtime: Pick<Runtime, "getRunKey">) {
   return new Hono().get(RUN_KEY_SET_PATH, () => {
-    const runKey = runtime.getRunKey();
-    if (!runKey) {
-      return json<WellKnownErrorBody>(
-        { error: "not_found", message: "This installation has no run key." },
-        404,
-      );
-    }
-    return json<RunKeySetResponse>(runKey.keySet(), 200, {
+    return json<RunKeySetResponse>(runtime.getRunKey().keySet(), 200, {
       "Cache-Control": "public, max-age=300",
     });
   });

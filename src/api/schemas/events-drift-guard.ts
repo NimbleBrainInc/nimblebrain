@@ -13,8 +13,8 @@
 
 import type { ConnectionState } from "../../connectors/runtime/connection.ts";
 import type { ConnectorUiMeta, PlacementDeclaration } from "../../connectors/runtime/types.ts";
-import type { ResourceLinkInfo } from "../../engine/content-helpers.ts";
-import type { EngineEventPayloads, SkillsLoadedEntry } from "../../engine/schemas/events.ts";
+import type { ResourceLinkInfo } from "../../run/content-helpers.ts";
+import type { EngineEventPayloads, SkillsLoadedEntry } from "../../run/events.ts";
 import type { ToolUsageItem } from "../../usage/types.ts";
 import type * as Wire from "./events.ts";
 

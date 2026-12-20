@@ -20,9 +20,9 @@
  */
 
 import type { ConnectorRecordsOwner } from "../../connectors/catalog/connector-identity.ts";
-import { textContent } from "../../engine/content-helpers.ts";
-import type { EventSink } from "../../engine/types.ts";
 import { ORG_ADMIN_ROLES } from "../../identity/types.ts";
+import { textContent } from "../../run/content-helpers.ts";
+import type { EventSink } from "../../run/types.ts";
 import type { Runtime } from "../../runtime/runtime.ts";
 import {
   defineInProcessApp,

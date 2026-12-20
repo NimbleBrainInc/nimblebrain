@@ -9,7 +9,6 @@ import { createAgentRuntimes } from "../../../src/execution/registry.ts";
 import type { ResolvedRun } from "../../../src/execution/types.ts";
 import { providerEndpoints } from "../../../src/model/registry.ts";
 import { createScriptedAgent, emptyLog } from "../../helpers/acp/scripted-agent.ts";
-import { createEchoModel } from "../../helpers/echo-model.ts";
 
 // The model access the registry gives a configured worker, over the worker's
 // own HTTP connection. An agent that brings its own access to models (a
@@ -66,8 +65,7 @@ describe("a subscription worker without a gateway", () => {
       },
       [],
       {
-        resolveModel: () => createEchoModel(),
-        connectionCredential: null,
+        connectionCredential: () => "connection-jwt",
         dev: true,
         providerEndpoints: providerEndpoints(
           { providers: { anthropic: { apiKey: "sk-ant-install" }, openai: { apiKey: "sk-oai" } } },

@@ -65,8 +65,6 @@ import type { CatalogPolicy } from "../config/catalogs.ts";
 import { projectServerDetailToCatalogListing } from "../connectors/catalog/projection.ts";
 import type { CatalogListing } from "../connectors/catalog/types.ts";
 import type { ConnectorRef } from "../connectors/runtime/types.ts";
-import { textContent } from "../engine/content-helpers.ts";
-import type { ToolResult } from "../engine/types.ts";
 import { log } from "../observability/log.ts";
 import {
   ArtifactError,
@@ -81,6 +79,8 @@ import {
   isUpdate,
   type PluginOwner,
 } from "../plugins/installed/record.ts";
+import { textContent } from "../run/content-helpers.ts";
+import type { ToolResult } from "../run/types.ts";
 import type { Runtime } from "../runtime/runtime.ts";
 import {
   managedSkillRoots,

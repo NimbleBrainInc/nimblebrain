@@ -10,12 +10,14 @@ const MINUTE = 60 * SECOND;
 /** A gateway fetch that answers each call from `answers` in turn (the last repeats). */
 function gatewayAnswering(answers: (() => Response)[]) {
   const urls: string[] = [];
-  const fetch = (async (input: Parameters<typeof globalThis.fetch>[0]) => {
+  const credentials: (string | null)[] = [];
+  const fetch = (async (input: Parameters<typeof globalThis.fetch>[0], init?: RequestInit) => {
     urls.push(String(input instanceof Request ? input.url : input));
+    credentials.push(new Headers(init?.headers).get("authorization"));
     const answer = answers[Math.min(urls.length - 1, answers.length - 1)];
     return answer ? answer() : new Response(null, { status: 500 });
   }) as typeof globalThis.fetch;
-  return { fetch, urls };
+  return { fetch, urls, credentials };
 }
 
 /** A started scheduler on a fake clock, and the times (from its start) of each ask. */
@@ -30,18 +32,21 @@ function watching(answers: (() => Response)[]) {
     asked.push(clock.now() - t0);
     return gw.fetch(...args);
   }) as typeof globalThis.fetch;
-  const watch = watchGatewayProviders({ url: GATEWAY, fetch }, scheduler, { clock });
-  return { clock, scheduler, watch, urls: gw.urls, asked };
+  let minted = 0;
+  const credential = () => `ask-${++minted}`;
+  const watch = watchGatewayProviders({ url: GATEWAY, credential }, scheduler, { clock, fetch });
+  return { clock, scheduler, watch, urls: gw.urls, credentials: gw.credentials, asked };
 }
 
 describe("watchGatewayProviders", () => {
-  it("asks the gateway at once and keeps the providers the runtime can build", async () => {
-    const { clock, watch, urls, scheduler } = watching([
+  it("asks the gateway at once, with a credential of its own, and keeps the providers the runtime knows", async () => {
+    const { clock, watch, urls, credentials, scheduler } = watching([
       () => Response.json({ providers: ["anthropic", "google", "mistral"] }),
     ]);
     await clock.flush();
     expect(watch.served()).toEqual(["anthropic", "google"]);
     expect(urls).toEqual(["http://model-gateway.test/providers"]);
+    expect(credentials).toEqual(["Bearer ask-1"]);
     expect(scheduler.status()[0]).toMatchObject({ name: "gateway.providers", exclusive: false });
     await scheduler.stop(0);
   });

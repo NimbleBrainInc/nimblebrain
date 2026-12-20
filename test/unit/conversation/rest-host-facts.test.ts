@@ -11,7 +11,7 @@ import {
   type ConversationHostFacts,
   withRestHostFacts,
 } from "../../../src/conversation/contract-store.ts";
-import type { ToolResult } from "../../../src/engine/types.ts";
+import type { ToolResult } from "../../../src/run/types.ts";
 
 const START = "2030-01-01T00:00:01.000Z";
 

@@ -1,6 +1,6 @@
-import { structuredContent, textContent } from "../engine/content-helpers.ts";
-import type { ToolResult } from "../engine/types.ts";
 import { type PluginRequestOutput, RequestPluginInput } from "../platform/schemas/plugins.ts";
+import { structuredContent, textContent } from "../run/content-helpers.ts";
+import type { ToolResult } from "../run/types.ts";
 import { getRequestContext } from "../runtime/request-context.ts";
 import { splitInnerToolName } from "../util/tool-name.ts";
 import {
@@ -29,8 +29,8 @@ import { type InProcessTool, typedTool } from "./in-process-app.ts";
  *   from a direct call, so it reaches `nb__request_plugin` without a search.
  *
  * The ask is its own kernel-direct tool rather than a field of
- * `nb__manage_tools`. Promotion edits the native engine's active tool set, so
- * an external agent runtime's tool projection holds `nb__manage_tools` back
+ * `nb__manage_tools`. Promotion edits a promoting runtime's active tool set, so
+ * an agent runtime's tool projection holds `nb__manage_tools` back
  * (`src/execution/tool-projection.ts`); a request touches no engine state, so
  * it reaches every runtime. It is direct because the model asks in the same
  * message that reads the search result: proxied, it would cost a promote and a

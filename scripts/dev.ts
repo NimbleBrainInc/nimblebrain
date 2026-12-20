@@ -11,8 +11,7 @@
  * Agents run on the pinned nimblebrain-agent worker (ADR-0086), which this
  * script starts on loopback before the API and stops with it, unless the
  * developer chose a runtime: `execution` in the workdir's `nimblebrain.json`
- * (which wins), `--native` (temporary, until the in-process engine is removed),
- * or `NB_AGENT_RUNTIME` in the environment. See `scripts/lib/dev-agent-worker.ts`.
+ * (which wins), or `NB_AGENT_RUNTIME` in the environment. See `scripts/lib/dev-agent-worker.ts`.
  */
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -45,8 +44,6 @@ interface DevOptions {
   debug: boolean;
   app?: string;
   appPort?: number;
-  /** `--native`: run the in-process engine, no worker, unless `nimblebrain.json` sets `execution`. Temporary, until the engine is removed. */
-  native: boolean;
   /** The `.env` read at startup; its `applied` keys came from the file, not the shell. */
   envFile: EnvFileLoadResult;
 }
@@ -298,11 +295,10 @@ function installShutdown(children: Subprocess[]): () => boolean {
 async function startAgentWorker(
   apiPort: number,
   execution: unknown,
-  native: boolean,
   children: Subprocess[],
   isShuttingDown: () => boolean,
 ): Promise<Record<string, string>> {
-  const plan = planAgentWorker(process.env, execution, native);
+  const plan = planAgentWorker(process.env, execution);
   if (!plan.start) {
     log.info(`[dev] Agent runtime: ${plan.reason}`);
     return plan.apiEnv;
@@ -329,7 +325,7 @@ async function startAgentWorker(
     args = buildAgentWorkerArgs(process.env, pinnedAgentBin(repoRoot), process.execPath);
   } catch {
     return fail(
-      "The pinned nimblebrain-agent is not installed (run `bun install`), or set NB_AGENT_BIN; `--native` runs without it",
+      "The pinned nimblebrain-agent is not installed (run `bun install`), or set NB_AGENT_BIN to another build",
     );
   }
 
@@ -347,7 +343,7 @@ async function startAgentWorker(
     exited = true;
     if (isShuttingDown()) return;
     log.warn(
-      `[dev] The nimblebrain-agent worker exited (code ${code}); chats fail until the launcher restarts. \`--native\` runs without it.`,
+      `[dev] The nimblebrain-agent worker exited (code ${code}); chats fail until the launcher restarts.`,
     );
   });
 
@@ -361,7 +357,7 @@ async function startAgentWorker(
 }
 
 async function runDev(options: DevOptions): Promise<void> {
-  const { port, noWeb, config, debug, app: appPath, appPort = 5173, native, envFile } = options;
+  const { port, noWeb, config, debug, app: appPath, appPort = 5173, envFile } = options;
   const children: Subprocess[] = [];
 
   // A fresh clone has no web deps and no app UI dists, and the README quickstart
@@ -385,7 +381,7 @@ async function runDev(options: DevOptions): Promise<void> {
   const isShuttingDown = installShutdown(children);
 
   // --- nimblebrain-agent worker, unless the developer chose a runtime ---
-  const agentRuntime = await startAgentWorker(port, execution, native, children, isShuttingDown);
+  const agentRuntime = await startAgentWorker(port, execution, children, isShuttingDown);
 
   // --- API server with bun --watch ---
   const apiArgs = buildApiArgs(cliEntry, port, config, debug);
@@ -441,7 +437,6 @@ async function main(): Promise<void> {
       app: { type: "string" },
       "app-port": { type: "string" },
       debug: { type: "boolean" },
-      native: { type: "boolean" },
     },
   });
   await runDev({
@@ -451,7 +446,6 @@ async function main(): Promise<void> {
     debug: (values.debug as boolean | undefined) ?? false,
     app: values.app as string | undefined,
     appPort: values["app-port"] ? Number(values["app-port"]) : undefined,
-    native: (values.native as boolean | undefined) ?? false,
     envFile,
   });
 }

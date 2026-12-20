@@ -2,7 +2,7 @@
 
 > This file is read by agents. Keep edits terse, imperative, token-aware. No long-form prose; bullets with concrete triggers and examples.
 
-Open-source runtime that runs agents and MCP apps on your systems, with any model, built on Bun. Agentic loop + MCP connector management + interactive UI host + scheduled tasks + skill-driven prompt composition + HTTP API + web client.
+Open-source runtime that runs agents and MCP apps on your systems, with any model, built on Bun. Run orchestration on agent workers + MCP connector management + interactive UI host + scheduled tasks + skill-driven prompt composition + HTTP API + web client.
 
 > This file is the operating manual — *how to work here* (build, conventions, gotchas).
 > The domain model — *what the nouns mean and the invariants* — lives in
@@ -46,7 +46,7 @@ bun run build:platform-apps      # Rebuild every src/platform/*/ui and packages/
 - **`test:unit` runs on root deps alone**, and the backend unit suite imports the shared bridge protocol (`web/src/bridge/*`). So a web-only *value* import must never leak into that graph: keep such deps type-only and inject the value at the browser entry (`web/src/sentry.ts` is the pattern). The `Unit Tests (root deps only)` CI job enforces this.
 - **The dev launchers choose the dev identity provider.** `serve` refuses a workdir with no `instance.json` (ADR-0040), so every launcher goes through `scripts/dev.ts`, which writes `{"auth":{"adapter":"dev"}}` there when the file is absent. Never make the runtime or server infer dev from a missing file.
 - **The dev launchers prepare a fresh checkout.** `dev`, `dev:empty`, `dev:minimal`, `dev:docs-demo`, `dev:plugins-demo`, and `dev:worktree` install `web/` dependencies and build any platform app UI missing its `dist/index.html`; `dev:worktree` also installs root dependencies, since `scripts/dev.ts` imports from `src/`. Only what is absent is done.
-- **The dev launchers run agents on the pinned nimblebrain-agent worker** (ADR-0086): `scripts/dev.ts` starts it (`serve`, `NB_AGENT_AUTH=none` on `127.0.0.1`, port = API port + 100 or `NB_AGENT_PORT`, `NB_AGENT_BIN` for another build, no provider keys) and sets `NB_AGENT_RUNTIME=nimblebrain-agent` for the API, unless `NB_AGENT_RUNTIME` is set or the workdir's `nimblebrain.json` sets `execution`, which then apply as configured (the file's `execution` wins over the environment). `--native` (or `NB_AGENT_RUNTIME=native`) runs the in-process engine, when the file sets no `execution`, until the engine is removed.
+- **The dev launchers run agents on the pinned nimblebrain-agent worker** (ADR-0086, ADR-0088): `scripts/dev.ts` starts it (`serve`, `NB_AGENT_AUTH=none` on `127.0.0.1`, port = API port + 100 or `NB_AGENT_PORT`, `NB_AGENT_BIN` for another build, no provider keys) and sets `NB_AGENT_RUNTIME=nimblebrain-agent` for the API, unless `NB_AGENT_RUNTIME` is set or the workdir's `nimblebrain.json` sets `execution`, which then apply as configured (the file's `execution` wins over the environment). The runtime refuses to start with no worker named.
 - **`bun run dev` does NOT rebuild the app UIs.** The API serves each platform app from its pre-built `src/platform/<name>/ui/dist/index.html`, and each default plugin serves its screen from `packages/<name>/ui/dist/index.html`, read on iframe mount, not watched. After editing anything under `src/platform/*/ui/src/` or `packages/*/ui/src/`, run `bun run build:platform-apps` and restart the dev server, or the iframe runs stale code.
 
 ### Worktree dev
@@ -59,7 +59,7 @@ bun run build:platform-apps      # Rebuild every src/platform/*/ui and packages/
 | Config | `<worktree>/.nimblebrain-worktree/nimblebrain.json` (auto-seeded on first run) |
 | API / Web ports | 27271 / 27270 (override via `NB_API_PORT` / `NB_WEB_PORT`) |
 | Auth | the `dev` adapter, written to `<workdir>/instance.json` when it has none |
-| Agent worker | nimblebrain-agent on `127.0.0.1:27371` (override via `NB_AGENT_PORT`; `--native` or an exported `NB_AGENT_RUNTIME` starts none) |
+| Agent worker | nimblebrain-agent on `127.0.0.1:27371` (override via `NB_AGENT_PORT`; an exported `NB_AGENT_RUNTIME` starts none) |
 | Origins | `NB_PUBLIC_ORIGIN`, `ALLOWED_ORIGINS`, `NB_WEB_URL` = `http://localhost:<web port>`, unless exported in your shell |
 | LLM keys | `ANTHROPIC_API_KEY` (and friends) from your shell, else `<worktree>/.env`; never another checkout's `.env` |
 
@@ -103,7 +103,7 @@ Nested `AGENTS.md` files (each with a `CLAUDE.md` symlink) hold the rules for on
 | [`src/hooks/AGENTS.md`](./src/hooks/AGENTS.md) | The inbound webhook door: never parse a body, uniform 404, delivery ids, rotation, provisioning |
 | [`src/lifecycle/AGENTS.md`](./src/lifecycle/AGENTS.md) | Connector `on_ready` / `on_removing` notifications |
 | [`src/connectors/runtime/AGENTS.md`](./src/connectors/runtime/AGENTS.md) | Connector teardown and the workspace purge; a failed workspace start stays registered for `HealthMonitor`; connection credential re-validation |
-| [`src/model/AGENTS.md`](./src/model/AGENTS.md) | The model catalog: nimblebrain-agent's, read from a copy updated with the pin, its frozen reasoning lookups, the models the runtime does not offer; model provider workarounds: Gemini errors sent inside the stream, the message shapes Cloudflare's gpt-oss refuses |
+| [`src/model/AGENTS.md`](./src/model/AGENTS.md) | The model catalog: nimblebrain-agent's, read from a copy updated with the pin, its frozen reasoning lookups, the models the runtime does not offer; the installation's provider endpoints and key lookups, which the runtime routes to a worker and never calls itself |
 | [`src/observability/AGENTS.md`](./src/observability/AGENTS.md) | `NB_DEBUG` / `nb_debug` namespaces, structured logs, OTel spans, what may be stamped |
 | [`web/AGENTS.md`](./web/AGENTS.md) | Web shell: gating workspace writes, forms that save as they change and notices, shell rules, chat panel workspace scope, main-area views |
 | [`test/e2e/AGENTS.md`](./test/e2e/AGENTS.md) | End-to-end scenarios: public interfaces only, user journeys, running in-process, against a deployment and as smoke, the directive model, the cleanup guarantees on a deployment, adding a scenario and when to tag it smoke |
@@ -125,12 +125,12 @@ Nested `AGENTS.md` files (each with a `CLAUDE.md` symlink) hold the rules for on
 - **Type checking:** `bunx tsc --noEmit`. Strict mode enabled.
 - **Prefer typed-safe paths over `as unknown as T`.** When TS errors, find the input/output type matching runtime shape (e.g. stream-side vs prompt-side) before widening. Cast escape hatches require a `biome-ignore lint/plugin/double-cast: <reason>` naming the mismatch; the Biome plugin `biome-plugins/double-cast.grit` enforces it (CODE_STYLE.md, "A double cast names its mismatch"). Example: `src/model/inbound-fit.ts`. The same holds for `x as never`, which `biome-plugins/never-cast.grit` flags (suppression `lint/plugin/never-cast`).
 - **Code-style rules beyond Biome/tsc live in [CODE_STYLE.md](./CODE_STYLE.md)** and are enforced by a Grit plugin in `biome-plugins/` (run by `bun run lint`) where a syntax pattern can express the rule, otherwise by a `check:*` script in `verify:static`. Add a rule when you find yourself enforcing the same pattern in review twice. Each rule lands with its check and the cleanup of existing violations in the same PR — otherwise it has no teeth.
-- **Layering:** `src/runtime/` does not import `src/tools/` or `src/platform/` (only the composition roots `runtime.ts` and `workspace-runtime.ts` do); `src/config/` imports none of `runtime/`, `tools/`, `platform/`; `src/engine/` does not import `runtime/`. Each reverse edge closes a cycle, since a platform app is a tool source that imports `Runtime`. A helper two layers need goes in `src/util/`. `noRestrictedImports` overrides in `biome.json` enforce it.
+- **Layering:** `src/runtime/` does not import `src/tools/` or `src/platform/` (only the composition roots `runtime.ts` and `workspace-runtime.ts` do); `src/config/` imports none of `runtime/`, `tools/`, `platform/`. `src/run/` is the kernel's shared vocabulary (tool-call contract, event catalog); it imports nothing above it (only `conversation/message.ts`, `usage/types.ts`, `limits.ts`, `util/`), and every layer may import it. Each reverse edge closes a cycle, since a platform app is a tool source that imports `Runtime`. A helper two layers need goes in `src/util/`. `noRestrictedImports` overrides in `biome.json` enforce it.
 - **HTTP framework:** Hono for routing and middleware. Typed context via `AppEnv`/`AuthEnv`.
-- **Message types are NimbleBrain's:** `Message`, its parts, `ResponseContent` and `ModelUsage` come from `src/conversation/message.ts` (ADR-0088), never `@ai-sdk/provider`, because they describe the stored conversation log and the agent contract's history. Only `src/engine/` and `src/model/`, which call a model, import the SDK (`LanguageModelV4`, stream and call types); `src/conversation/message-compat.ts` keeps both sides assignable. The engine calls `model.doStream()` directly. File parts carry `data` as the tagged `FileData` union (`{ type: "data", data }` for inline bytes) — a bare `Uint8Array` type-errors, and provider converters silently drop a part whose `data.type` matches no arm.
+- **Message types are NimbleBrain's:** `Message`, its parts, `ResponseContent` and `ModelUsage` come from `src/conversation/message.ts` (ADR-0088), never `@ai-sdk/provider`, because they describe the stored conversation log and the agent contract's history. The runtime calls no model and imports no provider SDK; only the tests' scripted models take `@ai-sdk/provider` types (a dev dependency). File parts carry `data` as the tagged `FileData` union (`{ type: "data", data }` for inline bytes) — a bare `Uint8Array` type-errors, and an agent's provider converter drops a part whose `data.type` matches no arm.
 - **No classes for data** — plain interfaces + factory functions preferred.
 - **Tool results:** Return typed data in `structuredContent`, use `content` only for human-readable summary.
-- **Errors:** Tool errors are caught per-call and returned as `isError: true` results. Engine errors surface via `run.error` event.
+- **Errors:** Tool errors are caught per-call and returned as `isError: true` results. A run's own failure surfaces as its `run.error` event.
 - **Logs:** use `log.*` from `src/observability/log.ts`, never raw `console.*` in operational code (it bypasses JSON/identity/correlation enrichment; Biome's `noConsole` enforces). Details in `src/observability/AGENTS.md`.
 - **Documentation:** User- and operator-facing docs live in [`docs/`](./docs) (Astro + Starlight) and deploy to [docs.nimblebrain.ai](https://docs.nimblebrain.ai) via GitHub Pages. **Update them in the same PR as any user-facing change** (CLI, config, API, behavior), so they do not drift. `docs/` is a standalone package: `cd docs && bun install`, then `bun run dev` / `bun run build` (or `bun run docs:dev` / `docs:build` from the root). The docs build runs an internal-link check and is a required CI gate on any docs change (`.github/workflows/docs-ci.yml`). It also needs `uv`: `dev` and `build` write the Server SDK API reference from `packages/server-sdk-py` docstrings (`bun run reference`), and the Server SDK guides import their code from that package's tested `examples/`, so change an SDK example there and its docs in the same PR. `docs/` is excluded from `bun run verify` (neither biome nor tsc covers it). `README.md`, `CHANGELOG.md`, `CONTRIBUTING.md`, `SECURITY.md`, `CODE_OF_CONDUCT.md`, and `AGENTS.md`/`CLAUDE.md` remain the standard top-level OSS files.
 - **Per-directory agent docs:** any `AGENTS.md` is the real file; `CLAUDE.md` is a symlink to it (`ln -s AGENTS.md CLAUDE.md`). Edit `AGENTS.md`. New per-directory docs follow the same pattern. Don't invert it (real `CLAUDE.md` + symlinked `AGENTS.md`) — it confuses tools that prefer one or the other. A rule tied to one area's code goes in that folder's guide, not here, and gets a line in [Guides](#guides); this file loads in every session and Codex reads only the first 32 KiB of instructions.
@@ -139,7 +139,7 @@ Nested `AGENTS.md` files (each with a `CLAUDE.md` symlink) hold the rules for on
 
 ## Testing
 
-A test that runs turns boots its runtime on the scripted agent: `...onScriptedAgent(model)` (`test/helpers/acp/scripted-model-agent.ts`), an in-process agent under the nimblebrain-agent driver whose model is the test's script (`createEchoModel()`, `createMockModel()`), so turns take the worker path with no model and no key. Tests of the native engine itself use the engine directly and go with it (ADR-0088).
+A test that runs turns boots its runtime on the scripted agent: `...onScriptedAgent(model)` (`test/helpers/acp/scripted-model-agent.ts`), an in-process agent under the nimblebrain-agent driver whose model is the test's script (`createEchoModel()`, `createMockModel()`), so turns take the worker path with no model and no key. `onScriptedAgent(model, { providers })` routes the agent the installation's providers or a gateway, and `test/helpers/fake-model-gateway.ts` stands in for a gateway that enforces run grants.
 
 | Tier | Directory | Command | What belongs here |
 |------|-----------|---------|-------------------|
@@ -168,9 +168,9 @@ Shared test helpers live in `test/helpers/` (imported by both unit and integrati
 contracts/         Language-neutral contracts the kernel consumes: CONTRACT.md, authoring sources, emitter, conformance runner; output in schemas/ (see contracts/AGENTS.md)
 schemas/           Exactly what schemas.nimblebrain.ai serves, at /<thing>/v<major>/ (see schemas/AGENTS.md)
 src/
-├── engine/        Agentic loop (model → tool → repeat). Start here.
-├── runtime/       High-level orchestration (Runtime.start → runtime.chat)
-├── execution/     Agent runtimes a run executes on: native engine, ACP agents
+├── runtime/       High-level orchestration (Runtime.start → runtime.chat). Start here.
+├── execution/     Agent runtimes a run executes on: ACP agents, the tool projection and the tool-call checks
+├── run/           The kernel's shared vocabulary: the tool-call contract (ToolRouter, ToolResult, the call view) and the event catalog every layer emits (events.ts); imports nothing above it
 ├── api/           HTTP API (Hono). Routes in api/routes/.
 ├── connectors/    Everything a connector is, split by the question each part answers:
 │   ├── runtime/   a live connection's life — install/uninstall/start/stop, auth, probes
@@ -189,7 +189,7 @@ src/
 ├── conversation/  The kernel's conversation store: the conversations contract, called on its bound plugin
 ├── history/       A turn's model context from stored events: reconstruction, compaction, token window, titles
 ├── prompt/        System prompt composition (identity → core → apps → skill)
-├── model/         LLM provider registry (AI SDK)
+├── model/         The model catalog and the installation's provider endpoints
 ├── adapters/      EventSink implementations (logs, console, debug, telemetry)
 ├── cli/           Process entry: the serve HTTP API server (dev tooling is in scripts/)
 ├── files/         The kernel's side of the files contract: intake, transfers, serving, rehydration
@@ -209,13 +209,13 @@ packages/
 
 | File | Start here when... |
 |------|-------------------|
-| `src/engine/engine.ts` | Understanding the agentic loop |
-| `src/engine/types.ts` | Core interfaces: ModelPort, ToolRouter, EventSink |
+| `src/run/types.ts` | Core interfaces: ToolRouter, EventSink, EngineEvent (the kernel's shared vocabulary) |
 | `src/runtime/runtime.ts` | Orchestration: `Runtime.start()` → `runtime.chat()` |
-| `Runtime.startRun` (same file) | **The run-start door.** Every agent run is established here — membership gate, tool set, prompt, budget, sinks, engine — whatever woke it. `chat()` and `executeTask()` are thin adapters onto it |
+| `Runtime.startRun` (same file) | **The run-start door.** Every agent run is established here — membership gate, tool set, prompt, budget, sinks, agent runtime — whatever woke it. `chat()` and `executeTask()` are thin adapters onto it |
 | `src/runtime/run-worker.ts` | The run worker: what the bound tasks contract says is due, run through the door |
 | `src/runtime/run-spec.ts` | `RunSpec` / `RunHandle`: how a trigger describes a run to the door |
 | `src/runtime/types.ts` | RuntimeConfig, ChatRequest, ChatResult |
+| `src/execution/acp/acp-runtime.ts` | How a run executes on an agent worker |
 | `src/connectors/runtime/lifecycle.ts` | Connector install/uninstall state machine |
 | `src/platform/index.ts` | `createPlatformSources` — every platform app the kernel hosts |
 | `src/api/app.ts` | HTTP routes and middleware |

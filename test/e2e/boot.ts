@@ -3,7 +3,10 @@
  *
  * The runtime gets the suite's directive model, its two token-signed people
  * and its fixture catalog through `Runtime.start`'s config, and is reached from
- * then on only over the wire (`client.ts`).
+ * then on only over the wire (`client.ts`). Its turns run on the scripted agent
+ * with the directive model as its script, behind a fake model gateway that
+ * enforces each run's grant, so a batch's budgeted runs are held as a hosted
+ * installation holds them (ADR-0063, ADR-0088).
  */
 
 import { mkdtempSync, rmSync } from "node:fs";
@@ -11,6 +14,8 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { startServer } from "../../src/api/server.ts";
 import { Runtime } from "../../src/runtime/runtime.ts";
+import { onScriptedAgent } from "../helpers/acp/scripted-model-agent.ts";
+import { startFakeModelGateway } from "../helpers/fake-model-gateway.ts";
 import { createDirectiveModel } from "./directive-model.ts";
 import { CATALOG_NAME, startCatalogFixture } from "./fixtures.ts";
 import { TokenIdentityProvider } from "./identities.ts";
@@ -37,13 +42,15 @@ export interface Booted {
 export async function bootRuntime(): Promise<Booted> {
   const workDir = mkdtempSync(join(tmpdir(), "nb-e2e-"));
   const catalog = startCatalogFixture(workDir);
+  const gateway = startFakeModelGateway();
+  const agent = onScriptedAgent(createDirectiveModel(), {
+    providers: { list: ["anthropic"], access: { modelGateway: gateway.rootUrl }, gate: gateway },
+  });
   const runtime = await Runtime.start({
     workDir,
     identityProvider: ({ userStore }) => new TokenIdentityProvider(userStore),
-    // The native engine runs these turns: a batch's budget is held by its spend
-    // gate, and a worker default holds one only through a gateway that enforces
-    // grants (ADR-0063), which this boot does not stand up (ADR-0088).
-    languageModel: createDirectiveModel(),
+    ...agent,
+    execution: { ...agent.execution, modelGateway: gateway.rootUrl },
     models: { default: SUITE_MODEL, fast: SUITE_MODEL },
     modelPolicy: { allowed: [SUITE_MODEL] },
     logging: { disabled: true },
@@ -58,6 +65,11 @@ export async function bootRuntime(): Promise<Booted> {
   const chatLimit = process.env.NB_CHAT_RATE_LIMIT;
   process.env.NB_CHAT_RATE_LIMIT = chatLimit ?? "1000";
   const server = startServer({ runtime, port: 0, hostname: "127.0.0.1" });
+  // A budgeted run is held only once the gateway has said it enforces grants.
+  const deadline = Date.now() + 5_000;
+  while (!runtime.getGatewayProviders()?.enforcesGrants() && Date.now() < deadline) {
+    await Bun.sleep(10);
+  }
   if (chatLimit === undefined) delete process.env.NB_CHAT_RATE_LIMIT;
   return {
     baseUrl: `http://127.0.0.1:${server.port}`,
@@ -66,6 +78,7 @@ export async function bootRuntime(): Promise<Booted> {
       server.stop(true);
       await runtime.shutdown();
       catalog.stop();
+      await gateway.close();
       rmSync(workDir, { recursive: true, force: true });
     },
   };

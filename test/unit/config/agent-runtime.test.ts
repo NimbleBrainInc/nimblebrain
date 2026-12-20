@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import { agentRuntimeFromEnv } from "../../../src/config/agent-runtime.ts";
+import { NO_AGENT_RUNTIME_MESSAGE } from "../../../src/config/execution.ts";
 import { createAgentRuntimes } from "../../../src/execution/registry.ts";
-import { createEchoModel } from "../../helpers/echo-model.ts";
 
 const env = {
   NB_AGENT_RUNTIME: "claude-code",
@@ -9,12 +9,11 @@ const env = {
 };
 
 describe("agentRuntimeFromEnv", () => {
-  it("changes nothing when the environment names no runtime, or native", () => {
+  it("changes nothing when the environment names no runtime", () => {
     expect(agentRuntimeFromEnv(undefined, {})).toEqual({});
     expect(
       agentRuntimeFromEnv(undefined, { NB_AGENT_RUNTIME: "", NB_AGENT_RUNTIME_URL: "" }),
     ).toEqual({});
-    expect(agentRuntimeFromEnv(undefined, { ...env, NB_AGENT_RUNTIME: "native" })).toEqual({});
   });
 
   it("adds the named runtime and makes it the default", () => {
@@ -35,7 +34,7 @@ describe("agentRuntimeFromEnv", () => {
   });
 
   it("leaves an execution block the file sets alone, and says why", () => {
-    const file = { default: "native" };
+    const file = { default: "remote" };
     const result = agentRuntimeFromEnv(file, env);
     expect(result.execution).toBeUndefined();
     expect(result.ignored).toContain("nimblebrain.json sets execution");
@@ -49,8 +48,18 @@ describe("agentRuntimeFromEnv", () => {
       agentRuntimeFromEnv(undefined, { NB_AGENT_RUNTIME_URL: env.NB_AGENT_RUNTIME_URL }),
     ).toThrow(/NB_AGENT_RUNTIME is not/);
     expect(() => agentRuntimeFromEnv(undefined, { ...env, NB_AGENT_RUNTIME: "gemini" })).toThrow(
-      /must be nimblebrain-agent, claude-code, codex or native, got "gemini"/,
+      /must be one of nimblebrain-agent, claude-code, codex, got "gemini"/,
     );
+  });
+
+  it("refuses NB_AGENT_RUNTIME=native, the removed in-process engine, as a boot with no worker", () => {
+    expect(() => agentRuntimeFromEnv(undefined, { NB_AGENT_RUNTIME: "native" })).toThrow(
+      NO_AGENT_RUNTIME_MESSAGE,
+    );
+    // A file that sets execution still wins over it.
+    expect(
+      agentRuntimeFromEnv({ default: "remote" }, { NB_AGENT_RUNTIME: "native" }).ignored,
+    ).toContain("nimblebrain.json sets execution");
   });
 });
 
@@ -87,42 +96,27 @@ describe("agentRuntimeFromEnv with nimblebrain-agent", () => {
     expect(result.ignored).toContain("nimblebrain.json sets execution");
   });
 
-  it("changes nothing for native, which keeps the in-process engine", () => {
-    expect(agentRuntimeFromEnv(undefined, { ...agentEnv, NB_AGENT_RUNTIME: "native" })).toEqual({});
-  });
-
-  it("boots without a model gateway, under the dev identity provider or with a run key", () => {
+  it("boots without a model gateway, under any identity provider", () => {
     const execution = agentRuntimeFromEnv(undefined, agentEnv).execution;
-    const deps = (dev: boolean, runKey: boolean) => ({
-      resolveModel: () => createEchoModel(),
-      connectionCredential: runKey ? () => "connection-jwt" : null,
-      dev,
-    });
-    expect(
-      createAgentRuntimes(execution, [], deps(true, false)).select(execution?.default).id,
-    ).toBe("nimblebrain-agent");
-    expect(
-      createAgentRuntimes(execution, [], deps(false, true)).select(execution?.default).id,
-    ).toBe("nimblebrain-agent");
-    expect(() => createAgentRuntimes(execution, [], deps(false, false))).toThrow(/run key/);
+    for (const dev of [true, false]) {
+      const deps = { connectionCredential: () => "connection-jwt", dev };
+      expect(createAgentRuntimes(execution, [], deps).select(execution?.default).id).toBe(
+        "nimblebrain-agent",
+      );
+    }
   });
 });
 
 describe("a runtime the environment names, at boot", () => {
   const execution = agentRuntimeFromEnv(undefined, env).execution;
-  const deps = (dev: boolean, runKey: boolean) => ({
-    resolveModel: () => createEchoModel(),
-    connectionCredential: runKey ? () => "connection-jwt" : null,
-    dev,
-  });
+  const deps = (dev: boolean) => ({ connectionCredential: () => "connection-jwt", dev });
 
-  it("is refused outside the dev identity provider, with or without a run key", () => {
-    expect(() => createAgentRuntimes(execution, [], deps(false, true))).toThrow();
-    expect(() => createAgentRuntimes(execution, [], deps(false, false))).toThrow();
+  it("is refused outside the dev identity provider", () => {
+    expect(() => createAgentRuntimes(execution, [], deps(false))).toThrow();
   });
 
   it("boots under the dev identity provider as the default runtime", () => {
-    const runtimes = createAgentRuntimes(execution, [], deps(true, false));
+    const runtimes = createAgentRuntimes(execution, [], deps(true));
     expect(runtimes.select(execution?.default).capabilities.ownModel).toBe(
       "claude-code-subscription",
     );

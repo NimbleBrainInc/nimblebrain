@@ -16,10 +16,10 @@ import { afterEach, describe, expect, it, spyOn } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import type { EventSink } from "../../src/engine/types.ts";
 import { startBoundServers, stopBoundServers } from "../../src/plugins/bound-servers.ts";
 import { checkConfiguredPlugins, type ResolvedPlugins } from "../../src/plugins/index.ts";
 import type { CallLoaders } from "../../src/plugins/loads.ts";
+import type { EventSink } from "../../src/run/types.ts";
 import type { RunConsentLedger } from "../../src/runtime/run-consent.ts";
 import { McpSource } from "../../src/tools/mcp-source.ts";
 

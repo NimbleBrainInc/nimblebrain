@@ -55,9 +55,9 @@ export const AboutProbe = Type.Union([
 ]);
 export type AboutProbe = Static<typeof AboutProbe>;
 
-/** The runtime every run executes on unless the door routes it elsewhere (`execution.default`). */
+/** The runtime every run executes on (`execution.default`). */
 export const AboutAgentRuntime = Type.Object({
-  /** The name a person knows it by (`Native engine`, `Claude Code`); its id when it has none. */
+  /** The name a person knows it by (`Claude Code`); its id when it has none. */
   title: Type.String(),
   /** For a runtime whose agent runs on a worker, what that agent answered just now. */
   probe: Type.Optional(AboutProbe),
@@ -81,16 +81,15 @@ export type AboutModelGateway = Static<typeof AboutModelGateway>;
 
 /**
  * Who holds a run with a spend budget (spend accounts or an input-token cap):
- * `runtime`, the default runtime's own spend gate; `gateway`, the model
- * gateway, to the run's grant; `native`, the native engine the run is sent to;
- * `refused`, nothing, so such a run is refused until a model gateway is
- * configured.
+ * `gateway`, the model gateway, to the run's grant; `no_grants`, nothing, since
+ * the gateway does not hold the default runtime's runs to a grant, so such a
+ * run is refused; `no_gateway`, nothing, so such a run is refused until a
+ * model gateway is configured.
  */
 export const AboutBudgetedRuns = Type.Union([
-  Type.Literal("runtime"),
   Type.Literal("gateway"),
-  Type.Literal("native"),
-  Type.Literal("refused"),
+  Type.Literal("no_grants"),
+  Type.Literal("no_gateway"),
 ]);
 export type AboutBudgetedRuns = Static<typeof AboutBudgetedRuns>;
 

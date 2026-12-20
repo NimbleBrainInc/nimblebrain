@@ -18,7 +18,6 @@ import type {
   ConversationEvent,
   ConversationEventStore,
 } from "../../../../src/conversation/types.ts";
-import type { ToolResult, ToolSchema } from "../../../../src/engine/types.ts";
 import { ADMIT_ALL } from "../../../../src/permissions/admin-tools.ts";
 import { createComposeSource } from "../../../../src/platform/compose/source.ts";
 import type {
@@ -26,6 +25,7 @@ import type {
   ComposeEffectiveContextOutput,
 } from "../../../../src/platform/schemas/compose.ts";
 import type { PromptAppInfo } from "../../../../src/prompt/compose.ts";
+import type { ToolResult, ToolSchema } from "../../../../src/run/types.ts";
 import { runWithRequestContext } from "../../../../src/runtime/request-context.ts";
 import type { Runtime } from "../../../../src/runtime/runtime.ts";
 import { hashSkillBody } from "../../../../src/runtime/skills-loaded-payload.ts";

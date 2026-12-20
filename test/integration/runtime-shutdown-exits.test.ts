@@ -23,6 +23,11 @@ const runtime = await Runtime.start({
   identityProvider: devProvider,
   providers: { local: { baseURL: "http://127.0.0.1:1/v1", models: ["m"], contextWindow: 32768 } },
   models: { default: "local:m", fast: "local:m" },
+  // A worker the boot never dials: a run would, and none runs here.
+  execution: {
+    default: "worker",
+    runtimes: { worker: { driver: "nimblebrain-agent", url: "http://127.0.0.1:1/acp" } },
+  },
   workDir: mkdtempSync(join(tmpdir(), "nb-shutdown-")),
   telemetry: { enabled: false },
   logging: { disabled: true },

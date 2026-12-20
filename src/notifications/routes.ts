@@ -40,7 +40,6 @@ import {
   notificationsRoutesMatchedTotal,
   notificationsTemplateMissesTotal,
 } from "../api/metrics.ts";
-import type { EventSink } from "../engine/types.ts";
 import { log } from "../observability/log.ts";
 import type {
   UnattendedDispatchOptions,
@@ -52,6 +51,7 @@ import type {
   NotificationDeliverTarget,
   NotificationLevel,
 } from "../platform/schemas/notifications.ts";
+import type { EventSink } from "../run/types.ts";
 import { deliveryRetryDelayMs, deliveryRetryOwed } from "../util/delivery-attempts.ts";
 import type { WorkspaceStore } from "../workspace/workspace-store.ts";
 import { notificationInboxUrl } from "../workspace/workspace-url.ts";

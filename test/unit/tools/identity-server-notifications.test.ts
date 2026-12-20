@@ -12,7 +12,7 @@
 import { afterEach, describe, expect, jest, test } from "bun:test";
 import { NoopEventSink } from "../../../src/adapters/noop-events.ts";
 import { serverNotificationsRelayedTotal } from "../../../src/api/metrics.ts";
-import type { EngineEvent, EventSink } from "../../../src/engine/types.ts";
+import type { EngineEvent, EventSink } from "../../../src/run/types.ts";
 import { defineInProcessApp, type InProcessResource } from "../../../src/tools/in-process-app.ts";
 import type { McpSource } from "../../../src/tools/mcp-source.ts";
 import {

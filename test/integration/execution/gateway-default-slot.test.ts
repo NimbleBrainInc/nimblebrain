@@ -7,6 +7,7 @@ import {
   PROVIDER_DEFAULT_MODEL,
 } from "../../../src/model/default-model.ts";
 import { Runtime } from "../../../src/runtime/runtime.ts";
+import { onScriptedAgent } from "../../helpers/acp/scripted-model-agent.ts";
 import { devProvider } from "../../helpers/dev-provider.ts";
 import { type FakeAnthropic, startFakeAnthropic } from "../../helpers/fake-anthropic.ts";
 import { runKeyJwk, runKeyRingValue } from "../../helpers/run-key.ts";
@@ -39,7 +40,8 @@ describe("an unset slot behind a model gateway", () => {
       logging: { disabled: true },
       workDir,
       secrets: { runKeyEnv: RUN_KEY_ENV },
-      execution: { modelGateway: gateway.rootUrl },
+      ...onScriptedAgent(),
+      execution: { ...onScriptedAgent().execution, modelGateway: gateway.rootUrl },
       ...(allowed ? { modelPolicy: { allowed } } : {}),
     });
     return runtime;

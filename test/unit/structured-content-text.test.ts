@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import { boundToolResultForModel, extractTextForModel } from "../../src/engine/content-helpers.ts";
-import type { ToolResult } from "../../src/engine/types.ts";
 import { MAX_TOOL_RESULT_CHARS } from "../../src/limits.ts";
+import { boundToolResultForModel, extractTextForModel } from "../../src/run/content-helpers.ts";
+import type { ToolResult } from "../../src/run/types.ts";
 import { withStructuredContentText } from "../../src/tools/structured-content-text.ts";
 
 const LEDGER = {

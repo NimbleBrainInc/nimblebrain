@@ -96,7 +96,7 @@ describe("loadConfig", () => {
       features: {},
       connectors: {},
       notifications: { poll: { intervalMs: 30000 } },
-      execution: { default: "native" },
+      execution: { default: "worker" },
       plugins: { tasks: false },
       catalogs: [],
       runs: {},

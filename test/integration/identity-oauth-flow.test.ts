@@ -6,8 +6,8 @@ import {
   ConnectorBusyError,
   ConnectorLifecycleManager,
 } from "../../src/connectors/runtime/lifecycle.ts";
-import type { EngineEvent, EventSink } from "../../src/engine/types.ts";
 import { IdentityConnectorStore } from "../../src/identity/connector-store.ts";
+import type { EngineEvent, EventSink } from "../../src/run/types.ts";
 import { requireCredentialStore } from "../../src/tools/credential-store.ts";
 import { mcpOAuthKey } from "../../src/tools/mcp-oauth-records.ts";
 import {

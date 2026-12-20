@@ -1,5 +1,5 @@
-import type { ToolResult } from "../engine/types.ts";
 import { log } from "../observability/log.ts";
+import type { ToolResult } from "../run/types.ts";
 import { readyArguments, selectLifecycleHandlers } from "../services/lifecycle-extension.ts";
 import {
   type ConnectorPort,

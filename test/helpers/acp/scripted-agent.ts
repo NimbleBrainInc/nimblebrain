@@ -13,12 +13,12 @@
 import { tmpdir } from "node:os";
 import * as acp from "@agentclientprotocol/sdk/unstable";
 import type { ProviderMetadata } from "../../../src/conversation/message.ts";
+import type { AcpConnection, AcpDriver } from "../../../src/execution/acp/driver.ts";
 import {
   MODEL_MESSAGE_ID_META_KEY,
   PROVIDER_METADATA_META_KEY,
   TOOL_CALL_ID_META_KEY,
-} from "../../../src/engine/types.ts";
-import type { AcpConnection, AcpDriver } from "../../../src/execution/acp/driver.ts";
+} from "../../../src/run/types.ts";
 import type { EchoModelResponse } from "../echo-model.ts";
 import { TEST_TITLE, TITLE_PROMPT_PREFIX } from "../mock-model.ts";
 import { acpMcpClientTransport } from "./acp-mcp-client-transport.ts";

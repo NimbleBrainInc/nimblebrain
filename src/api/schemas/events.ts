@@ -45,7 +45,7 @@ export interface ConnectorUiMeta {
   placements?: PlacementDeclaration[];
 }
 
-/** Mirrors `ResourceLinkInfo` (`src/engine/content-helpers.ts`). */
+/** Mirrors `ResourceLinkInfo` (`src/run/content-helpers.ts`). */
 export interface ResourceLinkInfo {
   uri: string;
   name?: string;
@@ -53,7 +53,7 @@ export interface ResourceLinkInfo {
   description?: string;
 }
 
-/** Mirrors `SkillsLoadedEntry` (`src/engine/schemas/events.ts`). */
+/** Mirrors `SkillsLoadedEntry` (`src/run/events.ts`). */
 export interface SkillsLoadedEntry {
   id: string;
   /** The skill's own name. */
@@ -239,8 +239,8 @@ export type CancelledEvent = Record<string, never>;
 /** The turn failed. */
 export interface StreamErrorEvent {
   /**
-   * Machine-readable error code: `model_auth_failed` when the native engine
-   * called a model provider directly and its API key is missing or rejected
+   * Machine-readable error code: `model_auth_failed` when the agent called one
+   * of the installation's model providers and its API key was rejected
    * (retrying cannot succeed), `buffer_overflow` when the turn hit the per-run
    * event cap, `agent_unreachable` when the runtime's agent worker did not
    * answer, `agent_busy` when every agent worker stayed at its session cap
@@ -249,7 +249,9 @@ export interface StreamErrorEvent {
    * `agent_<code>` for a failure the agent classified (such as
    * `agent_signed_out`, which retrying cannot fix), `budget_needs_gateway`
    * when the run has a spend budget and the installation has no model gateway
-   * to hold it (retrying cannot fix it), `engine_error` otherwise.
+   * to hold it (retrying cannot fix it), `budget_needs_grants` when it has one
+   * and the installation's model gateway does not hold the run to a grant
+   * (retrying cannot fix it), `engine_error` otherwise.
    */
   error: string;
   message: string;

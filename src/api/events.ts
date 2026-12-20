@@ -1,6 +1,6 @@
-import type { EngineEventPayloads } from "../engine/schemas/events.ts";
-import type { EngineEvent, EngineEventType, EventSink } from "../engine/types.ts";
 import { log } from "../observability/log.ts";
+import type { EngineEventPayloads } from "../run/events.ts";
+import type { EngineEvent, EngineEventType, EventSink } from "../run/types.ts";
 import type { WorkspaceStore } from "../workspace/workspace-store.ts";
 import type { HeartbeatEvent, WorkspaceStreamEvents } from "./schemas/events.ts";
 import { CONNECTED_FRAME } from "./sse-heartbeat.ts";
