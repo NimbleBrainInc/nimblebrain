@@ -125,7 +125,7 @@ Nested `AGENTS.md` files (each with a `CLAUDE.md` symlink) hold the rules for on
 - **Type checking:** `bunx tsc --noEmit`. Strict mode enabled.
 - **Prefer typed-safe paths over `as unknown as T`.** When TS errors, find the input/output type matching runtime shape (e.g. stream-side vs prompt-side) before widening. Cast escape hatches require a `biome-ignore lint/plugin/double-cast: <reason>` naming the mismatch; the Biome plugin `biome-plugins/double-cast.grit` enforces it (CODE_STYLE.md, "A double cast names its mismatch"). Example: `src/model/inbound-fit.ts`. The same holds for `x as never`, which `biome-plugins/never-cast.grit` flags (suppression `lint/plugin/never-cast`).
 - **Code-style rules beyond Biome/tsc live in [CODE_STYLE.md](./CODE_STYLE.md)** and are enforced by a Grit plugin in `biome-plugins/` (run by `bun run lint`) where a syntax pattern can express the rule, otherwise by a `check:*` script in `verify:static`. Add a rule when you find yourself enforcing the same pattern in review twice. Each rule lands with its check and the cleanup of existing violations in the same PR — otherwise it has no teeth.
-- **Layering:** `src/runtime/` does not import `src/tools/` or `src/platform/` (only the composition roots `runtime.ts` and `workspace-runtime.ts` do); `src/config/` imports none of `runtime/`, `tools/`, `platform/`; `src/run/` does not import `runtime/`. Each reverse edge closes a cycle, since a platform app is a tool source that imports `Runtime`. A helper two layers need goes in `src/util/`. `noRestrictedImports` overrides in `biome.json` enforce it.
+- **Layering:** `src/runtime/` does not import `src/tools/` or `src/platform/` (only the composition roots `runtime.ts` and `workspace-runtime.ts` do); `src/config/` imports none of `runtime/`, `tools/`, `platform/`. `src/run/` is the kernel's shared vocabulary (tool-call contract, event catalog); it imports nothing above it (only `conversation/message.ts`, `usage/types.ts`, `limits.ts`, `util/`), and every layer may import it. Each reverse edge closes a cycle, since a platform app is a tool source that imports `Runtime`. A helper two layers need goes in `src/util/`. `noRestrictedImports` overrides in `biome.json` enforce it.
 - **HTTP framework:** Hono for routing and middleware. Typed context via `AppEnv`/`AuthEnv`.
 - **Message types are NimbleBrain's:** `Message`, its parts, `ResponseContent` and `ModelUsage` come from `src/conversation/message.ts` (ADR-0088), never `@ai-sdk/provider`, because they describe the stored conversation log and the agent contract's history. The runtime calls no model and imports no provider SDK; only the tests' scripted models take `@ai-sdk/provider` types (a dev dependency). File parts carry `data` as the tagged `FileData` union (`{ type: "data", data }` for inline bytes) — a bare `Uint8Array` type-errors, and an agent's provider converter drops a part whose `data.type` matches no arm.
 - **No classes for data** — plain interfaces + factory functions preferred.
@@ -170,7 +170,7 @@ schemas/           Exactly what schemas.nimblebrain.ai serves, at /<thing>/v<maj
 src/
 ├── runtime/       High-level orchestration (Runtime.start → runtime.chat). Start here.
 ├── execution/     Agent runtimes a run executes on: ACP agents, the tool projection and the tool-call checks
-├── run/           The run's vocabulary: tool and event types, content helpers, the call view
+├── run/           The kernel's shared vocabulary: the tool-call contract (ToolRouter, ToolResult, the call view) and the event catalog every layer emits (events.ts); imports nothing above it
 ├── api/           HTTP API (Hono). Routes in api/routes/.
 ├── connectors/    Everything a connector is, split by the question each part answers:
 │   ├── runtime/   a live connection's life — install/uninstall/start/stop, auth, probes
@@ -209,7 +209,7 @@ packages/
 
 | File | Start here when... |
 |------|-------------------|
-| `src/run/types.ts` | Core interfaces: ToolRouter, EventSink, EngineEvent |
+| `src/run/types.ts` | Core interfaces: ToolRouter, EventSink, EngineEvent (the kernel's shared vocabulary) |
 | `src/runtime/runtime.ts` | Orchestration: `Runtime.start()` → `runtime.chat()` |
 | `Runtime.startRun` (same file) | **The run-start door.** Every agent run is established here — membership gate, tool set, prompt, budget, sinks, agent runtime — whatever woke it. `chat()` and `executeTask()` are thin adapters onto it |
 | `src/runtime/run-worker.ts` | The run worker: what the bound tasks contract says is due, run through the door |

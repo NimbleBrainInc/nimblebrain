@@ -16,14 +16,17 @@
 // ---------------------------------------------------------------------------
 
 import { type Static, type TSchema, Type } from "@sinclair/typebox";
-import type { ConnectionState } from "../connectors/runtime/connection.ts";
-import type { ConnectorUiMeta, PlacementDeclaration } from "../connectors/runtime/types.ts";
 import type { Message, ResponseContent } from "../conversation/message.ts";
-import type { UnattendedDispatchClassification } from "../orchestrator/unattended-dispatch.ts";
-import type { SealFailureReason } from "../tools/credential-store.ts";
-import type { RelayedServerNotificationMethod } from "../tools/server-notifications.ts";
 import type { TokenUsage, ToolUsageItem } from "../usage/types.ts";
 import type { ResourceLinkInfo } from "./content-helpers.ts";
+import type {
+  ConnectionState,
+  ConnectorUiMeta,
+  PlacementDeclaration,
+  RelayedServerNotificationMethod,
+  SealFailureReason,
+  UnattendedDispatchClassification,
+} from "./event-fields.ts";
 import type { FinishReason, StopReason, ToolResult } from "./types.ts";
 
 /**

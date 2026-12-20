@@ -376,7 +376,7 @@ interface ChatResult {
 ```
 src/
 ├── index.ts              Public API exports
-├── run/                The run's vocabulary: ToolRouter, EventSink, events, content helpers
+├── run/                The kernel's shared vocabulary: the tool-call contract and the event catalog
 ├── execution/            Agent runtimes a run executes on (ACP workers), the tool projection
 ├── runtime/              High-level orchestration
 │   ├── runtime.ts        Runtime.start() → runtime.chat()

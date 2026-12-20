@@ -364,8 +364,14 @@
                     "message": "src/ never imports nimblebrain-agent: it is a test-only dev dependency, reached as an ACP peer from test/helpers/acp/ (ADR-0056, src/execution/AGENTS.md)."
                   },
                   {
-                    "group": ["{../,../../,../../../}runtime/**"],
-                    "message": "run/ must not import runtime/; put a helper both need in util/ (AGENTS.md, Layering)."
+                    "group": [
+                      "../**",
+                      "!../conversation/message.ts",
+                      "!../usage/types.ts",
+                      "!../limits.ts",
+                      "!../util/**"
+                    ],
+                    "message": "run/ is the kernel's shared vocabulary and imports nothing above it: only conversation/message.ts, usage/types.ts, limits.ts and util/ (AGENTS.md, Layering)."
                   }
                 ]
               }
