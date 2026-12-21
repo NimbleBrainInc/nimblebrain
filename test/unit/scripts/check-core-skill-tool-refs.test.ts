@@ -66,7 +66,7 @@ describe("check-core-skill-tool-refs — prompt validation", () => {
   test("reports an unknown tool with the source's accepted set", () => {
     const result = validateCoreSkill(
       "src/skills/core/bootstrap.md",
-      "Call `nb__serch` before promotion.",
+      "Call `nb__serch` before calling.",
       CONTRACTS,
     );
 
@@ -84,7 +84,7 @@ describe("check-core-skill-tool-refs — prompt validation", () => {
   test("reports an unknown static source", () => {
     const result = validateCoreSkill(
       "src/skills/core/bootstrap.md",
-      "Call `retired__tool` before promotion.",
+      "Call `retired__tool` before calling.",
       CONTRACTS,
     );
 
@@ -150,7 +150,7 @@ describe("check-core-skill-tool-refs — prompt validation", () => {
   test("counts a bold-and-backticked reference once", () => {
     const result = validateCoreSkill(
       "src/skills/core/bootstrap.md",
-      "- **`nb__serch`** — promote before calling.",
+      "- **`nb__serch`** — search before calling.",
       CONTRACTS,
     );
 

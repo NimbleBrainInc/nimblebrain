@@ -1,6 +1,6 @@
 # 0015. The catalog lists what can be activated, never what is loaded
 
-- Status: Accepted
+- Status: Accepted; amended by ADR-0088 (no runtime promotes tools, and `nb__manage_tools` is gone)
 - Date: 2026-09-03
 - Serves: manage skills
 

@@ -16,7 +16,6 @@ import {
   SkillDeletedPayload,
   SkillsLoadedPayload,
   SkillUpdatedPayload,
-  ToolPromotionChangedPayload,
   UnattendedDispatchPayload,
 } from "../../../src/run/events.ts";
 import { buildContextAssembledPayload } from "../../../src/runtime/runtime.ts";
@@ -84,12 +83,6 @@ describe("event schemas — accept representative payloads", () => {
         name: "foo",
         scope: "user",
       }),
-    ).toBe(true);
-  });
-
-  test("tool.promoted / tool.released — basic shape", () => {
-    expect(
-      Value.Check(ToolPromotionChangedPayload, { runId: "run-abc", toolName: "app__tool" }),
     ).toBe(true);
   });
 

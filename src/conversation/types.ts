@@ -613,7 +613,7 @@ export interface ConnectorSkillInjectedEvent {
   scope: string;
   /**
    * The call held until this body arrived. Absent on a body delivered after a
-   * call that ran, or on a promotion. Replay reads it for the block's
+   * call that ran. Replay reads it for the block's
    * provenance line, and the load ledger for `before_call`.
    */
   heldToolCallId?: string;

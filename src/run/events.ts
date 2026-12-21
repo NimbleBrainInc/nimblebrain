@@ -139,12 +139,6 @@ export const ServerNotificationPayload = Type.Union([
 ]);
 export type ServerNotificationPayload = Static<typeof ServerNotificationPayload>;
 
-export const ToolPromotionChangedPayload = Type.Object({
-  runId: Type.String(),
-  toolName: Type.String(),
-});
-export type ToolPromotionChangedPayload = Static<typeof ToolPromotionChangedPayload>;
-
 const SkillEventCommonFields = {
   id: Type.String({ description: "Filesystem path of the skill." }),
   name: Type.String(),
@@ -182,7 +176,7 @@ export const ConnectorSkillInjectedPayload = Type.Object({
   scope: Type.String(),
   /**
    * The call held until this body arrived. Absent when the body followed a
-   * call that ran, or a promotion.
+   * call that ran.
    */
   heldToolCallId: Type.Optional(Type.String()),
 });
@@ -779,8 +773,6 @@ export interface EngineEventPayloads {
   "tool.done": ToolDonePayload;
   "tool.progress": ToolProgressPayload;
   "tool.task_status": ToolTaskStatusPayload;
-  "tool.promoted": ToolPromotionChangedPayload;
-  "tool.released": ToolPromotionChangedPayload;
   "llm.done": LlmDonePayload;
   /**
    * A provider LLM call failed terminally — the call threw and the in-call

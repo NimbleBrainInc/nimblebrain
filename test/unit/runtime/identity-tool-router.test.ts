@@ -419,8 +419,8 @@ describe("IdentityToolRouter — execute (identity door)", () => {
 describe("IdentityToolRouter — a run's allowedTools", () => {
   // Pins: the allowlist bounds what the run can reach, not only what it is
   // shown. A tool outside it is absent from `availableTools` (the set
-  // `nb__manage_tools` promotes from) and refused at dispatch. Naive failure:
-  // filter only the surfaced list, leaving activation and direct calls open.
+  // `nb__search` and the call tool reach) and refused at dispatch. Naive
+  // failure: filter only the listed tools, leaving search and direct calls open.
   const isToolAllowed = (name: string) => isToolAllowedForRun(name, ["crm__*"]);
   const schema = (name: string): ToolSchema => ({
     name,
@@ -445,7 +445,7 @@ describe("IdentityToolRouter — a run's allowedTools", () => {
               schema("mail__send"),
               schema("files__read"),
               schema("nb__search"),
-              schema("nb__manage_tools"),
+              schema("nb__use_skill"),
               schema("nb__read_resource"),
               schema("nb__status"),
             ],
@@ -456,7 +456,7 @@ describe("IdentityToolRouter — a run's allowedTools", () => {
 
     const names = (await router.availableTools()).map((t) => t.name);
 
-    expect(names).toEqual(["crm__search", "nb__search", "nb__manage_tools"]);
+    expect(names).toEqual(["crm__search", "nb__search", "nb__use_skill"]);
   });
 
   test("refuses a call to a tool outside the list without dispatching it", async () => {

@@ -646,7 +646,7 @@ export interface TaskResult {
   toolUsage?: RunToolUsage[];
   /**
    * Every skill the run was given, or that missed it, in order: the ones it
-   * declared, the ones delivered before a held call or after a promotion, and
+   * declared, the ones delivered with a held call or after one that ran, and
    * the ones it loaded from the catalog. A task run has no conversation log, so
    * this is where its skill loads are read back.
    */

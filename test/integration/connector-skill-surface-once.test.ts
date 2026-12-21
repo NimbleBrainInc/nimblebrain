@@ -201,7 +201,7 @@ describe("published skills and the surface-once channel", () => {
     expect(peakOccurrences(MARKER_B)).toBe(1);
   });
 
-  it("delivers a promoted tool's skill before its first call runs", async () => {
+  it("delivers an unlisted tool's skill before its first call runs", async () => {
     prompts = [];
     modelCalls = 0;
     // `allowedTools` excludes the server's tool, so it is not in the active set at
@@ -209,7 +209,7 @@ describe("published skills and the surface-once channel", () => {
     const chat = await runtime.chat({
       identity: DEV_IDENTITY,
       workspaceId: TEST_WORKSPACE_ID,
-      message: "promote and call it",
+      message: "find and call it",
       allowedTools: ["nb__*"],
     });
 

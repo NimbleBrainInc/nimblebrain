@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import { isToolEnabled, resolveFeatures } from "../../../src/config/features.ts";
-import { isToolEligibleForPromotion } from "../../../src/runtime/tool-eligibility.ts";
+import { isToolEligible } from "../../../src/runtime/tool-eligibility.ts";
 
 describe("identity & workspace feature flags", () => {
   describe("resolveFeatures", () => {
@@ -66,11 +66,11 @@ describe("identity & workspace feature flags", () => {
     });
   });
 
-  describe("isToolEligibleForPromotion", () => {
+  describe("isToolEligible", () => {
     it("rejects role-invisible admin tools for members", () => {
       const features = resolveFeatures();
       expect(
-        isToolEligibleForPromotion(
+        isToolEligible(
           { name: "nb__manage_users", description: "Manage users", inputSchema: {} },
           "member",
           features,
@@ -81,7 +81,7 @@ describe("identity & workspace feature flags", () => {
     it("allows admin tools for admins when their feature is enabled", () => {
       const features = resolveFeatures();
       expect(
-        isToolEligibleForPromotion(
+        isToolEligible(
           { name: "nb__manage_users", description: "Manage users", inputSchema: {} },
           "admin",
           features,
@@ -92,7 +92,7 @@ describe("identity & workspace feature flags", () => {
     it("rejects feature-disabled tools even for admins", () => {
       const features = resolveFeatures({ userManagement: false });
       expect(
-        isToolEligibleForPromotion(
+        isToolEligible(
           { name: "nb__manage_users", description: "Manage users", inputSchema: {} },
           "admin",
           features,
@@ -103,7 +103,7 @@ describe("identity & workspace feature flags", () => {
     it("rejects app-only tools even when role and feature allow them", () => {
       const features = resolveFeatures();
       expect(
-        isToolEligibleForPromotion(
+        isToolEligible(
           {
             name: "test__secret",
             description: "Secret tool",
@@ -119,7 +119,7 @@ describe("identity & workspace feature flags", () => {
     it("allows ordinary tools", () => {
       const features = resolveFeatures();
       expect(
-        isToolEligibleForPromotion(
+        isToolEligible(
           { name: "app__create_contact", description: "Create contact", inputSchema: {} },
           "member",
           features,

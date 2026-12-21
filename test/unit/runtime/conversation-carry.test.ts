@@ -24,7 +24,7 @@ const called = (...names: string[]): StoredMessage => ({
 });
 
 describe("conversationCarry", () => {
-  it("collects user texts in order and each called tool once", () => {
+  it("collects user texts in order", () => {
     const carry = conversationCarry([
       user("make a task"),
       called("nb__search", "tasks__create"),
@@ -33,13 +33,11 @@ describe("conversationCarry", () => {
     ]);
 
     expect(carry.userTexts).toEqual(["make a task", "make it 9am"]);
-    expect(carry.calledTools).toEqual(["nb__search", "tasks__create", "tasks__update"]);
   });
 
   it("is empty for a conversation with no history", () => {
     expect(conversationCarry(undefined)).toEqual({
       userTexts: [],
-      calledTools: [],
       hasFiles: false,
     });
   });

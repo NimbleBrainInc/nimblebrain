@@ -1,6 +1,6 @@
 # 0080. An agent that does not promote tools gets a fixed list and calls the rest through the call tool
 
-- Status: Proposed
+- Status: Proposed; superseded by ADR-0088 (no runtime promotes tools, and `nb__manage_tools` is gone: every run gets the fixed list and calls the rest through the call tool)
 - Date: 2026-12-03
 - Serves: orchestrate remote MCP
 - Amends: [ADR-0056](./0056-an-agent-runtime-executes-what-the-door-decided.md) (what the tool projection serves), [ADR-0066](./0066-a-tool-is-sent-in-full-when-turns-use-it-and-a-conversation-keeps-what-it-loaded.md) (what a runtime that does not promote is sent)

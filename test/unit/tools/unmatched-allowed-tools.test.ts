@@ -16,7 +16,7 @@ describe("unmatchedAllowedTools", () => {
   });
 
   test("counts a discovery tool as matched whatever is reachable", () => {
-    expect(unmatchedAllowedTools(["nb__search", "nb__manage_tools"], [])).toEqual([]);
+    expect(unmatchedAllowedTools(["nb__search", "nb__call_tool"], [])).toEqual([]);
   });
 
   test("holds the my_ marker: a workspace glob does not match a personal tool", () => {

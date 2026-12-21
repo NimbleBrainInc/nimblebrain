@@ -89,13 +89,6 @@ import {
   errorReasonField,
 } from "./tool-call.ts";
 
-/**
- * Tools an agent's loop cannot use, because they act on a promoting runtime's
- * own state: promotion edits its active tool set, which an agent reached over
- * a protocol does not have.
- */
-const ENGINE_STATE_TOOLS = new Set(["nb__manage_tools"]);
-
 /** Told of every call, in order, so a runtime can place it in the run's record. */
 export interface ToolProjectionObserver {
   /**
@@ -190,7 +183,7 @@ export async function openToolProjection(opts: ToolProjectionOptions): Promise<T
     delivered: opts.skills?.delivered ?? [],
     events: opts.events,
   });
-  const served = opts.tools.filter((t) => isAgentCallable(t) && !ENGINE_STATE_TOOLS.has(t.name));
+  const served = opts.tools.filter(isAgentCallable);
   const catalog = await openCatalog(opts, served);
   const run: ProjectedRun = {
     opts,
@@ -331,10 +324,7 @@ async function openCatalog(
 
   const read = async () => {
     const all = await opts.router.availableTools();
-    const reachable = all.filter(
-      (t) =>
-        isAgentCallable(t) && !ENGINE_STATE_TOOLS.has(t.name) && (opts.isToolEligible?.(t) ?? true),
-    );
+    const reachable = all.filter((t) => isAgentCallable(t) && (opts.isToolEligible?.(t) ?? true));
     byName = new Map([...reachable.map((t) => [t.name, t] as const), ...servedByName]);
   };
   const refresh = () => {

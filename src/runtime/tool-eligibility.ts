@@ -1,7 +1,8 @@
 import { isToolEnabled, isToolVisibleToRole, type ResolvedFeatures } from "../config/features.ts";
 import { isModelVisible, type ToolSchema } from "../run/types.ts";
 
-export function isToolEligibleForPromotion(
+/** Whether a caller of `orgRole` may reach `tool` under `features`, as an agent sees it. */
+export function isToolEligible(
   tool: ToolSchema,
   orgRole: string | null | undefined,
   features: ResolvedFeatures,

@@ -18,20 +18,12 @@ export const DEFAULT_MAX_INPUT_TOKENS = 500_000;
  */
 export const DEFAULT_MAX_OUTPUT_TOKENS = 16_384;
 /**
- * Where `surfaceTools` switches tiers at run start: a workspace with at most
- * this many installed tools gets Tier-1 (every tool direct); above it, Tier-2
- * (system tools direct, app tools discoverable via nb__search and promoted with
- * nb__manage_tools). Only a runtime that promotes tools uses it; one that does
- * not gets a fixed list and calls the rest through nb__call_tool.
+ * How many tools a run may carry in its list beside the kernel tools: a run
+ * that declares its own `allowedTools` (a task) gets the tools that list names
+ * only when kernel and named tools together fit it (`callToolSurface`). Every
+ * other tool is called through nb__call_tool.
  */
 export const DEFAULT_MAX_DIRECT_TOOLS = 30;
-
-/**
- * How many tools the agent may promote with nb__manage_tools in one run. The
- * tools a run starts with are not counted. A promotion past it is refused with
- * `cap_reached`, so the model releases one to make room; nothing is evicted.
- */
-export const MAX_PROMOTED_TOOLS = 30;
 
 // --- Tasks ---
 

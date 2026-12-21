@@ -23,7 +23,7 @@ import { join } from "node:path";
 import { NoopEventSink } from "../../../../src/adapters/noop-events.ts";
 import type { UserIdentity } from "../../../../src/identity/provider.ts";
 import { createSkillsSource } from "../../../../src/platform/skills/source.ts";
-import type { EngineEvent, EventSink } from "../../../../src/run/types.ts";
+import type { EngineEvent, EventSink, ToolSchema } from "../../../../src/run/types.ts";
 import { isModelVisible } from "../../../../src/run/types.ts";
 import { runWithRequestContext } from "../../../../src/runtime/request-context.ts";
 import type { Runtime } from "../../../../src/runtime/runtime.ts";
@@ -31,7 +31,7 @@ import { parseSkillContent } from "../../../../src/skills/loader.ts";
 import { MAX_SKILL_BODY_CHARS } from "../../../../src/skills/truncate.ts";
 import { listSkillVersions } from "../../../../src/skills/versions.ts";
 import type { McpSource } from "../../../../src/tools/mcp-source.ts";
-import { surfaceTools } from "../../../../src/tools/surfacing.ts";
+import { suggestedTools } from "../../../../src/tools/surfacing.ts";
 import { WorkspaceContext } from "../../../../src/workspace/context.ts";
 import type { Workspace } from "../../../../src/workspace/types.ts";
 import type { WorkspaceStore } from "../../../../src/workspace/workspace-store.ts";
@@ -139,6 +139,11 @@ async function buildSource(): Promise<McpSource> {
   // its tool's output schema only once it holds the `tools/list` that declares it.
   await source.tools();
   return source;
+}
+
+/** The skills tools a run is offered with the skills app in focus. */
+function modelFacing(tools: ToolSchema[]): string[] {
+  return suggestedTools(tools, null, "skills", []);
 }
 
 function readManifestField(path: string, key: string): string | undefined {
@@ -1520,13 +1525,12 @@ describe("durable status is set_status only", () => {
   ];
 
   test("no model-facing writer is covered by accident — the set is enumerated", async () => {
-    // Through `surfaceTools`, not the wire: the MCP `annotations` schema drops
+    // Through `suggestedTools`, not the wire: the MCP `annotations` schema drops
     // the custom internal key, so a wire-level check would count `set_status`
     // as model-facing and hide the very door this suite proves is shut.
     const src = await buildSource();
-    const { direct, proxied } = surfaceTools(await src.tools(), null, { maxDirectTools: 1000 });
-    const writers = [...direct, ...proxied]
-      .map((t) => t.name.split("__").pop() ?? t.name)
+    const writers = modelFacing(await src.tools())
+      .map((name) => name.split("__").pop() ?? name)
       .filter((n) => !["list", "read", "history", "loading_log"].includes(n))
       .sort();
     expect(writers).toEqual([...MODEL_FACING_WRITERS].sort());
@@ -1612,10 +1616,10 @@ describe("durable status is set_status only", () => {
     }
   });
 
-  test("set_status is internal — surfaceTools keeps it out of the model's list", async () => {
+  test("set_status is internal — it is kept out of the model's list", async () => {
     // The wire's `annotations` is a typed MCP object, so asserting the custom
     // key survives `listTools()` tests the SDK, not us. What matters is the
-    // behaviour: the filter at the top of `surfaceTools` drops internal tools
+    // behaviour: every list a model is offered drops internal tools
     // from what the model is offered, while the tool stays callable by name
     // for the settings UI over REST.
     const src = await buildSource();
@@ -1624,10 +1628,10 @@ describe("durable status is set_status only", () => {
     expect(setStatus).toBeDefined();
     expect(isModelVisible(setStatus as { meta?: Record<string, unknown> })).toBe(false);
 
-    const { direct, proxied } = surfaceTools(tools, null, { maxDirectTools: 1000 });
-    expect([...direct, ...proxied].some((t) => t.name.endsWith("set_status"))).toBe(false);
+    const offered = modelFacing(tools);
+    expect(offered.some((name) => name.endsWith("set_status"))).toBe(false);
     // The conversation-scoped pair stays visible.
-    expect([...direct, ...proxied].some((t) => t.name.endsWith("deactivate"))).toBe(true);
+    expect(offered.some((name) => name.endsWith("deactivate"))).toBe(true);
   });
 });
 

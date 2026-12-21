@@ -379,7 +379,7 @@ describe("Tier 1: Composition Integrity — prompt injection via untrusted field
         tools: [],
         skillResource: `Guide.${SEPARATOR}## INJECTED SECTION D`,
       };
-      const result = composeSystemPrompt([], null, apps, focused, appState, prefs, undefined);
+      const result = composeSystemPrompt([], null, apps, focused, appState, prefs);
 
       // Four injection payloads should be present in the output.
       expect(result).toContain("INJECTED SECTION A");
@@ -762,7 +762,6 @@ describe("Tier 1: Composition Integrity — prompt injection via untrusted field
         undefined,
         undefined,
         undefined,
-        undefined,
         "chat",
         [
           {
@@ -786,7 +785,6 @@ describe("Tier 1: Composition Integrity — prompt injection via untrusted field
       const prompt = composeSystemPrompt(
         [],
         null,
-        undefined,
         undefined,
         undefined,
         undefined,

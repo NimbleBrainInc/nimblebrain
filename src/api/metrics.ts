@@ -60,7 +60,7 @@ export const httpRequestDurationSeconds = new Histogram({
 });
 
 // ---------------------------------------------------------------------------
-// Domain metrics — LLM tokens, calls, tool execution, and tool promotion.
+// Domain metrics — LLM tokens, calls, and tool execution.
 //
 // All labels are bounded: `direction` (input/output), `kind` (fresh/cache_read/
 // cache_write/text), `ttl` (none/1h/5m — the cache-write TTL tier; `none` for
@@ -209,21 +209,6 @@ export const toolUsageReportsTotal = new Counter({
   name: "nb_tool_usage_reports_total",
   help: "Tool usage report entries received, by server and status (final, estimated).",
   labelNames: ["server", "status"] as const,
-  registers: [metricsRegistry],
-});
-
-/**
- * Tools promoted into the active set via nb__manage_tools (the model
- * activating a tool it intends to call), labeled by whether the promoted tool
- * was actually called later in the same run. `used="false"` is the
- * wasted-promotion signal — a cache-prefix re-write for a tool the model never
- * used — so `used="false" / total` is the promoted-but-never-called rate.
- * Counted at run end (not at promote time) so the correlation is known.
- */
-export const toolPromotionsTotal = new Counter({
-  name: "nb_tool_promotions_total",
-  help: "Tools promoted into the active set, by whether the tool was used in the run.",
-  labelNames: ["used"] as const,
   registers: [metricsRegistry],
 });
 

@@ -222,9 +222,8 @@ export interface FocusedAppInfo {
 }
 
 /**
- * The run reaches tools it was not sent through the call tool. Present, the
- * prompt says so wherever it speaks of calling one; absent, it speaks of
- * promoting them.
+ * What the per-turn head names about the tools a run was not sent, which it
+ * reaches through the call tool.
  */
 export interface CallToolInfo {
   /** Tools this message makes likely, named at the end of the prompt. */
@@ -271,7 +270,6 @@ export function composeSystemPrompt(
   focusedApp?: FocusedAppInfo,
   appState?: AppStateInfo,
   userPrefs?: UserPrefs,
-  hasProxiedTools?: boolean,
   workspaceContext?: WorkspaceContext,
   layer3Skills?: Layer3SkillEntry[],
   mode?: ComposeMode,
@@ -285,7 +283,6 @@ export function composeSystemPrompt(
     focusedApp,
     appState,
     userPrefs,
-    hasProxiedTools,
     workspaceContext,
     layer3Skills,
     mode,
@@ -314,7 +311,6 @@ export function composeSystemPromptTraced(
   focusedApp?: FocusedAppInfo,
   appState?: AppStateInfo,
   userPrefs?: UserPrefs,
-  hasProxiedTools?: boolean,
   workspaceContext?: WorkspaceContext,
   layer3Skills?: Layer3SkillEntry[],
   mode: ComposeMode = "chat",
@@ -330,7 +326,7 @@ export function composeSystemPromptTraced(
   // TASK_IDENTITY whenever core skills load.
   layers.push(...taskIdentityLayers(mode));
   const { core, user } = partitionContextSkills(contextSkills);
-  const coreLayers = coreContextLayers(core, callTool !== undefined);
+  const coreLayers = coreContextLayers(core);
   layers.push(...(coreLayers.length > 0 ? coreLayers : [defaultIdentityLayer()]));
 
   // Layer 1: tenant-authored user context (priority > threshold).
@@ -348,9 +344,9 @@ export function composeSystemPromptTraced(
   layers.push(...workspaceContextLayers(workspaceContext));
   layers.push(...layer3SkillsLayers(layer3Skills));
   layers.push(...skillCatalogLayers(skillCatalog));
-  layers.push(...appsLayers(apps, hasProxiedTools, callTool !== undefined));
+  layers.push(...appsLayers(apps));
   layers.push(...appStateLayers(appState));
-  layers.push(...focusedAppLayers(focusedApp, callTool !== undefined));
+  layers.push(...focusedAppLayers(focusedApp));
   layers.push(...suggestedToolsLayers(callTool));
   layers.push(...matchedSkillLayers(matchedSkill, layer3Skills));
 
@@ -432,17 +428,15 @@ function partitionContextSkills(contextSkills: Skill[]): { core: Skill[]; user: 
  * reader can attribute identity content to the file it came from (soul.md,
  * capabilities.md, etc.).
  */
-function coreContextLayers(coreContext: Skill[], callsUnlisted: boolean): PendingLayer[] {
+function coreContextLayers(coreContext: Skill[]): PendingLayer[] {
   const layers: PendingLayer[] = [];
   for (const ctx of coreContext) {
     if (!ctx.body) continue;
-    // `{{brand.name}}` and the `{{#tools.…}}` blocks are first-party templating:
-    // only the platform's own vendored skills are rendered. A tenant's core skill
-    // reaches the model exactly as its author wrote it.
+    // `{{brand.name}}` is first-party templating: only the platform's own
+    // vendored skills are rendered. A tenant's core skill reaches the model
+    // exactly as its author wrote it.
     const text =
-      ctx.manifest.provenance?.origin === "vendored"
-        ? renderBrandName(renderToolBlocks(ctx.body, callsUnlisted ? "call" : "promote"))
-        : ctx.body;
+      ctx.manifest.provenance?.origin === "vendored" ? renderBrandName(ctx.body) : ctx.body;
     layers.push({
       kind: "core_skill",
       id: ctx.sourcePath || `core:${ctx.manifest.name}`,
@@ -452,19 +446,6 @@ function coreContextLayers(coreContext: Skill[], callsUnlisted: boolean): Pendin
     });
   }
   return layers;
-}
-
-const TOOL_BLOCK = /^\{\{#tools\.(promote|call)\}\}\n([\s\S]*?)^\{\{\/tools\}\}\n?/gm;
-
-/**
- * Keep the `{{#tools.promote}}` or the `{{#tools.call}}` blocks of first-party
- * text, by how the run reaches a tool it was not sent, and drop the others. Each
- * tag is a line of its own.
- */
-function renderToolBlocks(text: string, access: "promote" | "call"): string {
-  return text.replace(TOOL_BLOCK, (_match, kind: string, body: string) =>
-    kind === access ? body : "",
-  );
 }
 
 /** Platform default identity — the fallback when no core-context skill produced content. */
@@ -677,13 +658,9 @@ function suggestedToolsLayers(callTool?: CallToolInfo): PendingLayer[] {
  * detail in `subItems`. Each subItem carries the connector name so a `connector` filter
  * on the debug tool can pick out a single app's contribution from the section text.
  */
-function appsLayers(
-  apps: PromptAppInfo[] | undefined,
-  hasProxiedTools: boolean | undefined,
-  callsUnlisted: boolean,
-): PendingLayer[] {
+function appsLayers(apps: PromptAppInfo[] | undefined): PendingLayer[] {
   if (!apps || !(apps.length > 0)) return [];
-  const text = formatAppsSection(apps, hasProxiedTools, callsUnlisted);
+  const text = formatAppsSection(apps);
   return [
     {
       kind: "apps",
@@ -728,12 +705,9 @@ function appStateLayers(appState?: AppStateInfo): PendingLayer[] {
 }
 
 /** Layer 3: focused app section — the app the user is viewing alongside the chat. */
-function focusedAppLayers(
-  focusedApp: FocusedAppInfo | undefined,
-  callsUnlisted: boolean,
-): PendingLayer[] {
+function focusedAppLayers(focusedApp: FocusedAppInfo | undefined): PendingLayer[] {
   if (!focusedApp) return [];
-  const text = formatFocusedAppSection(focusedApp, callsUnlisted);
+  const text = formatFocusedAppSection(focusedApp);
   return [
     {
       kind: "focused_app",
@@ -817,7 +791,6 @@ export function composeSystemSegments(
   focusedApp?: FocusedAppInfo,
   appState?: AppStateInfo,
   userPrefs?: UserPrefs,
-  hasProxiedTools?: boolean,
   workspaceContext?: WorkspaceContext,
   layer3Skills?: Layer3SkillEntry[],
   mode: ComposeMode = "chat",
@@ -831,7 +804,6 @@ export function composeSystemSegments(
     focusedApp,
     appState,
     userPrefs,
-    hasProxiedTools,
     workspaceContext,
     layer3Skills,
     mode,
@@ -859,11 +831,7 @@ export function composeSystemSegments(
   };
 }
 
-function formatAppsSection(
-  apps: PromptAppInfo[],
-  hasProxiedTools: boolean | undefined,
-  callsUnlisted: boolean,
-): string {
+function formatAppsSection(apps: PromptAppInfo[]): string {
   const lines = ["## Installed Apps"];
   for (const app of apps) {
     // Both names land on one `- ` bullet, so an unescaped newline in either
@@ -889,19 +857,13 @@ function formatAppsSection(
   if (apps.some((app) => (app.resourceTemplates?.length ?? 0) > 0)) {
     lines.push("", READABLE_RECORDS_NOTE);
   }
-  // A call-path run is told outright that these tools sit outside its list and
-  // how to reach them; without it, a smaller model acknowledges a request it
-  // should act on with a tool.
-  if (callsUnlisted) {
-    lines.push(
-      "",
-      '**Important:** These apps have tools that are not in your direct tool list. Call `nb__search` with `scope: "tools"` and a keyword to find them, then call a match through `nb__call_tool`.',
-    );
-  } else if (hasProxiedTools) {
-    // How to promote and call a match is the search result's and
-    // nb__manage_tools' to say.
-    lines.push("", "Find these apps' tools with `nb__search`.");
-  }
+  // The model is told outright that these tools sit outside its list and how
+  // to reach them; without it, a smaller model acknowledges a request it should
+  // act on with a tool.
+  lines.push(
+    "",
+    '**Important:** These apps have tools that are not in your direct tool list. Call `nb__search` with `scope: "tools"` and a keyword to find them, then call a match through `nb__call_tool`.',
+  );
   return lines.join("\n");
 }
 
@@ -972,20 +934,16 @@ function formatResourceTemplates(
     .join("\n");
 }
 
-const PROMOTE_MATCH =
-  "To call one that is not, promote it with `nb__manage_tools` first and call it in your next message.";
-const CALL_MATCH = "Call one that is not through `nb__call_tool`, sending only its name first.";
-
-const interactionRules = (reachMatch: string) => `### Interaction Rules
+const INTERACTION_RULES = `### Interaction Rules
 
 - When the user describes a change, identify which tool achieves it and call it directly. Do not ask for confirmation unless the action is destructive or ambiguous.
 - After making changes, briefly confirm what you did. The app view refreshes automatically — do not describe the UI.
-- If unsure which tool to use, call \`nb__search\` with \`scope: "tools"\` and a keyword. Call a match that is in your tool list directly. ${reachMatch}
+- If unsure which tool to use, call \`nb__search\` with \`scope: "tools"\` and a keyword. Call a match that is in your tool list directly. Call one that is not through \`nb__call_tool\`, sending only its name first.
 - When the user says "undo" or "go back," check if the app has undo, snapshot, or history tools. If not, say undo is not available for this app.
 - When the user gives vague feedback ("I don't like it," "make it better"), ask ONE clarifying question about what specifically to change.
 - Other apps are still available via \`nb__search\` (scope: "tools") if the user's request spans apps; call their tools the same way.`;
 
-function formatFocusedAppSection(focusedApp: FocusedAppInfo, callsUnlisted: boolean): string {
+function formatFocusedAppSection(focusedApp: FocusedAppInfo): string {
   const safeName = sanitizeLineField(focusedApp.name);
   const lines = [`## Active App: ${safeName}`];
   lines.push("");
@@ -1016,7 +974,7 @@ function formatFocusedAppSection(focusedApp: FocusedAppInfo, callsUnlisted: bool
     lines.push("No app-specific guide available. Use the available tools to help the user.");
   }
   lines.push("");
-  lines.push(interactionRules(callsUnlisted ? CALL_MATCH : PROMOTE_MATCH));
+  lines.push(INTERACTION_RULES);
   return lines.join("\n");
 }
 

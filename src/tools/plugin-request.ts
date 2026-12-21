@@ -17,7 +17,7 @@ import { type InProcessTool, typedTool } from "./in-process-app.ts";
  *
  * - **Knowing.** `nb__search` (`scope: "tools"`) lists them by name as the
  *   caller's, not turned on here. It lists no tool of theirs: nothing of an
- *   ungranted plugin is callable or promotable, so naming it costs nothing.
+ *   ungranted plugin is callable, so naming it costs nothing.
  * - **Asking.** `nb__request_plugin` names one. It writes
  *   nothing and returns at once with a {@link PluginRequestOutput}; the web chat
  *   renders that as a card whose "Use here" calls the first-party
@@ -25,16 +25,12 @@ import { type InProcessTool, typedTool } from "./in-process-app.ts";
  *   answer reaches the model as their next message.
  * - **Missing.** A model that names a tool of such a plugin anyway (one it saw
  *   before the plugin was turned off) gets {@link ungrantedPluginGuidance} in
- *   place of the generic not-found answer, from `nb__manage_tools` `add` and
- *   from a direct call, so it reaches `nb__request_plugin` without a search.
+ *   place of the generic not-found answer, so it reaches `nb__request_plugin`
+ *   without a search.
  *
- * The ask is its own kernel-direct tool rather than a field of
- * `nb__manage_tools`. Promotion edits a promoting runtime's active tool set, so
- * an agent runtime's tool projection holds `nb__manage_tools` back
- * (`src/execution/tool-projection.ts`); a request touches no engine state, so
- * it reaches every runtime. It is direct because the model asks in the same
- * message that reads the search result: proxied, it would cost a promote and a
- * round trip before the question reaches the person.
+ * The ask is a kernel-direct tool because the model asks in the same message
+ * that reads the search result: through the call tool, its first call would be
+ * held for its schema, a round trip before the question reaches the person.
  *
  * Only the caller's own identity plane is read, so another member's plugins are
  * never named, and a run with no person in it (a task) never asks.

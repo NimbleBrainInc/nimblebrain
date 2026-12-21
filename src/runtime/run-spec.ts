@@ -325,8 +325,6 @@ export interface RunHandle {
 export interface RunComposition {
   /** The ACTIVE tool set the model sees. */
   tools: ToolSchema[];
-  /** Whether anything was pushed to the proxy tier (the prompt says so). */
-  hasProxiedTools: boolean;
   /** The skill a trigger phrase matched, composed into the prompt. */
   skill: Skill | null;
   /** The match itself, which also carries the phrase, for load telemetry. */

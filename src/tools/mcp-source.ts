@@ -2455,7 +2455,7 @@ export class McpSource implements ToolSource {
    * Coerce first: models routinely emit object/array parameters as JSON-encoded
    * strings (`to_recipients: "[\"a@b.com\"]"` instead of the array). The engine
    * runs the same coercion against the schema it built for the LLM, but that view
-   * can diverge from this source's live schema (search-promoted tools,
+   * can diverge from this source's live schema (tools called through the call tool,
    * cross-workspace dispatch) — and any divergence means a stringified array
    * reaches the wire and the upstream validator rejects it ("Input should be a
    * valid list on parameter to_recipients"). Re-coercing here, at the dispatch

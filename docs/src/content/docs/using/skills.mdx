@@ -122,7 +122,7 @@ Three core skills are always-on for every workspace and need no setup:
 |---|---|
 | `soul` | Base identity — use your tools, don't guess, be concise and direct. |
 | `plain-replies` | How the assistant talks to the user: plain replies about their goal and the work, not the tool names, IDs, and internal state used to do it. |
-| `capabilities` | How to find the tools an app publishes and promote them into the active set. |
+| `capabilities` | How to find the tools an app publishes and call them through `nb__call_tool`. |
 
 All three ship with the platform, so they can't be edited in place — `skills__update` refuses to write a platform-vendored file. Change one by **authoring your own skill with the same name** in a scope that outranks it.
 
@@ -317,7 +317,7 @@ Ask the agent and it reports the summary — how many loads, across how many con
 | `tool_affinity` | Appears on older recorded runs only: a bound skill composed into the prompt at turn start. A bound skill loads `before_call` or `tool_use`. |
 | `trigger` | Composed in because an exact trigger phrase appeared. |
 | `before_call` | A bound skill delivered while the first call to its tool was held. |
-| `tool_use` | A bound skill delivered when its tool was promoted, or after a call that ran. |
+| `tool_use` | A bound skill delivered after a call that ran, or a read of its tool's instructions. |
 | `activation` | The model loaded a Skill Catalog entry by name with `nb__use_skill`. |
 
 A row with a `status` is a bound skill that did **not** reach the model on that call: `fetch_failed` (its body could not be fetched, so the call ran without it), `capped` (one delivery carries at most about three skills' worth of guidance, whether it came from a held call or a promotion; the rest arrive later, or the model loads them), or `renamed_unheld` (a policy hook renamed the call after the check). Filter by `conversation_id`, `skill` (name or id), `loaded_by`, or a `since`/`until` window. This is the way to answer questions the catalog alone can't — whether a skill is reaching the model at all, and whether it gets there because the model chose it or because a tool call forced it.
