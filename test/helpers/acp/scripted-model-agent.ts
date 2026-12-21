@@ -216,7 +216,7 @@ export function createScriptedModelAgent(
         sessionCapabilities: { systemPrompt: { mode: { override: {} } } },
       },
       agentInfo: { name: "scripted-model", version: "1" },
-      _meta: { [AGENT_CONTRACT_META_KEY]: `${AGENT_CONTRACT_MAJOR}.0` },
+      _meta: { [AGENT_CONTRACT_META_KEY]: `${AGENT_CONTRACT_MAJOR}.1` },
     }))
     .onRequest(acp.methods.agent.providers.list, () => ({
       providers: (providers?.list ?? []).map((providerId) => ({
@@ -746,17 +746,27 @@ function totalOf(calls: ReportedCall[]): TokenUsage {
   return total;
 }
 
+/** The 400 text by which a provider refuses a key (Gemini's, xAI's), as nimblebrain-agent reads it. */
+const KEY_REFUSAL_400 = /API_KEY_INVALID|API key not valid|Incorrect API key/;
+
 /**
  * A failed model call as the agent reports it: an error with an HTTP status
  * (an AI SDK `APICallError`) carries the contract's model error and the usage
- * of the calls before it; anything else fails the turn as it is.
+ * of the calls before it; anything else fails the turn as it is. A refused key
+ * (401, or a 400 in Gemini's or xAI's words) is classified `kind: "auth"`, as
+ * nimblebrain-agent classifies it.
  */
 function modelError(err: unknown, calls: ReportedCall[]): unknown {
   const status = (err as { statusCode?: unknown } | null)?.statusCode;
   if (typeof status !== "number") return err;
   const reason = err instanceof Error ? err.message : undefined;
+  const keyRefused = status === 401 || (status === 400 && KEY_REFUSAL_400.test(reason ?? ""));
   return new acp.RequestError(-32603, reason ?? "model call failed", {
-    [AGENT_MODEL_ERROR_KEY]: { status, ...(reason ? { reason } : {}) },
+    [AGENT_MODEL_ERROR_KEY]: {
+      status,
+      ...(reason ? { reason } : {}),
+      ...(keyRefused ? { kind: "auth" } : {}),
+    },
     [AGENT_USAGE_META_KEY]: { calls, total: totalOf(calls) },
   });
 }

@@ -66,9 +66,9 @@ const answers = { script: () => [{ text: "ok" }] };
 const usage = { inputTokens: 10, outputTokens: 2 };
 
 /** nimblebrain-agent's error for a turn whose model call failed with `status`. */
-function modelError(status: number): acp.RequestError {
+function modelError(status: number, kind?: string): acp.RequestError {
   return new acp.RequestError(-32603, `model call failed with status ${status}`, {
-    [AGENT_MODEL_ERROR_KEY]: { status, reason: "overloaded" },
+    [AGENT_MODEL_ERROR_KEY]: { status, reason: "overloaded", ...(kind ? { kind } : {}) },
   });
 }
 
@@ -104,7 +104,7 @@ describe("a worker turn's model failure", () => {
 
   test("test_key_refusal_counts_one_llm_error", async () => {
     const count = await moved(errors, () =>
-      execute(readsModelErrors, { ...answers, failTurn: () => modelError(401) }),
+      execute(readsModelErrors, { ...answers, failTurn: () => modelError(401, "auth") }),
     );
     expect(count.after - count.before).toBe(1);
   });

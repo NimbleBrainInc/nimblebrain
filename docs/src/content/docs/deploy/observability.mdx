@@ -76,7 +76,7 @@ The runtime reads what each plugin it starts (the built-in conversations, tasks,
 
 Every model call is the agent worker's, so retrying a transient provider error, and its log lines, are the worker's own (see its documentation). The runtime records how a turn's model calls failed:
 
-- Without `execution.modelGateway`, a key the provider rejects (401, or Gemini's 400 with the reason `API_KEY_INVALID`) ends the turn with the stream error code `model_auth_failed` and the message `The model provider has no valid API key. Set one for <provider> and restart NimbleBrain.`, and a turn on a model whose provider this installation configures no key for fails the same way before the worker is asked. The chat offers no Try again. After a page reload the turn shows its saved stop-reason text instead.
+- Without `execution.modelGateway`, a key the provider rejects (a 401, or the 400 by which Gemini and xAI refuse a key) ends the turn with the stream error code `model_auth_failed` and the message `The model provider has no valid API key. Set one for <provider> and restart NimbleBrain.`, and a turn on a model whose provider this installation configures no key for fails the same way before the worker is asked. The chat offers no Try again. After a page reload the turn shows its saved stop-reason text instead.
 - Behind a gateway, the gateway holds the keys, so a refusal fails the turn as the agent reported it (`engine_error`); a call the gateway refuses because the run's grant is spent ends the run with stop reason `spend_limit`.
 
 ## Error reporting (Sentry, optional)

@@ -9,6 +9,8 @@ import { createHttpConnection } from "../../../src/execution/acp/http-connection
 import type { ResolvedRun } from "../../../src/execution/types.ts";
 import { DEV_IDENTITY } from "../../../src/identity/providers/dev.ts";
 import { MODEL_GATEWAY_BUDGET_ACCOUNT } from "../../../src/model/gateway-refusal.ts";
+import { ModelAuthError } from "../../../src/model/model-auth.ts";
+import type { ProviderEndpoint } from "../../../src/model/registry.ts";
 import { publicOrigin } from "../../../src/oauth/public-origin.ts";
 import type { EngineEvent, ToolCall, ToolSchema } from "../../../src/run/types.ts";
 import { BudgetNeedsGrantsError, RunDeadlineExceededError } from "../../../src/runtime/errors.ts";
@@ -617,5 +619,84 @@ describe("the door, when the gateway stops a run at its grant", () => {
     const { result } = await runTask(runtime, { maxRunInputTokens: 5_000 });
     expect(result.stopReason).toBe("max_input_tokens");
     expect(result.spendAccountId).toBe(MODEL_GATEWAY_BUDGET_ACCOUNT);
+  });
+});
+
+describe("the worker, when the installation's own provider refuses its key", () => {
+  // Each provider refuses a key in its own words: Anthropic with a 401, xAI
+  // with a 400 whose text names the key. The worker classifies both as
+  // `kind: "auth"`, so the runtime reads one thing for every provider.
+  let provider: ReturnType<typeof Bun.serve>;
+
+  beforeAll(() => {
+    provider = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: (req) =>
+        new URL(req.url).pathname.startsWith("/anthropic/")
+          ? Response.json(
+              {
+                type: "error",
+                error: { type: "authentication_error", message: "invalid x-api-key" },
+              },
+              { status: 401 },
+            )
+          : Response.json(
+              {
+                code: "Client specified an invalid argument",
+                error:
+                  "Incorrect API key provided: xa***ed. You can obtain an API key from https://console.x.ai.",
+              },
+              { status: 400 },
+            ),
+    });
+  });
+
+  afterAll(async () => {
+    await provider?.stop(true);
+  });
+
+  async function refusedTurn(model: string, endpoints: Record<string, ProviderEndpoint>) {
+    const runtime = createAcpRuntime(
+      "pool",
+      createNimbleBrainAgentDriver(),
+      createHttpConnection({
+        url: workerUrl,
+        credential: () => runKey.mintConnectionCredential(),
+      }),
+      { providerEndpoints: endpoints },
+    );
+    const run = resolvedRun(`run_refused_${model.split(":")[0]}`);
+    return rejectionOf(
+      runtime.execute(
+        { ...run, config: { ...run.config, model } },
+        { tools: lookupRouter([]), events: { emit: () => {} }, billSummary: () => {} },
+      ),
+    );
+  }
+
+  test("a 401 fails the turn as model_auth_failed naming the provider", async () => {
+    const error = await refusedTurn(MODEL, {
+      anthropic: {
+        baseURL: `http://127.0.0.1:${provider.port}/anthropic/v1`,
+        headers: { "x-api-key": "sk-ant-rejected" },
+      },
+    });
+    expect(error).toBeInstanceOf(ModelAuthError);
+    expect(error).toMatchObject({
+      code: "model_auth_failed",
+      message: expect.stringContaining("Set one for anthropic"),
+    });
+  });
+
+  test("xAI's 400 refusing the key fails the turn the same way", async () => {
+    const error = await refusedTurn("xai:grok-4.20-0309-non-reasoning", {
+      xai: {
+        baseURL: `http://127.0.0.1:${provider.port}/xai/v1`,
+        headers: { Authorization: "Bearer xai-rejected" },
+      },
+    });
+    expect(error).toBeInstanceOf(ModelAuthError);
+    expect(error).toMatchObject({ message: expect.stringContaining("Set one for xai") });
   });
 });
