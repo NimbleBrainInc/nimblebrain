@@ -82,7 +82,7 @@ services:
   # tag is the release this runtime is tested against (the nimblebrain-agent
   # pin in package.json).
   agent:
-    image: ghcr.io/nimblebraininc/nimblebrain-agent:v0.8.1
+    image: ghcr.io/nimblebraininc/nimblebrain-agent:v0.9.0
     restart: unless-stopped
     environment:
       - NB_AGENT_AUTH_JWKS_URL=http://platform:27247/.well-known/run-keys.json

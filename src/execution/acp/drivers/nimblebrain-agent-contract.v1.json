@@ -3,7 +3,7 @@
   "$id": "urn:nimblebrain-agent:contract:v1",
   "title": "nimblebrain-agent contract",
   "description": "What nimblebrain-agent takes and reports beyond ACP. Announced on `initialize` under `_meta[\"nimblebrain-agent/contract\"]`.",
-  "version": "1.0",
+  "version": "1.1",
   "locations": [
     {
       "schema": "SessionOptions",
@@ -237,6 +237,11 @@
           "minimum": 1,
           "type": "integer"
         },
+        "tokenBudget": {
+          "minimum": 1,
+          "description": "The input and output tokens every model call of the session may spend, summed, its summaries included. The host enforces the budget; the agent clamps a call's output to what is left, warns the model on the call before the one the budget could not pay for, and ends the turn with stop reason `spend_limit` before reaching it. Absent means no budget.",
+          "type": "integer"
+        },
         "thinking": {
           "$ref": "#/$defs/Thinking"
         },
@@ -362,6 +367,11 @@
         },
         "reason": {
           "description": "The provider's reason, credentials cut.",
+          "type": "string"
+        },
+        "kind": {
+          "minLength": 1,
+          "description": "What the failure is, in one form for every provider. \"auth\": the endpoint the call went to refused its credential, whatever status it answered with (a 401, Gemini's 400 `API_KEY_INVALID`, xAI's 400 `Incorrect API key`). Absent when the agent does not classify the failure. A host reads a kind it does not know as absent.",
           "type": "string"
         }
       }

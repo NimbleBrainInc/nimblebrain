@@ -127,11 +127,12 @@ export function agentModelFailure(err: unknown): AcpModelFailure | undefined {
     });
     return undefined;
   }
-  const { status, reason } = failure as { status: number; reason?: string };
+  const { status, reason, kind } = failure as { status: number; reason?: string; kind?: string };
   const calls = reportedCalls(meta);
   return {
     status,
     ...(reason !== undefined ? { reason } : {}),
+    ...(kind !== undefined ? { kind } : {}),
     outcome: calls ? { calls } : {},
   };
 }

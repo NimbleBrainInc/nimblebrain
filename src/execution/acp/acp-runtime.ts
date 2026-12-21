@@ -299,9 +299,8 @@ function keyRefusal(
 ): ModelAuthError | undefined {
   if (!viaInstallation) return undefined;
   const failure = driver.modelFailure?.(err);
-  const provider = getProviderFromModel(run.config.model);
-  if (!failure || !isKeyRefusal(provider, failure)) return undefined;
-  return new ModelAuthError(provider, { cause: err });
+  if (!failure || !isKeyRefusal(failure)) return undefined;
+  return new ModelAuthError(getProviderFromModel(run.config.model), { cause: err });
 }
 
 /**
@@ -320,16 +319,12 @@ function assertProviderRouted(
 }
 
 /**
- * Whether a provider refused a call for its key: 401, or Gemini's 400 whose
- * reason is `API_KEY_INVALID` (Gemini answers a key it does not accept that way).
+ * Whether the provider refused the call's key, as the agent classified it: the
+ * agent knows each provider's answer (a 401, Gemini's or xAI's 400), so the
+ * runtime reads its `kind` and no status or reason.
  */
-function isKeyRefusal(provider: string, failure: AcpModelFailure): boolean {
-  if (failure.status === 401) return true;
-  return (
-    provider === "google" &&
-    failure.status === 400 &&
-    /API_KEY_INVALID|API key not valid/.test(failure.reason ?? "")
-  );
+function isKeyRefusal(failure: AcpModelFailure): boolean {
+  return failure.kind === "auth";
 }
 
 /** What the driver read from its agent's response, or nothing for a driver that reads none. */

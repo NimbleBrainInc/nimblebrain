@@ -465,9 +465,11 @@ describe("a model call the provider refused for the installation's key", () => {
   const INSTALLED = {
     anthropic: { baseURL: "https://api.anthropic.com/v1", headers: { "x-api-key": "k" } },
   };
-  const failing = (status: number, reason: string) => () =>
+  // The agent's model error as nimblebrain-agent reports it: `kind: "auth"` when
+  // the endpoint refused the key, whatever status it answered with.
+  const failing = (status: number, reason: string, kind?: string) => () =>
     new RequestError(-32603, `Internal error: model call failed with status ${status}`, {
-      [AGENT_MODEL_ERROR_KEY]: { status, reason },
+      [AGENT_MODEL_ERROR_KEY]: { status, reason, ...(kind ? { kind } : {}) },
     });
 
   async function failedTurn(
@@ -475,7 +477,11 @@ describe("a model call the provider refused for the installation's key", () => {
     access: { modelGateway?: string; providerEndpoints?: Record<string, ProviderEndpoint> },
     model = "anthropic:claude-sonnet-4-6",
   ) {
-    const providers = [provider("anthropic", ["anthropic"]), provider("google", ["gemini"])];
+    const providers = [
+      provider("anthropic", ["anthropic"]),
+      provider("google", ["gemini"]),
+      provider("xai", ["openai"]),
+    ];
     const runtime = createAcpRuntime(
       "std",
       createNimbleBrainAgentDriver(),
@@ -483,7 +489,7 @@ describe("a model call the provider refused for the installation's key", () => {
         script: () => [{ text: "x" }],
         providers,
         failTurn,
-        initMeta: { [AGENT_CONTRACT_META_KEY]: "1.0" },
+        initMeta: { [AGENT_CONTRACT_META_KEY]: "1.1" },
       }),
       access,
     );
@@ -497,7 +503,7 @@ describe("a model call the provider refused for the installation's key", () => {
   }
 
   test("fails as model_auth_failed naming the provider, so the chat says to set a key", async () => {
-    const { error, events } = await failedTurn(failing(401, "invalid x-api-key"), {
+    const { error, events } = await failedTurn(failing(401, "invalid x-api-key", "auth"), {
       providerEndpoints: INSTALLED,
     });
     expect(error).toBeInstanceOf(ModelAuthError);
@@ -510,17 +516,39 @@ describe("a model call the provider refused for the installation's key", () => {
     expect(events.filter((e) => e.type === "llm.error")).toHaveLength(1);
   });
 
-  test("reads Gemini's 400 API_KEY_INVALID as the same refusal", async () => {
-    const { error } = await failedTurn(
-      failing(400, "API_KEY_INVALID"),
+  test("reads a 400 the agent classified as auth the same way, for any provider", async () => {
+    const gemini = await failedTurn(
+      failing(400, "API_KEY_INVALID", "auth"),
       { providerEndpoints: { google: { baseURL: "https://g.example/v1beta", headers: {} } } },
       "google:gemini-3-pro",
     );
-    expect(error).toBeInstanceOf(ModelAuthError);
+    expect(gemini.error).toBeInstanceOf(ModelAuthError);
+    const xai = await failedTurn(
+      failing(400, "Incorrect API key provided: xai-****", "auth"),
+      {
+        providerEndpoints: {
+          xai: { baseURL: "https://x.example/v1", headers: { authorization: "Bearer k" } },
+        },
+      },
+      "xai:grok-4.20-0309-non-reasoning",
+    );
+    expect(xai.error).toBeInstanceOf(ModelAuthError);
+    expect(xai.error).toMatchObject({ message: expect.stringContaining("Set one for xai") });
   });
 
-  test("leaves a 401 through the gateway, and any other status, as the agent reported it", async () => {
-    const viaGateway = await failedTurn(failing(401, "bad credential"), {
+  test("reads the agent's kind, never the status: a 401 it did not classify, or an unknown kind, stands", async () => {
+    const unclassified = await failedTurn(failing(401, "invalid x-api-key"), {
+      providerEndpoints: INSTALLED,
+    });
+    expect(unclassified.error).not.toBeInstanceOf(ModelAuthError);
+    const unknown = await failedTurn(failing(403, "forbidden", "quota"), {
+      providerEndpoints: INSTALLED,
+    });
+    expect(unknown.error).not.toBeInstanceOf(ModelAuthError);
+  });
+
+  test("leaves a refusal through the gateway, and any other failure, as the agent reported it", async () => {
+    const viaGateway = await failedTurn(failing(401, "bad credential", "auth"), {
       modelGateway: GATEWAY,
     });
     expect(viaGateway.error).not.toBeInstanceOf(ModelAuthError);
