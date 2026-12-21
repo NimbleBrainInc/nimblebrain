@@ -2,6 +2,25 @@
 
 ## [Unreleased]
 
+## [0.100.0] - 2026-12-21
+
+### Added
+
+- A budgeted run tells its agent worker its token budget (`tokenBudget`, `nimblebrain-agent` contract 1.1), so the worker warns the model near the end and the run ends with an answer instead of the gateway's refusal (`spend_limit`) ([#2526](https://github.com/NimbleBrainInc/nimblebrain/pull/2526)).
+
+### Changed
+
+- Runs on the worker use `nimblebrain-agent` v0.9.0: a message's tool writes run before its reads, the loop guard counts each wrapped tool on its own, and an interrupted turn's history is closed before the next prompt ([#2527](https://github.com/NimbleBrainInc/nimblebrain/pull/2527)).
+- A refused API key is recognized from the worker's report (`kind: "auth"`) for every provider, so a bad xAI key now shows "check your API key" too ([#2527](https://github.com/NimbleBrainInc/nimblebrain/pull/2527)).
+
+### Fixed
+
+- A model call that fails on a worker counts in the LLM error-rate metric again, and the calls a failed turn made before it are billed ([#2524](https://github.com/NimbleBrainInc/nimblebrain/pull/2524)).
+
+### Removed
+
+- The `nb_llm_ttft_seconds` metric: a worker reports no time to first token; the model gateway exports it per tenant ([#2524](https://github.com/NimbleBrainInc/nimblebrain/pull/2524)).
+
 ## [0.99.0] - 2026-12-20
 
 Every run executes on an agent worker: the in-process engine is gone and the runtime makes no model call of its own (ADR-0088). **Read [Upgrading from v0.98.x](#upgrading-from-v098x) if you self-host.**
