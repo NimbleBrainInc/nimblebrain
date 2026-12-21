@@ -4,7 +4,6 @@ import {
   llmErrorsTotal,
   llmInputTokensEstimatedTotal,
   llmRequestDurationSeconds,
-  llmTtftSeconds,
   recordAgentRuntimeFailure,
   recordConnectorCrash,
   recordCredentialSealFailure,
@@ -107,13 +106,6 @@ export class MetricsEventSink implements EventSink {
     // external agent's call is recorded with no latency (0), so neither is one.
     if (data.finishReasonRaw !== CUT_OFF_FINISH_RAW && data.llmMs > 0) {
       llmRequestDurationSeconds.observe({ source: "main", model, origin }, data.llmMs / 1000);
-    }
-    // Time-to-first-token (connect + prefill), the prefill-vs-decode
-    // discriminator. Absent when the call emitted no output part — skip rather
-    // than record a misleading 0.
-    const ttftMs = data.ttftMs;
-    if (typeof ttftMs === "number") {
-      llmTtftSeconds.observe({ source: "main", model, origin }, ttftMs / 1000);
     }
     // Pre-flight estimate for this call. Its counterpart is the input side of
     // `nb_llm_tokens_total`; dividing actual by estimated gives the estimator's

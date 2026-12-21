@@ -9,7 +9,6 @@ import {
   llmInputTokensEstimatedTotal,
   llmRequestDurationSeconds,
   llmTokensTotal,
-  llmTtftSeconds,
   recordConnectorCrash,
   recordLlmUsage,
   registerConnectorHealthGauge,
@@ -450,52 +449,6 @@ describe("LLM latency + error metrics", () => {
     expect((await readHistogram("count", labels)) - before).toBe(0);
   });
 
-  // Same shape as readHistogram, against the TTFT histogram.
-  async function readTtft(
-    suffix: "sum" | "count",
-    labels: Record<string, string>,
-  ): Promise<number> {
-    const metric = await llmTtftSeconds.get();
-    const want = `nb_llm_ttft_seconds_${suffix}`;
-    for (const s of metric.values) {
-      if (
-        // biome-ignore lint/suspicious/noExplicitAny: prom-client value shape.
-        (s as any).metricName === want &&
-        Object.entries(labels).every(([k, v]) => s.labels[k] === v)
-      ) {
-        return s.value;
-      }
-    }
-    return 0;
-  }
-
-  it("test_llm_done_observes_ttft_histogram_seconds", async () => {
-    const sink = new MetricsEventSink();
-    const labels = { source: "main", model: "tm-ttft" };
-    const beforeCount = await readTtft("count", labels);
-    const beforeSum = await readTtft("sum", labels);
-    // 1800ms to first token → 1.8s observed; the long round-trip (60s) is the
-    // decode this metric deliberately looks past.
-    sink.emit({
-      type: "llm.done",
-      data: llmDonePayload({ runId: "r1", model: "tm-ttft", llmMs: 60000, ttftMs: 1800 }),
-    });
-    expect((await readTtft("count", labels)) - beforeCount).toBe(1);
-    expect((await readTtft("sum", labels)) - beforeSum).toBeCloseTo(1.8, 5);
-  });
-
-  it("test_llm_done_without_ttftMs_does_not_observe_ttft", async () => {
-    const sink = new MetricsEventSink();
-    const labels = { source: "main", model: "tm-no-ttft" };
-    const before = await readTtft("count", labels);
-    // An empty completion (no output part) carries no ttftMs; it must not record
-    // a 0s (or NaN) TTFT sample. The round-trip latency still observes.
-    sink.emit(
-      engineEvent("llm.done", llmDonePayload({ runId: "r1", model: "tm-no-ttft", llmMs: 5000 })),
-    );
-    expect((await readTtft("count", labels)) - before).toBe(0);
-  });
-
   // The point of the `origin` label is that a p99 can separate a person waiting
   // from a task nobody is watching. A label that is present but always
   // the same value would satisfy a shape assertion and still answer nothing, so
@@ -505,30 +458,26 @@ describe("LLM latency + error metrics", () => {
     const sink = new MetricsEventSink();
     const labels = { source: "main", model: "tm-origin-task", origin: "task" };
     const beforeLatency = await readHistogram("count", labels);
-    const beforeTtft = await readTtft("count", labels);
     runWithRequestContext({ identity: null, unattended: true }, () => {
       sink.emit({
         type: "llm.done",
-        data: llmDonePayload({ runId: "r1", model: "tm-origin-task", llmMs: 90000, ttftMs: 1200 }),
+        data: llmDonePayload({ runId: "r1", model: "tm-origin-task", llmMs: 90000 }),
       });
     });
     expect((await readHistogram("count", labels)) - beforeLatency).toBe(1);
-    expect((await readTtft("count", labels)) - beforeTtft).toBe(1);
   });
 
   it("test_latency_histograms_carry_origin_chat_for_interactive_runs", async () => {
     const sink = new MetricsEventSink();
     const labels = { source: "main", model: "tm-origin-chat", origin: "chat" };
     const beforeLatency = await readHistogram("count", labels);
-    const beforeTtft = await readTtft("count", labels);
     runWithRequestContext({ identity: null, conversationId: "conv-1" }, () => {
       sink.emit({
         type: "llm.done",
-        data: llmDonePayload({ runId: "r1", model: "tm-origin-chat", llmMs: 3000, ttftMs: 800 }),
+        data: llmDonePayload({ runId: "r1", model: "tm-origin-chat", llmMs: 3000 }),
       });
     });
     expect((await readHistogram("count", labels)) - beforeLatency).toBe(1);
-    expect((await readTtft("count", labels)) - beforeTtft).toBe(1);
     // And the same model under the other origin stayed empty — the two are
     // genuinely separable, which is the whole reason for the label.
     expect(

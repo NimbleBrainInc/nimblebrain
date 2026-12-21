@@ -40,7 +40,6 @@ function answering(
             content: [],
             usage,
             llmMs: 0,
-            ttftMs: null,
             estimatedInputTokens: 0,
             finishReason: "stop",
           },

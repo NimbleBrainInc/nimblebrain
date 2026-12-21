@@ -39,15 +39,12 @@ function logLlmDone(data: LlmDonePayload): void {
   // A transcript segment of an external agent's turn is not a call; the calls
   // it reported arrive as their own `llm.done`.
   if (data.transcriptOnly) return;
-  // Append TTFT only when present — an empty completion has no first-output
-  // timestamp, and `Math.round(undefined)` would print `NaNms ttft`.
-  const ttft = data.ttftMs !== undefined ? `, ${Math.round(data.ttftMs)}ms ttft` : "";
   // The pre-flight estimate for this call, next to the provider's actual `in`.
   // Reading the two together is how estimator drift is diagnosed on a specific
   // slow call; the aggregate lives in `nb_llm_input_tokens_estimated_total`.
   const est = `, ${data.estimatedInputTokens} est`;
   console.error(
-    `[engine] llm.done: ${data.model} (${data.usage.inputTokens} in, ${data.usage.outputTokens} out, ${Math.round(data.llmMs)}ms${ttft}${est})`,
+    `[engine] llm.done: ${data.model} (${data.usage.inputTokens} in, ${data.usage.outputTokens} out, ${Math.round(data.llmMs)}ms${est})`,
   );
 }
 

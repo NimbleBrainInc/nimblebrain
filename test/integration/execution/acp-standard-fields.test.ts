@@ -462,6 +462,8 @@ describe("a model call the provider refused for the installation's key", () => {
       message: expect.stringContaining("Set one for anthropic"),
     });
     expect(events.map((e) => e.type)).toContain("run.error");
+    // The refusal still counts as the model call's failure, read before the wrap.
+    expect(events.filter((e) => e.type === "llm.error")).toHaveLength(1);
   });
 
   test("reads Gemini's 400 API_KEY_INVALID as the same refusal", async () => {

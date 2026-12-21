@@ -484,7 +484,6 @@ export const LlmDonePayload = Type.Object({
     description:
       "The call's wall time; 0 when the runtime did not time it (an external agent's call, which ACP reports no timing for).",
   }),
-  ttftMs: maybe(Type.Number({ description: "Time to first token; absent with no output part." })),
   estimatedInputTokens: Type.Number(),
   finishReason: opaque<FinishReason>("AI SDK unified finish reason."),
   finishReasonRaw: Type.Optional(Type.String({ description: "The provider's own stop reason." })),

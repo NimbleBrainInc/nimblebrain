@@ -41,6 +41,12 @@
  *    is priced the same way from what the agent reported of the calls that
  *    finished before the cancel; an agent that never answers the cancel
  *    reports nothing, so nothing is priced.
+ *  - A turn that failed on a model call, as its agent reported it, prices the
+ *    calls it reported finishing before that one, as a cancelled turn does,
+ *    then records `llm.error` and `run.error`: the agent's loop retries a call
+ *    before it fails a turn, so the call failed terminally. A cancelled turn,
+ *    a spend limit (the gateway refusing the run's budget, not a provider
+ *    failing) and a failure that was not a model call's record no `llm.error`.
  *  - A model call carries the `llmMs` its agent reported for it. ACP reports
  *    no per-call timing, and the agent's calls run outside the runtime, so a
  *    call the agent did not time, and a segment that is not a call, carry 0,
@@ -63,7 +69,7 @@ import { addUsage, emptyUsage, type TokenUsage } from "../../usage/types.ts";
 import { AgentRuntimeError } from "../agent-runtime-error.ts";
 import type { ResolvedRun, RunIO } from "../types.ts";
 import { AgentConnectionLostError } from "./connection-lost.ts";
-import type { AcpOutcome, ReportedModelCall } from "./driver.ts";
+import type { AcpModelFailure, AcpOutcome, ReportedModelCall } from "./driver.ts";
 
 /**
  * The most a reasoning block's provider metadata may hold, serialized. It fits
@@ -112,8 +118,12 @@ export interface AcpRunRecorder {
    * priced, since they were made and billed.
    */
   cancelled(response?: acp.PromptResponse, outcome?: AcpOutcome): void;
-  /** The turn failed. */
-  failed(err: unknown): void;
+  /**
+   * The turn failed. When a model call failed it (`modelFailed`, the agent's
+   * report), the calls the agent reported finishing before it are priced, as
+   * they were made and billed, and the failed call is recorded as `llm.error`.
+   */
+  failed(err: unknown, modelFailed?: AcpModelFailure): void;
   /** Whether the run's end (`run.done` or `run.error`) has been recorded. */
   ended(): boolean;
 }
@@ -282,11 +292,12 @@ export function createAcpRunRecorder(
     return { usage, iterations: segments };
   };
 
-  // A cancelled turn's usage: each reported model call priced on its own with
-  // no content, which replays as nothing, so the turn replays the same whether
-  // or not its agent reported usage. ACP's turn total stands in for an agent
-  // that reports no calls. Returns how many loop calls were reported.
-  const recordCancelledUsage = (turnTotal: TokenUsage, outcome: AcpOutcome): number => {
+  // The usage of a turn that ended without its answer (cancelled, or failed on
+  // a model call): each reported model call priced on its own with no content,
+  // which replays as nothing, so the turn replays the same whether or not its
+  // agent reported usage. ACP's turn total stands in for an agent that reports
+  // no calls. Returns how many loop calls were reported.
+  const recordUnansweredUsage = (turnTotal: TokenUsage, outcome: AcpOutcome): number => {
     const reported = outcome.calls ?? [];
     for (const call of reported) {
       if (call.purpose === "summary") io.billSummary(call.model, call.usage, callMs(call));
@@ -432,7 +443,7 @@ export function createAcpRunRecorder(
 
     cancelled(response, outcome = {}) {
       closeMessage();
-      const loopCalls = recordCancelledUsage(response ? usageOf(response) : emptyUsage(), outcome);
+      const loopCalls = recordUnansweredUsage(response ? usageOf(response) : emptyUsage(), outcome);
       const content = takeContent();
       if (content.length > 0) emitTranscript(content, "other");
       done("cancelled", loopCalls > 0 ? loopCalls : segments);
@@ -440,9 +451,13 @@ export function createAcpRunRecorder(
 
     ended: () => ended,
 
-    failed(err) {
+    failed(err, modelFailed) {
       closeMessage();
       ended = true;
+      if (modelFailed) {
+        recordUnansweredUsage(emptyUsage(), modelFailed.outcome);
+        events.emit({ type: "llm.error", data: { runId, model } });
+      }
       events.emit({
         type: "run.error",
         data: {

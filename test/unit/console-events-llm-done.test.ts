@@ -31,7 +31,6 @@ describe("llm.done console line", () => {
       model: "anthropic:claude-sonnet-5",
       usage: { inputTokens: 800_000, outputTokens: 1_071 },
       llmMs: 13_270,
-      ttftMs: 2_658,
       estimatedInputTokens: 500_000,
     });
 
@@ -39,7 +38,7 @@ describe("llm.done console line", () => {
     expect(line).toContain("500000 est");
     // Estimate trails the existing fields so anything parsing the earlier
     // positions is unaffected.
-    expect(line.indexOf("est")).toBeGreaterThan(line.indexOf("ttft"));
+    expect(line.indexOf("est")).toBeGreaterThan(line.indexOf("out,"));
   });
 
   it("prints nothing for a transcript-only record, which is not a call", () => {
