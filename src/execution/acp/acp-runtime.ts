@@ -177,7 +177,10 @@ async function executeOverAcp(
       recorder.cancelled(response, outcomeOf(driver, response));
       throw signal?.reason ?? new DOMException("The agent cancelled the turn", "AbortError");
     }
-    return recorder.finish(response, outcomeOf(driver, response), turn.projection.calls());
+    return grantStop(
+      recorder.finish(response, outcomeOf(driver, response), turn.projection.calls()),
+      turn.viaGateway,
+    );
   } catch (err) {
     throw runFailure(run, driver, recorder, link, err, modelFailed);
   } finally {
@@ -247,6 +250,21 @@ function turnPrompt(
   return (
     driver.prompt?.(run) ?? (delivered.systemPrompt ? historyPrompt(run) : transcriptPrompt(run))
   );
+}
+
+/**
+ * A turn the agent ended itself with `spend_limit` naming no account, told as
+ * the gateway's refusal (`MODEL_GATEWAY_BUDGET_ACCOUNT`): an agent told the
+ * run's grant as its token budget (`ResolvedRun.tokenBudget`) stops short of it, before the
+ * gateway would refuse its next call, so the door attributes either stop to
+ * what set the grant alike. Only when the run's model access went to the
+ * gateway, the one holder of a grant.
+ */
+function grantStop(result: EngineResult, viaGateway: boolean): EngineResult {
+  if (!viaGateway || result.stopReason !== "spend_limit" || result.spendAccountId !== undefined) {
+    return result;
+  }
+  return { ...result, spendAccountId: MODEL_GATEWAY_BUDGET_ACCOUNT };
 }
 
 /**

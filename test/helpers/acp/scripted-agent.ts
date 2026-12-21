@@ -109,6 +109,8 @@ export interface ScriptedAgentOptions {
    * turn ended as the cancel arrived would; a throw fails the turn instead.
    */
   cancelledAnswer?: () => acp.PromptResponse;
+  /** Answer a turn that ran its steps with this instead of `end_turn`. */
+  turnAnswer?: () => acp.PromptResponse;
   log?: ScriptedAgentLog;
 }
 
@@ -325,7 +327,7 @@ export function createScriptedAgent(opts: ScriptedAgentOptions): acp.AgentApp {
           if (turn.signal.aborted) return cancelled();
         }
         if (opts.failTurn) throw opts.failTurn();
-        return { stopReason: "end_turn" as const };
+        return opts.turnAnswer?.() ?? { stopReason: "end_turn" as const };
       } catch (err) {
         if (turn.signal.aborted) return cancelled();
         throw err;
