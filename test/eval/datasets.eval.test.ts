@@ -95,13 +95,15 @@ function expectFigure(result: ChatResult, cents: number): void {
 
 describe("questions about a ledger in Files", () => {
   it("one site's net expense for the year", async () => {
+    const millEntries = entries.filter((e) => e.site === "Mill");
     const result = await ask(
-      "In my general ledger for 2026, what is the net expense (debits minus credits) for the Mill site over the whole year? Give the figure to the cent.",
+      "In my general ledger for 2026, what is the net expense (debits minus credits) for the Mill site over the whole year, and how many Mill entries does that rest on? Give the figure to the cent.",
     );
     expectFigure(
       result,
       where((e) => e.site === "Mill"),
     );
+    expect(digits(result)).toContain(String(millEntries.length));
   }, 180_000);
 
   it("the total of every entry, without the file's own total and balance rows", async () => {

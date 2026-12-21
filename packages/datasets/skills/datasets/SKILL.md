@@ -59,7 +59,15 @@ they show each way its values are written.
 
 ## Answer
 
-- Say how many rows the answer rests on and what you left out or assumed.
+- **Every number and claim in your prose comes from SQL.** Never add, subtract or count returned
+  rows in your head — compute totals, subtotals and counts in the `SELECT`.
+- **Row counts come from `count(*)` in the same `SELECT`.** `tables[].rows` is the whole input
+  table before filtering, never the filtered row count. Say how many rows the answer rests on and
+  what you left out or assumed.
+- **Do not state unqueried side claims.** Never say "none", "zero", "no credits", name an
+  earliest/latest occurrence, count blank or non-numeric cells from `describe`, or cite what a
+  preview seemed to show unless a query returned that exact fact — omit unqueried commentary
+  instead.
 - `truncated: true` means there were more rows: aggregate or filter in the SQL, never by hand.
 - Before you say why a figure is high or changed, query it. Do not explain from the total alone.
 
@@ -80,8 +88,9 @@ rows it drew.
   `y` and a `series` column to split it by that column's values, one row per `x` and value.
 - **At most 200 rows are drawn**, and past about 30 bars nobody reads the labels: aggregate,
   or take the top rows.
-- **Say the figures that matter in your answer**, and how many rows they rest on. Do not list
-  every row again, and do not draw the chart as text.
+- **Say the figures that matter in your answer**, and how many rows they rest on (from
+  `count(*)` in the SQL, not `tables[].rows`). Do not list every row again, and do not draw the
+  chart as text.
 - In a scheduled run nobody sees a chart: use `datasets__query`.
 
 ## Errors
