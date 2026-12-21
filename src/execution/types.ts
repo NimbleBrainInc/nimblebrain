@@ -122,11 +122,12 @@ export interface ResolvedRun {
    * The tokens, input and output, the run's model calls may spend: the grant
    * its model credential carries, the least of its accounts' shares and its
    * input-token cap (`openSpendAccounts`). The gateway enforces it; a runtime
-   * whose agent can stop short of it passes it on, so the agent writes its
-   * answer before the gateway refuses a call. Present only beside the
-   * credential that carries it, so only on a run the gateway holds.
+   * whose agent can stop short of it passes it on as the session's token
+   * budget, so the agent writes its answer before the gateway refuses a call.
+   * Present only beside the credential that carries it, so only on a run the
+   * gateway holds.
    */
-  runTokenGrant?: number;
+  tokenBudget?: number;
   /**
    * The door's own model work (a title, a history summary), not a turn: no
    * tools, one iteration, no conversation, thinking off

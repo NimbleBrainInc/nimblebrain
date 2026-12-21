@@ -16,8 +16,8 @@ import { createMockModel } from "../../helpers/mock-model.ts";
 import { provisionTestWorkspace, TEST_WORKSPACE_ID } from "../../helpers/test-workspace.ts";
 
 // A budgeted task on a worker behind a gateway that holds it to a grant
-// (ADR-0063): the door tells the agent the grant its credential carries
-// (`runTokenGrant`), so the agent stops short of it with an answer instead of
+// (ADR-0063): the door tells the agent the grant its credential carries as its
+// token budget (`tokenBudget`), so the agent stops short of it with an answer instead of
 // the gateway refusing a call mid-task, and the door names what set the grant
 // for the agent's own stop as for the gateway's.
 
@@ -61,7 +61,7 @@ let runtime: Runtime;
 let workDir: string;
 
 beforeAll(async () => {
-  workDir = mkdtempSync(join(tmpdir(), "nb-run-token-grant-"));
+  workDir = mkdtempSync(join(tmpdir(), "nb-token-budget-"));
   gateway = startFakeModelGateway();
   const agent = onScriptedAgent(model, {
     log,
@@ -114,7 +114,7 @@ const CAP_BOUND = {
   maxRunInputTokens: 4_000,
 };
 
-describe("a budgeted task, told its grant", () => {
+describe("a budgeted task, told its grant as its token budget", () => {
   test("an account-bound run is told the account's share", async () => {
     const { session } = await runTask(
       {
@@ -124,17 +124,17 @@ describe("a budgeted task, told its grant", () => {
       },
       { heeds: true },
     );
-    expect(session?.runTokenGrant).toBe(30_000);
+    expect(session?.tokenBudget).toBe(30_000);
   });
 
   test("a cap-bound run is told the cap", async () => {
     const { session } = await runTask(CAP_BOUND, { heeds: true });
-    expect(session?.runTokenGrant).toBe(4_000);
+    expect(session?.tokenBudget).toBe(4_000);
   });
 
-  test("a run with no budget is told no grant", async () => {
+  test("a run with no budget is told no token budget", async () => {
     const { session } = await runTask({}, { heeds: true });
-    expect(session?.runTokenGrant).toBeUndefined();
+    expect(session?.tokenBudget).toBeUndefined();
   });
 
   test("ends with its answer when the model heeds the final-step reminder", async () => {

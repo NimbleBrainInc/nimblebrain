@@ -86,17 +86,17 @@ interface ScriptedSession {
   maxInputTokens: number | undefined;
   thinking: unknown;
   compaction: unknown;
-  /** The token grant the session was told, when the runtime sent one. */
-  runTokenGrant: number | undefined;
+  /** The token budget the session was told, when the runtime sent one. */
+  tokenBudget: number | undefined;
 }
 
 /**
- * The least output nimblebrain-agent sends a call with under a grant: a call
- * the grant cannot pay for that much past its input is not sent.
+ * The least output nimblebrain-agent sends a call with under a token budget: a
+ * call the budget cannot pay for that much past its input is not sent.
  */
-const MIN_GRANTED_OUTPUT_TOKENS = 256;
+const MIN_BUDGETED_OUTPUT_TOKENS = 256;
 
-/** The final-step reminder nimblebrain-agent adds when the grant is near. */
+/** The final-step reminder nimblebrain-agent adds when the budget is near. */
 export const FINAL_STEP_REMINDER =
   "<system-reminder>This is your final step. Do NOT call any more tools. " +
   "Give your final answer now with what you have; if anything remains " +
@@ -257,8 +257,7 @@ export function createScriptedModelAgent(
           typeof options.maxInputTokens === "number" ? options.maxInputTokens : undefined,
         thinking: options.thinking,
         compaction: options.compaction,
-        runTokenGrant:
-          typeof options.runTokenGrant === "number" ? options.runTokenGrant : undefined,
+        tokenBudget: typeof options.tokenBudget === "number" ? options.tokenBudget : undefined,
         spent: 0,
         router,
         tools: await router.availableTools(),
@@ -273,7 +272,7 @@ export function createScriptedModelAgent(
         maxInputTokens: session.maxInputTokens,
         thinking: session.thinking,
         compaction: session.compaction,
-        runTokenGrant: session.runTokenGrant,
+        tokenBudget: session.tokenBudget,
       });
       const sessionId = crypto.randomUUID();
       sessions.set(sessionId, session);
@@ -301,16 +300,16 @@ export function createScriptedModelAgent(
         ...session.history,
         { role: "user", content: ctx.params.prompt.flatMap(userPart) },
       ];
-      // Every call of the turn draws on the session's grant, summaries included.
+      // Every call of the turn draws on the session's budget, summaries included.
       const spentBefore = session.spent;
       const spentNow = () => spentBefore + tokensOf(calls);
       try {
         for (let iteration = 0; iteration < session.maxIterations; iteration++) {
           await foldIfOver(model, session, messages, turn.signal, calls);
           session.spent = spentNow();
-          // Under a grant, as nimblebrain-agent holds one: stop before a call
-          // the grant cannot pay for, and remind the model on the call before.
-          const near = grantStep(session, calls);
+          // Under a budget, as nimblebrain-agent holds one: stop before a call
+          // the budget cannot pay for, and remind the model on the call before.
+          const near = budgetStep(session, calls);
           if (near === "refused") return answer("spend_limit");
           const gate = providers?.gate;
           if (gate && !gate.admit(authorization)) {
@@ -377,18 +376,18 @@ function tokensOf(calls: ReportedCall[]): number {
 }
 
 /**
- * Whether the session's grant lets the next call go (`go`), lets it go as the
+ * Whether the session's budget lets the next call go (`go`), lets it go as the
  * last likely one (`final`: it and one more of its size would not fit), or
  * refuses it. A call's size is the previous call's input plus at least the
- * least output a call is sent with. No grant: always `go`.
+ * least output a call is sent with. No budget: always `go`.
  */
-function grantStep(session: Session, calls: ReportedCall[]): "go" | "final" | "refused" {
-  if (session.runTokenGrant === undefined) return "go";
-  const left = session.runTokenGrant - session.spent;
+function budgetStep(session: Session, calls: ReportedCall[]): "go" | "final" | "refused" {
+  if (session.tokenBudget === undefined) return "go";
+  const left = session.tokenBudget - session.spent;
   const last = calls.findLast((c) => c.purpose === "turn")?.usage;
   const input = last?.inputTokens ?? 0;
-  if (left - input < MIN_GRANTED_OUTPUT_TOKENS) return "refused";
-  const size = input + Math.max(last?.outputTokens ?? 0, MIN_GRANTED_OUTPUT_TOKENS);
+  if (left - input < MIN_BUDGETED_OUTPUT_TOKENS) return "refused";
+  const size = input + Math.max(last?.outputTokens ?? 0, MIN_BUDGETED_OUTPUT_TOKENS);
   return 2 * size > left ? "final" : "go";
 }
 

@@ -2993,7 +2993,7 @@ export class Runtime {
     workspaceId: string,
     deadline: RunDeadline,
     grant: number | undefined,
-  ): { modelCredential?: string; runTokenGrant?: number } {
+  ): { modelCredential?: string; tokenBudget?: number } {
     if (!this.mintsModelCredential(agentRuntime)) return {};
     return {
       modelCredential: this._runKey.mintModelCredential({
@@ -3002,8 +3002,9 @@ export class Runtime {
         ...(deadline.limitMs !== undefined ? { maxRunDurationMs: deadline.limitMs } : {}),
         ...(grant !== undefined ? { grant } : {}),
       }),
-      // The agent is told the grant its credential carries, and only then.
-      ...(grant !== undefined ? { runTokenGrant: grant } : {}),
+      // The agent is told the grant its credential carries, as its token
+      // budget, and only then.
+      ...(grant !== undefined ? { tokenBudget: grant } : {}),
     };
   }
 
