@@ -217,12 +217,6 @@ export interface TextDeltaEvent {
     runId: string;
     text: string;
 }
-/** The model began streaming a tool call's arguments. */
-export interface ToolPreparingEvent {
-    runId: string;
-    id: string;
-    name: string;
-}
 /** A tool call is about to execute, with the input as the model sent it. */
 export interface ToolStartEvent {
     runId: string;
@@ -290,7 +284,6 @@ export interface LlmDoneEvent {
     content: unknown[];
     usage: TokenUsage;
     llmMs: number;
-    estimatedInputTokens: number;
     finishReason: FinishReason;
     finishReasonRaw?: string;
     /** Content an external agent's turn produced, recorded for replay: not a model call. */
@@ -317,7 +310,6 @@ export interface ConversationStreamEvents {
     "chat.start": ChatStartEvent;
     "text.delta": TextDeltaEvent;
     "reasoning.delta": TextDeltaEvent;
-    "tool.preparing": ToolPreparingEvent;
     "tool.start": ToolStartEvent;
     "tool.done": ToolDoneEvent;
     "llm.done": LlmDoneEvent;

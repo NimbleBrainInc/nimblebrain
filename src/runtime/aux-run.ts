@@ -91,7 +91,6 @@ export function completeOnRuntime(opts: InternalRunOptions): Complete {
       workspaceId: ctx?.workspaceId ?? NO_WORKSPACE,
       boundMs,
     });
-    const reported = runtime.capabilities.usage === "reported";
     let answeredBy: string | undefined;
     const execute = () =>
       runtime.execute(
@@ -129,17 +128,16 @@ export function completeOnRuntime(opts: InternalRunOptions): Complete {
           billSummary: () => {},
         },
       );
-    // The runtime executes in the cause's context, stamped with its id when its
-    // agent reports its own usage, as a turn's `execute` is.
-    const result =
-      ctx && reported
-        ? await runWithRequestContext({ ...ctx, agentRuntime: runtime.id }, execute)
-        : await execute();
+    // The runtime executes in the cause's context, stamped with its id, as a
+    // turn's `execute` is: its agent reports its own usage.
+    const result = ctx
+      ? await runWithRequestContext({ ...ctx, agentRuntime: runtime.id }, execute)
+      : await execute();
     return {
       text: result.output,
       usage: result.usage,
       model: answeredBy ?? model,
-      ...(reported ? { runtime: runtime.id } : {}),
+      runtime: runtime.id,
     };
   };
 }

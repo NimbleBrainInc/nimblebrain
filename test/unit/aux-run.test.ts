@@ -14,15 +14,11 @@ import { scriptedAgentRuntime } from "../helpers/acp/scripted-model-agent.ts";
 import { createMockModel } from "../helpers/mock-model.ts";
 
 /** A runtime that answers every run with `answer`, reporting one model call as `reported`. */
-function answering(
-  answer: string,
-  opts: { reported?: string; usage?: "reported" | "measured"; ownModel?: string } = {},
-) {
+function answering(answer: string, opts: { reported?: string; ownModel?: string } = {}) {
   const seen: { run?: ResolvedRun; tools?: number; agentRuntime?: string } = {};
   const runtime: AgentRuntime = {
     id: "worker",
     capabilities: {
-      usage: opts.usage ?? "reported",
       promotesTools: false,
       ...(opts.ownModel ? { ownModel: opts.ownModel } : {}),
     },
@@ -40,7 +36,6 @@ function answering(
             content: [],
             usage,
             llmMs: 0,
-            estimatedInputTokens: 0,
             finishReason: "stop",
           },
         };
@@ -123,15 +118,6 @@ describe("completeOnRuntime", () => {
     expect(out.model).toBe("own-sub");
   });
 
-  test("a runtime NimbleBrain measures names no runtime on the usage", async () => {
-    const { runtime, seen } = answering("ok", { usage: "measured" });
-    const out = await inTurn(() =>
-      completeOnRuntime({ runtime, model: "m:x", source: "compaction" })(request()),
-    );
-    expect(out.runtime).toBeUndefined();
-    expect(seen.agentRuntime).toBeUndefined();
-  });
-
   test("a reporting runtime executes in the cause's context stamped with its id", async () => {
     const { runtime, seen } = answering("ok");
     await inTurn(() => completeOnRuntime({ runtime, model: "m:x", source: "title" })(request()));
@@ -208,7 +194,7 @@ describe("a failed internal run", () => {
   test("counts in nb_agent_runtime_failures_total under its source", async () => {
     const runtime: AgentRuntime = {
       id: "worker",
-      capabilities: { usage: "reported", promotesTools: false },
+      capabilities: { promotesTools: false },
       async execute(run, io) {
         io.events.emit({
           type: "run.error",

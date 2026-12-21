@@ -94,7 +94,6 @@ export function createAcpRuntime(
     // tools by the projection, whatever its driver.
     capabilities: {
       ...driver.capabilities,
-      usage: "reported",
       promotesTools: false,
     },
     execute: (run, io) => executeOverAcp(id, driver, connection, opts, run, io),

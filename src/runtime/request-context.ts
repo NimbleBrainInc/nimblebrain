@@ -117,12 +117,9 @@ export interface RequestContext {
    */
   model?: string;
   /**
-   * The agent runtime executing this turn, when its agent reports its own
-   * usage (`RuntimeCapabilities.usage`). Set only around the runtime's
-   * `execute`, so it is on the ledger lines of the usage the agent reports and
-   * not on the calls NimbleBrain makes for the run itself (the fold between
-   * turns, the title), which it measured. Undefined for a measured runtime and
-   * outside a run.
+   * The agent runtime executing this turn, whose agent reports its own usage.
+   * Set only around the runtime's `execute`, so it is on the ledger lines of
+   * the usage the agent reports. Undefined outside a run.
    */
   agentRuntime?: string;
   toolPromotion?: ToolPromotionControls;

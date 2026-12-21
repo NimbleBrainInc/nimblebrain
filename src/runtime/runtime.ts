@@ -8030,19 +8030,12 @@ function runRequestContext(
 }
 
 /**
- * The context the runtime itself executes in: the run's, plus the runtime's id
- * when its agent reports its own usage (`RuntimeCapabilities.usage`).
- *
- * Only usage the agent reports is recorded in here: its loop calls and its
- * folds' summaries. The calls NimbleBrain makes on the run's behalf (the fold
- * between turns, the conversation's title) run in the run's context
- * ({@link buildRunContext}) and are measured, so their ledger lines name no
- * agent runtime.
+ * The context the runtime itself executes in: the run's, plus the runtime's id,
+ * since its agent reports its own usage. The ledger lines of that usage (its
+ * loop calls and its folds' summaries) name the runtime.
  */
 function agentExecutionContext(reqCtx: RequestContext, agentRuntime: AgentRuntime): RequestContext {
-  return agentRuntime.capabilities.usage === "reported"
-    ? { ...reqCtx, agentRuntime: agentRuntime.id }
-    : reqCtx;
+  return { ...reqCtx, agentRuntime: agentRuntime.id };
 }
 
 /**

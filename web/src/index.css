@@ -830,8 +830,8 @@
  * Live cursor — covers the gaps between blocks during a streaming turn
  *
  * Appears at the bottom of an assistant message body only while the engine
- * is in a "between blocks" state (thinking pre-first-block, preparing the
- * next tool call, or analyzing a result). When a block is actively
+ * is in a "between blocks" state (thinking pre-first-block, or analyzing
+ * a result). When a block is actively
  * absorbing the state (text/reasoning streaming, tool running), the block's
  * own active treatment covers it and the cursor stays hidden.
  *

@@ -167,7 +167,6 @@ export function createAcpRunRecorder(
         content,
         usage,
         llmMs,
-        estimatedInputTokens: 0,
         finishReason: finish,
       },
     });
@@ -185,7 +184,6 @@ export function createAcpRunRecorder(
         content,
         usage: emptyUsage(),
         llmMs: 0,
-        estimatedInputTokens: 0,
         finishReason: finish,
         transcriptOnly: true,
       },
@@ -205,7 +203,6 @@ export function createAcpRunRecorder(
         content: [],
         usage,
         llmMs,
-        estimatedInputTokens: 0,
         finishReason: "stop",
       },
     });

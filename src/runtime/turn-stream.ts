@@ -11,11 +11,10 @@ type StreamedRunEvent = Exclude<keyof ConversationStreamEvents, TurnFrame | Cont
  * run emits (its system prompt in `run.start`, connector skill bodies, context
  * accounting) stays on the server.
  */
-const STREAMED_RUN_EVENTS: { readonly [K in StreamedRunEvent]: true } = {
+export const STREAMED_RUN_EVENTS: { readonly [K in StreamedRunEvent]: true } = {
   "chat.start": true,
   "text.delta": true,
   "reasoning.delta": true,
-  "tool.preparing": true,
   "tool.start": true,
   "tool.done": true,
   "llm.done": true,

@@ -68,7 +68,6 @@ export function llmDonePayload(overrides: Partial<LlmDonePayload> = {}): LlmDone
     content: [],
     usage: { inputTokens: 0, outputTokens: 0 },
     llmMs: 0,
-    estimatedInputTokens: 0,
     finishReason: "stop",
     ...overrides,
   };

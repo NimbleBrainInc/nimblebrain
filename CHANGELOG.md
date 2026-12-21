@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+### Breaking
+
+- The conversation event stream no longer declares `tool.preparing`, and `llm.done` no longer carries `estimatedInputTokens`; no runtime produced either.
+
+### Removed
+
+- The `nb_llm_input_tokens_estimated_total` metric, which no run increments.
+
 ## [0.100.0] - 2026-12-21
 
 ### Added

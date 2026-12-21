@@ -168,7 +168,7 @@ export interface AcpDriver {
    * budget is held only by a gateway that enforces the grant the run's
    * credential carries.
    */
-  readonly capabilities?: Omit<RuntimeCapabilities, "usage" | "promotesTools">;
+  readonly capabilities?: Omit<RuntimeCapabilities, "promotesTools">;
   /**
    * Whether every tool the agent can call is one the run's tool projection
    * serves. A driver says `projection` only when it configures the agent with

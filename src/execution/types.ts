@@ -38,13 +38,6 @@ export interface RuntimeCapabilities {
    */
   modelCredential?: "session" | "process";
   /**
-   * Who counts the runtime's model calls. `measured`: NimbleBrain, from the
-   * calls it makes itself. `reported`: the agent, whose count the door
-   * records as its own, naming the runtime on each usage ledger line
-   * (ADR-0056).
-   */
-  usage: "measured" | "reported";
-  /**
    * The runtime starts a run with the door's surfaced tools (`ResolvedRun.tools`)
    * and lets the model add a proxied one with `nb__manage_tools`. Without it,
    * the run gets a fixed list (the kernel tools and `nb__call_tool`) and calls

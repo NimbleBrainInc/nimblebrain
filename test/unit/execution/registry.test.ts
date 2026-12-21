@@ -18,7 +18,7 @@ const deps = (over: Partial<AgentRuntimeDeps> = {}): AgentRuntimeDeps => ({
 function stubRuntime(id: string): AgentRuntime {
   return {
     id,
-    capabilities: { usage: "reported", promotesTools: false },
+    capabilities: { promotesTools: false },
     execute: () => Promise.reject(new Error("not run")),
   };
 }
@@ -81,7 +81,7 @@ describe("createAgentRuntimes", () => {
     const runtimes = createAgentRuntimes(pooled({ default: "pool" }), [], deps());
     expect(runtimes.select("pool")).toMatchObject({
       id: "pool",
-      capabilities: { modelCredential: "session", usage: "reported" },
+      capabilities: { modelCredential: "session" },
     });
   });
 
@@ -167,10 +167,7 @@ describe("a subscription CLI worker", () => {
 
   test("under dev, records its runs under its own model", () => {
     const runtimes = createAgentRuntimes(cli("claude-code"), [], deps({ dev: true }));
-    expect(runtimes.select("claude-code").capabilities).toMatchObject({
-      ownModel: "claude-code-subscription",
-      usage: "reported",
-    });
+    expect(runtimes.select("claude-code").capabilities.ownModel).toBe("claude-code-subscription");
   });
 
   test("under dev, Codex boots although it keeps a shell of its own", () => {

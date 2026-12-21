@@ -121,7 +121,6 @@ function timeline(blocks: ContentBlock[]) {
     blocks,
     isCurrentMessage: false,
     streamingState: null,
-    preparingTool: null,
     displayDetail: "balanced",
   });
 }

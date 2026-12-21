@@ -1,12 +1,7 @@
 import { describe, expect, it, jest } from "bun:test";
 import { act, fireEvent, render } from "@testing-library/react";
 import { BlockTimeline } from "../src/components/BlockTimeline.tsx";
-import type {
-  ContentBlock,
-  PreparingTool,
-  StreamingState,
-  ToolCallDisplay,
-} from "../src/hooks/chat-store.ts";
+import type { ContentBlock, StreamingState, ToolCallDisplay } from "../src/hooks/chat-store.ts";
 
 /**
  * Locks in the first-principles UX:
@@ -14,7 +9,7 @@ import type {
  *   - Every block renders inline at the spot it streamed.
  *   - Per-block chips (no per-turn aggregation).
  *   - Consecutive same-name tool blocks fold into one chip with ×N.
- *   - LiveCursor covers thinking / preparing / analyzing gaps; hides
+ *   - LiveCursor covers thinking / analyzing gaps; hides
  *     when a block is actively absorbing the state.
  *   - Tool chips spin while any call is running; mute when all done.
  */
@@ -37,15 +32,13 @@ function renderTimeline(opts: {
   blocks: ContentBlock[];
   isCurrentMessage?: boolean;
   streamingState?: StreamingState;
-  preparingTool?: PreparingTool | null;
 }) {
-  const { blocks, isCurrentMessage = false, streamingState = null, preparingTool = null } = opts;
+  const { blocks, isCurrentMessage = false, streamingState = null } = opts;
   return render(
     <BlockTimeline
       blocks={blocks}
       isCurrentMessage={isCurrentMessage}
       streamingState={streamingState}
-      preparingTool={preparingTool}
       displayDetail="balanced"
     />,
   );
@@ -289,18 +282,6 @@ describe("LiveCursor", () => {
     expect(liveCursorLabel(container)).toBe("Thinking…");
   });
 
-  it("shows 'Calling X…' during preparing with a known tool", () => {
-    const { container } = renderTimeline({
-      blocks: [],
-      isCurrentMessage: true,
-      streamingState: "preparing",
-      preparingTool: { id: "p1", name: "synapse-research__start_research" },
-    });
-    // stripServerPrefix collapses `synapse-research__start_research` →
-    // `start_research`.
-    expect(liveCursorLabel(container)).toBe("Calling start_research…");
-  });
-
   it("shows 'Analyzing…' between a tool result and the next block", () => {
     const { container } = renderTimeline({
       blocks: [tool(done("a", "search"))],
@@ -340,15 +321,14 @@ describe("LiveCursor", () => {
         <BlockTimeline
           blocks={blocks}
           isCurrentMessage
-          streamingState="preparing"
-          preparingTool={{ id: "p1", name: "search" }}
+          streamingState="thinking"
           displayDetail="balanced"
         />,
       );
       act(() => {
         jest.advanceTimersByTime(1000);
       });
-      expect(liveCursorLabel(container)).toBe("Calling search…");
+      expect(liveCursorLabel(container)).toBe("Thinking…");
       expect(liveCursorElapsed(container)).toBeNull();
     } finally {
       jest.useRealTimers();
