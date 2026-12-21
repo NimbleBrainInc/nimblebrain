@@ -328,11 +328,22 @@ describe("run recorder", () => {
         content: { type: "text", text: "Next." },
         messageId: "msg_2",
       });
-      // Late chunk for already-closed msg_1 arrives after msg_2 has started.
+      // Late chunks for already-closed msg_1 arrive while msg_2 has buffered reasoning.
       recorder.update({
         sessionUpdate: "agent_message_chunk",
         content: { type: "text", text: "Stale." },
         messageId: "msg_1",
+      });
+      recorder.update({
+        sessionUpdate: "agent_thought_chunk",
+        content: { type: "text", text: "Stale thought." },
+        messageId: "msg_1",
+      });
+      recorder.update({
+        sessionUpdate: "agent_thought_chunk",
+        content: { type: "text", text: "" },
+        messageId: "msg_1",
+        _meta: { [PROVIDER_METADATA_META_KEY]: SIGNATURE },
       });
       recorder.update({
         sessionUpdate: "agent_thought_chunk",
@@ -353,6 +364,12 @@ describe("run recorder", () => {
           { type: "reasoning", text: "Next.", providerMetadata: sig2 },
           { type: "text", text: "Answer." },
         ],
+      ]);
+      expect(events.flatMap((e) => (e.type === "reasoning.delta" ? [e.data.text] : []))).toEqual([
+        "Next.",
+      ]);
+      expect(events.flatMap((e) => (e.type === "text.delta" ? [e.data.text] : []))).toEqual([
+        "Answer.",
       ]);
       expect(result.output).toBe("Answer.");
     });

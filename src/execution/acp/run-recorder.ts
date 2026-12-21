@@ -25,13 +25,16 @@
  *    it is not a model call and nothing counts or prices it.
  *  - Calls that name the same model message (`callStarting`'s `messageId`,
  *    from `MODEL_MESSAGE_ID_META_KEY`) join one segment, however their
- *    dispatch interleaves. The segment stays open while its calls arrive and
- *    is emitted when anything else does: text or reasoning, a call from
- *    another message or with no id, the turn's end, or a delivered skill body
- *    (`events`). So a message's `llm.done` follows its calls' `tool.start`,
- *    which no reader orders by, and precedes everything replay places by its
- *    position among the run's model messages. A call with no id is a segment
- *    of its own, emitted before its `tool.start`.
+ *    dispatch interleaves. Late text or reasoning chunks naming the open
+ *    segment's `messageId` stay inside it ahead of its tool calls, and chunks
+ *    for an already-closed `messageId` are ignored. The segment is emitted
+ *    when anything else arrives: text or reasoning from another message or
+ *    with no id, a call from another message or with no id, the turn's end,
+ *    or a delivered skill body (`events`). So a message's `llm.done` follows
+ *    its calls' `tool.start`, which no reader orders by, and precedes
+ *    everything replay places by its position among the run's model messages.
+ *    A call with no id is a segment of its own, emitted before its
+ *    `tool.start`.
  *  - Tool calls are recorded from the tool projection, which dispatched them,
  *    not from the agent's `tool_call` updates, which describe them.
  *  - Usage is priced per model call when the driver reads the agent's calls
@@ -499,7 +502,9 @@ export function createAcpRunRecorder(
         toolName: call.name,
         input: JSON.stringify(call.input),
       };
-      // Anything that arrived since the open segment's last call closed it.
+      // Stay in the open segment while this message's calls (and any late
+      // same-id chunks) arrive; chunks for closed ids were ignored, and
+      // anything else already closed `open`.
       if (open && messageId !== undefined && open.messageId === messageId) {
         open.content.push(part);
         return;
