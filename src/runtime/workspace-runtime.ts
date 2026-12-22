@@ -27,9 +27,10 @@ import type { ConnectorMcpDeps } from "../connectors/runtime/startup.ts";
 import { startConnectorSource } from "../connectors/runtime/startup.ts";
 import type { ConnectorRef, LocalConnectorMeta } from "../connectors/runtime/types.ts";
 import { log } from "../observability/log.ts";
+import type { PermissionStore } from "../permissions/permission-store.ts";
 import type { EventSink } from "../run/types.ts";
 import { hasMcpOAuthTokens } from "../tools/mcp-oauth-records.ts";
-import { ToolRegistry } from "../tools/registry.ts";
+import { type ConnectorAdminDenial, ToolRegistry } from "../tools/registry.ts";
 import { createServerNotificationRelay } from "../tools/server-notifications.ts";
 import type { ToolSource } from "../tools/types.ts";
 import { mapWithConcurrency } from "../util/concurrency.ts";
@@ -157,13 +158,28 @@ export function buildProcessInventory(
  * Personal-connector and identity registries are not built here and relay
  * nothing.
  */
+/**
+ * What a workspace registry checks before it dispatches a call: the operator's
+ * permission policy and the connector gate (`lifecycle` handlers, `adminTools`).
+ * The Runtime passes one for every registry it serves, however the registry
+ * came to exist (start, first reach, restore).
+ */
+export interface WorkspaceToolGate {
+  permissionStore: PermissionStore;
+  adminDenial: ConnectorAdminDenial;
+}
+
 export function createWorkspaceRegistry(
   wsId: string,
   platformSources: ToolSource[],
   systemSource: ToolSource | null,
   eventSink: EventSink,
+  toolGate?: WorkspaceToolGate,
 ): ToolRegistry {
   const wsRegistry = new ToolRegistry();
+  if (toolGate) {
+    wsRegistry.setPermissionContext(wsId, toolGate.permissionStore, toolGate.adminDenial);
+  }
   wsRegistry.setServerNotificationListener(createServerNotificationRelay(wsId, eventSink));
 
   for (const src of platformSources) {
@@ -293,6 +309,8 @@ export async function startWorkspaceConnectors(
      * connector falls back to the generic static-auth / persisted-token check.
      */
     managedConnectors?: ManagedConnectorRegistry;
+    /** The gate each registry built here enforces on dispatch (`WorkspaceToolGate`). */
+    toolGate?: (wsId: string) => WorkspaceToolGate;
   },
 ): Promise<{ registries: Map<string, ToolRegistry>; entries: ProcessInventoryEntry[] }> {
   const workDir = opts?.workDir ?? join(process.env.NB_WORK_DIR ?? "", ".nimblebrain");
@@ -317,7 +335,16 @@ export async function startWorkspaceConnectors(
 
   const registries = new Map<string, ToolRegistry>();
   for (const wsId of byWorkspace.keys()) {
-    registries.set(wsId, createWorkspaceRegistry(wsId, platformSources, systemSource, eventSink));
+    registries.set(
+      wsId,
+      createWorkspaceRegistry(
+        wsId,
+        platformSources,
+        systemSource,
+        eventSink,
+        opts?.toolGate?.(wsId),
+      ),
+    );
   }
 
   // Flatten (wsId, entry) pairs and start them through a bounded worker pool.

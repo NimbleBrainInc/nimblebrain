@@ -460,6 +460,7 @@ import {
   createWorkspaceRegistry,
   type ProcessInventoryEntry,
   startWorkspaceConnectors,
+  type WorkspaceToolGate,
 } from "./workspace-runtime.ts";
 
 const DEFAULT_WORK_DIR = join(homedir(), ".nimblebrain");
@@ -4962,24 +4963,30 @@ export class Runtime {
       this._workspaceSources,
       this._systemSource,
       this.defaultEvents,
+      this.workspaceToolGate(wsId),
     );
     // The run worker serves every workspace from boot and from its creation; a
     // record that appeared without the store's create (written to the volume
     // directly) is served from its first reach rather than at the next interval.
     this._runWorker?.serve(wsId);
-    // Wire permission context so the registry can gate disallowed tools
-    // before they reach the source.execute() path.
-    wsRegistry.setPermissionContext(
-      wsId,
-      this.getPermissionStore(),
-      (serverName, toolName, input) =>
+    this._workspaceRegistries.set(wsId, wsRegistry);
+    return wsRegistry;
+  }
+
+  /**
+   * The gate a workspace's registry enforces on dispatch: the permission policy
+   * and the connector gate, against the ambient caller. Every registry the
+   * Runtime serves is built with it (`createWorkspaceRegistry`).
+   */
+  private workspaceToolGate(wsId: string): WorkspaceToolGate {
+    return {
+      permissionStore: this.getPermissionStore(),
+      adminDenial: (serverName, toolName, input) =>
         this.connectorAdminDenial(wsId, getRequestContext()?.identity, serverName, toolName, {
           input,
           caller: "api",
         }),
-    );
-    this._workspaceRegistries.set(wsId, wsRegistry);
-    return wsRegistry;
+    };
   }
 
   /**
@@ -5457,6 +5464,7 @@ export class Runtime {
       // A brokered connector's boot readiness is its provider's answer, not a
       // token file — the same predicate `seedUrlConnectionState` consumes.
       managedConnectors: this.getManagedConnectorRegistry(),
+      toolGate: (wsId) => this.workspaceToolGate(wsId),
       // Late-bound: a started connection that loses auth mid-session fires this
       // on a later tool call, by which point the lifecycle is constructed. Flip
       // the Connection to reauth_required so the UI offers "Reconnect".
