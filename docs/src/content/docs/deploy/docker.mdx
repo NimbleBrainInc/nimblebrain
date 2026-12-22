@@ -54,7 +54,7 @@ services:
       - internal
 
   agent:
-    image: ghcr.io/nimblebraininc/nimblebrain-agent:v0.9.0
+    image: ghcr.io/nimblebraininc/nimblebrain-agent:v0.9.1
     restart: unless-stopped
     environment:
       - NB_AGENT_AUTH_JWKS_URL=http://platform:27247/.well-known/run-keys.json
@@ -106,7 +106,7 @@ Every turn runs on the `agent` service, a [nimblebrain-agent](https://github.com
 - **It reaches this machine as `host.docker.internal`,** mapped as for the platform, since the worker makes the model calls: a [local model](/config/local-models/) server's URL works unchanged.
 - **Only the platform can drive it.** The platform signs every request with its run key, which it makes on first boot and stores in the `workspace` volume (see [The run key](/config/secrets/#the-run-key)). The worker checks each request against the key set the platform serves at `http://platform:27247/.well-known/run-keys.json`, and refuses anything else with `401`.
 - **It needs no settings of its own.** It trusts the key set at that fixed internal URL, and the platform sends it the providers for each run, so nothing about it changes with `NB_PUBLIC_ORIGIN` or the host port.
-- **Its tag is the release this runtime was tested with.** The image is pinned (`v0.9.0` here); a NimbleBrain release that moves it ships a Compose file with the new tag.
+- **Its tag is the release this runtime was tested with.** The image is pinned (`v0.9.1` here); a NimbleBrain release that moves it ships a Compose file with the new tag.
 
 The runtime refuses to start without a worker named. To run the runtime image without this Compose file, run the worker beside it: the `ghcr.io/nimblebraininc/nimblebrain-agent` image at the tag above, with `NB_AGENT_AUTH_JWKS_URL` set to the runtime's `/.well-known/run-keys.json` as the worker reaches it, and name it to the runtime with `NB_AGENT_RUNTIME=nimblebrain-agent` and `NB_AGENT_RUNTIME_URL` set to the worker's `/acp` URL ([environment variables](/config/environment/#agent-runtime)).
 
