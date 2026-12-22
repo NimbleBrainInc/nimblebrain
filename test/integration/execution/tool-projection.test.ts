@@ -38,17 +38,12 @@ const router = new StaticToolRouter(
       inputSchema: { type: "object", properties: {} },
       meta: { ui: { visibility: ["app"] } },
     },
-    {
-      name: "nb__manage_tools",
-      description: "Promote",
-      inputSchema: { type: "object", properties: {} },
-    },
   ],
   () => ({ content: [{ type: "text", text: "ok" }], isError: false }),
 );
 
 describe("tool projection", () => {
-  test("lists only what the agent may call: model-visible, and no engine-state tools", async () => {
+  test("lists only what the agent may call: model-visible tools", async () => {
     const projection = await openProjection({ runId: "r", router, events: { emit() {} } });
     const client = await connectMcpToolRouter([
       channelMcpServer("nimblebrain", projection.channel()),
@@ -113,7 +108,7 @@ describe("tool projection", () => {
     }
   });
 
-  test("an external agent can ask for a plugin: it is served nb__request_plugin, not nb__manage_tools", async () => {
+  test("an external agent can ask for a plugin: it is served nb__request_plugin", async () => {
     // The kernel's own `nb` source, as the run's router holds it.
     const registry = new ToolRegistry();
     registry.addSource(await createSystemTools(() => registry, { runtime: stub<Runtime>({}) }));
@@ -128,7 +123,6 @@ describe("tool projection", () => {
     try {
       const names = (await client.availableTools()).map((t) => t.name);
       expect(names).toContain("nb__request_plugin");
-      expect(names).not.toContain("nb__manage_tools");
       // It reaches the request's own handler, which refuses a call with no
       // conversation to ask in.
       const result = await client.execute({

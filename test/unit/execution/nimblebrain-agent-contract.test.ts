@@ -82,7 +82,7 @@ describe("nimblebrain-agent's contract", () => {
     let sent: Record<string, unknown> | undefined;
     const capture: AgentRuntime = {
       id: "nimblebrain-agent",
-      capabilities: { promotesTools: false },
+      capabilities: {},
       async execute(run) {
         sent = agentSessionMeta(run)[AGENT_SESSION_META_KEY] as Record<string, unknown>;
         return {

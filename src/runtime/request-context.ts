@@ -2,7 +2,6 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import type { UserIdentity } from "../identity/provider.ts";
 import { setRequestIdentitySource } from "../observability/identity.ts";
 import { type SpanAttrs, withRootContext } from "../observability/tracing.ts";
-import type { ToolPromotionControls } from "../run/types.ts";
 import type { RunTrigger } from "./run-spec.ts";
 import type { ModelSlots } from "./types.ts";
 
@@ -122,13 +121,6 @@ export interface RequestContext {
    * the usage the agent reports. Undefined outside a run.
    */
   agentRuntime?: string;
-  toolPromotion?: ToolPromotionControls;
-  /**
-   * The run reaches the tools it was not sent through the call tool
-   * (`src/execution/call-tool.ts`), so `nb__search` says so, and answers an exact
-   * tool name with that tool's instructions. Set by the run door.
-   */
-  callsUnlistedTools?: true;
   /**
    * Skills this turn's prompt already carries: the run's declared skills and
    * the trigger-matched one. `nb__use_skill` answers "already loaded" for these,

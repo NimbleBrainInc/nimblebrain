@@ -81,7 +81,7 @@ describe("ToolRegistry invalid-tool-name suggestions", () => {
     // context, so it is a tool-listing surface like any other. A
     // tool with `ui.visibility: ["app"]` is a UI-driven affordance the model
     // must never be handed — it is stripped from chat surfacing,
-    // `nb__search`, promotion, and `/mcp` tools/list, and this is the
+    // `nb__search`, the call tool, and `/mcp` tools/list, and this is the
     // remaining path that could name one back. The bare query below is an
     // exact token match for the app-only tool, so a missing filter surfaces
     // it at rank 1.

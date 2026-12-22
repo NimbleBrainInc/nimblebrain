@@ -27,7 +27,7 @@ import { DevIdentityProvider } from "../../src/identity/providers/dev.ts";
 import { Runtime } from "../../src/runtime/runtime.ts";
 import type { IdentityStores } from "../../src/runtime/types.ts";
 import { McpSource } from "../../src/tools/mcp-source.ts";
-import { surfaceTools } from "../../src/tools/surfacing.ts";
+import { suggestedTools } from "../../src/tools/surfacing.ts";
 import { onScriptedAgent } from "../helpers/acp/scripted-model-agent.ts";
 import { newMcpClient } from "../helpers/mcp-client.ts";
 import { type RemoteMcpFixture, startRemoteMcpServer } from "../helpers/remote-mcp-fixture.ts";
@@ -212,10 +212,44 @@ describe("MCP Apps tool visibility — agent tool lists", () => {
   it("the chat surface leaves it out too", async () => {
     const all = await runtime.listToolsForWorkspace(TEST_WORKSPACE_ID);
     expect(all.map((t) => t.name)).toContain("vis__refresh");
-    const { direct, proxied } = surfaceTools(all, null);
-    const surfaced = [...direct, ...proxied].map((t) => t.name);
+    // The names a run is offered for the app in focus.
+    const surfaced = suggestedTools(all, null, "vis", []);
     expect(surfaced).not.toContain("vis__refresh");
     expect(surfaced).toContain("vis__summarize");
+  });
+});
+
+describe("/mcp — the kernel tools an outside client is offered", () => {
+  it("lists nb__search with a description that names no other tool, and no nb__manage_tools", async () => {
+    const client = await createMcpClient(true);
+    try {
+      const tools = (await client.listTools()).tools;
+      const names = tools.map((t) => t.name);
+      expect(names).not.toContain("nb__manage_tools");
+      const search = tools.find((t) => t.name === "nb__search");
+      expect(search).toBeDefined();
+      // A tool name is `<source>__<tool>`; a client on /mcp calls a match by
+      // its own name, so the description points to no tool it may not have.
+      expect(search?.description ?? "").not.toMatch(/\w__\w/);
+    } finally {
+      await client.close();
+    }
+  });
+
+  it("nb__search tells it to call a match directly", async () => {
+    const client = await createMcpClient(true);
+    try {
+      const result = await client.callTool({
+        name: "nb__search",
+        arguments: { scope: "tools", query: "summarize" },
+      });
+      const text = firstText(result) ?? "";
+      expect(text).toContain("vis__summarize");
+      expect(text).toContain("Call a match directly by its name");
+      expect(text).not.toContain("nb__call_tool");
+    } finally {
+      await client.close();
+    }
   });
 });
 

@@ -245,7 +245,6 @@ import type {
   EventSink,
   SkillsLoadedPayload,
   ThinkingEffort,
-  ToolPromotionResult,
   ToolResult,
   ToolRouter,
   ToolSchema,
@@ -347,7 +346,7 @@ import {
   announceResourceListChangedFor,
   relayIdentitySourceNotifications,
 } from "../tools/server-notifications.ts";
-import { callToolSurface, FILES_READ, suggestedTools, surfaceTools } from "../tools/surfacing.ts";
+import { callToolSurface, FILES_READ, suggestedTools } from "../tools/surfacing.ts";
 import {
   createSystemTools,
   READ_RESOURCE_TOOL,
@@ -470,7 +469,7 @@ import { resolveMaxOutputTokens } from "./resolve-max-output-tokens.ts";
 import { resolveMessageBudget } from "./resolve-message-budget.ts";
 import { resolveThinking } from "./resolve-thinking.ts";
 import { tokenEstimateCorrection } from "./token-estimate-correction.ts";
-import { isToolEligibleForPromotion } from "./tool-eligibility.ts";
+import { isToolEligible } from "./tool-eligibility.ts";
 import { foldVolatileHead, sendTurnContext } from "./turn-context.ts";
 import { openWorkQueue } from "./work-queue.ts";
 
@@ -1457,28 +1456,13 @@ export class Runtime {
 
     // Build management tool contexts using the identity holder + stores from task 001
     const manageUsersCtx = { getIdentity, userStore, provider: identityProvider };
-    const noActiveToolPromotionRun = (toolName: string): ToolPromotionResult => ({
-      ok: false,
-      toolName,
-      changed: false,
-      reason: "no_active_run",
-      message: "Tool promotion tools can only be called during an active agent run.",
-    });
-    const toolPromotionCtx = {
-      addTool: async (toolName: string) =>
-        (await getRequestContext()?.toolPromotion?.addTool(toolName)) ??
-        noActiveToolPromotionRun(toolName),
-      removeTool: (toolName: string) =>
-        getRequestContext()?.toolPromotion?.removeTool(toolName) ??
-        noActiveToolPromotionRun(toolName),
-    };
     const isToolEligibleForCurrentRequest = (tool: ToolSchema): boolean => {
       const ctx = getRequestContext();
       return (
         (!ctx?.isToolAllowed || ctx.isToolAllowed(tool.name)) &&
         (!ctx?.unattended ||
           !isUnattendedForbiddenTool(tool.name, (name) => rt.isUnattendedRefused(name))) &&
-        isToolEligibleForPromotion(tool, ctx?.identity?.orgRole, features)
+        isToolEligible(tool, ctx?.identity?.orgRole, features)
       );
     };
     const toolEligibilityCtx = { isToolEligible: isToolEligibleForCurrentRequest };
@@ -1581,7 +1565,6 @@ export class Runtime {
         runtime: rt,
         manageUsersCtx,
         manageWorkspacesCtx,
-        toolPromotionCtx,
         toolEligibilityCtx,
       });
       rt._systemSource = systemTools;
@@ -2671,7 +2654,6 @@ export class Runtime {
       briefingWsId,
       activeWorkspace,
       carry: carryOf(recordedHistory, userMessage),
-      promotesTools: agentRuntime.capabilities.promotesTools,
     });
     const { tools, skill, systemPrompt, stableSystem, volatileHead } = composed;
 
@@ -2732,7 +2714,7 @@ export class Runtime {
     // org/workspace/user + connector always-on; vendored core excluded).
     const composedSkills = composedSkillNames(composed);
     // The tools a run calls read the composed skills from its request context.
-    const runCtx = runRequestContext(reqCtx, composedSkills, agentRuntime);
+    const runCtx = runRequestContext(reqCtx, composedSkills);
     const skillsLoaded = buildSkillsLoadedPayload(
       collectLoadedSkills({
         trigger: composed.skillMatch,
@@ -2846,7 +2828,8 @@ export class Runtime {
     // (overlays, file store) and the wrong one for per-call data. Per-call
     // handlers should take a `WorkspaceContext` argument from the dispatch
     // path instead.
-    engineConfig.toolPromotion = this.buildToolPromotionFactory();
+    engineConfig.isToolEligible = (tool) =>
+      isToolEligible(tool, getRequestContext()?.identity?.orgRole, this._features);
 
     // ── The spend accounts ──────────────────────────────────────────────────
     // Held open for exactly as long as the engine runs, so a balance shared
@@ -3032,14 +3015,6 @@ export class Runtime {
   }
 
   /**
-   * Whether a chat's runtime promotes tools (`RuntimeCapabilities.promotesTools`):
-   * what a chat's prompt says about reaching an unlisted tool follows it.
-   */
-  chatPromotesTools(): boolean {
-    return this.agentRuntimes.select(this.config.execution?.default).capabilities.promotesTools;
-  }
-
-  /**
    * The agent runtime a run executes on: `execution.default`, which must hold
    * the run's spend budget (spend accounts or an input-token cap) when it has
    * one (`budgetHolder`). Only the model gateway's grant holds one (ADR-0063):
@@ -3124,7 +3099,8 @@ export class Runtime {
    * The prompt a run reasons with, and the tool surface it reasons over.
    *
    * One phase, because both follow from the trigger match: the matched skill
-   * composes into the prompt, and its `allowed-tools` feeds `surfaceTools`.
+   * composes into the prompt, and the tools its `allowed-tools` name are suggested
+   * at the end of it.
    *
    * Every pool it reads is read exactly once — the filesystem skill tiers, the
    * workspace's server-published connector skills, and the connector-overlay store
@@ -3138,8 +3114,6 @@ export class Runtime {
       activeWorkspace: Workspace | null;
       /** What the conversation already brought into context (ADR-0066). */
       carry: ConversationCarry;
-      /** Whether the run's runtime promotes tools (`RuntimeCapabilities.promotesTools`). */
-      promotesTools: boolean;
     },
   ): Promise<RunComposition> {
     const { attended, briefingWsId, activeWorkspace, carry } = ctx;
@@ -3218,17 +3192,10 @@ export class Runtime {
     // The partition is threaded into the catalog and candidates below, so
     // discovery happens once per run.
     //
-    // A run that uses the call tool excludes none: its system prompt is the same
-    // with and without an app in focus, so the skill stays in the catalog or the
-    // always-on text, and `focusedGuide` keeps it from being sent twice.
-    // Otherwise exclude only the ONE skill `<app-guide>` carries, resolved above
-    // — not the entered server (its other skills must still route by strategy),
-    // and not a same-pathed skill published by any other server.
-    const excludeSkill = guideSkillRef(focusedServerName, focusedSkillUri);
-    const connectorPoolRaw = await this.discoverConnectorSkillsByRole(
-      spec.workspaceId,
-      ctx.promotesTools && excludeSkill ? { excludeSkill } : {},
-    );
+    // No skill is excluded for the app in focus: the system prompt is the same
+    // with and without one, so the app's guide skill stays in the catalog or
+    // the always-on text, and `focusedGuide` keeps it from being sent twice.
+    const connectorPoolRaw = await this.discoverConnectorSkillsByRole(spec.workspaceId);
     // Connector guidance is mutable by name too — `listActivatableSkills` puts it
     // in the catalog the model reads, so it is a name the model will pass.
     const connectorPool = {
@@ -3236,7 +3203,11 @@ export class Runtime {
       capability: withoutSuppressed(connectorPoolRaw.capability, suppressed),
     };
 
-    const guide = focusedGuide(connectorPool, focusedApp, excludeSkill);
+    const guide = focusedGuide(
+      connectorPool,
+      focusedApp,
+      guideSkillRef(focusedServerName, focusedSkillUri),
+    );
     focusedApp = guide.focusedApp;
     const { guideSkill } = guide;
 
@@ -3271,24 +3242,14 @@ export class Runtime {
     // Skill) and load telemetry (`skillMatch`, which also carries the phrase).
     const skill = skillMatch?.skill ?? null;
 
-    // `focusedServerName` (the BARE source name that
-    // `surfaceTools.focusedServerName` matches) is computed in `resolveFocusedApp`.
-    // A fired phrase reaches here, but only bites when the matched skill declares
-    // `allowed-tools` — that is the one input `surfaceTools` reads off it, and it
-    // moves the tools block, which precedes the messages and is the run's most
-    // expensive cache bust. `synthesizeConnectorSkill` stamps no `allowedTools`, so a
-    // server-published skill firing does not move the block; a workspace-authored
-    // one that declares the field always could, before and after this.
-    //
-    // A runtime that does not promote gets the call tool's list instead, which
+    // `focusedServerName` (the BARE source name whose tools are suggested) is
+    // computed in `resolveFocusedApp`. The run gets the call tool's list, which
     // neither the match nor the focus nor the conversation changes; the tools
     // they point to are named in the per-turn head.
-    const { tools, hasProxiedTools, callTool } = runToolSurface(allTools, skill, {
+    const { tools, callTool } = runToolSurface(allTools, skill, {
       focusedServerName,
       requestAllowedTools: spec.input.allowedTools,
-      carriedTools: carry.calledTools,
       hasFiles: carry.hasFiles,
-      promotesTools: ctx.promotesTools,
     });
 
     // Per-user preferences, with the person's effective timezone.
@@ -3373,7 +3334,6 @@ export class Runtime {
       focusedApp,
       appState,
       prefs,
-      hasProxiedTools,
       workspaceContext,
       layer3Entries,
       attended ? "chat" : "task",
@@ -3387,7 +3347,6 @@ export class Runtime {
 
     return {
       tools,
-      hasProxiedTools,
       skill: matchedSkill,
       skillMatch: composedMatch,
       alwaysOnSkills: requestContextSkills,
@@ -3742,8 +3701,8 @@ export class Runtime {
         }
       : undefined;
 
-    // The focused-app match key is the BARE source name. Tools land in the active
-    // list as `<source>__<tool>`, and `surfaceTools.focusedServerName` matches with
+    // The focused-app match key is the BARE source name. Tools are named
+    // `<source>__<tool>`, and `suggestedTools`' `focusedServerName` matches with
     // `t.name.startsWith(prefix + "__")` — so the key has to be exactly what the
     // emitted names now carry. A `ws_<id>-` prefixed key would match nothing, and
     // the failure is silent: no tool would be recognised as belonging to the
@@ -3840,7 +3799,7 @@ export class Runtime {
       });
   }
 
-  /** Assemble the per-turn `EngineConfig` (present-only `thinking` / `signal`; `toolPromotion` is set by the caller). */
+  /** Assemble the per-turn `EngineConfig` (present-only `thinking` / `signal`; `isToolEligible` is set by the caller). */
   private buildTurnEngineConfig(opts: {
     model: string;
     requestMaxIterations: number | undefined;
@@ -3904,9 +3863,9 @@ export class Runtime {
   }): ToolRouter {
     const { identityId, workspaceId, perCallWorkspaceMap, attended } = opts;
     // An unattended run's tools are its owner's limit, so they bound what the run
-    // can reach (`runToolFilter`). A chat's `allowedTools` only sets the turn-start
-    // tools: the person is present, and a hidden tool stays promotable through
-    // `nb__manage_tools`.
+    // can reach (`runToolFilter`). A chat's `allowedTools` only sets the run's
+    // listed tools: the person is present, and an unlisted tool stays callable
+    // through `nb__call_tool`.
     const isToolAllowed = attended ? undefined : runToolFilter(opts.runTools);
     return new IdentityToolRouter({
       identityId,
@@ -4093,46 +4052,6 @@ export class Runtime {
   /** Get the resolved feature flags (needed by server.ts for HTTP gate in task 007). */
   getFeatures(): ResolvedFeatures {
     return this._features;
-  }
-
-  /**
-   * Build the engine-config `toolPromotion` factory for a single agent run.
-   * Every `engine.run()` calls this so it gets its OWN promotion controls
-   * installed in the request context for the lifetime of that run. The
-   * save/restore in `registerControls` lets a nested run stack: outer
-   * installs → inner installs (saving the outer) → inner unregister restores
-   * the outer → outer unregister deletes.
-   *
-   * Without that isolation, AsyncLocalStorage propagates the outer run's
-   * `reqCtx.toolPromotion` into the inner frame, so an inner
-   * `nb__manage_tools` call would mutate the outer run's directTools while
-   * its own changes never reached its own modelTools. See the regression
-   * test in test/unit/engine.test.ts.
-   */
-  buildToolPromotionFactory(): NonNullable<EngineConfig["toolPromotion"]> {
-    const features = this._features;
-    return {
-      isToolEligible: (tool) =>
-        isToolEligibleForPromotion(tool, getRequestContext()?.identity?.orgRole, features),
-      registerControls: (controls) => {
-        const ctx = getRequestContext();
-        if (!ctx) {
-          // No request context = no place to install controls. Caller's
-          // unregister becomes a no-op; their nb__manage_tools handler
-          // hits the "no_active_run" path. Acceptable degradation.
-          return () => {};
-        }
-        const prev = ctx.toolPromotion;
-        ctx.toolPromotion = controls;
-        return () => {
-          if (prev === undefined) {
-            delete ctx.toolPromotion;
-          } else {
-            ctx.toolPromotion = prev;
-          }
-        };
-      },
-    };
   }
 
   /**
@@ -4473,28 +4392,12 @@ export class Runtime {
    * skill lived only on the `appContext`-scoped `<app-guide>` path and was
    * invisible to cross-server chats.
    *
-   * `excludeSkill` drops a single skill the caller has already composed through
-   * another channel — the entered app's primary, which rides `<app-guide>`.
-   *
-   * It is keyed by the PAIR `(serverName, uri)`, and both halves are load-
-   * bearing. The uri alone is not unique: a `skill://<path>/SKILL.md` carries
-   * no publisher, deliberately (guessing `skill://<serverName>/usage` is what
-   * missed every reverse-DNS fleet connector), so two servers publishing the
-   * same path would collide and entering one would silently drop the other's
-   * skill. The server alone is not enough either: a server publishes 0..N
-   * skills and only ONE reaches `<app-guide>`, so excluding the source would
-   * take the other N-1 with it. Passing them together is what makes the pair
-   * impossible to disagree with itself.
-   *
    * Discovery reuses `discoverServerSkills`'s 5-minute cache, so this stays
    * cheap on warm requests — including for the entered app's own source, whose
    * cache entry `resolveFocusedApp` just warmed. Per-source errors are
    * swallowed (no skill resource is the normal not-published case).
    */
-  private async loadConnectorSkills(
-    wsId: string,
-    options: { excludeSkill?: { serverName: string; uri: string } } = {},
-  ): Promise<Skill[]> {
+  private async loadConnectorSkills(wsId: string): Promise<Skill[]> {
     const registry = this._workspaceRegistries.get(wsId);
     if (!registry) return [];
 
@@ -4541,19 +4444,7 @@ export class Runtime {
     const synthesized = await Promise.all(
       candidates.map(async (name) => {
         try {
-          const discovered = await this.discoverServerSkills(wsId, name);
-          // Drop ONLY the one skill already composed elsewhere this turn (the
-          // entered app's primary, carried by `<app-guide>`) — never its whole
-          // server, and never a same-pathed skill on a DIFFERENT server. Dedup
-          // is a property of a skill, and a skill is `(publisher, path)`:
-          // excluding the source assumed one skill per server, and excluding
-          // the bare uri assumes one publisher per path. Both assumptions drop
-          // an `always` skill from a turn that needs it.
-          const exclude = options.excludeSkill;
-          const skills =
-            exclude && name === exclude.serverName
-              ? discovered.filter((s) => s.uri !== exclude.uri)
-              : discovered;
+          const skills = await this.discoverServerSkills(wsId, name);
           return skills.map((s) =>
             synthesizeConnectorSkill({
               serverName: name,
@@ -7084,11 +6975,6 @@ export class Runtime {
    * body lookup, resolving through the same workspace-walled loaders the
    * request path composes with — a skill in another workspace can neither
    * appear nor be activated here.
-   *
-   * No `excludeSkill` exclusion: the tool validates against the ACTIVATABLE
-   * union, which is a superset of any one turn's rendered catalog (an entered
-   * app's primary skill is omitted from that turn's catalog because its body
-   * already rides `<app-guide>`, but activating it by name is harmless).
    */
   async listActivatableSkills(wsId: string, userId: string | null): Promise<ActivatableSkill[]> {
     const fsCapability = partitionSkillsByRole(
@@ -7207,7 +7093,7 @@ export class Runtime {
    * toolset.
    *
    * That split is what makes a server-published skill reachable by the phrase
-   * matcher, which runs before `surfaceTools`. Discovery needs only the
+   * matcher, which runs before the run's tools are chosen. Discovery needs only the
    * workspace registry, so it runs ahead of the matcher, and the rest of the
    * turn reuses the same partition instead of re-walking the registry.
    *
@@ -7216,9 +7102,8 @@ export class Runtime {
    */
   private async discoverConnectorSkillsByRole(
     wsId: string,
-    options: { excludeSkill?: { serverName: string; uri: string } } = {},
   ): Promise<{ context: Skill[]; capability: Skill[] }> {
-    return partitionSkillsByRole(await this.loadConnectorSkills(wsId, options));
+    return partitionSkillsByRole(await this.loadConnectorSkills(wsId));
   }
 
   /**
@@ -8012,21 +7897,9 @@ function buildRunContext(
   };
 }
 
-/**
- * The context a run's tools are called in: the run's, the skills its prompt
- * carries, and, on a runtime that does not promote, that it reaches unlisted
- * tools through the call tool.
- */
-function runRequestContext(
-  reqCtx: RequestContext,
-  composedSkills: string[],
-  agentRuntime: AgentRuntime,
-): RequestContext {
-  return {
-    ...reqCtx,
-    composedSkills,
-    ...(agentRuntime.capabilities.promotesTools ? {} : { callsUnlistedTools: true as const }),
-  };
+/** The context a run's tools are called in: the run's, and the skills its prompt carries. */
+function runRequestContext(reqCtx: RequestContext, composedSkills: string[]): RequestContext {
+  return { ...reqCtx, composedSkills };
 }
 
 /**
@@ -8582,13 +8455,11 @@ function candidatesWithoutSuppressed<T extends { name: string }>(
   return suppressed.size > 0 ? candidates.filter((c) => !suppressed.has(c.name)) : candidates;
 }
 
-/** Compose the present-only `surfaceTools` options (focused server + request-allowed tools). */
 /**
- * A run's tool list and what its prompt says about the rest. A runtime that
- * promotes gets the surfaced set, with the conversation's carried tools. One
- * that does not gets the call tool's list, which neither the match, the focus
- * nor the conversation changes; the tools they point to are named in the
- * per-turn head instead. Exported for tests.
+ * A run's tool list and what its prompt says about the rest: the call tool's
+ * list, which neither the match, the focus nor the conversation changes; the
+ * tools they point to are named in the per-turn head instead. Exported for
+ * tests.
  */
 export function runToolSurface(
   allTools: ToolSchema[],
@@ -8596,24 +8467,17 @@ export function runToolSurface(
   opts: {
     focusedServerName: string | undefined;
     requestAllowedTools: string[] | undefined;
-    carriedTools: readonly string[];
     /** The conversation holds an attachment: `files__read` stays within reach. */
     hasFiles: boolean;
-    promotesTools: boolean;
   },
-): { tools: ToolSchema[]; hasProxiedTools: boolean; callTool?: CallToolInfo } {
-  const surfaceOptions = buildSurfaceOptions(opts.focusedServerName, opts.requestAllowedTools);
+): { tools: ToolSchema[]; callTool: CallToolInfo } {
+  const tools = callToolSurface(
+    allTools,
+    opts.requestAllowedTools ? { requestAllowedTools: opts.requestAllowedTools } : {},
+  );
   const fileReads = opts.hasFiles ? [FILES_READ] : [];
-  if (!opts.promotesTools) {
-    const tools = callToolSurface(allTools, surfaceOptions);
-    const suggested = suggestedTools(allTools, skill, opts.focusedServerName, tools, fileReads);
-    return { tools, hasProxiedTools: false, callTool: { suggested } };
-  }
-  const { direct, proxied } = surfaceTools(allTools, skill, {
-    ...surfaceOptions,
-    carriedTools: [...opts.carriedTools, ...fileReads],
-  });
-  return { tools: direct, hasProxiedTools: proxied.length > 0 };
+  const suggested = suggestedTools(allTools, skill, opts.focusedServerName, tools, fileReads);
+  return { tools, callTool: { suggested } };
 }
 
 /** Which skill `<app-guide>` carries: its server and its URI. */
@@ -8625,8 +8489,7 @@ function guideSkillRef(
 }
 
 /**
- * The open app's guide skill, when the connector pool still holds it (a run
- * that uses the call tool excludes nothing from the pool). An always-on guide is
+ * The open app's guide skill, when the connector pool holds it. An always-on guide is
  * in the system prompt already, so the app's section points there. A guide
  * loaded on demand rides `<app-guide>` this turn, so it is returned to be kept
  * from every other channel.
@@ -8645,16 +8508,6 @@ function focusedGuide(
     return { focusedApp: { ...rest, guideInSystemPrompt: true }, guideSkill: undefined };
   }
   return { focusedApp, guideSkill: pool.capability.find(isGuide) };
-}
-
-function buildSurfaceOptions(
-  focusedServerName: string | undefined,
-  requestAllowedTools: string[] | undefined,
-): { focusedServerName?: string; requestAllowedTools?: string[] } {
-  return {
-    ...(focusedServerName ? { focusedServerName } : {}),
-    ...(requestAllowedTools ? { requestAllowedTools } : {}),
-  };
 }
 
 /**

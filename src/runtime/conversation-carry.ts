@@ -1,21 +1,17 @@
 /**
  * What a conversation has already brought into context, read from its history
- * (ADR-0066). The run door feeds it to trigger matching and tool surfacing so a
- * turn's tools and composed skill never shrink from the last turn's: the request
- * prefix changes only when something is added.
+ * (ADR-0066). The run door feeds it to trigger matching, so a turn's composed
+ * skill never drops from the last turn's, and to the tools it suggests.
  *
  * Both are derived from the recorded history, which only grows, so they need no
  * state of their own. A compaction folds older messages into a summary and so
  * drops what they carried; it rewrites the prefix anyway.
  */
 import type { StoredMessage } from "../conversation/types.ts";
-import { unwrapCall } from "../execution/call-tool.ts";
 
 export interface ConversationCarry {
   /** The text of each user message, oldest first. */
   userTexts: string[];
-  /** Every tool name an assistant message called, in first-call order. */
-  calledTools: string[];
   /**
    * Whether any user message holds an attachment (`metadata.files` or a
    * `resource_link`). From then on the conversation keeps `files__read` within
@@ -28,17 +24,13 @@ export function conversationCarry(
   history: readonly StoredMessage[] | undefined,
 ): ConversationCarry {
   const userTexts: string[] = [];
-  const called = new Set<string>();
   for (const message of history ?? []) {
-    if (!Array.isArray(message.content)) continue;
+    if (message.role !== "user" || !Array.isArray(message.content)) continue;
     for (const part of message.content) {
-      if (message.role === "user" && part.type === "text") userTexts.push(part.text);
-      if (message.role === "assistant" && part.type === "tool-call") {
-        called.add(unwrapCall(part.toolName, part.input).name);
-      }
+      if (part.type === "text") userTexts.push(part.text);
     }
   }
-  return { userTexts, calledTools: [...called], hasFiles: (history ?? []).some(holdsFile) };
+  return { userTexts, hasFiles: (history ?? []).some(holdsFile) };
 }
 
 /** Whether a user message carries an attachment: recorded files, or a `resource_link`. */

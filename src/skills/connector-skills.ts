@@ -409,8 +409,8 @@ export interface ConnectorSkillInput {
  * skill DECLARES:
  *  - `dynamic` (the default when none is declared): tool-affined to the tools
  *    it declares, prefixed `<serverName>__` ({@link connectorToolAffinity}), or
- *    to `<serverName>__*` when it declares none. It is delivered when a
- *    matching tool is promoted, or before the first call to one (ADR-0053).
+ *    to `<serverName>__*` when it declares none. It is delivered before
+ *    the first call to a matching tool (ADR-0053).
  *  - `always`: composed into the always-on context channel every turn (routed
  *    there by `partitionSkillsByRole`). `toolAffinity` is still stamped but
  *    unused on this path — the context channel is unconditional.

@@ -43,8 +43,8 @@ import { approxTokens } from "./tokens.ts";
  * The first three come from a `skills.loaded` entry's own `loadedBy` and name
  * the *selection* that put it in the prompt. The rest are whole channels:
  * `before_call` is a bound skill delivered while the engine held the first
- * call to its tool, `tool_use` is one delivered after a call that ran or on a
- * promotion, and `activation` is the model asking for a catalog entry by name.
+ * call to its tool, `tool_use` is one delivered after a call that ran or a
+ * read of its tool's instructions, and `activation` is the model asking for a catalog entry by name.
  *
  * Deliberately has no `forced` member. The design reserves a
  * catalog-activation forcing path (the harness auto-activating on a matched

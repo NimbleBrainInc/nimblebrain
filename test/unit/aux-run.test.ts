@@ -19,7 +19,6 @@ function answering(answer: string, opts: { reported?: string; ownModel?: string 
   const runtime: AgentRuntime = {
     id: "worker",
     capabilities: {
-      promotesTools: false,
       ...(opts.ownModel ? { ownModel: opts.ownModel } : {}),
     },
     async execute(run: ResolvedRun, io: RunIO) {
@@ -194,7 +193,7 @@ describe("a failed internal run", () => {
   test("counts in nb_agent_runtime_failures_total under its source", async () => {
     const runtime: AgentRuntime = {
       id: "worker",
-      capabilities: { promotesTools: false },
+      capabilities: {},
       async execute(run, io) {
         io.events.emit({
           type: "run.error",

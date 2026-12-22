@@ -17,7 +17,7 @@ import {
 } from "../../../src/run/types.ts";
 import { McpSource } from "../../../src/tools/mcp-source.ts";
 import { ToolRegistry } from "../../../src/tools/registry.ts";
-import { surfaceTools } from "../../../src/tools/surfacing.ts";
+import { suggestedTools } from "../../../src/tools/surfacing.ts";
 
 describe("toolVisibility", () => {
   test("absent means both, the spec's default", () => {
@@ -121,8 +121,8 @@ describe("a connector's app-only tool", () => {
     registry.addSource(source);
 
     const all = await registry.availableTools();
-    const { direct, proxied } = surfaceTools(all, null);
-    const surfaced = [...direct, ...proxied].map((t) => t.name);
+    // The names a run is offered for the app in focus.
+    const surfaced = suggestedTools(all, null, "dash", []);
     expect(surfaced).not.toContain("dash__refresh");
     expect(surfaced).toContain("dash__report");
 

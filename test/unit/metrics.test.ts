@@ -1,6 +1,6 @@
-import { afterAll, describe, expect, it, spyOn } from "bun:test";
+import { afterAll, describe, expect, it } from "bun:test";
 import type { Counter } from "prom-client";
-import { MAX_TRACKED_RUNS, MetricsEventSink } from "../../src/adapters/metrics-events.ts";
+import { MetricsEventSink } from "../../src/adapters/metrics-events.ts";
 import {
   connectorCrashedTotal,
   connectorUnhealthy,
@@ -12,9 +12,7 @@ import {
   recordLlmUsage,
   registerConnectorHealthGauge,
   toolCallsTotal,
-  toolPromotionsTotal,
 } from "../../src/api/metrics.ts";
-import { log } from "../../src/observability/log.ts";
 import { CUT_OFF_FINISH_RAW } from "../../src/run/types.ts";
 import { runWithRequestContext } from "../../src/runtime/request-context.ts";
 import type { ConnectorHealth } from "../../src/tools/health-monitor.ts";
@@ -112,7 +110,7 @@ describe("recordLlmUsage", () => {
 });
 
 describe("MetricsEventSink", () => {
-  it("records main-loop tokens, tool outcomes, and promotions", async () => {
+  it("records main-loop tokens and tool outcomes", async () => {
     const sink = new MetricsEventSink();
     const fresh = { direction: "input", kind: "fresh", source: "main", model: "tm-sink" };
 
@@ -161,64 +159,6 @@ describe("MetricsEventSink", () => {
     expect((await read(toolCallsTotal, { ok: "true", door: "mcp" })) - before.mcp).toBe(1);
     expect((await read(toolCallsTotal, { ok: "true", door: "app" })) - before.app).toBe(1);
     expect((await read(toolCallsTotal, { ok: "true", door: "shell" })) - before.shell).toBe(0);
-  });
-
-  it("labels promotions used=true when the promoted tool is called, false otherwise", async () => {
-    const sink = new MetricsEventSink();
-    const beforeTrue = await read(toolPromotionsTotal, { used: "true" });
-    const beforeFalse = await read(toolPromotionsTotal, { used: "false" });
-
-    // Run 1: promote two tools, call only one, then finish.
-    sink.emit({ type: "tool.promoted", data: { runId: "r1", toolName: "used-tool" } });
-    sink.emit({ type: "tool.promoted", data: { runId: "r1", toolName: "unused-tool" } });
-    sink.emit(
-      engineEvent("tool.done", toolDonePayload({ runId: "r1", name: "used-tool", ok: true })),
-    );
-    // Nothing should be counted until the run terminates.
-    expect((await read(toolPromotionsTotal, { used: "true" })) - beforeTrue).toBe(0);
-    sink.emit(runDone("r1"));
-
-    expect((await read(toolPromotionsTotal, { used: "true" })) - beforeTrue).toBe(1);
-    expect((await read(toolPromotionsTotal, { used: "false" })) - beforeFalse).toBe(1);
-  });
-
-  it("does not double-count or leak across interleaved runs; run.error finalizes too", async () => {
-    const sink = new MetricsEventSink();
-    const beforeFalse = await read(toolPromotionsTotal, { used: "false" });
-
-    // Interleaved runs, neither tool called; one ends via run.error.
-    sink.emit({ type: "tool.promoted", data: { runId: "rA", toolName: "tA" } });
-    sink.emit({ type: "tool.promoted", data: { runId: "rB", toolName: "tB" } });
-    sink.emit(runDone("rA"));
-    sink.emit(runError("rB"));
-    // A second terminator for an already-finalized run is a no-op.
-    sink.emit(runDone("rA"));
-
-    expect((await read(toolPromotionsTotal, { used: "false" })) - beforeFalse).toBe(2);
-  });
-
-  it("warns (not silently) and drops the oldest run when the tracked-run cap is exceeded", async () => {
-    const sink = new MetricsEventSink();
-    const warnings: string[] = [];
-    const warnSpy = spyOn(log, "warn").mockImplementation((msg?: unknown) => {
-      warnings.push(String(msg));
-    });
-    try {
-      const before = await read(toolPromotionsTotal, { used: "false" });
-      // The first run is the oldest, so it's evicted once the cap is exceeded.
-      sink.emit({ type: "tool.promoted", data: { runId: "evict-me", toolName: "t" } });
-      for (let i = 0; i <= MAX_TRACKED_RUNS; i++) {
-        sink.emit({ type: "tool.promoted", data: { runId: `filler-${i}`, toolName: "t" } });
-      }
-      // Its terminator now finds no state → no sample recorded (the loss the
-      // warn surfaces).
-      sink.emit(runDone("evict-me"));
-
-      expect((await read(toolPromotionsTotal, { used: "false" })) - before).toBe(0);
-      expect(warnings.some((w) => w.includes("evict-me"))).toBe(true);
-    } finally {
-      warnSpy.mockRestore();
-    }
   });
 
   it("ignores events it doesn't track", async () => {

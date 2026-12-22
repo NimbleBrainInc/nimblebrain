@@ -8,12 +8,6 @@ export declare const PlatformToolCatalog: {
         readonly about: {
             readonly input: import("@sinclair/typebox").TObject<{}>;
         };
-        readonly manage_tools: {
-            readonly input: import("@sinclair/typebox").TObject<{
-                add: import("@sinclair/typebox").TOptional<import("@sinclair/typebox").TArray<import("@sinclair/typebox").TString>>;
-                remove: import("@sinclair/typebox").TOptional<import("@sinclair/typebox").TArray<import("@sinclair/typebox").TString>>;
-            }>;
-        };
         readonly use_skill: {
             readonly input: import("@sinclair/typebox").TObject<{
                 name: import("@sinclair/typebox").TString;

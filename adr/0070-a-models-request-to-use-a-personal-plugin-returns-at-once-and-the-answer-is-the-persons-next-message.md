@@ -1,6 +1,6 @@
 # 0070. A model's request to use a personal plugin returns at once, and the answer is the person's next message
 
-- Status: Accepted
+- Status: Accepted; amended by ADR-0088 (no runtime promotes tools, and `nb__manage_tools` is gone)
 - Date: 2026-11-19
 - Serves: secure RBAC
 

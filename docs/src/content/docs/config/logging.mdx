@@ -89,12 +89,6 @@ Only workspace-level events are written to this log; conversation streaming even
 {"ts":"2026-03-25T14:30:02.000Z","event":"skill.created","id":"/skills/triage/SKILL.md","name":"triage","scope":"workspace"}
 ```
 
-**`tool.promoted`, `tool.released`** — A tool entered or left the active tool set. Carry the `runId` and `toolName`.
-
-```json
-{"ts":"2026-03-25T14:30:04.000Z","event":"tool.promoted","runId":"abc123","toolName":"postgres__query"}
-```
-
 **`bridge.tool.done`** — A tool call made outside an agent run completed: one line per call, with the tool `name`, `ok`, `ms`, the caller's `userId` and the `workspaceId`. `via` names the door: `shell` for the web app's own calls, `app` for an app view, `mcp` for an outside MCP client at `/mcp/<wsId>`, which also carries its self-reported `clientName` when it gives one. A call that only asked the client for input is recorded once, when its retry completes. When the tool reported what the call used, the line carries it as `usage`: one entry per meter, as the server sent it (see [Usage ledger](#usage-ledger)).
 
 **`http.error`** — An HTTP-level error surfaced in the workspace.

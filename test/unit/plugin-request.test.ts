@@ -21,7 +21,6 @@ import type { OrchestratorRuntime } from "../../src/orchestrator/route.ts";
 import { PermissionStore } from "../../src/permissions/permission-store.ts";
 import type { PluginRequestOutput } from "../../src/platform/schemas/plugins.ts";
 import { extractText } from "../../src/run/content-helpers.ts";
-import type { ToolPromotionControls } from "../../src/run/types.ts";
 import { IdentityToolRouter } from "../../src/runtime/identity-tool-router.ts";
 import { type RequestContext, runWithRequestContext } from "../../src/runtime/request-context.ts";
 import type { Runtime } from "../../src/runtime/runtime.ts";
@@ -251,18 +250,9 @@ describe("nb__request_plugin", () => {
     );
     expect(await permissions.getConnectorGrants(ALICE.id, "granola")).toEqual([]);
   });
-
-  test("nb__manage_tools no longer takes a request: it only adds and removes", async () => {
-    const systemTools = await createSystemTools(() => new ToolRegistry(), { runtime });
-    const result = await runWithRequestContext(chatContext(ALICE), () =>
-      systemTools.execute("manage_tools", { request_plugin: "granola" }),
-    );
-    expect(result.isError).toBe(true);
-    expect(result.structuredContent?.pluginRequest).toBeUndefined();
-  });
 });
 
-/** What an `add` or a direct call returns for a plugin of the caller's that is off here. */
+/** What a direct call returns for a plugin of the caller's that is off here. */
 const ASK_GRANOLA =
   'Granola is your plugin but isn\'t turned on in this workspace. To use it, call nb__request_plugin with `{"plugin": "granola"}` yourself. That shows the person a one-click **Use here**. It is already theirs, so do not send them to the Plugins page.';
 
@@ -295,34 +285,6 @@ describe("a name of the caller's plugin that is off here", () => {
       );
       expect(text).toBeNull();
     }
-  });
-
-  test("nb__manage_tools add: the not-found item says how to ask; other failures stay generic", async () => {
-    const notFound = (toolName: string) => ({
-      ok: false,
-      toolName,
-      changed: false,
-      reason: "not_found",
-      message: `${toolName} was not found in the current tool registry.`,
-    });
-    const controls: ToolPromotionControls = {
-      addTool: async (toolName) => notFound(toolName),
-      removeTool: (toolName) => notFound(toolName),
-    };
-    const systemTools = await createSystemTools(() => new ToolRegistry(), {
-      runtime,
-      toolPromotionCtx: controls,
-    });
-    const result = await runWithRequestContext(chatContext(ALICE), () =>
-      systemTools.execute("manage_tools", {
-        add: ["my_granola__list_notes", "my_notion__search", "crm__search"],
-      }),
-    );
-    const text = extractText(result.content);
-    expect(text).toContain(`add my_granola__list_notes: ${ASK_GRANOLA}`);
-    expect(text).toContain("add my_notion__search: my_notion__search was not found");
-    expect(text).toContain("add crm__search: crm__search was not found");
-    expect(text).not.toContain("Notion");
   });
 
   describe("a direct call through the router", () => {

@@ -1,7 +1,7 @@
 /**
- * The call tool as the tool projection serves it to an agent whose runtime does
- * not promote tools: the list it serves, the read rule over MCP, parallel first
- * calls, and what the run records.
+ * The call tool as the tool projection serves it to an agent: the list it
+ * serves, the read rule over MCP, parallel first calls, and what the run
+ * records.
  */
 
 import { describe, expect, test } from "bun:test";
@@ -35,7 +35,6 @@ const search = schema("nb__search", {
 const listed = schema("crm__list");
 const deleteAll = schema("crm__delete_all");
 const appOnly = schema("crm__approve", { meta: { ui: { visibility: ["app"] } } });
-const manage = schema("nb__manage_tools");
 
 interface Harness {
   projection: ToolProjection;
@@ -57,7 +56,7 @@ async function open(
   const ran: ToolCall[] = [];
   const events: EngineEvent[] = [];
   const observed: ToolCall[] = [];
-  const router = new StaticToolRouter([search, listed, deleteAll, appOnly, manage], (call) => {
+  const router = new StaticToolRouter([search, listed, deleteAll, appOnly], (call) => {
     ran.push(call);
     if (call.name === "nb__search" && opts.searchAnswer) return opts.searchAnswer();
     return { content: [{ type: "text", text: `${call.name} ran` }], isError: false };
@@ -65,7 +64,7 @@ async function open(
   const projection = await openToolProjection({
     runId: "run_ct",
     router,
-    tools: [CALL_TOOL, search, listed, manage],
+    tools: [CALL_TOOL, search, listed],
     ...(opts.eligible ? { isToolEligible: opts.eligible } : {}),
     events: { emit: (e) => events.push(e) },
     observer: { callStarting: (c) => observed.push(c) },
@@ -183,10 +182,10 @@ describe("the call tool over the projection", () => {
     }
   });
 
-  test("refuses an app-only tool, an ineligible one, nb__manage_tools and itself", async () => {
+  test("refuses an app-only tool, an ineligible one and itself", async () => {
     const h = await open({ eligible: (t) => t.name !== "crm__delete_all" });
     try {
-      for (const name of ["crm__approve", "crm__delete_all", "nb__manage_tools", CALL_TOOL_NAME]) {
+      for (const name of ["crm__approve", "crm__delete_all", CALL_TOOL_NAME]) {
         const out = await h.call(CALL_TOOL_NAME, { name, arguments: {} }, "m1");
         expect(out.isError).toBe(true);
         expect(out.text.startsWith(name)).toBe(true);

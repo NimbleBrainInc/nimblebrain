@@ -38,14 +38,6 @@ export interface RuntimeCapabilities {
    */
   modelCredential?: "session" | "process";
   /**
-   * The runtime starts a run with the door's surfaced tools (`ResolvedRun.tools`)
-   * and lets the model add a proxied one with `nb__manage_tools`. Without it,
-   * the run gets a fixed list (the kernel tools and `nb__call_tool`) and calls
-   * every other tool it may call through `nb__call_tool`, so its list, and the
-   * agent's cached prompt, never change during a conversation (ADR-0080).
-   */
-  promotesTools: boolean;
-  /**
    * The model id the runtime's runs are recorded under, for an agent that
    * brings its own access to models (a vendor's CLI signed in to a person's
    * subscription), which bills its calls elsewhere: the catalog has no rates
@@ -85,13 +77,13 @@ export interface ResolvedRun {
    */
   messages: Message[];
   /**
-   * The tools the model is sent at the start of the run: the surfaced set when
-   * the runtime promotes, else the fixed list with `nb__call_tool`.
+   * The tools the model is sent: the fixed list with `nb__call_tool`, through
+   * which it calls every other tool it may (ADR-0080).
    */
   tools: ToolSchema[];
   /**
    * The run's model, limits, thinking and cancellation signal, plus its tool
-   * policy (`hooks`, `toolPromotion`, the supervisor, bound skills). A runtime
+   * policy (`hooks`, `isToolEligible`, the supervisor, bound skills). A runtime
    * reads `model`, `maxIterations`,
    * `maxInputTokens`, `maxOutputTokens`, `thinking` and `signal`; of the
    * policy, only what applies at the tool boundary reaches it

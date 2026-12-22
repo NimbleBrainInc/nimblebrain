@@ -27,7 +27,6 @@ import { coerceAndValidateToolInput } from "../../../src/execution/tool-call.ts"
 import { compactionSummaryMessages, summarizeMessages } from "../../../src/history/compaction.ts";
 import { reconstructMessages } from "../../../src/history/event-reconstructor.ts";
 import { TOOL_SCHEMA_TOO_LARGE, type ToolSchema } from "../../../src/run/types.ts";
-import { conversationCarry } from "../../../src/runtime/conversation-carry.ts";
 
 const deleteAll: ToolSchema = {
   name: "crm__delete_all",
@@ -76,11 +75,9 @@ describe("unwrapCall", () => {
 });
 
 describe("parseCallTool", () => {
-  test("refuses itself and nb__manage_tools as the tool to call", () => {
-    for (const name of [CALL_TOOL_NAME, "nb__manage_tools"]) {
-      const parsed = parseCallTool({ name });
-      expect("refusal" in parsed && text(parsed.refusal)).toContain("cannot be called through");
-    }
+  test("refuses itself as the tool to call", () => {
+    const parsed = parseCallTool({ name: CALL_TOOL_NAME });
+    expect("refusal" in parsed && text(parsed.refusal)).toContain("cannot be called through");
   });
 
   test("accepts arguments sent as JSON text, and no arguments at all", () => {
@@ -302,9 +299,8 @@ describe("a saved call through the call tool", () => {
     expect(call).toMatchObject({ name: "crm__create_contact", input: { name: "Ada" } });
   });
 
-  test("carry and the compaction transcript read the tool it reached", async () => {
+  test("the compaction transcript reads the tool it reached", async () => {
     const messages = reconstructMessages(savedRun());
-    expect(conversationCarry(messages).calledTools).toEqual(["crm__create_contact"]);
     let transcript = "";
     await summarizeMessages(async (req) => {
       transcript = req.text;

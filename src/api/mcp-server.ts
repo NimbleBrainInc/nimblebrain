@@ -377,7 +377,7 @@ function createHandlers(
       tools: all
         // A tool without "model" in its `ui.visibility` is left out of an
         // agent's tool list (MCP Apps), this surface included (mirrors
-        // `surfaceTools` on the chat path). An agent's `tools/call` that names
+        // `callToolSurface` on the chat path). An agent's `tools/call` that names
         // one is refused too (`assertAgentMayCall`); only an app's call reaches it.
         .filter(isModelVisible)
         .filter((t) => isToolEnabled(t.name, features))

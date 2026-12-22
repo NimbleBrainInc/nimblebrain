@@ -18,7 +18,7 @@ const deps = (over: Partial<AgentRuntimeDeps> = {}): AgentRuntimeDeps => ({
 function stubRuntime(id: string): AgentRuntime {
   return {
     id,
-    capabilities: { promotesTools: false },
+    capabilities: {},
     execute: () => Promise.reject(new Error("not run")),
   };
 }

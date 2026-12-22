@@ -262,7 +262,7 @@ describe("connector-skill adapter — end-to-end", () => {
   });
 
   it("does NOT load the connector skill when none of its tools are active", async () => {
-    // No tools allowed → activeTools is empty after surfaceTools filters.
+    // No tools allowed → the run lists none of the connector's tools.
     // Connector skill is `tool_affined` to ai-nimblebrain-test-mcp__* and must NOT load.
     const chat = await runtime.chat({
       identity: DEV_IDENTITY,

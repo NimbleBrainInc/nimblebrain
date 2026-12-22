@@ -153,7 +153,7 @@ export const SkillsLoadingLogInput = Type.Object({
           "Filter to one loading channel. `always`/`tool_affinity`/`trigger` composed into " +
           "the system prompt; `before_call` is a skill bound to a tool, delivered while the " +
           "first call to that tool was held; `tool_use` is one delivered after a call that ran " +
-          "or on a promotion; `activation` is the model loading a Skill Catalog entry by name.",
+          "or a read of its tool's instructions; `activation` is the model loading a Skill Catalog entry by name.",
       },
     ),
   ),

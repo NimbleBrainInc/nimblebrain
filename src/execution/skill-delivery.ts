@@ -7,7 +7,7 @@
  * Guidance is delivered ONCE into the conversation history, never into the
  * cached system prefix, before the call it governs runs. The first call to a
  * bound tool is held ({@link SkillDelivery.hold}) until the body has been read,
- * unless a promotion already delivered it; a call that runs anyway (a read its
+ * unless it was already delivered; a call that runs anyway (a read its
  * server's default binding does not hold, a hook rename) gets the guidance
  * after it ({@link SkillDelivery.claimFor}). Each delivered body is recorded as
  * `connector.skill.injected`. The engine and replay both place it inside the
@@ -61,9 +61,9 @@ export interface SkillDeliveryOptions {
 /**
  * The run's skill-delivery state: which bound skills have reached the model
  * (or are on their way), which are queued for this iteration's delivery, and
- * which have already held a call. One per run, shared by the promotion path,
- * the per-call hold, and the after-call delivery, so the three can never
- * disagree about what is delivered.
+ * which have already held a call. One per run, shared by the per-call hold and
+ * the after-call delivery, so the two can never disagree about what is
+ * delivered.
  */
 export interface SkillDelivery {
   /**
@@ -82,8 +82,8 @@ export interface SkillDelivery {
   ): Promise<ToolResult | null>;
   /**
    * Claim every undelivered skill bound to `toolName` for this iteration's
-   * delivery: for a promoted tool (its guidance lands ahead of any call it
-   * makes), and for a call that ran without being held. Synchronous between
+   * delivery: for a tool whose instructions the model read (its guidance lands
+   * ahead of any call it makes), and for a call that ran without being held. Synchronous between
    * the check and the claim, so parallel calls cannot both claim one skill.
    */
   claimFor(toolName: string): void;
