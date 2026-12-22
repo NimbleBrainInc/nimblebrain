@@ -2,13 +2,13 @@ import { describe, expect, it } from "bun:test";
 import { Hono } from "hono";
 import { errorLog } from "../../../src/api/middleware/error-log.ts";
 import type { AppEnv } from "../../../src/api/types.ts";
-import type { EngineEvent, EventSink } from "../../../src/run/types.ts";
-import { firstPayloadOf } from "../../helpers/engine-events.ts";
+import type { EventSink, RunEvent } from "../../../src/run/types.ts";
+import { firstPayloadOf } from "../../helpers/run-events.ts";
 
 /** Collects emitted events for assertion. */
-function collectingSink(): { events: EngineEvent[]; sink: EventSink } {
-  const events: EngineEvent[] = [];
-  return { events, sink: { emit: (e: EngineEvent) => events.push(e) } };
+function collectingSink(): { events: RunEvent[]; sink: EventSink } {
+  const events: RunEvent[] = [];
+  return { events, sink: { emit: (e: RunEvent) => events.push(e) } };
 }
 
 function appWith(sink: EventSink): Hono<AppEnv> {

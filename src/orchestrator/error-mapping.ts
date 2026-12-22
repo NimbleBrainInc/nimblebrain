@@ -1,5 +1,5 @@
 /**
- * Map orchestrator errors to engine-shaped `ToolResult`s.
+ * Map orchestrator errors to run-shaped `ToolResult`s.
  *
  * `routeToolCall` throws a small, deliberate set of classes (see `./route.ts`).
  * Tool routers that compose `routeToolCall` and surface results to the engine

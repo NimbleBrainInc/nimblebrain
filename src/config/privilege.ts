@@ -1,4 +1,4 @@
-import type { EngineHooks, EventSink, ToolCall } from "../run/types.ts";
+import type { EventSink, RunHooks, ToolCall } from "../run/types.ts";
 import type { ResolvedFeatures } from "./features.ts";
 
 /** Gate for confirming privileged tool calls. */
@@ -78,7 +78,7 @@ export function createPrivilegeHook(
   gate: ConfirmationGate,
   eventSink: EventSink,
   features?: ResolvedFeatures,
-): NonNullable<EngineHooks["beforeToolCall"]> {
+): NonNullable<RunHooks["beforeToolCall"]> {
   const privilegedTools = buildPrivilegedTools(features);
   return async (call: ToolCall) => {
     const entry = privilegedTools.get(call.name);

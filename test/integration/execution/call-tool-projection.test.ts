@@ -14,8 +14,8 @@ import {
 } from "../../../src/execution/call-tool.ts";
 import { openToolProjection, type ToolProjection } from "../../../src/execution/tool-projection.ts";
 import {
-  type EngineEvent,
   MODEL_MESSAGE_ID_META_KEY,
+  type RunEvent,
   TOOL_SCHEMA_PENDING,
   type ToolCall,
   type ToolResult,
@@ -40,7 +40,7 @@ interface Harness {
   projection: ToolProjection;
   client: Client;
   ran: ToolCall[];
-  events: EngineEvent[];
+  events: RunEvent[];
   observed: ToolCall[];
   call(
     name: string,
@@ -54,7 +54,7 @@ async function open(
   opts: { eligible?: (t: ToolSchema) => boolean; searchAnswer?: () => ToolResult } = {},
 ): Promise<Harness> {
   const ran: ToolCall[] = [];
-  const events: EngineEvent[] = [];
+  const events: RunEvent[] = [];
   const observed: ToolCall[] = [];
   const router = new StaticToolRouter([search, listed, deleteAll, appOnly], (call) => {
     ran.push(call);

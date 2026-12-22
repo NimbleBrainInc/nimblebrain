@@ -13,7 +13,7 @@ import { afterEach, describe, expect, jest, test } from "bun:test";
 import { NoopEventSink } from "../../../src/adapters/noop-events.ts";
 import { RESOURCE_SOURCE_META_KEY as RUNTIME_META_KEY } from "../../../src/api/mcp-server.ts";
 import { serverNotificationsRelayedTotal } from "../../../src/api/metrics.ts";
-import type { EngineEvent, EventSink } from "../../../src/run/types.ts";
+import type { EventSink, RunEvent } from "../../../src/run/types.ts";
 import { createWorkspaceRegistry } from "../../../src/runtime/workspace-runtime.ts";
 import { defineInProcessApp, type InProcessResource } from "../../../src/tools/in-process-app.ts";
 import type { McpSource } from "../../../src/tools/mcp-source.ts";
@@ -32,7 +32,7 @@ import {
   RELAYED_TO_VIEWS,
   serverCapabilities,
 } from "../../../web/src/bridge/relayed-notifications.ts";
-import { payloadsOf } from "../../helpers/engine-events.ts";
+import { payloadsOf } from "../../helpers/run-events.ts";
 
 const WS = "ws_0123456789abcdef";
 const OTHER_WS = "ws_fedcba9876543210";
@@ -52,8 +52,8 @@ async function startResourceSource(name: string): Promise<McpSource> {
 /** Notifications cross the in-memory transport pair on a later tick. */
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
-function recordingSink(): { sink: EventSink; events: EngineEvent[] } {
-  const events: EngineEvent[] = [];
+function recordingSink(): { sink: EventSink; events: RunEvent[] } {
+  const events: RunEvent[] = [];
   return { sink: { emit: (event) => events.push(event) }, events };
 }
 
@@ -274,7 +274,7 @@ describe("createWorkspaceRegistry — the relay", () => {
 describe("createServerNotificationRelay — the host sets the rate", () => {
   function relayInto(): {
     relay: ReturnType<typeof createServerNotificationRelay>;
-    events: EngineEvent[];
+    events: RunEvent[];
   } {
     const { sink, events } = recordingSink();
     return { relay: createServerNotificationRelay(WS, sink), events };

@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { EngineEvent } from "../../../src/run/types.ts";
+import type { RunEvent } from "../../../src/run/types.ts";
 import type { CredentialStore } from "../../../src/tools/credential-store.ts";
 import {
   hasMcpOAuthTokens,
@@ -20,7 +20,7 @@ const USER = { type: "user", userId: "usr_alice" } as const;
 
 let workDir: string;
 let store: CredentialStore;
-let events: EngineEvent[];
+let events: RunEvent[];
 
 beforeEach(() => {
   workDir = mkdtempSync(join(tmpdir(), "nb-oauth-records-"));

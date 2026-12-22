@@ -209,7 +209,7 @@ packages/
 
 | File | Start here when... |
 |------|-------------------|
-| `src/run/types.ts` | Core interfaces: ToolRouter, EventSink, EngineEvent (the kernel's shared vocabulary) |
+| `src/run/types.ts` | Core interfaces: ToolRouter, EventSink, RunEvent (the kernel's shared vocabulary) |
 | `src/runtime/runtime.ts` | Orchestration: `Runtime.start()` → `runtime.chat()` |
 | `Runtime.startRun` (same file) | **The run-start door.** Every agent run is established here — membership gate, tool set, prompt, budget, sinks, agent runtime — whatever woke it. `chat()` and `executeTask()` are thin adapters onto it |
 | `src/runtime/run-worker.ts` | The run worker: what the bound tasks contract says is due, run through the door |

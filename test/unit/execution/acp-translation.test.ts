@@ -11,7 +11,7 @@ import {
 } from "../../../src/execution/acp/run-recorder.ts";
 import { transcriptPrompt, userMessageToPrompt } from "../../../src/execution/acp/transcript.ts";
 import type { ResolvedRun } from "../../../src/execution/types.ts";
-import { type EngineEvent, PROVIDER_METADATA_META_KEY } from "../../../src/run/types.ts";
+import { PROVIDER_METADATA_META_KEY, type RunEvent } from "../../../src/run/types.ts";
 import { TelemetryManager } from "../../../src/telemetry/manager.ts";
 import { PostHogEventSink } from "../../../src/telemetry/posthog-sink.ts";
 import { costBreakdown } from "../../../src/usage/cost.ts";
@@ -31,7 +31,7 @@ const ask: Message = { role: "user", content: [{ type: "text", text: "hi" }] };
 
 describe("run recorder", () => {
   function recorded() {
-    const events: EngineEvent[] = [];
+    const events: RunEvent[] = [];
     const summaries: { model: string; inputTokens: number }[] = [];
     const recorder = createAcpRunRecorder(run([ask]), {
       events: { emit: (e) => events.push(e) },
@@ -88,7 +88,7 @@ describe("run recorder", () => {
       toolName: "lookup",
       input: JSON.stringify({ q: id }),
     });
-    const segmentsOf = (events: EngineEvent[]) =>
+    const segmentsOf = (events: RunEvent[]) =>
       events.flatMap((e) => (e.type === "llm.done" ? [e.data] : []));
     const think = (recorder: ReturnType<typeof recorded>["recorder"]) => {
       recorder.update({
@@ -400,7 +400,7 @@ describe("run recorder", () => {
     }) as const;
   const message = (text: string) =>
     ({ sessionUpdate: "agent_message_chunk", content: { type: "text", text } }) as const;
-  const contentOf = (events: EngineEvent[]) =>
+  const contentOf = (events: RunEvent[]) =>
     events.flatMap((e) => (e.type === "llm.done" ? [e.data.content] : []));
   const signature = { anthropic: { signature: "sig_1" } };
 
@@ -544,7 +544,7 @@ describe("run recorder", () => {
   });
 
   test("records the wall time an agent reports for each call, and 0 for one it did not time", () => {
-    const events: EngineEvent[] = [];
+    const events: RunEvent[] = [];
     const summaries: { model: string; llmMs: number }[] = [];
     const recorder = createAcpRunRecorder(run([ask]), {
       events: { emit: (e) => events.push(e) },

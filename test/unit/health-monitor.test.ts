@@ -1,10 +1,10 @@
 import { describe, expect, it, spyOn } from "bun:test";
-import type { EngineEvent, EventSink } from "../../src/run/types.ts";
+import type { EventSink, RunEvent } from "../../src/run/types.ts";
 import { createFakeClock } from "../../src/scheduling/fake-clock.ts";
 import { createScheduler } from "../../src/scheduling/scheduler.ts";
 import { HealthMonitor } from "../../src/tools/health-monitor.ts";
 import type { McpSource } from "../../src/tools/mcp-source.ts";
-import { payloadsOf } from "../helpers/engine-events.ts";
+import { payloadsOf } from "../helpers/run-events.ts";
 import { stub } from "../helpers/stub.ts";
 
 interface MockControls {
@@ -53,17 +53,17 @@ function makeMockSource(name: string): McpSource & MockControls {
   return mock;
 }
 
-function makeEventCollector(): EventSink & { events: EngineEvent[] } {
-  const events: EngineEvent[] = [];
+function makeEventCollector(): EventSink & { events: RunEvent[] } {
+  const events: RunEvent[] = [];
   return {
     events,
-    emit(event: EngineEvent) {
+    emit(event: RunEvent) {
       events.push(event);
     },
   };
 }
 
-function eventNames(collector: { events: EngineEvent[] }): string[] {
+function eventNames(collector: { events: RunEvent[] }): string[] {
   return payloadsOf(collector.events, "connector.health").map((d) => d.event);
 }
 

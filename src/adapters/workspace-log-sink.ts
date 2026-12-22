@@ -1,10 +1,10 @@
 import { appendFileSync, mkdirSync, readdirSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { log } from "../observability/log.ts";
-import type { EngineEvent, EngineEventType, EventSink } from "../run/types.ts";
+import type { EventSink, RunEvent, RunEventType } from "../run/types.ts";
 
 /** Event types that belong in the workspace log. */
-const WORKSPACE_EVENTS = new Set<EngineEventType>([
+const WORKSPACE_EVENTS = new Set<RunEventType>([
   "connector.installed",
   "connector.uninstalled",
   "config.changed",
@@ -64,7 +64,7 @@ export class WorkspaceLogSink implements EventSink {
     }
   }
 
-  emit(event: EngineEvent): void {
+  emit(event: RunEvent): void {
     if (!WORKSPACE_EVENTS.has(event.type)) return;
 
     const record: Record<string, unknown> = {

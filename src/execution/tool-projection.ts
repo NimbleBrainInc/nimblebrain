@@ -56,10 +56,10 @@ import {
 import type { SchemaRead } from "../run/events.ts";
 import {
   type ConnectorSkillCandidate,
-  type EngineHooks,
   type EventSink,
   isAgentCallable,
   MODEL_MESSAGE_ID_META_KEY,
+  type RunHooks,
   SKILL_ACTIVATED_META_KEY,
   SKILL_SUPPRESSION_META_KEY,
   TOOL_CALL_ID_META_KEY,
@@ -124,11 +124,11 @@ export interface ToolProjectionOptions {
    * privilege gate among them. Applied to every call as the engine applies
    * them, so a gate the door installed holds for an external agent too.
    */
-  hooks?: Pick<EngineHooks, "beforeToolCall" | "afterToolCall">;
+  hooks?: Pick<RunHooks, "beforeToolCall" | "afterToolCall">;
   /**
-   * The run's tool-bound skills (`EngineConfig.connectorSkillCandidates`) and
+   * The run's tool-bound skills (`RunConfig.connectorSkillCandidates`) and
    * those the conversation already delivered
-   * (`EngineConfig.alreadyInjectedConnectorSkills`).
+   * (`RunConfig.alreadyInjectedConnectorSkills`).
    */
   skills?: { candidates: ConnectorSkillCandidate[]; delivered: string[] };
   observer?: ToolProjectionObserver;

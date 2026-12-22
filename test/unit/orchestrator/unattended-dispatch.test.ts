@@ -21,11 +21,11 @@ import { IdentityContext } from "../../../src/identity/context.ts";
 import type { UnattendedDispatchRuntime } from "../../../src/orchestrator/unattended-dispatch.ts";
 import { dispatchUnattended } from "../../../src/orchestrator/unattended-dispatch.ts";
 import { PermissionStore } from "../../../src/permissions/permission-store.ts";
-import type { EngineEvent, EventSink, ToolResult } from "../../../src/run/types.ts";
+import type { EventSink, RunEvent, ToolResult } from "../../../src/run/types.ts";
 import { getRequestContext, type RequestContext } from "../../../src/runtime/request-context.ts";
 import type { Tool, ToolSource } from "../../../src/tools/types.ts";
 import { WorkspaceContext } from "../../../src/workspace/context.ts";
-import { firstPayloadOf } from "../../helpers/engine-events.ts";
+import { firstPayloadOf } from "../../helpers/run-events.ts";
 import { seedWorkspaceRoot } from "../../helpers/test-workspace.ts";
 
 // ── Stubs ─────────────────────────────────────────────────────────
@@ -78,7 +78,7 @@ interface StubOpts {
   permissions?: PermissionStore;
   /** Every workspace whose registry was asked for, in order. */
   registryLookups?: string[];
-  events?: EngineEvent[];
+  events?: RunEvent[];
   /** Sink that fails to write — for the audit-emit guard. */
   sinkThrows?: boolean;
   /** Wire names a bound contract marks `unattended: "refused"`. */
@@ -87,7 +87,7 @@ interface StubOpts {
 
 function makeStubRuntime(opts: StubOpts): UnattendedDispatchRuntime {
   const sink: EventSink = {
-    emit(event: EngineEvent): void {
+    emit(event: RunEvent): void {
       if (opts.sinkThrows) throw new Error("workspace log is unwritable");
       opts.events?.push(event);
     },
@@ -542,7 +542,7 @@ describe("dispatchUnattended — a call that goes through", () => {
 
 describe("dispatchUnattended — audit", () => {
   test("emits one audit line carrying the principal, workspace, tool and reason", async () => {
-    const events: EngineEvent[] = [];
+    const events: RunEvent[] = [];
     const crm = makeSpySource("crm");
     const runtime = makeStubRuntime({
       workDir,
@@ -567,7 +567,7 @@ describe("dispatchUnattended — audit", () => {
   // The line is the ONLY trace a dispatch leaves — no conversation, no run
   // result — so a refusal that never reached a tool has to be on it too.
   test("audits a refusal that never reached the registry", async () => {
-    const events: EngineEvent[] = [];
+    const events: RunEvent[] = [];
     const runtime = makeStubRuntime({ workDir, members: [], events });
 
     await call(runtime, "crm__search");
@@ -582,7 +582,7 @@ describe("dispatchUnattended — audit", () => {
   });
 
   test("truncates an over-long reason rather than writing it whole", async () => {
-    const events: EngineEvent[] = [];
+    const events: RunEvent[] = [];
     const runtime = makeStubRuntime({ workDir, members: [], events });
 
     await call(runtime, "crm__search", { reason: "r".repeat(1_000) });

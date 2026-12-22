@@ -17,7 +17,7 @@ import { reconstructMessages } from "../../src/history/event-reconstructor.ts";
 import { conversationCarry } from "../../src/runtime/conversation-carry.ts";
 import {
   replaySavedHeads,
-  resolveEngineSystem,
+  resolveRunSystem,
   turnContextEvent,
 } from "../../src/runtime/turn-context.ts";
 
@@ -162,7 +162,7 @@ describe("replaying saved heads", () => {
   it("puts back the exact part the live turn sent, through the same helper", () => {
     // Turn 1 live: the door attaches HEAD_1 to the opening message.
     const live: Message[] = [{ role: "user", content: [{ type: "text", text: "turn one" }] }];
-    resolveEngineSystem(live, "system", HEAD_1);
+    resolveRunSystem(live, "system", HEAD_1);
 
     const events = [user("turn one"), head("run_1", HEAD_1), ...run("run_1", "first answer")];
     const { stored, messages } = turnTwoMessages(events);
@@ -180,7 +180,7 @@ describe("replaying saved heads", () => {
     ];
     const { stored, messages } = turnTwoMessages(events);
     replaySavedHeads(stored, messages);
-    const { attached } = resolveEngineSystem(messages, "system", HEAD_2);
+    const { attached } = resolveRunSystem(messages, "system", HEAD_2);
 
     expect(attached).toBe(true);
     const heads = messages.flatMap((m) =>
@@ -198,7 +198,7 @@ describe("replaying saved heads", () => {
 
   it("folds the head into the system when no user message can carry it, and saves nothing", () => {
     const messages: Message[] = [];
-    expect(resolveEngineSystem(messages, "system", HEAD_1)).toEqual({
+    expect(resolveRunSystem(messages, "system", HEAD_1)).toEqual({
       system: `system\n\n${HEAD_1}`,
       attached: false,
     });

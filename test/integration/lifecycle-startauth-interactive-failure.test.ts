@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { WORKSPACE_PRINCIPAL_ID } from "../../src/connectors/runtime/connection.ts";
 import { ConnectorLifecycleManager } from "../../src/connectors/runtime/lifecycle.ts";
 import type { ConnectorInstance, ConnectorRef } from "../../src/connectors/runtime/types.ts";
-import type { EngineEvent, EventSink } from "../../src/run/types.ts";
+import type { EventSink, RunEvent } from "../../src/run/types.ts";
 import { HealthMonitor } from "../../src/tools/health-monitor.ts";
 import {
   _clearAll,
@@ -111,8 +111,8 @@ function startMockAuthServer(): MockAS {
 }
 
 class CapturingSink implements EventSink {
-  events: EngineEvent[] = [];
-  emit(event: EngineEvent): void {
+  events: RunEvent[] = [];
+  emit(event: RunEvent): void {
     this.events.push(event);
   }
 }

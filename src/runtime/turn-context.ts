@@ -58,7 +58,7 @@ export function foldVolatileHead(stableSystem: string, volatileHead: string): st
  * dropped. Mutates `messages`. `attached` says whether a user message carries
  * the head, which is when the door saves it.
  */
-export function resolveEngineSystem(
+export function resolveRunSystem(
   messages: Message[],
   stableSystem: string,
   volatileHead: string,
@@ -109,7 +109,7 @@ export function sendTurnContext(turn: {
   binding: RunConversationBinding | undefined;
 }): string {
   replaySavedHeads(turn.stored, turn.messages);
-  const { system, attached } = resolveEngineSystem(
+  const { system, attached } = resolveRunSystem(
     turn.messages,
     turn.stableSystem,
     turn.volatileHead,

@@ -123,7 +123,7 @@ export class RunBus {
   /**
    * Append an event to the run's log and return it (the caller delivers it to
    * live viewers). No-op — returns null — if the run isn't active (defensive:
-   * late engine events after a cancel shouldn't resurrect a terminated log).
+   * late run events after a cancel shouldn't resurrect a terminated log).
    *
    * If appending this event would exceed {@link maxEventsPerRun}, the run is
    * aborted, a synthetic terminal `error` event is appended and returned (so

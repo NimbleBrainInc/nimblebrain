@@ -417,7 +417,7 @@ function errorResult(error: string) {
 }
 
 /**
- * Shape an engine `ToolResult` into the MCP `tools/call` wire result.
+ * Shape a run `ToolResult` into the MCP `tools/call` wire result.
  *
  * Forwards result `_meta` onto the wire so it round-trips back to the caller as
  * `ToolResult._meta` (e.g. the supervisor's non-advancing hint).

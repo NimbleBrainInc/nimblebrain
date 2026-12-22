@@ -9,7 +9,7 @@ import {
 } from "../../../src/connectors/runtime/account-lookups.ts";
 import { ConnectorLifecycleManager } from "../../../src/connectors/runtime/lifecycle.ts";
 import type { ConnectorOwner } from "../../../src/identity/connector-owner.ts";
-import type { EngineEvent, EventSink, ToolResult } from "../../../src/run/types.ts";
+import type { EventSink, RunEvent, ToolResult } from "../../../src/run/types.ts";
 import { McpSource } from "../../../src/tools/mcp-source.ts";
 import { ToolRegistry } from "../../../src/tools/registry.ts";
 import type { ToolSource } from "../../../src/tools/types.ts";
@@ -219,8 +219,8 @@ describe("ConnectorLifecycleManager.lookUpAccount", () => {
   const lookup = { tool: "ZOOM_GET_USER", arguments: { userId: "me" }, field: "data.email" };
 
   class CapturingSink implements EventSink {
-    events: EngineEvent[] = [];
-    emit(event: EngineEvent): void {
+    events: RunEvent[] = [];
+    emit(event: RunEvent): void {
       this.events.push(event);
     }
   }

@@ -17,7 +17,7 @@ import { parseNotificationEnvelope } from "../../../src/notifications/envelope.t
 import { NotificationStore } from "../../../src/notifications/store.ts";
 import type { NotificationEnvelope } from "../../../src/notifications/types.ts";
 import { NotificationCreatedPayload, NotificationReadPayload } from "../../../src/run/events.ts";
-import type { EngineEvent, EventSink } from "../../../src/run/types.ts";
+import type { EventSink, RunEvent } from "../../../src/run/types.ts";
 import { WorkspaceContext } from "../../../src/workspace/context.ts";
 import { seedWorkspaceRoot } from "../../helpers/test-workspace.ts";
 
@@ -28,8 +28,8 @@ let workDir: string;
 
 /** Collects everything emitted, so a test can assert on the event as well as the write. */
 class CapturingSink implements EventSink {
-  readonly events: EngineEvent[] = [];
-  emit(event: EngineEvent): void {
+  readonly events: RunEvent[] = [];
+  emit(event: RunEvent): void {
     this.events.push(event);
   }
 }

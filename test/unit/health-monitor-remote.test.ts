@@ -1,9 +1,9 @@
 import { describe, expect, it } from "bun:test";
 import type { ConnectorHealthPayload } from "../../src/run/events.ts";
-import type { EngineEvent, EventSink } from "../../src/run/types.ts";
+import type { EventSink, RunEvent } from "../../src/run/types.ts";
 import { HealthMonitor } from "../../src/tools/health-monitor.ts";
 import type { McpSource } from "../../src/tools/mcp-source.ts";
-import { payloadsOf } from "../helpers/engine-events.ts";
+import { payloadsOf } from "../helpers/run-events.ts";
 import { stub } from "../helpers/stub.ts";
 
 interface RemoteControls {
@@ -99,21 +99,21 @@ function makeMockLocalSource(name: string): McpSource & LocalControls {
   return mock;
 }
 
-function makeEventCollector(): EventSink & { events: EngineEvent[] } {
-  const events: EngineEvent[] = [];
+function makeEventCollector(): EventSink & { events: RunEvent[] } {
+  const events: RunEvent[] = [];
   return {
     events,
-    emit(event: EngineEvent) {
+    emit(event: RunEvent) {
       events.push(event);
     },
   };
 }
 
-function eventNames(collector: { events: EngineEvent[] }): string[] {
+function eventNames(collector: { events: RunEvent[] }): string[] {
   return payloadsOf(collector.events, "connector.health").map((d) => d.event);
 }
 
-function eventData(collector: { events: EngineEvent[] }): ConnectorHealthPayload[] {
+function eventData(collector: { events: RunEvent[] }): ConnectorHealthPayload[] {
   return payloadsOf(collector.events, "connector.health");
 }
 

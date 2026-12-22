@@ -8,7 +8,7 @@ export {
   MAX_TOOL_RESULT_CHARS,
 } from "./limits.ts";
 
-// Engine
+// Run
 
 export { ConsoleEventSink } from "./adapters/console-events.ts";
 export { NoopEventSink } from "./adapters/noop-events.ts";
@@ -51,12 +51,12 @@ export type { ProvidersConfig } from "./model/registry.ts";
 // Prompt
 export { composeSystemPrompt } from "./prompt/index.ts";
 export type {
-  EngineConfig,
-  EngineEvent,
-  EngineEventType,
-  EngineHooks,
-  EngineResult,
   EventSink,
+  RunConfig,
+  RunEvent,
+  RunEventType,
+  RunHooks,
+  RunResult,
   ToolCall,
   ToolCallRecord,
   ToolResult,

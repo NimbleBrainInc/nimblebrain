@@ -8,7 +8,7 @@ import { existsSync, mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { LanguageModelV4CallOptions } from "@ai-sdk/provider";
-import type { EngineEvent, EngineEventOf } from "../../../src/run/types.ts";
+import type { RunEvent, RunEventOf } from "../../../src/run/types.ts";
 import { Runtime } from "../../../src/runtime/runtime.ts";
 import { onScriptedAgent } from "../../helpers/acp/scripted-model-agent.ts";
 import { devProvider } from "../../helpers/dev-provider.ts";
@@ -69,7 +69,7 @@ describe("the first turn's title", () => {
       { scriptTitles: true },
     );
 
-    const events: EngineEvent[] = [];
+    const events: RunEvent[] = [];
     const workDir = join(testDir, "concurrent");
     mkdirSync(workDir, { recursive: true });
     const runtime = await Runtime.start({
@@ -90,7 +90,7 @@ describe("the first turn's title", () => {
       workspaceId: ws.id,
     });
     expect(res.response).toContain(REPLY);
-    const isTitle = (e: EngineEvent): e is EngineEventOf<"conversation.title"> =>
+    const isTitle = (e: RunEvent): e is RunEventOf<"conversation.title"> =>
       e.type === "conversation.title" && e.data.conversationId === res.conversationId;
     expect(events.some(isTitle)).toBe(false);
 
@@ -100,7 +100,7 @@ describe("the first turn's title", () => {
 
     releaseTitle();
     const deadline = Date.now() + 3000;
-    let title: EngineEventOf<"conversation.title"> | undefined;
+    let title: RunEventOf<"conversation.title"> | undefined;
     while (!title && Date.now() < deadline) {
       title = events.find(isTitle);
       if (!title) await new Promise((r) => setTimeout(r, 25));

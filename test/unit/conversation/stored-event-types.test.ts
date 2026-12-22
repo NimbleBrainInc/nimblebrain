@@ -15,12 +15,12 @@ import {
   isStorableEventType,
   MODEL_BOUND,
 } from "../../../src/conversation/types.ts";
-import type { EngineEvent } from "../../../src/run/types.ts";
+import type { RunEvent } from "../../../src/run/types.ts";
 import { conversationStore } from "../../helpers/conversation-store.ts";
 
 const RUN = "run_1";
-/** One engine event of every type the kernel persists outside the vocabulary. */
-const PERSISTED: EngineEvent[] = [
+/** One run event of every type the kernel persists outside the vocabulary. */
+const PERSISTED: RunEvent[] = [
   { type: "tool.progress", data: { runId: RUN, id: "t", message: "m" } },
   { type: "execution.bound", data: { runId: RUN, runtime: "native" } },
   { type: "context.assembled", data: { runId: RUN, sources: [], excluded: [], totalTokens: 0 } },
@@ -51,7 +51,7 @@ describe("the event types the kernel stores", () => {
     for (const t of EVENT_VOCABULARY) expect(t).toMatch(/^[a-z][a-z_]*\.[a-z][a-z_]*$/);
   });
 
-  test("every engine event persisted outside the vocabulary maps to a prefixed type", () => {
+  test("every run event persisted outside the vocabulary maps to a prefixed type", () => {
     const stored = PERSISTED.map((e) => conversationEventOf(e, false)?.type);
     expect(stored.every((t) => typeof t === "string")).toBe(true);
     for (const t of stored as string[]) {

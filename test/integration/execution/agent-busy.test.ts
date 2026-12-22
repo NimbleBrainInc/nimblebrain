@@ -17,7 +17,7 @@ import {
 import type { ResolvedRun } from "../../../src/execution/types.ts";
 import { generateTitle } from "../../../src/history/auto-title.ts";
 import { compactConversationMessages } from "../../../src/history/compaction.ts";
-import type { EngineEvent } from "../../../src/run/types.ts";
+import type { RunEvent } from "../../../src/run/types.ts";
 import { completeOnRuntime } from "../../../src/runtime/aux-run.ts";
 import { rejectionOf } from "../../helpers/acp/rejection.ts";
 import { freePort, type ServedWorker, startWorker } from "../../helpers/acp/worker.ts";
@@ -114,7 +114,7 @@ function runtimeFor(fetchImpl: typeof fetch, busyBackoff?: Partial<BusyBackoff>,
 }
 
 function execute(runtime: ReturnType<typeof runtimeFor>, signal?: AbortSignal) {
-  const events: EngineEvent[] = [];
+  const events: RunEvent[] = [];
   const done = runtime.execute(run(signal), {
     tools: new StaticToolRouter([], async () => ({ content: [], isError: false })),
     events: { emit: (e) => events.push(e) },

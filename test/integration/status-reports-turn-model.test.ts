@@ -16,7 +16,7 @@ import { mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { UserIdentity } from "../../src/identity/provider.ts";
-import type { EngineEvent, EventSink } from "../../src/run/types.ts";
+import type { EventSink, RunEvent } from "../../src/run/types.ts";
 import { Runtime } from "../../src/runtime/runtime.ts";
 import { onScriptedAgent } from "../helpers/acp/scripted-model-agent.ts";
 import { devProvider } from "../helpers/dev-provider.ts";
@@ -73,7 +73,7 @@ function statusThenReply(id: string) {
  * model queue, so anything that changes how many slots it takes would silently
  * shift array indices and re-point every assertion at the wrong turn.
  */
-function statusOutput(events: EngineEvent[], callId: string): string {
+function statusOutput(events: RunEvent[], callId: string): string {
   const done = events.find(
     (e) => e.type === "tool.done" && e.data.name === "nb__status" && e.data.id === callId,
   );
@@ -86,7 +86,7 @@ describe("what nb__status reports about the running model", () => {
     const workDir = join(testDir, "status-turn-model");
     mkdirSync(workDir, { recursive: true });
 
-    const events: EngineEvent[] = [];
+    const events: RunEvent[] = [];
     const sink: EventSink = { emit: (e) => events.push(e) };
 
     const runtime = await Runtime.start({
@@ -146,7 +146,7 @@ describe("what nb__status reports about the running model", () => {
     const workDir = join(testDir, "status-task-model");
     mkdirSync(workDir, { recursive: true });
 
-    const events: EngineEvent[] = [];
+    const events: RunEvent[] = [];
     const sink: EventSink = { emit: (e) => events.push(e) };
 
     const runtime = await Runtime.start({
@@ -195,7 +195,7 @@ describe("what nb__status reports about the running model", () => {
     const workDir = join(testDir, "status-overview-model");
     mkdirSync(workDir, { recursive: true });
 
-    const events: EngineEvent[] = [];
+    const events: RunEvent[] = [];
     const sink: EventSink = { emit: (e) => events.push(e) };
 
     const runtime = await Runtime.start({

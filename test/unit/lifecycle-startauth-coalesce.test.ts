@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, mock, test } from "bun:test";
 import { ConnectorLifecycleManager } from "../../src/connectors/runtime/lifecycle.ts";
 import type { ConnectorInstance, ConnectorRef } from "../../src/connectors/runtime/types.ts";
-import type { EngineEvent, EventSink } from "../../src/run/types.ts";
+import type { EventSink, RunEvent } from "../../src/run/types.ts";
 import type { McpSource } from "../../src/tools/mcp-source.ts";
 import type { WorkspaceOAuthProvider } from "../../src/tools/workspace-oauth-provider.ts";
 import { stub } from "../helpers/stub.ts";
@@ -27,8 +27,8 @@ import { stub } from "../helpers/stub.ts";
  */
 
 class CapturingSink implements EventSink {
-  events: EngineEvent[] = [];
-  emit(event: EngineEvent): void {
+  events: RunEvent[] = [];
+  emit(event: RunEvent): void {
     this.events.push(event);
   }
 }

@@ -45,7 +45,7 @@ export function coerceAndValidateToolInput(
   const coerced = coerceInputForSchema(input, schema);
   const unknown = unknownArgumentNames(coerced, schema);
   if (unknown.length > 0) {
-    log.info("[engine] invalid_input.unknown_keys", { tool: toolSchema.name, keys: unknown });
+    log.info("[run] invalid_input.unknown_keys", { tool: toolSchema.name, keys: unknown });
     return {
       input: coerced,
       errorResult: {

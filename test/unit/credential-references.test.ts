@@ -14,7 +14,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { RemoteTransportConfig } from "../../src/connectors/runtime/types.ts";
-import type { EngineEvent } from "../../src/run/types.ts";
+import type { RunEvent } from "../../src/run/types.ts";
 import type { DeclaredRuntimeConfig } from "../../src/runtime/runtime.ts";
 import {
   _resetCredentialStoreForTest,
@@ -28,7 +28,7 @@ import { seedWorkspaceRoot } from "../helpers/test-workspace.ts";
 const WS_ID = "ws_0010b38da2d87d3d";
 let workDir: string;
 let store: FileCredentialStore;
-let events: EngineEvent[];
+let events: RunEvent[];
 
 beforeEach(() => {
   workDir = mkdtempSync(join(tmpdir(), "nb-credref-"));

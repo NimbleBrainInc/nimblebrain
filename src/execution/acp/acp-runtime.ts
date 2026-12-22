@@ -33,7 +33,7 @@ import {
 } from "../../model/gateway-refusal.ts";
 import { ModelAuthError, ModelProviderNotConfiguredError } from "../../model/model-auth.ts";
 import { log } from "../../observability/log.ts";
-import type { EngineResult } from "../../run/types.ts";
+import type { RunResult } from "../../run/types.ts";
 import { AGENT_BUSY_MESSAGE, AgentRuntimeError } from "../agent-runtime-error.ts";
 import { collectToolCallIds, openToolProjection, type ToolProjection } from "../tool-projection.ts";
 import type { AgentRuntime, ResolvedRun, RunIO, RuntimeDescription } from "../types.ts";
@@ -102,7 +102,7 @@ async function executeOverAcp(
   opts: AcpRuntimeOptions,
   run: ResolvedRun,
   io: RunIO,
-): Promise<EngineResult> {
+): Promise<RunResult> {
   const signal = run.config.signal;
   const recorder = createAcpRunRecorder(run, io, driver.capabilities?.ownModel);
   recorder.start();
@@ -254,7 +254,7 @@ function turnPrompt(
  * what set the grant alike. Only when the run's model access went to the
  * gateway, the one holder of a grant.
  */
-function grantStop(result: EngineResult, viaGateway: boolean): EngineResult {
+function grantStop(result: RunResult, viaGateway: boolean): RunResult {
   if (!viaGateway || result.stopReason !== "spend_limit" || result.spendAccountId !== undefined) {
     return result;
   }

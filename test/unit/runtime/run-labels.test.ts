@@ -21,7 +21,7 @@ import { Runtime } from "../../../src/runtime/runtime.ts";
 import { UsageLedger } from "../../../src/usage/ledger.ts";
 import { usageMonthOf, usageShardPath } from "../../../src/usage/paths.ts";
 import { clearUsageLedger, setUsageLedger } from "../../../src/usage/record.ts";
-import { engineEvent, llmDonePayload, toolDonePayload } from "../../helpers/engine-events.ts";
+import { llmDonePayload, runEvent, toolDonePayload } from "../../helpers/run-events.ts";
 
 const USER: UserIdentity = {
   id: "usr_1",
@@ -147,9 +147,9 @@ describe("every ledger line a run writes carries its labels", () => {
   /** A model call, and a connector call that reported usage, in `ctx`. */
   function runWork(sink: MetricsEventSink, ctx: RequestContext): void {
     runWithRequestContext(ctx, () => {
-      sink.emit(engineEvent("llm.done", llmDonePayload({ model: "labels-test-model" })));
+      sink.emit(runEvent("llm.done", llmDonePayload({ model: "labels-test-model" })));
       sink.emit(
-        engineEvent(
+        runEvent(
           "tool.done",
           toolDonePayload({
             name: "search__find",
@@ -207,7 +207,7 @@ describe("every ledger line a run writes carries its labels", () => {
       { identity: USER, workspaceId: WS, credentialSubject: "run_4", labels: LABELS },
       () =>
         sink.emit(
-          engineEvent("bridge.tool.done", {
+          runEvent("bridge.tool.done", {
             name: "acme-mail__send",
             id: "mcp_1",
             ok: true,

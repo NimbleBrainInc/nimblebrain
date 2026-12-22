@@ -28,7 +28,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ConversationEvent, ConversationEventStore } from "../../src/conversation/types.ts";
 import type { UserIdentity } from "../../src/identity/provider.ts";
-import type { EngineEvent, EventSink } from "../../src/run/types.ts";
+import type { EventSink, RunEvent } from "../../src/run/types.ts";
 import { Runtime } from "../../src/runtime/runtime.ts";
 import { onScriptedAgent } from "../helpers/acp/scripted-model-agent.ts";
 import { devProvider } from "../helpers/dev-provider.ts";
@@ -328,9 +328,9 @@ describe("the detached-turn path", () => {
 
 describe("how a client learns the binding", () => {
   /** Collect every event the turn emits on the per-request sink. */
-  function recorder(): { sink: EventSink; events: EngineEvent[] } {
-    const events: EngineEvent[] = [];
-    return { sink: { emit: (e: EngineEvent) => void events.push(e) }, events };
+  function recorder(): { sink: EventSink; events: RunEvent[] } {
+    const events: RunEvent[] = [];
+    return { sink: { emit: (e: RunEvent) => void events.push(e) }, events };
   }
 
   test("chat.start announces the model, not just the id", async () => {

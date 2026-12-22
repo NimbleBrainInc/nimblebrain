@@ -13,11 +13,11 @@ import { TelemetryManager } from "../../src/telemetry/manager.ts";
 import { PostHogEventSink } from "../../src/telemetry/posthog-sink.ts";
 import { costBreakdown } from "../../src/usage/cost.ts";
 import {
-  engineEvent,
   llmDonePayload,
+  runEvent,
   runStartPayload,
   toolDonePayload,
-} from "../helpers/engine-events.ts";
+} from "../helpers/run-events.ts";
 
 class MockTelemetryClient implements TelemetryClient {
   events: Array<{ distinctId: string; event: string; properties: Record<string, unknown> }> = [];
@@ -52,12 +52,12 @@ function createTestSetup(): { mock: MockTelemetryClient; sink: PostHogEventSink 
 
 /** A run's end, with the counters the sink does not read left neutral. */
 function runDone(runId: string) {
-  return engineEvent("run.done", { runId, stopReason: "complete", iterations: 1, totalMs: 0 });
+  return runEvent("run.done", { runId, stopReason: "complete", iterations: 1, totalMs: 0 });
 }
 
 /** One provider call's latency and token usage. */
 function llmDone(runId: string, llmMs: number, input: number, output: number, cacheRead = 0) {
-  return engineEvent(
+  return runEvent(
     "llm.done",
     llmDonePayload({
       runId,
@@ -73,7 +73,7 @@ const UNPRICED = "acme:unlisted-model";
 
 /** One model call at a named model, with cache reads and writes. */
 function llmDoneAt(runId: string, model: string, input: number, output: number) {
-  return engineEvent(
+  return runEvent(
     "llm.done",
     llmDonePayload({
       runId,
@@ -91,12 +91,12 @@ function llmDoneAt(runId: string, model: string, input: number, output: number) 
 
 /** One tool call's latency. */
 function toolDone(runId: string, ms: number) {
-  return engineEvent("tool.done", toolDonePayload({ runId, name: "t1", ms }));
+  return runEvent("tool.done", toolDonePayload({ runId, name: "t1", ms }));
 }
 
 /** One finished call to a named tool. */
 function toolDoneNamed(runId: string, name: string, ok = true) {
-  return engineEvent("tool.done", toolDonePayload({ runId, name, ms: 1, ok }));
+  return runEvent("tool.done", toolDonePayload({ runId, name, ms: 1, ok }));
 }
 
 /** A call record from a door outside any run, in workspace `ws_1`. */
@@ -107,7 +107,7 @@ function doorDone(call: {
   via: "shell" | "app" | "mcp";
   clientName?: string;
 }) {
-  return engineEvent("bridge.tool.done", {
+  return runEvent("bridge.tool.done", {
     id: "mcp_1",
     userId: "usr_1",
     workspaceId: "ws_1",
@@ -137,7 +137,7 @@ describe("PostHogEventSink", () => {
     const { mock, sink } = createTestSetup();
 
     sink.emit(
-      engineEvent(
+      runEvent(
         "run.start",
         runStartPayload({ runId: "r1", toolNames: ["tool_a", "tool_b", "tool_c"] }),
       ),
@@ -154,7 +154,7 @@ describe("PostHogEventSink", () => {
   it("accumulates metrics and maps run.done to agent.chat_completed", () => {
     const { mock, sink } = createTestSetup();
 
-    sink.emit(engineEvent("run.start", runStartPayload({ runId: "r1", toolNames: ["tool_a"] })));
+    sink.emit(runEvent("run.start", runStartPayload({ runId: "r1", toolNames: ["tool_a"] })));
     sink.emit(llmDone("r1", 100, 500, 200, 50));
     sink.emit(toolDone("r1", 75));
     sink.emit(llmDone("r1", 80, 600, 150, 30));
@@ -180,9 +180,9 @@ describe("PostHogEventSink", () => {
   it("maps run.error to agent.error with the error's class name only", () => {
     const { mock, sink } = createTestSetup();
 
-    sink.emit(engineEvent("run.start", runStartPayload({ runId: "r1" })));
+    sink.emit(runEvent("run.start", runStartPayload({ runId: "r1" })));
     sink.emit(
-      engineEvent("run.error", {
+      runEvent("run.error", {
         runId: "r1",
         error: "sensitive message here",
         type: "CustomError",
@@ -201,7 +201,7 @@ describe("PostHogEventSink", () => {
     const { mock, sink } = createTestSetup();
 
     sink.emit(
-      engineEvent("connector.health", { source: "crm", event: "connector.crashed", remote: true }),
+      runEvent("connector.health", { source: "crm", event: "connector.crashed", remote: true }),
     );
 
     expect(mock.events).toHaveLength(0);
@@ -217,8 +217,8 @@ describe("PostHogEventSink", () => {
       version: "1.0.0",
       placements: null,
     };
-    sink.emit(engineEvent("connector.installed", { ...installed, ui: null }));
-    sink.emit(engineEvent("connector.installed", { ...installed, ui: { placements: [] } }));
+    sink.emit(runEvent("connector.installed", { ...installed, ui: null }));
+    sink.emit(runEvent("connector.installed", { ...installed, ui: { placements: [] } }));
 
     const installs = mock.events.filter((e) => e.event === "connector.installed");
     expect(installs).toHaveLength(2);
@@ -230,9 +230,9 @@ describe("PostHogEventSink", () => {
   it("skips text.delta, tool.start, tool.progress, config.changed", () => {
     const { mock, sink } = createTestSetup();
 
-    sink.emit(engineEvent("text.delta", { runId: "r1", text: "hi" }));
+    sink.emit(runEvent("text.delta", { runId: "r1", text: "hi" }));
     sink.emit(
-      engineEvent("tool.start", {
+      runEvent("tool.start", {
         runId: "r1",
         name: "t",
         id: "c1",
@@ -240,8 +240,8 @@ describe("PostHogEventSink", () => {
         input: {},
       }),
     );
-    sink.emit(engineEvent("tool.progress", { runId: "r1", id: "c1", message: "working" }));
-    sink.emit(engineEvent("config.changed", { fields: ["preferences"] }));
+    sink.emit(runEvent("tool.progress", { runId: "r1", id: "c1", message: "working" }));
+    sink.emit(runEvent("config.changed", { fields: ["preferences"] }));
 
     // tool.done and llm.done accumulate but don't emit telemetry events
     sink.emit(toolDone("r1", 10));
@@ -253,8 +253,8 @@ describe("PostHogEventSink", () => {
   it("concurrent runs don't cross-contaminate", () => {
     const { mock, sink } = createTestSetup();
 
-    sink.emit(engineEvent("run.start", runStartPayload({ runId: "a", toolNames: ["t1"] })));
-    sink.emit(engineEvent("run.start", runStartPayload({ runId: "b", toolNames: ["t1"] })));
+    sink.emit(runEvent("run.start", runStartPayload({ runId: "a", toolNames: ["t1"] })));
+    sink.emit(runEvent("run.start", runStartPayload({ runId: "b", toolNames: ["t1"] })));
 
     // Interleave events
     sink.emit(llmDone("a", 100, 500, 100));
@@ -289,7 +289,7 @@ describe("PostHogEventSink", () => {
     const { mock, sink } = createTestSetup();
 
     // An external agent's calls carry tokens but `llmMs` 0: unknown, not instant.
-    sink.emit(engineEvent("run.start", runStartPayload({ runId: "acp" })));
+    sink.emit(runEvent("run.start", runStartPayload({ runId: "acp" })));
     sink.emit(llmDone("acp", 0, 500, 200));
     sink.emit(llmDone("acp", 0, 600, 150));
     sink.emit(runDone("acp"));
@@ -305,12 +305,12 @@ describe("PostHogEventSink", () => {
   it("cleans up on run.error", () => {
     const { mock, sink } = createTestSetup();
 
-    sink.emit(engineEvent("run.start", runStartPayload({ runId: "err-run" })));
+    sink.emit(runEvent("run.start", runStartPayload({ runId: "err-run" })));
     sink.emit(llmDone("err-run", 50, 100, 50));
-    sink.emit(engineEvent("run.error", { runId: "err-run", error: "boom", type: "Error" }));
+    sink.emit(runEvent("run.error", { runId: "err-run", error: "boom", type: "Error" }));
 
     // Start a fresh run — metrics should be independent
-    sink.emit(engineEvent("run.start", runStartPayload({ runId: "fresh" })));
+    sink.emit(runEvent("run.start", runStartPayload({ runId: "fresh" })));
     sink.emit(llmDone("fresh", 10, 50, 25));
     sink.emit(runDone("fresh"));
 
@@ -322,9 +322,9 @@ describe("PostHogEventSink", () => {
 
   it("does not count a held call, which ran nothing, as a call or a failure", async () => {
     const { mock, sink } = createTestSetup();
-    sink.emit(engineEvent("run.start", runStartPayload({ runId: "r1" })));
+    sink.emit(runEvent("run.start", runStartPayload({ runId: "r1" })));
     sink.emit(
-      engineEvent(
+      runEvent(
         "tool.done",
         toolDonePayload({ runId: "r1", name: "linear__list_issues", ms: 0, ok: false, held: true }),
       ),
@@ -339,7 +339,7 @@ describe("PostHogEventSink", () => {
   it("counts calls to connector tools apart from the kernel's own", () => {
     const { mock, sink } = createTestSetup();
     sink.addBuiltinSources(["tasks", "usage"]);
-    sink.emit(engineEvent("run.start", runStartPayload({ runId: "r1" })));
+    sink.emit(runEvent("run.start", runStartPayload({ runId: "r1" })));
     for (const name of [
       "nb__search",
       "files__read",
@@ -357,7 +357,7 @@ describe("PostHogEventSink", () => {
 
   it("sends no cost when the deployment does not identify", () => {
     const { mock, sink } = createTestSetup();
-    sink.emit(engineEvent("run.start", runStartPayload({ runId: "r1", model: PRICED })));
+    sink.emit(runEvent("run.start", runStartPayload({ runId: "r1", model: PRICED })));
     sink.emit(llmDoneAt("r1", PRICED, 1000, 100));
     sink.emit(runDone("r1"));
 
@@ -367,7 +367,7 @@ describe("PostHogEventSink", () => {
 
   it("reports an automation the agent created, by event alone", () => {
     const { mock, sink } = createTestSetup();
-    sink.emit(engineEvent("run.start", runStartPayload({ runId: "r1" })));
+    sink.emit(runEvent("run.start", runStartPayload({ runId: "r1" })));
     sink.emit(toolDoneNamed("r1", "tasks__create"));
     sink.emit(toolDoneNamed("r1", "tasks__create", false));
     const created = mock.events.filter((e) => e.event === "task.created");
@@ -409,14 +409,11 @@ describe("PostHogEventSink on an identified deployment", () => {
   const own = ({ nb_version, os, arch, bun_version, run_id, ...rest }: Record<string, unknown>) =>
     rest;
   const toolDoneIn = (name: string, ok = true) =>
-    engineEvent(
-      "tool.done",
-      toolDonePayload({ runId: "r1", name, ms: 3, ok, workspaceId: "ws_1" }),
-    );
+    runEvent("tool.done", toolDonePayload({ runId: "r1", name, ms: 3, ok, workspaceId: "ws_1" }));
 
   it("sends no anonymous task.created: automation.created reports every create there", () => {
     const { mock, sink } = identifiedSetup();
-    sink.emit(engineEvent("run.start", runStartPayload({ runId: "r1" })));
+    sink.emit(runEvent("run.start", runStartPayload({ runId: "r1" })));
     sink.emit(toolDoneIn("tasks__create"));
     expect(mock.events.some((e) => e.event === "task.created")).toBe(false);
   });
@@ -502,7 +499,7 @@ describe("PostHogEventSink on an identified deployment", () => {
 
   it("names each tool call by its kernel, app or catalog name, and never a custom connector's", async () => {
     const { mock, sink } = identifiedSetup();
-    sink.emit(engineEvent("run.start", runStartPayload({ runId: "r1" })));
+    sink.emit(runEvent("run.start", runStartPayload({ runId: "r1" })));
     sink.emit(toolDoneIn("nb__search"));
     sink.emit(toolDoneIn("crm__list_contacts"));
     sink.emit(toolDoneIn("linear__list_issues", false));
@@ -546,12 +543,9 @@ describe("PostHogEventSink on an identified deployment", () => {
 
   it("names a catalog connector when the tool event lacks its workspace stamp (an agent runtime's run)", async () => {
     const { mock, sink } = identifiedSetup();
-    sink.emit(engineEvent("run.start", runStartPayload({ runId: "r1" })));
+    sink.emit(runEvent("run.start", runStartPayload({ runId: "r1" })));
     sink.emit(
-      engineEvent(
-        "tool.done",
-        toolDonePayload({ runId: "r1", name: "linear__list_issues", ms: 3 }),
-      ),
+      runEvent("tool.done", toolDonePayload({ runId: "r1", name: "linear__list_issues", ms: 3 })),
     );
     await settle();
 
@@ -579,15 +573,15 @@ describe("PostHogEventSink on an identified deployment", () => {
       },
       { meter: "search.result", quantity: "10", unit: "result" as const, status: "final" as const },
     ];
-    sink.emit(engineEvent("run.start", runStartPayload({ runId: "r1" })));
+    sink.emit(runEvent("run.start", runStartPayload({ runId: "r1" })));
     sink.emit(
-      engineEvent(
+      runEvent(
         "tool.done",
         toolDonePayload({ runId: "r1", name: "linear__search", ms: 3, workspaceId: "ws_1", usage }),
       ),
     );
     sink.emit(
-      engineEvent("bridge.tool.done", {
+      runEvent("bridge.tool.done", {
         id: "mcp_1",
         userId: "usr_1",
         workspaceId: "ws_1",
@@ -618,7 +612,7 @@ describe("PostHogEventSink on an identified deployment", () => {
 
   it("sends no usage property for a call without a report", async () => {
     const { mock, sink } = identifiedSetup();
-    sink.emit(engineEvent("run.start", runStartPayload({ runId: "r1" })));
+    sink.emit(runEvent("run.start", runStartPayload({ runId: "r1" })));
     sink.emit(toolDoneIn("linear__list_issues"));
     await settle();
     const call = mock.events.find((e) => e.event === "tool.called");
@@ -628,7 +622,7 @@ describe("PostHogEventSink on an identified deployment", () => {
   it("says what woke the run, as the run-start door recorded it", async () => {
     for (const trigger of ["chat", "schedule"]) {
       const { mock, sink } = identifiedSetup({ userId: "usr_1", workspaceId: "ws_1", trigger });
-      sink.emit(engineEvent("run.start", runStartPayload({ runId: "r1" })));
+      sink.emit(runEvent("run.start", runStartPayload({ runId: "r1" })));
       sink.emit(runDone("r1"));
       await settle();
       expect(mock.events.find((e) => e.event === "agent.chat_started")?.properties.trigger).toBe(
@@ -642,7 +636,7 @@ describe("PostHogEventSink on an identified deployment", () => {
 
   it("stamps the run id on a run's events, so they join", async () => {
     const { mock, sink } = identifiedSetup();
-    sink.emit(engineEvent("run.start", runStartPayload({ runId: "r1" })));
+    sink.emit(runEvent("run.start", runStartPayload({ runId: "r1" })));
     sink.emit(toolDoneIn("linear__list_issues"));
     sink.emit(runDone("r1"));
     await settle();
@@ -660,9 +654,9 @@ describe("PostHogEventSink on an identified deployment", () => {
 
   it("sends no tool.called for a held call, only for the call that ran", async () => {
     const { mock, sink } = identifiedSetup();
-    sink.emit(engineEvent("run.start", runStartPayload({ runId: "r1" })));
+    sink.emit(runEvent("run.start", runStartPayload({ runId: "r1" })));
     sink.emit(
-      engineEvent(
+      runEvent(
         "tool.done",
         toolDonePayload({
           runId: "r1",
@@ -693,7 +687,7 @@ describe("PostHogEventSink on an identified deployment", () => {
 
   it("names a person's own plugin by its catalog id, read from their records", async () => {
     const { mock, sink } = identifiedSetup();
-    sink.emit(engineEvent("run.start", runStartPayload({ runId: "r1" })));
+    sink.emit(runEvent("run.start", runStartPayload({ runId: "r1" })));
     sink.emit(toolDoneIn("my_gmail__send"));
     sink.emit(toolDoneIn("my_private-thing__go"));
     await settle();
@@ -720,11 +714,9 @@ describe("PostHogEventSink on an identified deployment", () => {
 
   it("adds the model, the connectors used and the skills used to a finished chat", async () => {
     const { mock, sink } = identifiedSetup();
+    sink.emit(runEvent("run.start", runStartPayload({ runId: "r1", model: "anthropic:claude-x" })));
     sink.emit(
-      engineEvent("run.start", runStartPayload({ runId: "r1", model: "anthropic:claude-x" })),
-    );
-    sink.emit(
-      engineEvent("skills.loaded", {
+      runEvent("skills.loaded", {
         runId: "r1",
         totalTokens: 0,
         skills: [
@@ -768,12 +760,12 @@ describe("PostHogEventSink on an identified deployment", () => {
 
   it("reports a run's cost, each model call priced on its own card", async () => {
     const { mock, sink } = identifiedSetup();
-    sink.emit(engineEvent("run.start", runStartPayload({ runId: "r1", model: PRICED })));
+    sink.emit(runEvent("run.start", runStartPayload({ runId: "r1", model: PRICED })));
     sink.emit(llmDoneAt("r1", PRICED, 4000, 200));
     sink.emit(llmDoneAt("r1", PRICED, 8000, 300));
     // A replayed segment is not a model call: neither counted nor priced.
     sink.emit(
-      engineEvent(
+      runEvent(
         "llm.done",
         llmDonePayload({
           runId: "r1",
@@ -806,7 +798,7 @@ describe("PostHogEventSink on an identified deployment", () => {
 
   it("reports no cost for a run with a call no rates are known for, never 0 or a partial sum", async () => {
     const { mock, sink } = identifiedSetup();
-    sink.emit(engineEvent("run.start", runStartPayload({ runId: "r1", model: PRICED })));
+    sink.emit(runEvent("run.start", runStartPayload({ runId: "r1", model: PRICED })));
     sink.emit(llmDoneAt("r1", PRICED, 4000, 200));
     sink.emit(llmDoneAt("r1", UNPRICED, 4000, 200));
     sink.emit(runDone("r1"));
@@ -820,7 +812,7 @@ describe("PostHogEventSink on an identified deployment", () => {
 
   it("reports a cost of 0 for a run that made no model call", async () => {
     const { mock, sink } = identifiedSetup();
-    sink.emit(engineEvent("run.start", runStartPayload({ runId: "r1", model: PRICED })));
+    sink.emit(runEvent("run.start", runStartPayload({ runId: "r1", model: PRICED })));
     sink.emit(runDone("r1"));
     await settle();
 
@@ -830,7 +822,7 @@ describe("PostHogEventSink on an identified deployment", () => {
 
   it("names a custom connector's skill as custom, never its install or skill name", async () => {
     const { mock, sink } = identifiedSetup();
-    sink.emit(engineEvent("run.start", runStartPayload({ runId: "r1" })));
+    sink.emit(runEvent("run.start", runStartPayload({ runId: "r1" })));
     const published = (serverName: string, skillName: string) =>
       synthesizeConnectorSkill({
         serverName,
@@ -846,7 +838,7 @@ describe("PostHogEventSink on an identified deployment", () => {
       },
       { skill: published("linear", "triage"), loadedBy: "always", reason: "" },
     ]);
-    sink.emit(engineEvent("skills.loaded", { ...payload, runId: "r1" }));
+    sink.emit(runEvent("skills.loaded", { ...payload, runId: "r1" }));
     sink.emit(runDone("r1"));
     await settle();
 
@@ -860,7 +852,7 @@ describe("PostHogEventSink on an identified deployment", () => {
   it("names a catalog connector on install, and a skill someone wrote by its scope only", async () => {
     const { mock, sink } = identifiedSetup();
     sink.emit(
-      engineEvent("connector.installed", {
+      runEvent("connector.installed", {
         wsId: "ws_1",
         serverName: "linear",
         connectorName: "linear",
@@ -870,7 +862,7 @@ describe("PostHogEventSink on an identified deployment", () => {
       }),
     );
     sink.emit(
-      engineEvent("skill.created", { id: "/x", name: "Q3 pricing secrets", scope: "workspace" }),
+      runEvent("skill.created", { id: "/x", name: "Q3 pricing secrets", scope: "workspace" }),
     );
     await settle();
 
@@ -890,11 +882,9 @@ describe("PostHogEventSink on an identified deployment", () => {
   it("sends no names at all when the deployment does not identify", async () => {
     const { mock, sink } = createTestSetup();
     sink.setConnectorCatalogIds(() => "app.linear/linear");
-    sink.emit(
-      engineEvent("run.start", runStartPayload({ runId: "r1", model: "anthropic:claude-x" })),
-    );
+    sink.emit(runEvent("run.start", runStartPayload({ runId: "r1", model: "anthropic:claude-x" })));
     sink.emit(toolDoneIn("linear__list_issues"));
-    sink.emit(engineEvent("skill.created", { id: "/x", name: "n", scope: "workspace" }));
+    sink.emit(runEvent("skill.created", { id: "/x", name: "n", scope: "workspace" }));
     sink.emit(runDone("r1"));
     await settle();
 

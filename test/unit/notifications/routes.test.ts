@@ -35,7 +35,7 @@ import type {
   DeliveryRecord,
   NotificationLevel,
 } from "../../../src/platform/schemas/notifications.ts";
-import type { EngineEvent, EventSink } from "../../../src/run/types.ts";
+import type { EventSink, RunEvent } from "../../../src/run/types.ts";
 import { WorkspaceContext } from "../../../src/workspace/context.ts";
 import { WorkspaceStore } from "../../../src/workspace/workspace-store.ts";
 import { stub } from "../../helpers/stub.ts";
@@ -52,7 +52,7 @@ let clock: number;
 let calls: UnattendedDispatchOptions[];
 /** Answers the stub returns, oldest first; the last one repeats. */
 let answers: UnattendedDispatchResult[];
-let events: EngineEvent[];
+let events: RunEvent[];
 const teardown: Array<() => void> = [];
 
 beforeEach(async () => {

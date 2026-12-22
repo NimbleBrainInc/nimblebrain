@@ -27,7 +27,7 @@ import {
   dispatchUnattended,
   type UnattendedDispatchRuntime,
 } from "../../../src/orchestrator/unattended-dispatch.ts";
-import type { EngineEvent, EventSink, ToolResult } from "../../../src/run/types.ts";
+import type { EventSink, RunEvent, ToolResult } from "../../../src/run/types.ts";
 import type { ToolRegistry } from "../../../src/tools/registry.ts";
 import type { Tool, ToolSource } from "../../../src/tools/types.ts";
 import { WorkspaceContext } from "../../../src/workspace/context.ts";
@@ -43,7 +43,7 @@ let wsId: string;
 let calls: Array<{ toolName: string; input: Record<string, unknown> }>;
 let members: string[];
 let toolFails: boolean;
-const events: EngineEvent[] = [];
+const events: RunEvent[] = [];
 
 beforeEach(async () => {
   workDir = mkdtempSync(join(tmpdir(), "nb-notify-send-test-"));

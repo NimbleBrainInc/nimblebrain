@@ -1,4 +1,4 @@
-// --- Engine Hard Caps ---
+// --- Run Hard Caps ---
 
 /** Absolute ceiling on agentic iterations. Not configurable. */
 export const MAX_ITERATIONS = 50;

@@ -16,7 +16,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { WorkspaceLogSink } from "../../src/adapters/workspace-log-sink.ts";
-import type { EngineEvent } from "../../src/run/types.ts";
+import type { RunEvent } from "../../src/run/types.ts";
 import { type CredentialSealer, createCredentialSealer } from "../../src/tools/credential-seal.ts";
 import {
   type CredentialScope,
@@ -28,7 +28,7 @@ import {
   registerBuiltinCredentialStoreBackends,
   runSealCanary,
 } from "../../src/tools/credential-store-backend.ts";
-import { firstPayloadOf } from "../helpers/engine-events.ts";
+import { firstPayloadOf } from "../helpers/run-events.ts";
 import { seedWorkspaceRoot } from "../helpers/test-workspace.ts";
 
 const KEY_A = Buffer.alloc(32, 0x11);
@@ -40,7 +40,7 @@ const READ = { caller: "test", purpose: "unit test" };
 function fresh(sealer?: CredentialSealer) {
   const dir = mkdtempSync(join(tmpdir(), "nb-sealed-"));
   seedWorkspaceRoot(dir, "ws_0076759dbbe19fcc");
-  const events: EngineEvent[] = [];
+  const events: RunEvent[] = [];
   const store = new FileCredentialStore(dir, {
     eventSink: { emit: (e) => events.push(e) },
     ...(sealer ? { sealer } : {}),

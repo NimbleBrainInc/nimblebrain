@@ -4,33 +4,33 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { WorkspaceLogSink } from "../../src/adapters/workspace-log-sink.ts";
 import { log } from "../../src/observability/log.ts";
-import type { EngineEvent } from "../../src/run/types.ts";
-import { engineEvent, llmDonePayload, runStartPayload } from "../helpers/engine-events.ts";
+import type { RunEvent } from "../../src/run/types.ts";
+import { llmDonePayload, runEvent, runStartPayload } from "../helpers/run-events.ts";
 
 const connectorFields = {
   wsId: "ws_0076759dbbe19fcc",
   serverName: "foo",
   connectorName: "@test/foo",
 };
-const installed = engineEvent("connector.installed", {
+const installed = runEvent("connector.installed", {
   ...connectorFields,
   version: "1.0.0",
   ui: null,
   placements: null,
 });
-const uninstalled = engineEvent("connector.uninstalled", connectorFields);
-const configChanged = engineEvent("config.changed", { fields: ["model"] });
+const uninstalled = runEvent("connector.uninstalled", connectorFields);
+const configChanged = runEvent("config.changed", { fields: ["model"] });
 const skill = { id: "/skills/greet.md", name: "greet", scope: "workspace" } as const;
 
 /** One complete event of every type the workspace log records. */
-const WORKSPACE_EVENTS: EngineEvent[] = [
+const WORKSPACE_EVENTS: RunEvent[] = [
   installed,
   uninstalled,
   configChanged,
-  engineEvent("skill.created", skill),
-  engineEvent("skill.updated", skill),
-  engineEvent("skill.deleted", skill),
-  engineEvent("bridge.tool.done", {
+  runEvent("skill.created", skill),
+  runEvent("skill.updated", skill),
+  runEvent("skill.deleted", skill),
+  runEvent("bridge.tool.done", {
     name: "t",
     id: "c1",
     ok: true,
@@ -39,7 +39,7 @@ const WORKSPACE_EVENTS: EngineEvent[] = [
     workspaceId: "ws_0076759dbbe19fcc",
     via: "shell",
   }),
-  engineEvent("http.error", {
+  runEvent("http.error", {
     ts: "2026-01-01T00:00:00.000Z",
     event: "http.error",
     status: 500,
@@ -50,13 +50,13 @@ const WORKSPACE_EVENTS: EngineEvent[] = [
     userId: null,
     workspaceId: null,
   }),
-  engineEvent("audit.auth_failure", { ip: "127.0.0.1", method: "GET", path: "/v1/x" }),
-  engineEvent("audit.permission_denied", {
+  runEvent("audit.auth_failure", { ip: "127.0.0.1", method: "GET", path: "/v1/x" }),
+  runEvent("audit.permission_denied", {
     tool: "skills__create",
     action: "create",
     target: null,
   }),
-  engineEvent("audit.credential_read", {
+  runEvent("audit.credential_read", {
     scope: "workspace",
     key: "k",
     caller: "c",
@@ -97,11 +97,11 @@ describe("WorkspaceLogSink", () => {
 
   it("silently ignores non-workspace events", () => {
     const sink = new WorkspaceLogSink({ dir });
-    sink.emit(engineEvent("run.start", runStartPayload()));
-    sink.emit(engineEvent("llm.done", llmDonePayload()));
-    sink.emit(engineEvent("text.delta", { runId: "run_1", text: "hi" }));
+    sink.emit(runEvent("run.start", runStartPayload()));
+    sink.emit(runEvent("llm.done", llmDonePayload()));
+    sink.emit(runEvent("text.delta", { runId: "run_1", text: "hi" }));
     sink.emit(
-      engineEvent("tool.start", {
+      runEvent("tool.start", {
         runId: "run_1",
         name: "foo",
         id: "c1",
@@ -110,14 +110,14 @@ describe("WorkspaceLogSink", () => {
       }),
     );
     sink.emit(
-      engineEvent("run.done", {
+      runEvent("run.done", {
         runId: "run_1",
         stopReason: "complete",
         iterations: 1,
         totalMs: 0,
       }),
     );
-    sink.emit(engineEvent("run.error", { runId: "run_1", error: "boom", type: "Error" }));
+    sink.emit(runEvent("run.error", { runId: "run_1", error: "boom", type: "Error" }));
 
     const files = readdirSync(join(dir, "workspace"));
     expect(files).toHaveLength(0);
@@ -128,7 +128,7 @@ describe("WorkspaceLogSink", () => {
     sink.emit(installed);
     sink.emit(uninstalled);
     sink.emit(configChanged);
-    sink.emit(engineEvent("skill.created", skill));
+    sink.emit(runEvent("skill.created", skill));
 
     const files = readdirSync(join(dir, "workspace"));
     expect(files).toHaveLength(1);

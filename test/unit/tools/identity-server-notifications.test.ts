@@ -12,7 +12,7 @@
 import { afterEach, describe, expect, jest, test } from "bun:test";
 import { NoopEventSink } from "../../../src/adapters/noop-events.ts";
 import { serverNotificationsRelayedTotal } from "../../../src/api/metrics.ts";
-import type { EngineEvent, EventSink } from "../../../src/run/types.ts";
+import type { EventSink, RunEvent } from "../../../src/run/types.ts";
 import { defineInProcessApp, type InProcessResource } from "../../../src/tools/in-process-app.ts";
 import type { McpSource } from "../../../src/tools/mcp-source.ts";
 import {
@@ -23,15 +23,15 @@ import {
   relayIdentitySourceNotifications,
   type ServerNotification,
 } from "../../../src/tools/server-notifications.ts";
-import { payloadsOf } from "../../helpers/engine-events.ts";
+import { payloadsOf } from "../../helpers/run-events.ts";
 
 const LIST_CHANGED: ServerNotification = { method: RESOURCES_LIST_CHANGED };
 
 /** Notifications cross the in-memory transport pair on a later tick. */
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
-function recordingSink(): { sink: EventSink; events: EngineEvent[] } {
-  const events: EngineEvent[] = [];
+function recordingSink(): { sink: EventSink; events: RunEvent[] } {
+  const events: RunEvent[] = [];
   return { sink: { emit: (event) => events.push(event) }, events };
 }
 
@@ -120,7 +120,7 @@ describe("relayIdentitySourceNotifications", () => {
 
 describe("createIdentityServerNotificationRelay — the host sets the rate, per person", () => {
   /** A stand-in source whose announcement reaches the relay synchronously. */
-  function relayed(): { announce: (userId: string) => void; events: EngineEvent[] } {
+  function relayed(): { announce: (userId: string) => void; events: RunEvent[] } {
     const { sink, events } = recordingSink();
     const relay = createIdentityServerNotificationRelay(sink);
     const stub = { notifyResourceListChanged: () => relay("files", LIST_CHANGED) };
@@ -155,7 +155,7 @@ describe("createIdentityServerNotificationRelay — the host sets the rate, per 
 });
 
 /** The user each relayed notification names, in order. */
-function notifiedUsers(events: EngineEvent[]): (string | undefined)[] {
+function notifiedUsers(events: RunEvent[]): (string | undefined)[] {
   return payloadsOf(events, "server.notification").map((d) =>
     "userId" in d ? d.userId : undefined,
   );

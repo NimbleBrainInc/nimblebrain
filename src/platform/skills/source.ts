@@ -260,7 +260,7 @@ const SKILLS_DEACTIVATE_DESCRIPTION =
  * Create the skills platform source.
  *
  * The `eventSink` carries the mutation tools' `skill.created` /
- * `skill.updated` / `skill.deleted` engine events.
+ * `skill.updated` / `skill.deleted` run events.
  */
 /**
  * Skills tools that stay reachable inside an unattended run: the read-only

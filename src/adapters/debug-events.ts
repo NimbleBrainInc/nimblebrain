@@ -1,11 +1,11 @@
-import type { EngineEvent, EventSink } from "../run/types.ts";
+import type { EventSink, RunEvent } from "../run/types.ts";
 
 /**
  * Verbose event sink that logs full details to stderr.
  * Activated via --debug flag.
  */
 export class DebugEventSink implements EventSink {
-  emit(event: EngineEvent): void {
+  emit(event: RunEvent): void {
     const ts = new Date().toISOString().slice(11, 23);
 
     // For run.start, print the system prompt as readable text instead of JSON

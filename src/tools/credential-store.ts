@@ -15,7 +15,7 @@ import { join } from "node:path";
 import { IdentityContext } from "../identity/context.ts";
 import { log } from "../observability/log.ts";
 import type { SealFailureReason } from "../run/event-fields.ts";
-import type { EngineEvent, EventSink } from "../run/types.ts";
+import type { EventSink, RunEvent } from "../run/types.ts";
 import { assertWorkspaceRootExists, WorkspaceContext } from "../workspace/context.ts";
 import { type CredentialValue, isCredentialRef } from "./credential-ref.ts";
 import {
@@ -597,7 +597,7 @@ export class FileCredentialStore implements CredentialStore {
     wantedKid: string | undefined,
     reason: SealFailureReason,
   ): void {
-    const event: EngineEvent = {
+    const event: RunEvent = {
       type: "audit.credential_seal_failure",
       data: {
         scope: credentialScopeLabel(scope),
@@ -910,7 +910,7 @@ export class FileCredentialStore implements CredentialStore {
   }
 
   #auditReveal(scope: CredentialScope, key: string, read: CredentialRead): void {
-    const event: EngineEvent = {
+    const event: RunEvent = {
       type: "audit.credential_read",
       data: {
         scope: credentialScopeLabel(scope),

@@ -17,7 +17,7 @@ import type {
   VerifiedIdentity,
 } from "../../../src/identity/provider.ts";
 import { FIRST_PARTY_GRANT, TransientAuthError } from "../../../src/identity/provider.ts";
-import type { EngineEvent, EventSink } from "../../../src/run/types.ts";
+import type { EventSink, RunEvent } from "../../../src/run/types.ts";
 import { stub } from "../../helpers/stub.ts";
 
 const IDENTITY: UserIdentity = {
@@ -29,9 +29,9 @@ const IDENTITY: UserIdentity = {
 };
 
 /** Records audit events so a test can assert what was and wasn't audited. */
-function recordingSink(): { sink: EventSink; events: EngineEvent[] } {
-  const events: EngineEvent[] = [];
-  return { sink: { emit: (e: EngineEvent) => events.push(e) }, events };
+function recordingSink(): { sink: EventSink; events: RunEvent[] } {
+  const events: RunEvent[] = [];
+  return { sink: { emit: (e: RunEvent) => events.push(e) }, events };
 }
 
 function optionsWith(

@@ -26,7 +26,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { unwrapCall } from "../../src/execution/call-tool.ts";
 import { textContent } from "../../src/run/content-helpers.ts";
-import type { EngineEvent, EventSink, ThinkingEffort } from "../../src/run/types.ts";
+import type { EventSink, RunEvent, ThinkingEffort } from "../../src/run/types.ts";
 import { getRequestContext } from "../../src/runtime/request-context.ts";
 import { Runtime } from "../../src/runtime/runtime.ts";
 import { defineInProcessApp, type InProcessTool } from "../../src/tools/in-process-app.ts";
@@ -36,8 +36,8 @@ import {
 } from "../helpers/acp/scripted-model-agent.ts";
 import { devProvider } from "../helpers/dev-provider.ts";
 import { createEchoModel } from "../helpers/echo-model.ts";
-import { firstPayloadOf } from "../helpers/engine-events.ts";
 import { makeIdentity } from "../helpers/identity.ts";
+import { firstPayloadOf } from "../helpers/run-events.ts";
 import { seedWorkspace } from "../helpers/test-workspace.ts";
 
 const TEST_USER_ID = "usr_exec_task_test";
@@ -404,7 +404,7 @@ describe("runtime.executeTask", () => {
     // executeTask catch returns the partial result instead of rethrowing.
     const controller = new AbortController();
     const abortAfterFirstTool: EventSink = {
-      emit(event: EngineEvent): void {
+      emit(event: RunEvent): void {
         if (event.type === "tool.done") controller.abort();
       },
     };
@@ -553,11 +553,11 @@ describe("runtime.executeTask", () => {
     );
 
     // A task writes no conversation, so the `skills.loaded` telemetry is
-    // observed off the engine event stream via a per-request sink instead of
+    // observed off the run event stream via a per-request sink instead of
     // a persisted conversation log.
-    const captured: EngineEvent[] = [];
+    const captured: RunEvent[] = [];
     const captureSink: EventSink = {
-      emit(event: EngineEvent): void {
+      emit(event: RunEvent): void {
         captured.push(event);
       },
     };

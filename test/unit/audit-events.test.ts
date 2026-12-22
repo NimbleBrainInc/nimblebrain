@@ -6,8 +6,8 @@ import { WorkspaceLogSink } from "../../src/adapters/workspace-log-sink.ts";
 import { resolveFeatures } from "../../src/config/features.ts";
 import type { ConfirmationGate } from "../../src/config/privilege.ts";
 import { createPrivilegeHook, NoopConfirmationGate } from "../../src/config/privilege.ts";
-import type { EngineEvent, EventSink } from "../../src/run/types.ts";
-import { firstPayloadOf } from "../helpers/engine-events.ts";
+import type { EventSink, RunEvent } from "../../src/run/types.ts";
+import { firstPayloadOf } from "../helpers/run-events.ts";
 
 function makeLogDir(): string {
   return mkdtempSync(join(tmpdir(), "audit-test-"));
@@ -128,7 +128,7 @@ describe("WorkspaceLogSink retention cleanup", () => {
 
 describe("createPrivilegeHook audit emission", () => {
   it("emits audit.permission_denied when gate denies a privileged tool", async () => {
-    const events: EngineEvent[] = [];
+    const events: RunEvent[] = [];
     const captureSink: EventSink = { emit: (e) => events.push(e) };
 
     const denyGate: ConfirmationGate = {
@@ -153,7 +153,7 @@ describe("createPrivilegeHook audit emission", () => {
   });
 
   it("does not emit audit event when gate approves", async () => {
-    const events: EngineEvent[] = [];
+    const events: RunEvent[] = [];
     const captureSink: EventSink = { emit: (e) => events.push(e) };
 
     const hook = createPrivilegeHook(new NoopConfirmationGate(), captureSink);
@@ -169,7 +169,7 @@ describe("createPrivilegeHook audit emission", () => {
   });
 
   it("does not emit audit event for non-privileged tools", async () => {
-    const events: EngineEvent[] = [];
+    const events: RunEvent[] = [];
     const captureSink: EventSink = { emit: (e) => events.push(e) };
 
     const denyGate: ConfirmationGate = {

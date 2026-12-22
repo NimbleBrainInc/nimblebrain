@@ -10,7 +10,7 @@ import {
   openToolProjection,
   type ToolProjectionOptions,
 } from "../../../src/execution/tool-projection.ts";
-import type { EngineEvent } from "../../../src/run/types.ts";
+import type { RunEvent } from "../../../src/run/types.ts";
 import { rejectionOf } from "../../helpers/acp/rejection.ts";
 
 /** A projection that serves every tool its router lists, as a run whose list is the whole router. */
@@ -32,7 +32,7 @@ const LOOKUP = {
 async function projection(
   handler: (signal?: AbortSignal) => Promise<string> = () => Bun.sleep(0).then(() => "42"),
 ) {
-  const events: EngineEvent[] = [];
+  const events: RunEvent[] = [];
   const signals: (AbortSignal | undefined)[] = [];
   const router = new StaticToolRouter([LOOKUP], () => {
     throw new Error("unreachable");

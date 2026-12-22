@@ -1,4 +1,4 @@
-import { dispatchEngineEvent, type EngineEventHandlers } from "../run/event-dispatch.ts";
+import { dispatchRunEvent, type RunEventHandlers } from "../run/event-dispatch.ts";
 import type {
   ConnectorHealthPayload,
   LlmDonePayload,
@@ -7,17 +7,17 @@ import type {
   ToolDonePayload,
   ToolStartPayload,
 } from "../run/events.ts";
-import type { EngineEvent, EventSink } from "../run/types.ts";
+import type { EventSink, RunEvent } from "../run/types.ts";
 
-/** Logs the start of an engine run. */
+/** Logs the start of a run. */
 function logRunStart(): void {
-  console.error("[engine] run started");
+  console.error("[run] run started");
 }
 
 /** Logs a tool invocation, noting the UI resource when the tool declares one. */
 function logToolStart(data: ToolStartPayload): void {
   console.error(
-    `[engine] tool.start: ${data.name}${data.resourceUri ? ` (ui: ${data.resourceUri})` : ""}`,
+    `[run] tool.start: ${data.name}${data.resourceUri ? ` (ui: ${data.resourceUri})` : ""}`,
   );
 }
 
@@ -30,7 +30,7 @@ function logToolStart(data: ToolStartPayload): void {
 function logToolDone(data: ToolDonePayload): void {
   const toModel = data.modelOutput !== undefined ? `, ${data.modelOutput.length} to model` : "";
   console.error(
-    `[engine] tool.done: ${data.name} (${data.ok ? "ok" : "error"}, ${Math.round(data.ms)}ms) ${data.output.length} chars${toModel}`,
+    `[run] tool.done: ${data.name} (${data.ok ? "ok" : "error"}, ${Math.round(data.ms)}ms) ${data.output.length} chars${toModel}`,
   );
 }
 
@@ -40,38 +40,38 @@ function logLlmDone(data: LlmDonePayload): void {
   // it reported arrive as their own `llm.done`.
   if (data.transcriptOnly) return;
   console.error(
-    `[engine] llm.done: ${data.model} (${data.usage.inputTokens} in, ${data.usage.outputTokens} out, ${Math.round(data.llmMs)}ms)`,
+    `[run] llm.done: ${data.model} (${data.usage.inputTokens} in, ${data.usage.outputTokens} out, ${Math.round(data.llmMs)}ms)`,
   );
 }
 
 /** Logs the run's terminal stop reason. */
 function logRunDone(data: RunDonePayload): void {
-  console.error(`[engine] run done: ${data.stopReason}`);
+  console.error(`[run] run done: ${data.stopReason}`);
 }
 
-/** Logs an engine-run failure. */
+/** Logs a run failure. */
 function logRunError(data: RunErrorPayload): void {
-  console.error(`[engine] error: ${data.error}`);
+  console.error(`[run] error: ${data.error}`);
 }
 
 /**
  * Logs a connector source's liveness change. A crash prints on the same
- * `[engine] error:` line as a run failure, which is what log queries for a
+ * `[run] error:` line as a run failure, which is what log queries for a
  * crashed source match; a restart is a recovery and prints as one.
  */
 function logConnectorHealth(data: ConnectorHealthPayload): void {
   if (data.event === "source.restarted") {
-    console.error(`[engine] source restarted: ${data.source}`);
+    console.error(`[run] source restarted: ${data.source}`);
     return;
   }
-  console.error(`[engine] error: ${data.error ?? data.event}`);
+  console.error(`[run] error: ${data.error ?? data.event}`);
 }
 
 /**
  * Per-event-type log handlers. Event types absent from this map are
  * intentionally not logged — e.g. `text.delta`, which is too noisy.
  */
-const HANDLERS: EngineEventHandlers = {
+const HANDLERS: RunEventHandlers = {
   "run.start": logRunStart,
   "tool.start": logToolStart,
   "tool.done": logToolDone,
@@ -81,9 +81,9 @@ const HANDLERS: EngineEventHandlers = {
   "connector.health": logConnectorHealth,
 };
 
-/** Logs engine events to stderr. Useful for CLI/development. */
+/** Logs run events to stderr. Useful for CLI/development. */
 export class ConsoleEventSink implements EventSink {
-  emit(event: EngineEvent): void {
-    dispatchEngineEvent(HANDLERS, event);
+  emit(event: RunEvent): void {
+    dispatchRunEvent(HANDLERS, event);
   }
 }

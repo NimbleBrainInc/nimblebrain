@@ -1225,7 +1225,7 @@ async function relayInputRequired(
   };
 }
 
-/** Shape an engine ToolResult into an MCP CallToolResult, preserving optional structuredContent. */
+/** Shape a run ToolResult into an MCP CallToolResult, preserving optional structuredContent. */
 function toCallToolResult(result: ToolResult) {
   return {
     content: result.content,

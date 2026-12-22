@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DEV_IDENTITY } from "../../src/identity/providers/dev.ts";
-import type { EngineEvent, EventSink, ToolSchema } from "../../src/run/types.ts";
+import type { EventSink, RunEvent, ToolSchema } from "../../src/run/types.ts";
 import { Runtime } from "../../src/runtime/runtime.ts";
 import { filterTools } from "../../src/tools/surfacing.ts";
 import { ensureUserWorkspace } from "../../src/workspace/provisioning.ts";
@@ -360,7 +360,7 @@ Greet with enthusiasm!
   it("forwards events to configured sinks", async () => {
     const events: string[] = [];
     const sink: EventSink = {
-      emit(event: EngineEvent) {
+      emit(event: RunEvent) {
         events.push(event.type);
       },
     };

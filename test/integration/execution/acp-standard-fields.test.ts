@@ -16,7 +16,7 @@ import type { ResolvedRun } from "../../../src/execution/types.ts";
 import { MODEL_GATEWAY_BUDGET_ACCOUNT } from "../../../src/model/gateway-refusal.ts";
 import { ModelAuthError, ModelProviderNotConfiguredError } from "../../../src/model/model-auth.ts";
 import { type ProviderEndpoint, providerEndpoints } from "../../../src/model/registry.ts";
-import type { EngineEvent } from "../../../src/run/types.ts";
+import type { RunEvent } from "../../../src/run/types.ts";
 import { rejectionOf } from "../../helpers/acp/rejection.ts";
 import {
   emptyLog,
@@ -357,7 +357,7 @@ describe("a model call the gateway refused for a spent run budget", () => {
     modelGateway: string | undefined,
     providerEndpoints?: Record<string, ProviderEndpoint>,
   ) {
-    const events: EngineEvent[] = [];
+    const events: RunEvent[] = [];
     const runtime = createAcpRuntime(
       "std",
       createNimbleBrainAgentDriver(),
@@ -493,7 +493,7 @@ describe("a model call the provider refused for the installation's key", () => {
       }),
       access,
     );
-    const events: EngineEvent[] = [];
+    const events: RunEvent[] = [];
     const result = runtime.execute(resolvedRun({ config: { ...resolvedRun().config, model } }), {
       tools: new StaticToolRouter([], () => ({ content: [], isError: false })),
       events: { emit: (e) => events.push(e) },
@@ -559,7 +559,7 @@ describe("a model call the provider refused for the installation's key", () => {
 
 describe("an agent that speaks another major of nimblebrain-agent's contract", () => {
   test("is refused before any session opens, as agent_contract_mismatch", async () => {
-    const events: EngineEvent[] = [];
+    const events: RunEvent[] = [];
     let opened = false;
     const runtime = createAcpRuntime(
       "std",

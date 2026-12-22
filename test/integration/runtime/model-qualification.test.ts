@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DEV_IDENTITY } from "../../../src/identity/providers/dev.ts";
 import { ModelNotQualifiedError } from "../../../src/model/model-id.ts";
-import type { EngineEvent, EventSink } from "../../../src/run/types.ts";
+import type { EventSink, RunEvent } from "../../../src/run/types.ts";
 import { Runtime } from "../../../src/runtime/runtime.ts";
 import { onScriptedAgent } from "../../helpers/acp/scripted-model-agent.ts";
 import { devProvider } from "../../helpers/dev-provider.ts";
@@ -31,7 +31,7 @@ async function startRuntime(
 }
 
 async function runStartModel(runtime: Runtime, model: string | undefined): Promise<unknown> {
-  const events: EngineEvent[] = [];
+  const events: RunEvent[] = [];
   const sink: EventSink = { emit: (e) => events.push(e) };
   await runtime.chat(
     { identity: DEV_IDENTITY, message: "hello", workspaceId: TEST_WORKSPACE_ID, model },

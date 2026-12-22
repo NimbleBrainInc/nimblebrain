@@ -46,7 +46,7 @@ import {
   withoutUsageReport,
 } from "../../../src/usage/tool-report.ts";
 import { TOOL_USAGE_UNITS, type ToolUsageItem } from "../../../src/usage/types.ts";
-import { engineEvent } from "../../helpers/engine-events.ts";
+import { runEvent } from "../../helpers/run-events.ts";
 
 const USER: UserIdentity = {
   id: "usr_1",
@@ -469,7 +469,7 @@ describe("MetricsEventSink", () => {
     const done = doneFor(resultWith({ [USAGE_META_KEY]: REPORT }));
     runWithRequestContext(
       { identity: USER, workspaceId: WS, conversationId: "conv_1", credentialSubject: "run_1" },
-      () => sink.emit(engineEvent("tool.done", done)),
+      () => sink.emit(runEvent("tool.done", done)),
     );
     expect(lines()).toHaveLength(2);
     expect(lines()[0]).toMatchObject({
@@ -487,7 +487,7 @@ describe("MetricsEventSink", () => {
     const sink = new MetricsEventSink();
     const done = doneFor(resultWith({ [USAGE_META_KEY]: { items: [{ meter: "x" }] } }));
     runWithRequestContext({ identity: USER, workspaceId: WS }, () =>
-      sink.emit(engineEvent("tool.done", done)),
+      sink.emit(runEvent("tool.done", done)),
     );
     expect(lines()).toEqual([]);
   });
@@ -497,7 +497,7 @@ describe("MetricsEventSink", () => {
     const sink = new MetricsEventSink();
     const usage = readUsageReport({ [USAGE_META_KEY]: REPORT }) ?? [];
     sink.emit(
-      engineEvent("bridge.tool.done", {
+      runEvent("bridge.tool.done", {
         name: "search__find",
         id: "api_1",
         ok: true,
@@ -509,7 +509,7 @@ describe("MetricsEventSink", () => {
       }),
     );
     sink.emit(
-      engineEvent("bridge.tool.done", {
+      runEvent("bridge.tool.done", {
         name: "search__find",
         id: "mcp_1",
         ok: true,
@@ -542,7 +542,7 @@ describe("connector call lines", () => {
   }
 
   function doorCall(over: Record<string, unknown> = {}) {
-    return engineEvent("bridge.tool.done", {
+    return runEvent("bridge.tool.done", {
       name: "acme-mail__send",
       id: "mcp_1",
       ok: true,
@@ -564,9 +564,9 @@ describe("connector call lines", () => {
       credentialSubject: "run_1",
     };
     runWithRequestContext(ctx, () => {
-      sink.emit(engineEvent("tool.done", doneFor(resultWith({ [USAGE_META_KEY]: REPORT }))));
+      sink.emit(runEvent("tool.done", doneFor(resultWith({ [USAGE_META_KEY]: REPORT }))));
       sink.emit(
-        engineEvent("tool.done", {
+        runEvent("tool.done", {
           ...doneFor(resultWith(undefined)),
           name: "acme-mail__send",
           ok: false,
@@ -604,7 +604,7 @@ describe("connector call lines", () => {
     const sink = sinkWithPlatformApp();
     runWithRequestContext({ identity: USER, workspaceId: WS, credentialSubject: "run_1" }, () => {
       for (const name of ["nb__search", "tasks__run", "conversations__get", "usage__report"]) {
-        sink.emit(engineEvent("tool.done", { ...doneFor(resultWith(undefined)), name }));
+        sink.emit(runEvent("tool.done", { ...doneFor(resultWith(undefined)), name }));
       }
     });
     sink.emit(doorCall({ name: "usage__report" }));
@@ -616,7 +616,7 @@ describe("connector call lines", () => {
     const sink = sinkWithPlatformApp();
     runWithRequestContext({ identity: USER, workspaceId: WS, credentialSubject: "run_1" }, () =>
       sink.emit(
-        engineEvent("tool.done", {
+        runEvent("tool.done", {
           ...doneFor(resultWith(undefined)),
           name: "acme-mail__send",
           held: true as const,
@@ -681,7 +681,7 @@ describe("a connector's catalog id on its lines", () => {
     runWithRequestContext({ identity: USER, workspaceId: WS, credentialSubject: "run_1" }, () => {
       for (const name of ["acme-search__find", "my_search__find", "acme-mail__send"]) {
         sink.emit(
-          engineEvent("tool.done", {
+          runEvent("tool.done", {
             ...doneFor(resultWith({ [USAGE_META_KEY]: REPORT })),
             name,
           }),
@@ -811,7 +811,7 @@ describe("a connector replaced under the same name", () => {
       const call = () =>
         runWithRequestContext({ identity: USER, workspaceId: WS }, () =>
           metrics.emit(
-            engineEvent("tool.done", {
+            runEvent("tool.done", {
               ...doneFor(resultWith(undefined)),
               name: `${SERVER}__find`,
             }),

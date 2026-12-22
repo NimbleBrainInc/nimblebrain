@@ -1,9 +1,9 @@
 /**
  * Compile-time drift guard for the SSE event types in `events.ts`.
  *
- * `events.ts` restates each engine event a stream sends, because it must import
+ * `events.ts` restates each run event a stream sends, because it must import
  * nothing outside its directory to be emitted into the web tree. Each
- * restatement is pinned here to its `EngineEventPayloads` entry: the same keys
+ * restatement is pinned here to its `RunEventPayloads` entry: the same keys
  * both ways, and the engine payload assignable to the wire type once its
  * `undefined` values are dropped, which is what `JSON.stringify` sends. A field
  * added, removed or retyped on either side fails `bun run check` with TS2344.
@@ -14,7 +14,7 @@
 import type { ConnectionState } from "../../connectors/runtime/connection.ts";
 import type { ConnectorUiMeta, PlacementDeclaration } from "../../connectors/runtime/types.ts";
 import type { ResourceLinkInfo } from "../../run/content-helpers.ts";
-import type { EngineEventPayloads, SkillsLoadedEntry } from "../../run/events.ts";
+import type { RunEventPayloads, SkillsLoadedEntry } from "../../run/events.ts";
 import type { ToolUsageItem } from "../../usage/types.ts";
 import type * as Wire from "./events.ts";
 
@@ -53,21 +53,21 @@ export type DriftSkillsLoadedEntry = AssertTrue<
 
 /**
  * The keys of a stream's catalog, less its server-built frames, that do not
- * restate an engine event: a key the engine has no event for, or one whose
- * payload has drifted from its engine event's.
+ * restate a run event: a key the run has no event for, or one whose
+ * payload has drifted from its run event's.
  */
 type Unrestated<Catalog, ServerBuilt> = {
-  [K in Exclude<keyof Catalog, ServerBuilt>]: K extends keyof EngineEventPayloads
-    ? Restates<EngineEventPayloads[K], Catalog[K]> extends true
+  [K in Exclude<keyof Catalog, ServerBuilt>]: K extends keyof RunEventPayloads
+    ? Restates<RunEventPayloads[K], Catalog[K]> extends true
       ? never
       : K
     : K;
 }[Exclude<keyof Catalog, ServerBuilt>];
 
-// GET /v1/events: every engine event the SSE route table forwards.
+// GET /v1/events: every run event the SSE route table forwards.
 export type DriftWorkspaceStream = AssertNone<Unrestated<Wire.WorkspaceStreamEvents, "heartbeat">>;
 
-// GET /v1/workspaces/:wsId/conversations/:id/events: every engine run event the
+// GET /v1/workspaces/:wsId/conversations/:id/events: every run event the
 // RunBus forwards.
 export type DriftConversationStream = AssertNone<
   Unrestated<Wire.ConversationStreamEvents, Wire.TurnFrame | Wire.ControlFrame>

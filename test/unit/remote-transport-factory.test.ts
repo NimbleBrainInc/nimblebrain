@@ -19,7 +19,7 @@ import {
   StreamableHTTPClientTransport,
 } from "@modelcontextprotocol/client";
 import { registerBuiltinCredentialProviders } from "../../src/oauth/minted-credential-provider.ts";
-import type { EngineEvent } from "../../src/run/types.ts";
+import type { RunEvent } from "../../src/run/types.ts";
 import { registerCredentialProvider } from "../../src/tools/credential-provider.ts";
 import {
   _resetCredentialStoreForTest,
@@ -32,8 +32,8 @@ import {
   MAX_REMOTE_RESPONSE_BYTES,
   RemoteResponseTooLargeError,
 } from "../../src/tools/response-budget.ts";
-import { payloadsOf } from "../helpers/engine-events.ts";
 import { fakeFetch } from "../helpers/fake-fetch.ts";
+import { payloadsOf } from "../helpers/run-events.ts";
 import { seedWorkspaceRoot } from "../helpers/test-workspace.ts";
 
 /** `t` as the SDK HTTP transport class `createRemoteTransport` built, so its private fields are reachable. */
@@ -504,7 +504,7 @@ describe("createRemoteTransport — a credential reference resolves on every req
 
   let workDir: string;
   let store: FileCredentialStore;
-  let events: EngineEvent[];
+  let events: RunEvent[];
   let seen: Headers[];
   let originalFetch: typeof fetch;
 
