@@ -69,7 +69,8 @@ export const DESCRIPTIONS: Record<Tool, string> = {
     "size with SQL: sums and totals, counts, averages, the largest or smallest, by month or " +
     "category, filters, comparisons, and joins across up to 5 files or sheets. One read-only " +
     "SELECT (DuckDB) over the tables you name; it answers only the result. Every column is " +
-    "text, so cast what you compute with. Call describe first for the column names.",
+    "text, so cast what you compute with. Call describe first for the column names. " +
+    "tables[].rows is each input table's total row count before filtering, not the filtered count.",
   chart:
     "Draw a chart of a spreadsheet, CSV, TSV or Excel (XLSX) file for the person: a bar chart, " +
     "a line chart or a scatter plot (graph, plot, trend, comparison, by month or category) of " +
