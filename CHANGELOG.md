@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- A model call the provider fails shows a plain message in chat (rate limited, overloaded, request too large, provider error, refused) with its own stream error code, instead of the provider's raw body, which goes to the log ([observability](https://docs.nimblebrain.ai/deploy/observability/#model-call-failures)).
+
 ## [0.101.0] - 2026-12-22
 
 The run vocabulary loses what only the in-process engine used: tool promotion, events no runtime emits, and the `Engine*` names. **API consumers:** read Breaking.

@@ -434,6 +434,51 @@ describe("a missing or rejected model key ends the turn with a structured error 
   });
 });
 
+describe("a provider's rate limit ends the turn with a plain message", () => {
+  let rt: Runtime;
+  const dir = join(tmpdir(), `nimblebrain-rate-limited-${Date.now()}`);
+  const BODY =
+    '{"type":"error","error":{"type":"rate_limit_error","message":"Number of request tokens has exceeded your per-minute rate limit"}}';
+
+  beforeAll(async () => {
+    mkdirSync(dir, { recursive: true });
+    // The provider answers 429 with its JSON body, which the agent passes on.
+    rt = await Runtime.start({
+      identityProvider: devProvider,
+      ...onScriptedAgent(
+        createMockModel(() => {
+          throw Object.assign(new Error(BODY), { statusCode: 429 });
+        }),
+      ),
+      logging: { disabled: true },
+      workDir: dir,
+    });
+    await provisionTestWorkspace(rt);
+  });
+
+  afterAll(async () => {
+    await rt.shutdown();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("publishes `error` with code model_rate_limited and never the provider's body", async () => {
+    const { conversationId } = await rt.startTurn({
+      identity: DEV_IDENTITY,
+      message: "What can you help me with?",
+      workspaceId: TEST_WORKSPACE_ID,
+    });
+    await waitFor(() => !rt.isTurnActive(SCOPE, conversationId));
+    const last = rt.getTurnReplay(SCOPE, conversationId, 0).at(-1);
+    expect(last?.type).toBe("error");
+    const data = last?.data as { error: string; message: string };
+    expect(data.error).toBe("model_rate_limited");
+    expect(data.message).toBe(
+      "The model provider is rate-limiting requests. Try again in a moment.",
+    );
+    expect(data.message).not.toContain("rate_limit_error");
+  });
+});
+
 describe("a runtime with no model provider configured", () => {
   let rt: Runtime;
   const dir = join(tmpdir(), `nimblebrain-no-provider-${Date.now()}`);

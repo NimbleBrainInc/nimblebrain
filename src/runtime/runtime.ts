@@ -158,6 +158,7 @@ import {
 import { defaultModelFor, FALLBACK_DEFAULT_MODEL } from "../model/default-model.ts";
 import { MODEL_GATEWAY_BUDGET_ACCOUNT } from "../model/gateway-refusal.ts";
 import { ModelAuthError } from "../model/model-auth.ts";
+import { ModelCallError } from "../model/model-call-error.ts";
 import { isQualifiedModelId, requireQualifiedModelId } from "../model/model-id.ts";
 import {
   assertProvidersConfig,
@@ -2198,6 +2199,7 @@ export class Runtime {
           this.publishTurnEvent(turnKey, "error", {
             error:
               err instanceof ModelAuthError ||
+              err instanceof ModelCallError ||
               err instanceof AgentRuntimeError ||
               err instanceof BudgetNeedsGatewayError ||
               err instanceof BudgetNeedsGrantsError

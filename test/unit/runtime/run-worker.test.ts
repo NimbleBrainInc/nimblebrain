@@ -4,6 +4,7 @@ import {
   AGENT_BUSY_MESSAGE,
   AgentRuntimeError,
 } from "../../../src/execution/agent-runtime-error.ts";
+import { ModelCallError } from "../../../src/model/model-call-error.ts";
 import type {
   UnattendedDispatchOptions,
   UnattendedDispatchResult,
@@ -917,6 +918,30 @@ describe("run worker — run consent", () => {
     });
     expect(end?.outcome.stopReason).toBe("error");
     expect(end?.outcome.error).toMatchObject({ code: "interrupted", transient: true });
+  });
+
+  it("a run whose model call the provider rate-limited ends model_error, a transient failure", async () => {
+    const { end } = await runAnswered(run(), {
+      execute: async () => {
+        throw new ModelCallError(429, { cause: new Error('{"type":"rate_limit_error"}') });
+      },
+    });
+    expect(end?.outcome.stopReason).toBe("error");
+    expect(end?.outcome.error).toEqual({
+      code: "model_error",
+      transient: true,
+      message: "The model provider is rate-limiting requests. Try again in a moment.",
+    });
+  });
+
+  it("a run whose model call the provider refused ends model_error, a lasting failure", async () => {
+    const { end } = await runAnswered(run(), {
+      execute: async () => {
+        throw new ModelCallError(400);
+      },
+    });
+    expect(end?.outcome.stopReason).toBe("error");
+    expect(end?.outcome.error).toMatchObject({ code: "model_error", transient: false });
   });
 
   it("a budget the installation has no gateway to hold ends not_started, a lasting failure", async () => {

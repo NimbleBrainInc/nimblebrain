@@ -58,6 +58,7 @@ import type { EffectiveRunLimits } from "../config/runs.ts";
 import { AgentConnectionLostError } from "../execution/acp/connection-lost.ts";
 import { AgentRuntimeError } from "../execution/agent-runtime-error.ts";
 import type { UserIdentity } from "../identity/provider.ts";
+import { ModelCallError } from "../model/model-call-error.ts";
 import { log } from "../observability/log.ts";
 import type {
   UnattendedDispatchOptions,
@@ -555,6 +556,14 @@ function thrownOutcome(err: unknown, cause: StopCause | undefined, startedAt: Da
   if (err instanceof AgentConnectionLostError) {
     return {
       ...notStarted("interrupted", true, err.message, startedAt),
+      stopReason: "error",
+    };
+  }
+  // A model call the provider failed: a rate limit or the provider's own
+  // failure may clear by the next run, a refused or oversized request does not.
+  if (err instanceof ModelCallError) {
+    return {
+      ...notStarted("model_error", err.transient, err.message, startedAt),
       stopReason: "error",
     };
   }
