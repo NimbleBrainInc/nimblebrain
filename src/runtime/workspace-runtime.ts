@@ -140,6 +140,17 @@ export function buildProcessInventory(
 // ---------------------------------------------------------------------------
 
 /**
+ * What a workspace registry checks before it dispatches a call: the operator's
+ * permission policy and the connector gate (`lifecycle` handlers, `adminTools`).
+ * The Runtime passes one for every registry it serves, however the registry
+ * came to exist (start, first reach, restore).
+ */
+export interface WorkspaceToolGate {
+  permissionStore: PermissionStore;
+  adminDenial: ConnectorAdminDenial;
+}
+
+/**
  * Create a ToolRegistry for a workspace with platform sources and the system source.
  *
  * Both boot-time startup and JIT workspace provisioning use this function to
@@ -157,24 +168,17 @@ export function buildProcessInventory(
  * none, so their notifications name no workspace and are not relayed.
  * Personal-connector and identity registries are not built here and relay
  * nothing.
+ *
+ * `toolGate` is required so no caller builds a workspace registry without
+ * deciding what it checks. Pass `null` only for a registry that dispatches
+ * unchecked on purpose (a test with no Runtime).
  */
-/**
- * What a workspace registry checks before it dispatches a call: the operator's
- * permission policy and the connector gate (`lifecycle` handlers, `adminTools`).
- * The Runtime passes one for every registry it serves, however the registry
- * came to exist (start, first reach, restore).
- */
-export interface WorkspaceToolGate {
-  permissionStore: PermissionStore;
-  adminDenial: ConnectorAdminDenial;
-}
-
 export function createWorkspaceRegistry(
   wsId: string,
   platformSources: ToolSource[],
   systemSource: ToolSource | null,
   eventSink: EventSink,
-  toolGate?: WorkspaceToolGate,
+  toolGate: WorkspaceToolGate | null,
 ): ToolRegistry {
   const wsRegistry = new ToolRegistry();
   if (toolGate) {
@@ -309,8 +313,12 @@ export async function startWorkspaceConnectors(
      * connector falls back to the generic static-auth / persisted-token check.
      */
     managedConnectors?: ManagedConnectorRegistry;
-    /** The gate each registry built here enforces on dispatch (`WorkspaceToolGate`). */
-    toolGate?: (wsId: string) => WorkspaceToolGate;
+    /**
+     * The gate each registry built here enforces on dispatch (`WorkspaceToolGate`).
+     * Required; `null` builds registries that dispatch unchecked, for a test with
+     * no Runtime.
+     */
+    toolGate: ((wsId: string) => WorkspaceToolGate) | null;
   },
 ): Promise<{ registries: Map<string, ToolRegistry>; entries: ProcessInventoryEntry[] }> {
   const workDir = opts?.workDir ?? join(process.env.NB_WORK_DIR ?? "", ".nimblebrain");
@@ -342,7 +350,7 @@ export async function startWorkspaceConnectors(
         platformSources,
         systemSource,
         eventSink,
-        opts?.toolGate?.(wsId),
+        opts.toolGate?.(wsId) ?? null,
       ),
     );
   }
