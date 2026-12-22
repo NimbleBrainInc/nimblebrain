@@ -343,6 +343,7 @@ function StopReasonNotice({ stopReason }: { stopReason: string }) {
 function retryCanSucceed(msg: ChatMessage): boolean {
   return (
     msg.errorCode !== "model_auth_failed" &&
+    msg.errorCode !== "model_request_too_large" &&
     msg.errorCode !== "agent_signed_out" &&
     msg.errorCode !== "agent_model_unavailable" &&
     msg.errorCode !== "budget_needs_gateway" &&

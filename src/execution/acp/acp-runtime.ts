@@ -32,6 +32,7 @@ import {
   MODEL_GATEWAY_BUDGET_ACCOUNT,
 } from "../../model/gateway-refusal.ts";
 import { ModelAuthError, ModelProviderNotConfiguredError } from "../../model/model-auth.ts";
+import { ModelCallError } from "../../model/model-call-error.ts";
 import { log } from "../../observability/log.ts";
 import type { RunResult } from "../../run/types.ts";
 import { AGENT_BUSY_MESSAGE, AgentRuntimeError } from "../agent-runtime-error.ts";
@@ -150,8 +151,14 @@ async function executeOverAcp(
       .catch((err: unknown) => {
         if (!signal?.aborted) modelFailed = driver.modelFailure?.(err);
         const spent = signal?.aborted ? undefined : budgetRefusal(driver, turn.viaGateway, err);
-        if (!spent)
-          throw (!signal?.aborted && keyRefusal(driver, run, turn.viaInstallation, err)) || err;
+        if (!spent) {
+          if (signal?.aborted) throw err;
+          throw (
+            keyRefusal(driver, run, turn.viaInstallation, err) ||
+            plainModelFailure(run, modelFailed, err) ||
+            err
+          );
+        }
         log.warn(
           "[execution] the model gateway refused the agent's call: the run's budget is spent",
           {
@@ -213,8 +220,9 @@ function runFailure(
       : (agentFailureOf(driver, caught) ?? caught);
   if (!recorder.ended()) {
     // A turn that failed as it was cancelled still reports the calls it made.
-    if (signal?.aborted) recorder.cancelled(undefined, driver.modelFailure?.(err)?.outcome);
-    else recorder.failed(err, modelFailed);
+    if (signal?.aborted) {
+      recorder.cancelled(undefined, (modelFailed ?? driver.modelFailure?.(err))?.outcome);
+    } else recorder.failed(err, modelFailed);
   }
   return signal?.aborted ? (signal.reason ?? err) : err;
 }
@@ -295,6 +303,28 @@ function keyRefusal(
   const failure = driver.modelFailure?.(err);
   if (!failure || !isKeyRefusal(failure)) return undefined;
   return new ModelAuthError(getProviderFromModel(run.config.model), { cause: err });
+}
+
+/**
+ * The agent's report of a failed model call as `ModelCallError`, whose message
+ * the chat shows: a sentence chosen by the call's status, never the provider's
+ * body. The body is logged here, so an operator still reads what the provider
+ * said. `undefined` when the agent reported no model call.
+ */
+function plainModelFailure(
+  run: ResolvedRun,
+  failure: AcpModelFailure | undefined,
+  err: unknown,
+): ModelCallError | undefined {
+  if (!failure) return undefined;
+  log.warn("[execution] the agent's model call failed", {
+    runId: run.runId,
+    model: run.config.model,
+    status: failure.status,
+    ...(failure.kind !== undefined ? { kind: failure.kind } : {}),
+    ...(failure.reason !== undefined ? { reason: failure.reason } : {}),
+  });
+  return new ModelCallError(failure.status, { cause: err });
 }
 
 /**

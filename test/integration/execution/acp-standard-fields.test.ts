@@ -15,6 +15,7 @@ import { AgentRuntimeError } from "../../../src/execution/agent-runtime-error.ts
 import type { ResolvedRun } from "../../../src/execution/types.ts";
 import { MODEL_GATEWAY_BUDGET_ACCOUNT } from "../../../src/model/gateway-refusal.ts";
 import { ModelAuthError, ModelProviderNotConfiguredError } from "../../../src/model/model-auth.ts";
+import { ModelCallError } from "../../../src/model/model-call-error.ts";
 import { type ProviderEndpoint, providerEndpoints } from "../../../src/model/registry.ts";
 import type { RunEvent } from "../../../src/run/types.ts";
 import { rejectionOf } from "../../helpers/acp/rejection.ts";
@@ -395,7 +396,8 @@ describe("a model call the gateway refused for a spent run budget", () => {
   test("is a run error when the agent's model access did not go to the gateway", async () => {
     const { result, events } = await refusedTurn(refused(), undefined);
     expect(await rejectionOf(result)).toMatchObject({
-      message: expect.stringContaining("model call failed with status 429"),
+      code: "model_rate_limited",
+      message: "The model provider is rate-limiting requests. Try again in a moment.",
     });
     expect(events.map((e) => e.type)).toContain("run.error");
   });
@@ -405,7 +407,8 @@ describe("a model call the gateway refused for a spent run budget", () => {
       anthropic: { baseURL: "https://api.anthropic.com/v1", headers: { "x-api-key": "k" } },
     });
     expect(await rejectionOf(result)).toMatchObject({
-      message: expect.stringContaining("model call failed with status 429"),
+      code: "model_rate_limited",
+      message: "The model provider is rate-limiting requests. Try again in a moment.",
     });
     expect(events.map((e) => e.type)).toContain("run.error");
   });
@@ -413,7 +416,8 @@ describe("a model call the gateway refused for a spent run budget", () => {
   test("leaves a provider's own 429 through the gateway a run error", async () => {
     const { result } = await refusedTurn(refused(429, '{"type":"rate_limit_error"}'), GATEWAY);
     expect(await rejectionOf(result)).toMatchObject({
-      message: expect.stringContaining("model call failed with status 429"),
+      code: "model_rate_limited",
+      message: "The model provider is rate-limiting requests. Try again in a moment.",
     });
   });
 });
@@ -554,6 +558,138 @@ describe("a model call the provider refused for the installation's key", () => {
     expect(viaGateway.error).not.toBeInstanceOf(ModelAuthError);
     const other = await failedTurn(failing(500, "overloaded"), { providerEndpoints: INSTALLED });
     expect(other.error).not.toBeInstanceOf(ModelAuthError);
+  });
+});
+
+describe("a model call the provider failed, as the chat shows it", () => {
+  // A provider's body as the agent passes it on: JSON, which the chat never shows.
+  const BODY = '{"type":"error","error":{"type":"provider_detail","message":"raw provider words"}}';
+  const failing = (status: number) => () =>
+    new RequestError(-32603, `model call failed with status ${status}: ${BODY}`, {
+      [AGENT_MODEL_ERROR_KEY]: { status, reason: BODY },
+    });
+
+  async function failedTurn(status: number, access: { modelGateway?: string } = {}) {
+    const runtime = createAcpRuntime(
+      "std",
+      createNimbleBrainAgentDriver(),
+      scriptedConnection({
+        script: () => [{ text: "x" }],
+        providers: [provider("anthropic", ["anthropic"])],
+        failTurn: failing(status),
+        initMeta: { [AGENT_CONTRACT_META_KEY]: "1.1" },
+      }),
+      access.modelGateway
+        ? access
+        : {
+            providerEndpoints: {
+              anthropic: { baseURL: "https://api.anthropic.com/v1", headers: { "x-api-key": "k" } },
+            },
+          },
+    );
+    const events: RunEvent[] = [];
+    const result = runtime.execute(resolvedRun(), {
+      tools: new StaticToolRouter([], () => ({ content: [], isError: false })),
+      events: { emit: (e) => events.push(e) },
+      billSummary: () => {},
+    });
+    const error = await rejectionOf(result);
+    const runError = events.find((e) => e.type === "run.error");
+    return { error, runError: runError?.type === "run.error" ? runError.data : undefined, events };
+  }
+
+  test.each([
+    [
+      429,
+      "model_rate_limited",
+      "The model provider is rate-limiting requests. Try again in a moment.",
+      true,
+    ],
+    [
+      503,
+      "model_overloaded",
+      "The model provider is overloaded right now. Try again in a moment.",
+      true,
+    ],
+    [
+      529,
+      "model_overloaded",
+      "The model provider is overloaded right now. Try again in a moment.",
+      true,
+    ],
+    [
+      413,
+      "model_request_too_large",
+      "This request is too large for the model provider, often because of large attachments or a long conversation. Remove attachments or start a new conversation.",
+      false,
+    ],
+    [
+      500,
+      "model_provider_error",
+      "The model provider had a problem answering. Try again in a moment.",
+      true,
+    ],
+    [
+      502,
+      "model_provider_error",
+      "The model provider had a problem answering. Try again in a moment.",
+      true,
+    ],
+    [400, "model_request_refused", "The model provider refused the request (status 400).", false],
+    [404, "model_request_refused", "The model provider refused the request (status 404).", false],
+  ] as const)("a %i fails as %s with a plain message", async (status, code, message, transient) => {
+    const { error, runError } = await failedTurn(status);
+    expect(error).toBeInstanceOf(ModelCallError);
+    expect(error).toMatchObject({ code, message, status, transient });
+    // The run's recorded error is the same sentence, never the provider's body.
+    expect(runError?.error).toBe(message);
+    expect(runError?.type).toBe("ModelCallError");
+  });
+
+  test("never shows the provider's body, and keeps it as the error's cause", async () => {
+    const { error, runError } = await failedTurn(429);
+    expect((error as Error).message).not.toContain("raw provider words");
+    expect(runError?.error).not.toContain("raw provider words");
+    expect(String((error as Error).cause)).toContain("raw provider words");
+  });
+
+  test("still records the failed call as the model's error", async () => {
+    const { events } = await failedTurn(529);
+    expect(events.filter((e) => e.type === "llm.error")).toHaveLength(1);
+  });
+
+  test("reads the same way when the call went through the gateway", async () => {
+    const { error } = await failedTurn(429, { modelGateway: GATEWAY });
+    expect(error).toMatchObject({ code: "model_rate_limited" });
+  });
+
+  test("leaves a key refusal on the installation's provider as model_auth_failed", async () => {
+    const runtime = createAcpRuntime(
+      "std",
+      createNimbleBrainAgentDriver(),
+      scriptedConnection({
+        script: () => [{ text: "x" }],
+        providers: [provider("anthropic", ["anthropic"])],
+        failTurn: () =>
+          new RequestError(-32603, "model call failed with status 401", {
+            [AGENT_MODEL_ERROR_KEY]: { status: 401, reason: BODY, kind: "auth" },
+          }),
+        initMeta: { [AGENT_CONTRACT_META_KEY]: "1.1" },
+      }),
+      {
+        providerEndpoints: {
+          anthropic: { baseURL: "https://api.anthropic.com/v1", headers: { "x-api-key": "k" } },
+        },
+      },
+    );
+    const error = await rejectionOf(
+      runtime.execute(resolvedRun(), {
+        tools: new StaticToolRouter([], () => ({ content: [], isError: false })),
+        events: { emit: () => {} },
+        billSummary: () => {},
+      }),
+    );
+    expect(error).toBeInstanceOf(ModelAuthError);
   });
 });
 
