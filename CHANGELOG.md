@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [0.102.1] - 2026-12-22
+
+### Fixed
+
+- REST `tools/call` applies a workspace's tool permission policy (`disallow`) and its connectors' admin-only tools in every workspace, including one loaded when the runtime starts or restored after a delete ([#2558](https://github.com/NimbleBrainInc/nimblebrain/pull/2558)).
+
 ## [0.102.0] - 2026-12-22
 
 ### Fixed
