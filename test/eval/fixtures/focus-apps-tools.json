@@ -1,0 +1,10 @@
+{
+ "crm": [
+  {"name": "get_deal", "description": "Get a deal by id.", "inputSchema": {"type": "object", "properties": {"id": {"type": "string"}}, "required": ["id"]}},
+  {"name": "update_deal", "description": "Change a deal's stage, value or owner.", "inputSchema": {"type": "object", "properties": {"id": {"type": "string"}, "stage": {"type": "string"}, "value": {"type": "number"}, "owner": {"type": "string"}}, "required": ["id"]}}
+ ],
+ "invoices": [
+  {"name": "get_invoice", "description": "Get an invoice by number.", "inputSchema": {"type": "object", "properties": {"number": {"type": "string"}}, "required": ["number"]}},
+  {"name": "send_reminder", "description": "Email the customer a payment reminder for an invoice.", "inputSchema": {"type": "object", "properties": {"number": {"type": "string"}}, "required": ["number"]}}
+ ]
+}

@@ -1,0 +1,2820 @@
+[
+ {
+  "name": "find_or_create_organization",
+  "description": "Find an organization by domain (or fuzzy name), or create it.\n\nIdempotent upsert: dedupe by normalized ``domain`` first, else case-insensitive\n``name`` within scope. A match fills empty fields only (never overwrites). A\nconcurrent double-create converges to one row. A match on a ``discovered``\nlookalike promotes it to ``active`` (the result says ``promoted``): naming a\ncompany directly is the decision to work it.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "name": {
+     "type": "string",
+     "description": "Organization display name (required)."
+    },
+    "domain": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Primary dedupe key; normalized to a registrable lowercased domain."
+    },
+    "website": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Optional website URL."
+    },
+    "industry": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Open string, not an enum."
+    },
+    "region": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Optional region."
+    },
+    "source": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Provenance (research / manual / import / bundle id)."
+    },
+    "fields": {
+     "anyOf": [
+      {
+       "additionalProperties": true,
+       "type": "object"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Custom field values by key, e.g. {\"fit\": \"strong\"}. Keys must be\ndefined (see describe_fields). Fills keys the organization lacks; use\nupdate_organization to overwrite."
+    },
+    "fields_by": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Who is setting these fields (an agent, run, or person)."
+    },
+    "external_refs": {
+     "anyOf": [
+      {
+       "items": {
+        "type": "string"
+       },
+       "type": "array"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "What other systems call this organization, as opaque URIs\n(``vendor://companies/123``; the source's own record URL when it has one).\nAn organization one of them already names is the match, before the domain;\nthe rest are attached. One another record holds is a conflict, never moved."
+    }
+   },
+   "required": [
+    "name"
+   ],
+   "type": "object"
+  }
+ },
+ {
+  "name": "find_or_create_contact",
+  "description": "Find a contact by email (or name + organization), or create it.\n\nThe idempotent upsert the ecosystem leans on: dedupe by normalized ``email``\nfirst, else ``name`` + resolved ``organization_id`` within scope. If\n``organization_name`` is given without an id, the org is resolve-or-created and\nits **id** wired onto the contact (the works_at edge — an immutable id).\n\nGather the known fields and call this ONCE per person — do NOT create a bare\nname-only stub and then re-run find_or_create to add more. To enrich an\nexisting contact, use ``update_contact``; to reconcile duplicates that already\nexist, use ``merge_contacts``. Linking a person to a ``discovered`` lookalike\npromotes that organization to ``active`` (the result says ``org_promoted``).",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "name": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Contact display name. Optional when ``email`` is given: a new\ncontact is then named from the address (``jane.doe@…`` → \"Jane Doe\")."
+    },
+    "email": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Primary dedupe key; normalized to lowercase. Pass name or email."
+    },
+    "phone": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Optional phone."
+    },
+    "title": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Role at the organization."
+    },
+    "organization_id": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Existing org id to wire the works_at edge."
+    },
+    "organization_name": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Org name to resolve-or-create when no id is given."
+    },
+    "lead_source": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Open string (referral / inbound / outbound / event / …)."
+    },
+    "source": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Provenance."
+    },
+    "status": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Lifecycle the Outbound engine reads/writes (default \"sourced\")."
+    },
+    "email_status": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Whether the address can receive mail: valid / invalid /\nrisky / unknown. Omit if it has not been checked."
+    },
+    "fields": {
+     "anyOf": [
+      {
+       "additionalProperties": true,
+       "type": "object"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Custom field values by key, e.g. {\"audience\": \"sales leaders\"}.\nKeys must be defined (see describe_fields). Fills keys the contact\nlacks; use update_contact to overwrite."
+    },
+    "fields_by": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Who is setting these fields (an agent, run, or person)."
+    },
+    "external_refs": {
+     "anyOf": [
+      {
+       "items": {
+        "type": "string"
+       },
+       "type": "array"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "What other systems call this person, as opaque URIs\n(``vendor://people/123``; the source's own record URL when it has one). A\ncontact one of them already names is the match, before the email; the rest\nare attached. One another record holds is a conflict, never moved."
+    }
+   },
+   "type": "object"
+  }
+ },
+ {
+  "name": "import_organizations",
+  "description": "Find or create many organizations in one call: a list loaded from a file or a source.\n\nEach row is handled as find_or_create_organization would handle it: matched by\ndomain (else name), filling only the values an organization lacks, so importing the\nsame list again converges instead of overwriting later edits. A row that fails is\nskipped and named by its reason and index; every other row is saved. A matched row\nwhose value differs from the one the organization holds is named under ``kept``.\n\nAt most 500 rows per call; a longer list is refused whole, so split it.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "rows": {
+     "items": {
+      "additionalProperties": true,
+      "type": "object"
+     },
+     "type": "array",
+     "description": "Up to 500 ``{name?, domain?, website?, industry?, region?, fields?,\nexternal_refs?}`` objects. A row needs a name or a domain (a missing name is\nthe domain), or a reference an organization here already holds. Values are\ntext; an empty string is absent. ``external_refs`` lists what other systems\ncall the company, as opaque URIs; a source's id for a company goes here, not\nin a field, and is matched first. ``fields`` holds custom field values by\nkey; keys must be defined (see describe_fields)."
+    },
+    "source": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": "import",
+     "description": "Provenance recorded on each organization this creates (default\n``import``)."
+    },
+    "fields_by": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Who is setting the fields (an agent, run, or person)."
+    }
+   },
+   "required": [
+    "rows"
+   ],
+   "type": "object"
+  }
+ },
+ {
+  "name": "import_contacts",
+  "description": "Find or create many contacts in one call: a list loaded from a file or a source.\n\nEach row is handled as find_or_create_contact would handle it: matched by email\n(else name and organization), filling only the values a contact lacks, so importing\nthe same list again converges. ``organization_domain`` names the contact's\norganization by its domain; the organization is found or created when the contact\nis wired to it. A row that fails is skipped and named by its reason and index; every\nother row is saved. A matched row whose value differs from the one the contact\nholds is named under ``kept``.\n\nAt most 500 rows per call; a longer list is refused whole, so split it.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "rows": {
+     "items": {
+      "additionalProperties": true,
+      "type": "object"
+     },
+     "type": "array",
+     "description": "Up to 500 ``{name?, email?, phone?, title?, organization_id?,\norganization_name?, organization_domain?, lead_source?, status?,\nemail_status?, fields?, external_refs?}`` objects. A row needs a name or an\nemail, or a reference a contact here already holds. Values are text; an empty\nstring is absent. ``external_refs`` lists what other systems call the person,\nas opaque URIs, and is matched first. ``status`` is sourced, enriched,\ncontacted, engaged or archived. ``fields`` holds custom field values by key;\nkeys must be defined (see describe_fields)."
+    },
+    "source": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": "import",
+     "description": "Provenance recorded on each contact and organization this creates\n(default ``import``)."
+    },
+    "fields_by": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Who is setting the fields (an agent, run, or person)."
+    }
+   },
+   "required": [
+    "rows"
+   ],
+   "type": "object"
+  }
+ },
+ {
+  "name": "update_contact",
+  "description": "Explicit partial, null-safe update of a contact's fields.\n\nOnly the fields you pass are touched; omitted fields are unchanged. Bumps\n``updated_at``. A new ``organization_id`` is validated to be in-scope first.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "contact_id": {
+     "type": "string",
+     "description": "The contact to update (required)."
+    },
+    "name": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "email": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "phone": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "title": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "organization_id": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "lead_source": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "status": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Lifecycle stage. People stores it, but the Outbound engine drives\nit, so setting it records no outreach."
+    },
+    "source": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "email_status": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Whether the address can receive mail: valid / invalid /\nrisky / unknown. Changing ``email`` clears it unless you grade the new\naddress in the same call."
+    },
+    "email_checked_at": {
+     "anyOf": [
+      {
+       "format": "date-time",
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "When the check ran (ISO-8601); defaults to now."
+    },
+    "fields": {
+     "anyOf": [
+      {
+       "additionalProperties": true,
+       "type": "object"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Custom field values by key, e.g. {\"audience\": \"sales leaders\"}.\nEach key replaces that key's value and leaves the others alone; a\nnull value (or \"\" for a text field) removes it. To keep the reason beside a value, pass\n{\"value\": ..., \"why\": \"...\"}. Keys must be defined (see\ndescribe_fields)."
+    },
+    "fields_by": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Who is setting these fields (an agent, run, or person)."
+    },
+    "add_external_refs": {
+     "anyOf": [
+      {
+       "items": {
+        "type": "string"
+       },
+       "type": "array"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "References (opaque URIs) to attach to this contact; one\nanother record holds is a conflict, never moved."
+    },
+    "remove_external_refs": {
+     "anyOf": [
+      {
+       "items": {
+        "type": "string"
+       },
+       "type": "array"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "References this contact holds to detach, such as one\nattached to the wrong record."
+    }
+   },
+   "required": [
+    "contact_id"
+   ],
+   "type": "object"
+  }
+ },
+ {
+  "name": "merge_contacts",
+  "description": "Merge a duplicate contact (``source_id``) into the one to keep (``target_id``).\n\nALWAYS CONFIRM WITH THE USER BEFORE CALLING THIS. It is destructive: it\narchives the ``source_id`` record and moves its data onto ``target_id``. First\nshow the user the two records and state plainly which one will be KEPT\n(``target_id``) and which will be ARCHIVED (``source_id``), then call this\ntool ONLY after they explicitly say to proceed. Never merge on your own\njudgment of which is the duplicate, and never merge without that confirmation.\n\nReconciles two contact rows that are the same person — e.g. a name-only stub\nand a later enriched row. Reassigns ALL of source's interactions onto target,\nfills target's EMPTY fields from source (never overwrites a populated target\nfield), and archives the source (``status=\"archived\"``, never hard-deleted —\nv1 preserves history). The archived source then drops out of the default\n``list_contacts`` / ``search`` views.\n\nTo avoid creating duplicates in the first place: gather the known fields and\ncall ``find_or_create_contact`` ONCE; enrich an existing contact with\n``update_contact`` rather than a second ``find_or_create_contact``. Use this\ntool only to reconcile duplicates that already exist. Never rename a duplicate\ninstead of merging it: its interactions stay on the wrong row.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "target_id": {
+     "type": "string",
+     "description": "The contact to KEEP (required, in-scope)."
+    },
+    "source_id": {
+     "type": "string",
+     "description": "The duplicate contact to merge in and archive (required, in-scope)."
+    }
+   },
+   "required": [
+    "target_id",
+    "source_id"
+   ],
+   "type": "object"
+  }
+ },
+ {
+  "name": "merge_organizations",
+  "description": "Merge a duplicate organization (``source_id``) into the one to keep (``target_id``).\n\nALWAYS CONFIRM WITH THE USER BEFORE CALLING THIS. It is destructive: it\narchives the ``source_id`` record and moves its data and every reference onto\n``target_id``. First show the user both records and state plainly which will\nbe KEPT (``target_id``) and which ARCHIVED (``source_id``), then call this ONLY\nafter they explicitly say to proceed. Never merge on your own judgment of which\nis the duplicate.\n\nReconciles two organization rows that are the same company. Repoints every\ncontact, interaction, opportunity and similar-company edge from source onto\ntarget, fills target's EMPTY fields from source (never overwriting a\npopulated one), and archives the source, which then drops out of the default\n``list_organizations`` / ``search`` views.\n\n``find_or_create_organization`` already prevents NEW duplicates — it dedupes\non domain, else on name. Use this for two rows that already exist, or for two\nthat carry DIFFERENT domains and turn out to be one company, which no dedupe\nkey can catch. Never rename a duplicate instead of merging it: its contacts and\nreferences stay on the wrong row.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "target_id": {
+     "type": "string",
+     "description": "The organization to KEEP (required, in-scope)."
+    },
+    "source_id": {
+     "type": "string",
+     "description": "The duplicate to merge in and archive (required, in-scope)."
+    }
+   },
+   "required": [
+    "target_id",
+    "source_id"
+   ],
+   "type": "object"
+  }
+ },
+ {
+  "name": "update_organization",
+  "description": "Explicit partial, null-safe update of an organization's fields.\n\nOnly the fields you pass are touched; omitted fields are unchanged. Bumps\n``updated_at``. Editing a ``discovered`` lookalike leaves it discovered:\nevaluating a company is not deciding to work it (``promote_organization`` is).",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "organization_id": {
+     "type": "string",
+     "description": "The organization to update (required)."
+    },
+    "name": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "domain": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "website": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "industry": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "region": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "employee_range": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "revenue_range": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "headquarters": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "source": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "fields": {
+     "anyOf": [
+      {
+       "additionalProperties": true,
+       "type": "object"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Custom field values by key, e.g. {\"fit\": \"strong\"}. Each key\nreplaces that key's value and leaves the others alone; a null value\n(or \"\" for a text field) removes it. To keep the reason beside a value, pass\n{\"value\": ..., \"why\": \"...\"}. Keys must be defined (see\ndescribe_fields)."
+    },
+    "fields_by": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Who is setting these fields (an agent, run, or person)."
+    },
+    "add_external_refs": {
+     "anyOf": [
+      {
+       "items": {
+        "type": "string"
+       },
+       "type": "array"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "References (opaque URIs) to attach to this organization; one\nanother record holds is a conflict, never moved."
+    },
+    "remove_external_refs": {
+     "anyOf": [
+      {
+       "items": {
+        "type": "string"
+       },
+       "type": "array"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "References this organization holds to detach, such as one\nattached to the wrong record."
+    }
+   },
+   "required": [
+    "organization_id"
+   ],
+   "type": "object"
+  }
+ },
+ {
+  "name": "log_interaction",
+  "description": "Log an interaction against a contact. Auto-wires the organization edge.\n\nThe organization is copied from the contact's immutable id at log time, so\nthere is no organization argument. ``occurred_at`` defaults to now.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "contact_id": {
+     "type": "string",
+     "description": "The contact this interaction is about (required, in-scope)."
+    },
+    "kind": {
+     "type": "string",
+     "description": "What kind of touch it was (required): meeting / email / call / note /\nresearch (open string)."
+    },
+    "summary": {
+     "type": "string",
+     "description": "One-line description (required)."
+    },
+    "body": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Optional longer markdown detail: notes, context, excerpts. Anything\nbeyond the one-line summary goes here."
+    },
+    "direction": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "inbound / outbound (open string) — omit for direction-agnostic\nkinds like note/research. Set it on an email/call/meeting so the\ncontact's stage can advance (outbound → contacted, inbound → engaged);\na touch with no direction cannot be classified and won't advance it."
+    },
+    "occurred_at": {
+     "anyOf": [
+      {
+       "format": "date-time",
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "When it happened (ISO-8601); defaults to now."
+    },
+    "follow_up_at": {
+     "anyOf": [
+      {
+       "format": "date-time",
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Optional follow-up time the Outbound app reads."
+    },
+    "opportunity_id": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Optional in-scope opportunity this touch advances; folds the\ninteraction into that opportunity's timeline."
+    },
+    "idempotency_key": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Optional dedupe token. A retry of a batch step (e.g. the\nOutbound engine re-running a send) that passes the SAME key converges\nto ONE interaction — the second call returns the existing row instead\nof appending a duplicate. Omit it for the default append behavior\n(every call inserts a new interaction)."
+    }
+   },
+   "required": [
+    "contact_id",
+    "kind",
+    "summary"
+   ],
+   "type": "object"
+  }
+ },
+ {
+  "name": "set_contact_dossier",
+  "description": "Set, add to, or clear a contact's research dossier; stamps the dossier-updated timestamp.\n\nAn empty string clears the dossier (and its timestamp). Returns the *previous*\ntimestamp so you can report staleness movement.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "contact_id": {
+     "type": "string",
+     "description": "The contact to write (required, in-scope)."
+    },
+    "dossier": {
+     "type": "string",
+     "description": "The dossier as markdown. Replaces the current one; \"\" clears."
+    },
+    "append": {
+     "default": false,
+     "type": "boolean",
+     "description": "Add ``dossier`` after the current dossier, with a blank line between,\ninstead of replacing it: one call per finding, and a concurrent writer's\naddition is kept. Refused if the result would pass the dossier's cap."
+    }
+   },
+   "required": [
+    "contact_id",
+    "dossier"
+   ],
+   "type": "object"
+  }
+ },
+ {
+  "name": "set_organization_dossier",
+  "description": "Set, add to, or clear an organization's research dossier; stamps the dossier-updated timestamp.\n\nAn empty string clears the dossier (and its timestamp). Returns the previous\ntimestamp. Researching a ``discovered`` lookalike does not promote it.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "organization_id": {
+     "type": "string",
+     "description": "The organization to write (required, in-scope)."
+    },
+    "dossier": {
+     "type": "string",
+     "description": "The dossier as markdown. Replaces the current one; \"\" clears."
+    },
+    "append": {
+     "default": false,
+     "type": "boolean",
+     "description": "Add ``dossier`` after the current dossier, with a blank line between,\ninstead of replacing it: one call per finding, and a concurrent writer's\naddition is kept. Refused if the result would pass the dossier's cap."
+    }
+   },
+   "required": [
+    "organization_id",
+    "dossier"
+   ],
+   "type": "object"
+  }
+ },
+ {
+  "name": "describe_pipeline",
+  "description": "List the stages this workspace moves its deals through, in order.\n\nRead this before moving a deal: ``set_opportunity_stage`` takes a stage key\nfrom this list and refuses any other. Each stage carries its label, its\ndefault win probability (what a deal entering it is weighted at unless it has\nits own), its outcome (open, won or lost), and how many deals it holds.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {},
+   "type": "object"
+  }
+ },
+ {
+  "name": "define_pipeline_stage",
+  "description": "Add a stage to this workspace's pipeline, or change one. Workspace admins only.\n\nA new stage needs a label; it lands last unless ``position`` says where, with\nprobability 0 and outcome open unless said otherwise. On an existing key only\nthe arguments given change. A deal in the stage keeps its key and takes the\nnew default probability unless it has its own; a stage that starts or stops\nclosing deals moves their close time with it.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "key": {
+     "type": "string",
+     "description": "Stable identifier: lowercase letters, digits, underscores (e.g. \"proposal\")."
+    },
+    "label": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Display label (e.g. \"Proposal sent\")."
+    },
+    "position": {
+     "anyOf": [
+      {
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Order on the board, 0 first."
+    },
+    "probability": {
+     "anyOf": [
+      {
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Default win probability 0-100 for a deal entering the stage."
+    },
+    "outcome": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "open / won / lost — whether the stage closes a deal."
+    }
+   },
+   "required": [
+    "key"
+   ],
+   "type": "object"
+  }
+ },
+ {
+  "name": "remove_pipeline_stage",
+  "description": "Remove an empty stage from this workspace's pipeline. Workspace admins only.\n\nA stage that holds deals is refused until they are moved, so no deal is ever\nleft in a stage the pipeline does not know.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "key": {
+     "type": "string",
+     "description": "The stage's key."
+    }
+   },
+   "required": [
+    "key"
+   ],
+   "type": "object"
+  }
+ },
+ {
+  "name": "define_field",
+  "description": "Define a custom field on contacts, organizations or opportunities, so it can be set and filtered.\n\nDefine a field for anything you would filter, sort, or show in a column: a fit\ngrade, an audience, a headcount. Then write values with\n``update_contact(fields={key: value})`` or ``update_organization(fields=…)``.\nA fact about the company belongs on the organization, once, not on each of its\ncontacts.\n\nIdempotent on ``(entity, key)``: defining a key that exists returns it, adding\nany new ``options`` and filling an empty ``description``. It never changes the\nlabel, removes an option, changes the type or changes a number's range;\n``update_field`` edits a definition.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "entity": {
+     "type": "string",
+     "description": "\"contact\", \"organization\" or \"opportunity\" — what the field describes."
+    },
+    "key": {
+     "type": "string",
+     "description": "Stable identifier: lowercase letters, digits, underscores (e.g. \"fit\")."
+    },
+    "label": {
+     "type": "string",
+     "description": "Display label (e.g. \"Fit\")."
+    },
+    "type": {
+     "type": "string",
+     "description": "text / number / boolean / date / select / multi_select / list."
+    },
+    "options": {
+     "anyOf": [
+      {
+       "items": {
+        "type": "string"
+       },
+       "type": "array"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "The allowed values, required for select and multi_select.\nMatched case-insensitively on write."
+    },
+    "description": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "What the field means and how to fill it. Write it for the\nagent that will grade the next thousand records."
+    },
+    "defined_by": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Who is defining it (an agent, run, or person)."
+    },
+    "minimum": {
+     "anyOf": [
+      {
+       "type": "number"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "For a number field, the lowest value it accepts, inclusive (e.g. 1\nfor a 1-5 score). A write below it is refused."
+    },
+    "maximum": {
+     "anyOf": [
+      {
+       "type": "number"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "For a number field, the highest value it accepts, inclusive."
+    }
+   },
+   "required": [
+    "entity",
+    "key",
+    "label",
+    "type"
+   ],
+   "type": "object"
+  }
+ },
+ {
+  "name": "update_field",
+  "description": "Retire, restore or edit a custom field: its label, description, unused options, or whether it opens as a list column. Workspace admins only.\n\nA retired field drops out of describe_fields, listings and pickers, and a write,\nfilter, sort or column on it is refused with its replacement named. Its values\nstay on the rows and stay readable by id, and its key stays taken.\n\nIdempotent: retiring a retired field keeps its original retired_at.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "entity": {
+     "type": "string",
+     "description": "\"contact\", \"organization\" or \"opportunity\" — the field's entity."
+    },
+    "key": {
+     "type": "string",
+     "description": "The field's key."
+    },
+    "retired": {
+     "anyOf": [
+      {
+       "type": "boolean"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "true retires the field; false restores it and clears replaced_by."
+    },
+    "replaced_by": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "The live field that takes its place: a bare key on the same\nentity, or \"organization.<key>\" / \"contact.<key>\". Only on a retired field."
+    },
+    "default_column": {
+     "anyOf": [
+      {
+       "type": "boolean"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "true opens the live field as a column in its lists, ahead of the\nselect fields the lists otherwise pick; false stops that."
+    },
+    "label": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "The name people see for the field. Its key, which writes, filters and\nother systems name, never changes."
+    },
+    "description": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "What the field means and how to fill it, for the agent that\nwrites it. \"\" clears it."
+    },
+    "remove_options": {
+     "anyOf": [
+      {
+       "items": {
+        "type": "string"
+       },
+       "type": "array"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Options of a select or multi_select field to drop. Refused\nwhile any record holds one, and when none would remain."
+    },
+    "minimum": {
+     "anyOf": [
+      {
+       "type": "number"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "The lowest value a number field accepts, inclusive. Refused while a\nrecord holds a lower value."
+    },
+    "maximum": {
+     "anyOf": [
+      {
+       "type": "number"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "The highest value a number field accepts, inclusive. Refused while a\nrecord holds a higher value."
+    },
+    "clear_bounds": {
+     "default": false,
+     "type": "boolean",
+     "description": "true lifts the field's range before any minimum or maximum given\napplies, so a side not given becomes unbounded."
+    }
+   },
+   "required": [
+    "entity",
+    "key"
+   ],
+   "type": "object"
+  }
+ },
+ {
+  "name": "describe_fields",
+  "description": "List the fields of contacts, organizations and opportunities: the core ones and this workspace's custom ones.\n\nRead this before writing ``fields={…}`` to learn which keys exist, their types\nand options, and what each one means. When the key you need is not here,\ndefining one is for a workspace admin: without ``define_field``, say which\nfield is missing and that an admin can add it in the People connector's\nsettings, rather than storing the value somewhere else.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "entity": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "\"contact\", \"organization\" or \"opportunity\". Omit for all three."
+    },
+    "include_retired": {
+     "default": false,
+     "type": "boolean",
+     "description": "Also list retired custom fields, each with retired_at and\nthe replaced_by that takes its place. Retired keys are not writable."
+    }
+   },
+   "type": "object"
+  }
+ },
+ {
+  "name": "get_contact",
+  "description": "Get a contact by id, with related counts.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "contact_id": {
+     "type": "string",
+     "description": "The contact id (required)."
+    }
+   },
+   "required": [
+    "contact_id"
+   ],
+   "type": "object"
+  }
+ },
+ {
+  "name": "find_by_external_refs",
+  "description": "Which of these references this workspace holds, and on which records.\n\nA reference is what another system calls a record (``vendor://companies/123``). Ask\nbefore spending on a pull from a source: what is ``found`` is already here, and only\nwhat is ``missing`` is new. One lookup for the whole batch.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "refs": {
+     "items": {
+      "type": "string"
+     },
+     "type": "array",
+     "description": "Up to 500 references (opaque URIs). A malformed one is refused, not\nreported missing."
+    }
+   },
+   "required": [
+    "refs"
+   ],
+   "type": "object"
+  }
+ },
+ {
+  "name": "get_organization",
+  "description": "Get an organization by id, with related counts (contacts, interactions).",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "organization_id": {
+     "type": "string",
+     "description": "The organization id (required)."
+    }
+   },
+   "required": [
+    "organization_id"
+   ],
+   "type": "object"
+  }
+ },
+ {
+  "name": "list_contacts",
+  "description": "List contacts under a filter, in a chosen order, with cursor pagination.\n\nFilter and sort on any field: the contact's own (``title``, ``email_status``,\na custom key like ``audience``), its organization's (``organization.name``,\n``organization.<custom key>``), and the rollups ``signals.active``,\n``interactions.count`` and ``interactions.last_at``. For example, people at\nstrong-fit companies with a live signal and a valid email::\n\n    filter={\"and\": [\n        {\"field\": \"organization.fit\", \"op\": \"eq\", \"value\": \"strong\"},\n        {\"field\": \"signals.active\", \"op\": \"gte\", \"value\": 1},\n        {\"field\": \"email_status\", \"op\": \"eq\", \"value\": \"valid\"}]}\n\nTo learn how a workspace divides before listing it, use ``count_by``.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "organization_id": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Filter to one organization."
+    },
+    "status": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Filter by lifecycle stage (the effective status)."
+    },
+    "lead_source": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Filter by lead source."
+    },
+    "filter": {
+     "anyOf": [
+      {
+       "additionalProperties": true,
+       "type": "object"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Which rows to return, as {\"field\": path, \"op\": op, \"value\": v}, or\n{\"and\": [...]} / {\"or\": [...]} of those. Ops by field type — text: eq, ne,\nin, not_in, contains, starts_with; select: eq, ne, in, not_in; number and\ndate: eq, ne, gt, gte, lt, lte, between; timestamp: gt, gte, lt, lte,\nbetween; boolean: eq; list and multi_select: has, has_all. Every field\ntakes is_set (true / false). describe_fields lists the paths."
+    },
+    "sort": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "A field path to order by, \"-\" first for descending (e.g. \"-created_at\").\nRows with no value sort last. Default: newest first."
+    },
+    "columns": {
+     "anyOf": [
+      {
+       "items": {
+        "type": "string"
+       },
+       "type": "array"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Return only these paths per row (plus id), e.g. [\"name\", \"title\"].\nUse it when walking many rows; without it each row is the full record\nbut its dossier, which get_contact reads."
+    },
+    "limit": {
+     "default": 50,
+     "type": "integer",
+     "description": "Page size (default 50, clamped to 200)."
+    },
+    "cursor": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Opaque pagination cursor from a previous page. Pass the same\nfilter, sort and columns with it."
+    }
+   },
+   "type": "object"
+  }
+ },
+ {
+  "name": "list_organizations",
+  "description": "List organizations under a filter, in a chosen order, with cursor pagination.\n\nFilter and sort on any field: the organization's own (``industry``,\n``domain``, a custom key like ``fit``) and the rollups ``contacts.count`` and\n``signals.active``.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "industry": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Filter by industry."
+    },
+    "region": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Filter by region."
+    },
+    "status": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Filter by provenance status. Omit for the default allowlist —\n``active`` organizations only; pass ``\"discovered\"`` to surface\nauto-persisted similar-company lookalikes."
+    },
+    "filter": {
+     "anyOf": [
+      {
+       "additionalProperties": true,
+       "type": "object"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Which rows to return, as {\"field\": path, \"op\": op, \"value\": v}, or\n{\"and\": [...]} / {\"or\": [...]} of those. Ops by field type — text: eq, ne,\nin, not_in, contains, starts_with; select: eq, ne, in, not_in; number and\ndate: eq, ne, gt, gte, lt, lte, between; timestamp: gt, gte, lt, lte,\nbetween; boolean: eq; list and multi_select: has, has_all. Every field\ntakes is_set (true / false). describe_fields lists the paths."
+    },
+    "sort": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "A field path to order by, \"-\" first for descending (e.g. \"-created_at\").\nRows with no value sort last. Default: newest first."
+    },
+    "columns": {
+     "anyOf": [
+      {
+       "items": {
+        "type": "string"
+       },
+       "type": "array"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Return only these paths per row (plus id), e.g. [\"name\", \"title\"].\nUse it when walking many rows; without it each row is the full record\nbut its dossier, which get_organization reads."
+    },
+    "limit": {
+     "default": 50,
+     "type": "integer",
+     "description": "Page size (default 50, clamped to 200)."
+    },
+    "cursor": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Opaque pagination cursor from a previous page. Pass the same\nfilter, sort and columns with it."
+    }
+   },
+   "type": "object"
+  }
+ },
+ {
+  "name": "count_by",
+  "description": "Count contacts, organizations or deals by one field's values, most common first.\n\nThe way to see how a workspace divides without walking it: how many contacts\nper audience, per email status, per ``organization.fit``; how many open deals\nper stage. Takes the same ``filter`` as the list tools, so it also answers \"of\nthe strong-fit companies, how many per industry\". Deals count open ones only,\nunless the filter names ``stage`` or ``outcome``.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "entity": {
+     "type": "string",
+     "description": "\"contact\", \"organization\" or \"opportunity\"."
+    },
+    "field": {
+     "type": "string",
+     "description": "The field path to count by. Not a timestamp."
+    },
+    "filter": {
+     "anyOf": [
+      {
+       "additionalProperties": true,
+       "type": "object"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Count only the rows matching this filter (same grammar as\nlist_contacts / list_organizations / list_opportunities)."
+    },
+    "limit": {
+     "default": 25,
+     "type": "integer",
+     "description": "How many values to return (default 25, at most 100)."
+    }
+   },
+   "required": [
+    "entity",
+    "field"
+   ],
+   "type": "object"
+  }
+ },
+ {
+  "name": "search",
+  "description": "Search contacts or organizations by query, returning ranked matches.\n\nThe query is split into whitespace tokens; a record matches when EVERY token\nis a substring of its name or email/domain (so \"Matt Calloway\" finds \"Matthew\nCalloway\", and word order does not matter). Adding a token narrows the results.\nRanking: exact name > whole-query name prefix > every-token-a-name-word-prefix\n> any other substring hit.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "query": {
+     "type": "string",
+     "description": "The search text. Multiple words are matched as independent tokens\n(all must match); pass fewer/shorter tokens to broaden a search."
+    },
+    "type": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Restrict to \"contact\" or \"organization\"; omit for both."
+    },
+    "status": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "For organization results, opt a non-default status in. Omit for the\nallowlist default — ``active`` orgs only, excluding ``discovered``\nlookalikes. (Contacts are unaffected.)"
+    },
+    "limit": {
+     "default": 50,
+     "type": "integer",
+     "description": "Max results (default 50, clamped to 200)."
+    }
+   },
+   "required": [
+    "query"
+   ],
+   "type": "object"
+  }
+ },
+ {
+  "name": "contact_timeline",
+  "description": "Get a contact and its interactions in reverse-chronological order.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "contact_id": {
+     "type": "string",
+     "description": "The contact id (required)."
+    }
+   },
+   "required": [
+    "contact_id"
+   ],
+   "type": "object"
+  }
+ },
+ {
+  "name": "organization_timeline",
+  "description": "Get an organization with its contacts and interactions.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "organization_id": {
+     "type": "string",
+     "description": "The organization id (required)."
+    }
+   },
+   "required": [
+    "organization_id"
+   ],
+   "type": "object"
+  }
+ },
+ {
+  "name": "link_similar_companies",
+  "description": "Persist a similar-companies set into the graph as ``similar_to`` edges.\n\nHand in the companies a similar-companies lookup returned (People runs no lookup\nitself): each company is upserted as an Organization by its normalized domain and\nlinked to the seed with a ``similar_to`` edge. A newly-inserted lookalike is\nprovenance-flagged (``source=\"similar_companies\"``, ``status=\"discovered\"`` — so\nit stays out of the default ``list_organizations`` / ``search`` until\n``promote_organization``); an existing org is left untouched (never downgraded). A\ncompany with no resolvable domain is skipped. Idempotent on both the org (domain)\nand the edge, so re-linking converges.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "organization_id": {
+     "type": "string",
+     "description": "The seed organization the lookalikes are similar to."
+    },
+    "companies": {
+     "items": {
+      "additionalProperties": true,
+      "type": "object"
+     },
+     "type": "array",
+     "description": "A list of ``{domain, name, industry?, employee_range?,\nrevenue_range?, headquarters?, similarity?}`` dicts (a domainless row is\nskipped). A size or revenue that names no band is dropped and the\ncompany is still linked."
+    }
+   },
+   "required": [
+    "organization_id",
+    "companies"
+   ],
+   "type": "object"
+  }
+ },
+ {
+  "name": "promote_organization",
+  "description": "Promote a discovered organization to active so it enters the default CRM views.\n\nThe one transition that moves an auto-persisted similar-company lookalike into the\nreal contact list. A no-op on an already-active org.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "organization_id": {
+     "type": "string",
+     "description": "The organization to promote (required, in-scope)."
+    }
+   },
+   "required": [
+    "organization_id"
+   ],
+   "type": "object"
+  }
+ },
+ {
+  "name": "list_similar_companies",
+  "description": "List a seed organization's similar companies (its ``similar_to`` graph edges).\n\nReturns the top linked organizations by similarity — each with the discovering\nprovider's ``similarity`` score and the ``discovered_at`` time, ordered by\nsimilarity (highest first). The read the UI's Similar Companies panel renders.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "organization_id": {
+     "type": "string",
+     "description": "The seed organization (required, in-scope)."
+    }
+   },
+   "required": [
+    "organization_id"
+   ],
+   "type": "object"
+  }
+ },
+ {
+  "name": "find_or_create_opportunity",
+  "description": "Create an opportunity (a pipeline deal), or return the existing one for a repeated key.\n\nAn opportunity has no natural dedupe key, so pass ``idempotency_key`` to make a\nretry (or a data import) converge to one row; without it every call creates a new\nopportunity. Give an ``organization_id`` (the account) and/or a\n``primary_contact_id``; when only a contact is given, the account is frozen from\nthat contact's organization.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "title": {
+     "type": "string",
+     "description": "What the deal is (required)."
+    },
+    "organization_id": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "The account (in-scope org id)."
+    },
+    "primary_contact_id": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "The main contact (in-scope contact id)."
+    },
+    "stage": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "A stage key from this workspace's pipeline (describe_pipeline);\ndefaults to the first open stage. A key the pipeline does not hold\nis refused, naming the ones it does."
+    },
+    "value": {
+     "anyOf": [
+      {
+       "type": "number"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Optional deal size."
+    },
+    "currency": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Optional currency (e.g. USD)."
+    },
+    "probability": {
+     "anyOf": [
+      {
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "The deal's own win probability 0-100; omit to take the\nstage's default."
+    },
+    "close_date": {
+     "anyOf": [
+      {
+       "format": "date",
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Optional target/actual close date (ISO-8601)."
+    },
+    "source": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Provenance (manual / import / outbound)."
+    },
+    "idempotency_key": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Optional dedupe token; a repeat returns the existing row."
+    },
+    "fields": {
+     "anyOf": [
+      {
+       "additionalProperties": true,
+       "type": "object"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Custom field values by key (describe_fields(entity=\"opportunity\")\nlists them). A matched deal keeps the values it already holds."
+    },
+    "fields_by": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Who is setting the fields, when the values do not say."
+    }
+   },
+   "required": [
+    "title"
+   ],
+   "type": "object"
+  }
+ },
+ {
+  "name": "update_opportunity",
+  "description": "Partial, null-safe update of an opportunity's fields.\n\nOmitted fields are unchanged. Does NOT change the stage — use\nset_opportunity_stage for that.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "opportunity_id": {
+     "type": "string",
+     "description": "The opportunity to update (required, in-scope)."
+    },
+    "title": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "New title."
+    },
+    "value": {
+     "anyOf": [
+      {
+       "type": "number"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "New deal size."
+    },
+    "currency": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "New currency."
+    },
+    "probability": {
+     "anyOf": [
+      {
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "The deal's own win probability 0-100, kept until the next\nstage move, which clears it unless set_opportunity_stage gives a new one."
+    },
+    "close_date": {
+     "anyOf": [
+      {
+       "format": "date",
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "New close date (ISO-8601)."
+    },
+    "primary_contact_id": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Re-point the main contact (in-scope)."
+    },
+    "source": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "New provenance."
+    },
+    "fields": {
+     "anyOf": [
+      {
+       "additionalProperties": true,
+       "type": "object"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Custom field values by key, each overwritten; null (or \"\" for a text field) clears one.\nEvery key must be defined (define_field with entity=\"opportunity\")."
+    },
+    "fields_by": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Who is setting the fields, when the values do not say."
+    }
+   },
+   "required": [
+    "opportunity_id"
+   ],
+   "type": "object"
+  }
+ },
+ {
+  "name": "set_opportunity_stage",
+  "description": "Move an opportunity to another stage of the workspace's pipeline.\n\nOwns the stage change and its side effects: entering a won or lost stage stamps\nthe close time, an open stage clears it, and the deal takes the stage's default\nprobability unless ``probability`` gives it its own. A stage the pipeline does\nnot hold is refused, naming the ones it does; read them with describe_pipeline.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "opportunity_id": {
+     "type": "string",
+     "description": "The opportunity to move (required, in-scope)."
+    },
+    "stage": {
+     "type": "string",
+     "description": "The stage key to move to."
+    },
+    "probability": {
+     "anyOf": [
+      {
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "The deal's own win probability 0-100 in the new stage; omit\nto take the stage's default."
+    }
+   },
+   "required": [
+    "opportunity_id",
+    "stage"
+   ],
+   "type": "object"
+  }
+ },
+ {
+  "name": "set_opportunity_dossier",
+  "description": "Set, add to, or clear an opportunity's research dossier; stamps the dossier-updated time.\n\nAn empty string clears the dossier.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "opportunity_id": {
+     "type": "string",
+     "description": "The opportunity (required, in-scope)."
+    },
+    "dossier": {
+     "type": "string",
+     "description": "Markdown research; an empty string clears it."
+    },
+    "append": {
+     "default": false,
+     "type": "boolean",
+     "description": "Add ``dossier`` after the current dossier, with a blank line between,\ninstead of replacing it: one call per finding, and a concurrent writer's\naddition is kept. Refused if the result would pass the dossier's cap."
+    }
+   },
+   "required": [
+    "opportunity_id",
+    "dossier"
+   ],
+   "type": "object"
+  }
+ },
+ {
+  "name": "get_opportunity",
+  "description": "Get an opportunity by id, with related counts.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "opportunity_id": {
+     "type": "string",
+     "description": "The opportunity (required, in-scope)."
+    }
+   },
+   "required": [
+    "opportunity_id"
+   ],
+   "type": "object"
+  }
+ },
+ {
+  "name": "list_opportunities",
+  "description": "List deals under a filter, in a chosen order, with cursor pagination and a total.\n\nFilter and sort on any field: the deal's own (``stage``, ``outcome``,\n``value``, ``probability``, ``weighted_value``, ``close_date``, a custom key),\nits account's under ``organization.`` (``organization.industry``,\n``organization.fit``), its primary contact's under ``contact.``, and the\nrollups ``interactions.count`` and ``interactions.last_at``. Open deals only,\nunless ``stage`` or ``outcome`` is given or the filter names either path.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "organization_id": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Only this account's deals."
+    },
+    "primary_contact_id": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Only this contact's deals."
+    },
+    "stage": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Exact stage key (describe_pipeline lists them)."
+    },
+    "outcome": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "open / won / lost."
+    },
+    "filter": {
+     "anyOf": [
+      {
+       "additionalProperties": true,
+       "type": "object"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Which rows to return, as {\"field\": path, \"op\": op, \"value\": v}, or\n{\"and\": [...]} / {\"or\": [...]} of those. Ops by field type — text: eq, ne,\nin, not_in, contains, starts_with; select: eq, ne, in, not_in; number and\ndate: eq, ne, gt, gte, lt, lte, between; timestamp: gt, gte, lt, lte,\nbetween; boolean: eq; list and multi_select: has, has_all. Every field\ntakes is_set (true / false). describe_fields lists the paths."
+    },
+    "sort": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "A field path to order by, \"-\" first for descending (e.g. \"-weighted_value\",\n\"close_date\"). Rows with no value sort last. Default: newest first."
+    },
+    "columns": {
+     "anyOf": [
+      {
+       "items": {
+        "type": "string"
+       },
+       "type": "array"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Return only these paths per row (plus id), e.g. [\"title\", \"stage\",\n\"value\", \"organization.name\"]. Use it when walking many rows; without it\neach row is the full record but its dossier, which get_opportunity reads."
+    },
+    "limit": {
+     "default": 50,
+     "type": "integer",
+     "description": "Page size (default 50, clamped to 200)."
+    },
+    "cursor": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Opaque pagination cursor from a previous page. Pass the same\nfilter, sort and columns with it."
+    }
+   },
+   "type": "object"
+  }
+ },
+ {
+  "name": "opportunity_timeline",
+  "description": "Get an opportunity and its interactions in reverse-chronological order.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "opportunity_id": {
+     "type": "string",
+     "description": "The opportunity (required, in-scope)."
+    }
+   },
+   "required": [
+    "opportunity_id"
+   ],
+   "type": "object"
+  }
+ },
+ {
+  "name": "pipeline_summary",
+  "description": "Summarize the pipeline: per-stage counts (+ value where set) and open/won/lost totals.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "organization_id": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Optional — scope the summary to one account."
+    }
+   },
+   "type": "object"
+  }
+ },
+ {
+  "name": "describe_signal_types",
+  "description": "List this workspace's signal types: the kinds of fact it records about an account.\n\nRead this before recording a signal: ``record_signal`` takes a key from this\nlist and refuses any other. Each type carries its label, what it means when\nsomeone wrote that down, and how many active signals carry it. A workspace\ndefines its own; one with none defined returns an empty list.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {},
+   "type": "object"
+  }
+ },
+ {
+  "name": "define_signal_type",
+  "description": "Add a signal type to this workspace's vocabulary, or change one. Workspace admins only.\n\nA new type needs a label. On an existing key only the arguments given change,\nand an empty ``description`` clears it. A signal of the type keeps its key, so\nrelabelling a type touches no signal. Idempotent on the key.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "key": {
+     "type": "string",
+     "description": "Stable identifier: lowercase letters, digits, underscores (e.g. \"hiring\")."
+    },
+    "label": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Display label (e.g. \"Hiring\")."
+    },
+    "description": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "What the type means, written for the agent deciding whether a\nfact is one."
+    }
+   },
+   "required": [
+    "key"
+   ],
+   "type": "object"
+  }
+ },
+ {
+  "name": "remove_signal_type",
+  "description": "Remove a signal type no signal carries. Workspace admins only.\n\nA signal is never deleted and keeps its type, withdrawn or not, so a type any\nsignal carries is refused, naming how many; no signal is ever left holding a\ntype the workspace does not define.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "key": {
+     "type": "string",
+     "description": "The signal type's key."
+    }
+   },
+   "required": [
+    "key"
+   ],
+   "type": "object"
+  }
+ },
+ {
+  "name": "record_signal",
+  "description": "Record one attested fact about an organization, with the words that prove it.\n\nA signal is a fact about the account that anything citing it can be checked\nagainst. Record one only when you have read a real source: the ``claim`` is\nyour sentence, the ``evidence_quote`` is theirs, verbatim, and the\n``source_url`` is where a reviewer opens it. Finding nothing worth recording is\na good outcome — record no signal rather than a weak one.\n\nIdempotent on (organization, source_url, signal_type), so re-researching an\naccount converges instead of duplicating. One page and one type hold one\nsignal: if the key already holds a DIFFERENT fact, yours is not stored and the\nnext_step says so — record it under a different type, or not at all.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "organization_id": {
+     "type": "string",
+     "description": "The account the fact is about (required, in-scope org id)."
+    },
+    "claim": {
+     "type": "string",
+     "description": "One plain-English sentence, readable without opening the source.\nIt keeps the source's hedges: if the quote says \"alleged\", \"reportedly\" or\n\"suspected\", the claim says so and names who says it, or it is refused."
+    },
+    "evidence_quote": {
+     "type": "string",
+     "description": "The verbatim words from the source that support the claim."
+    },
+    "source_url": {
+     "type": "string",
+     "description": "http(s) URL where it was read (validated)."
+    },
+    "signal_type": {
+     "type": "string",
+     "description": "A key of this workspace's signal vocabulary (describe_signal_types).\nAny other key is refused, naming the ones defined."
+    },
+    "contact_id": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "The person, when the fact is about one (in-scope contact id)."
+    },
+    "source_date": {
+     "anyOf": [
+      {
+       "format": "date",
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "The source's own date (ISO-8601), when it carries one: for an\narticle, when it was published."
+    },
+    "event_date": {
+     "anyOf": [
+      {
+       "format": "date",
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "The date the event itself happened (ISO-8601), as the evidence\nstates it, which is often earlier than source_date. A month-only statement\n(\"in March 2026\") is the 1st of that month. Omit it when the source states\nno event date; never copy source_date into it. An announced plan takes the\ndate of the announcement or decision, never the date the plan is for.\nRefused when after today (UTC) or after source_date."
+    },
+    "found_by": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Provenance — which run, agent, or person found it."
+    },
+    "evidence_for": {
+     "anyOf": [
+      {
+       "items": {
+        "type": "string"
+       },
+       "type": "array"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Whom the fact is evidence for: \"workspace\" when it says the\norganization might buy from this workspace, and/or the id of each organization\nyou researched it for (a client or prospect whose outreach will cite it). At\nmost 10. Adds to any already recorded; a fact found again for another purpose\nkeeps both."
+    }
+   },
+   "required": [
+    "organization_id",
+    "claim",
+    "evidence_quote",
+    "source_url",
+    "signal_type"
+   ],
+   "type": "object"
+  }
+ },
+ {
+  "name": "withdraw_signal",
+  "description": "Withdraw a signal that turned out to be wrong, stale, or misread.\n\nThere is no delete. The row stays so the record of having believed it (and of\nanything that cites it) survives; it just stops appearing in the default\n``list_signals`` read. Withdrawing twice is a no-op that keeps the first\nwithdrawal's timestamp and reason.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "signal_id": {
+     "type": "string",
+     "description": "The signal to withdraw."
+    },
+    "reason": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Why it is being withdrawn — recorded on the row."
+    }
+   },
+   "required": [
+    "signal_id"
+   ],
+   "type": "object"
+  }
+ },
+ {
+  "name": "add_signal_for",
+  "description": "Add whom a recorded signal is evidence for. Idempotent.\n\nA signal is a fact about its organization; whom it is evidence for is why it was\nrecorded. \"workspace\" means the organization might buy from this workspace; an\norganization id means the workspace researched the fact for that organization (a\nclient or prospect whose outreach will cite it). One fact can serve several. Adding a\nparty already recorded changes nothing, and adding one that was removed restores it.\nThe signal's claim, quote, dates and status never change. A withdrawn signal is\nrefused.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "signal_id": {
+     "type": "string",
+     "description": "The signal."
+    },
+    "evidence_for": {
+     "items": {
+      "type": "string"
+     },
+     "type": "array",
+     "description": "\"workspace\" and/or organization ids, at most 10."
+    },
+    "added_by": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Provenance — which run, agent, or person decided it."
+    }
+   },
+   "required": [
+    "signal_id",
+    "evidence_for"
+   ],
+   "type": "object"
+  }
+ },
+ {
+  "name": "remove_signal_for",
+  "description": "Remove whom a signal is evidence for, when it was filed under the wrong purpose.\n\nThe fact itself still holds; to say the fact is wrong, withdraw the signal instead.\nRemoving a party not recorded changes nothing. A withdrawn signal is refused.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "signal_id": {
+     "type": "string",
+     "description": "The signal."
+    },
+    "evidence_for": {
+     "items": {
+      "type": "string"
+     },
+     "type": "array",
+     "description": "\"workspace\" and/or organization ids, at most 10."
+    }
+   },
+   "required": [
+    "signal_id",
+    "evidence_for"
+   ],
+   "type": "object"
+  }
+ },
+ {
+  "name": "get_signal",
+  "description": "Get one signal by id — its claim, the verbatim quote, and where it came from.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "signal_id": {
+     "type": "string",
+     "description": "The signal id."
+    }
+   },
+   "required": [
+    "signal_id"
+   ],
+   "type": "object"
+  }
+ },
+ {
+  "name": "list_signals",
+  "description": "List recorded signals, newest first. Read this before researching an account again.\n\nWithdrawn signals are excluded by default; pass ``status=\"withdrawn\"`` or ``\"any\"`` to\nsee them. An empty result for an account you have researched is meaningful — it\nmeans nothing qualified, not that the research was skipped.\n\nTo follow changes instead, pass ``changed_since``: ``\"\"`` the first time, then the\n``next_cursor`` the last call returned. Signals then come oldest change first\n(created, edited, withdrawn, or a change to whom they are evidence for), a change\nshows once it is a few minutes old, and the same signal can come back more than once.\nWith a party in ``evidence_for``, a signal that party was removed from still comes\nback once.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "organization_id": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Only this account's signals."
+    },
+    "contact_id": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Only signals about this person."
+    },
+    "signal_type": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Exact match on the signal type."
+    },
+    "status": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "active (default), withdrawn, or any."
+    },
+    "evidence_for": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "\"workspace\" (evidence for this workspace's own pipeline), an\norganization id (evidence for that organization), or \"unstated\" (no party)."
+    },
+    "changed_since": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "A change mark: \"\" to start, then the last call's next_cursor."
+    },
+    "limit": {
+     "default": 50,
+     "type": "integer",
+     "description": "Page size (default 50, max 200)."
+    },
+    "cursor": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Opaque cursor from a previous page (not with changed_since)."
+    }
+   },
+   "type": "object"
+  }
+ },
+ {
+  "name": "record_proof_point",
+  "description": "Record a citable claim about our own work, carrying whether it is actually attested.\n\nDefaults to ``verification=\"unverified\"``: a claim becomes evidence when\nsomeone attests it, not when it is written down. Recording it as ``verified``\nrequires naming the ``attested_by``.\n\nUse ``verification=\"fabricated-placeholder\"`` for a number invented so copy can\nbe workshopped. That is a legitimate, supported thing to do — and marking it is\nwhat stops it from being read as evidence later. Those records are the punch\nlist of case studies to obtain.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "claim": {
+     "type": "string",
+     "description": "The citable sentence (required)."
+    },
+    "organization_id": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "The client, when they are in the CRM (in-scope org id)."
+    },
+    "engagement": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Free-text client/engagement label when there is no org record."
+    },
+    "metric": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "The number, as it would be cited."
+    },
+    "timeframe": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Over what period it was achieved."
+    },
+    "verification": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "verified / unverified (default) / fabricated-placeholder."
+    },
+    "attested_by": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Who stands behind it. Required to record as verified."
+    },
+    "scope_notes": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Naming permissions — NDA, attribution, which figures may ship."
+    },
+    "idempotency_key": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Optional dedupe token; a repeat returns the existing row."
+    }
+   },
+   "required": [
+    "claim"
+   ],
+   "type": "object"
+  }
+ },
+ {
+  "name": "verify_proof_point",
+  "description": "Attest a proof point — the moment a claim becomes (or stops being) evidence.\n\nEvery direction goes through here and every one names a person: promoting a\nclaim to ``verified``, downgrading it back to ``unverified``, and declaring it\na ``fabricated-placeholder`` are each somebody's judgment.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "proof_point_id": {
+     "type": "string",
+     "description": "The proof point to attest."
+    },
+    "verification": {
+     "type": "string",
+     "description": "verified / unverified / fabricated-placeholder."
+    },
+    "attested_by": {
+     "type": "string",
+     "description": "Who is making this call (required)."
+    },
+    "scope_notes": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Naming permissions; left unchanged when omitted."
+    }
+   },
+   "required": [
+    "proof_point_id",
+    "verification",
+    "attested_by"
+   ],
+   "type": "object"
+  }
+ },
+ {
+  "name": "get_proof_point",
+  "description": "Get one proof point by id — the claim, its metric, and its verification state.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "proof_point_id": {
+     "type": "string",
+     "description": "The proof point id."
+    }
+   },
+   "required": [
+    "proof_point_id"
+   ],
+   "type": "object"
+  }
+ },
+ {
+  "name": "list_proof_points",
+  "description": "List recorded proof points, newest first. Read this before citing a number.\n\nNothing is hidden by default — an unverified or placeholder claim is what you\nmost need to see. Filter to ``verification=\"fabricated-placeholder\"`` for the\npunch list of case studies still to obtain.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "organization_id": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Only this client's proof points."
+    },
+    "verification": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Exact match — verified / unverified / fabricated-placeholder."
+    },
+    "limit": {
+     "default": 50,
+     "type": "integer",
+     "description": "Page size (default 50, max 200)."
+    },
+    "cursor": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Opaque cursor from a previous page."
+    }
+   },
+   "type": "object"
+  }
+ }
+]
