@@ -191,7 +191,12 @@ export interface StreamErrorEvent {
     /**
      * Machine-readable error code: `model_auth_failed` when the agent called one
      * of the installation's model providers and its API key was rejected
-     * (retrying cannot succeed), `buffer_overflow` when the turn hit the per-run
+     * (retrying cannot succeed), a model call the provider failed by what its
+     * status says: `model_rate_limited` (429), `model_overloaded` (503, 529),
+     * `model_request_too_large` (413, retrying cannot fix it),
+     * `model_provider_error` (any other 5xx) or `model_request_refused` (any
+     * other status), each with a plain message and never the provider's body,
+     * `buffer_overflow` when the turn hit the per-run
      * event cap, `agent_unreachable` when the runtime's agent worker did not
      * answer, `agent_busy` when every agent worker stayed at its session cap
      * (retrying in a moment can succeed), `agent_model_unavailable` when the

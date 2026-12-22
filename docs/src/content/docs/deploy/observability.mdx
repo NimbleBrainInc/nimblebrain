@@ -77,7 +77,18 @@ The runtime reads what each plugin it starts (the built-in conversations, tasks,
 Every model call is the agent worker's, so retrying a transient provider error, and its log lines, are the worker's own (see its documentation). The runtime records how a turn's model calls failed:
 
 - Without `execution.modelGateway`, a key the provider rejects (a 401, or the 400 by which Gemini and xAI refuse a key) ends the turn with the stream error code `model_auth_failed` and the message `The model provider has no valid API key. Set one for <provider> and restart NimbleBrain.`, and a turn on a model whose provider this installation configures no key for fails the same way before the worker is asked. The chat offers no Try again. After a page reload the turn shows its saved stop-reason text instead.
-- Behind a gateway, the gateway holds the keys, so a refusal fails the turn as the agent reported it (`engine_error`); a call the gateway refuses because the run's grant is spent ends the run with stop reason `spend_limit`.
+- Behind a gateway, the gateway holds the keys, so a key refusal fails the turn like any other failed call, below; a call the gateway refuses because the run's grant is spent ends the run with stop reason `spend_limit`.
+- Any other failed call ends the turn with a plain message chosen by the call's HTTP status, never the provider's response body, which the runtime logs at `warn` (`the agent's model call failed`, with `runId`, `model`, `status` and `reason`):
+
+  | Status | Stream error code | The chat says |
+  |---|---|---|
+  | 429 | `model_rate_limited` | The model provider is rate-limiting requests. Try again in a moment. |
+  | 503, 529 | `model_overloaded` | The model provider is overloaded right now. Try again in a moment. |
+  | 413 | `model_request_too_large` | This request is too large for the model provider, often because of large attachments or a long conversation. Remove attachments or start a new conversation. (No Try again.) |
+  | other 5xx | `model_provider_error` | The model provider had a problem answering. Try again in a moment. |
+  | any other | `model_request_refused` | The model provider refused the request (status N). |
+
+  A scheduled task's run that fails this way records the error code `model_error`, transient for a rate limit or a provider error.
 
 ## Error reporting (Sentry, optional)
 

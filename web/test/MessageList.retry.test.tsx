@@ -124,4 +124,46 @@ describe("MessageList retry affordance", () => {
     expect(container.textContent).toContain("Configure execution.modelGateway");
     expect(retryButton(container)).toBeNull();
   });
+
+  it("offers no retry for a request too large for the model and shows the fix as the headline", () => {
+    const { container } = render(
+      <MessageList
+        messages={[
+          {
+            role: "assistant",
+            content: "",
+            error:
+              "This request is too large for the model provider, often because of large attachments or a long conversation. Remove attachments or start a new conversation.",
+            errorCode: "model_request_too_large",
+          },
+        ]}
+        isStreaming={false}
+        streamingState={null}
+        displayDetail="balanced"
+        onRetry={() => {}}
+      />,
+    );
+    expect(container.textContent).toContain("Remove attachments or start a new conversation");
+    expect(retryButton(container)).toBeNull();
+  });
+
+  it("offers a retry for a rate-limited model call", () => {
+    const { container } = render(
+      <MessageList
+        messages={[
+          {
+            role: "assistant",
+            content: "",
+            error: "The model provider is rate-limiting requests. Try again in a moment.",
+            errorCode: "model_rate_limited",
+          },
+        ]}
+        isStreaming={false}
+        streamingState={null}
+        displayDetail="balanced"
+        onRetry={() => {}}
+      />,
+    );
+    expect(retryButton(container)).not.toBeNull();
+  });
 });
