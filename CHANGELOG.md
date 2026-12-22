@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [0.101.0] - 2026-12-22
+
+The run vocabulary loses what only the in-process engine used: tool promotion, events no runtime emits, and the `Engine*` names. **API consumers:** read Breaking.
+
 ### Breaking
 
 - `nb__manage_tools` is gone from the tool list, `/mcp` included, where it always failed. The root package no longer exports `surfaceTools` or `MAX_PROMOTED_TOOLS`; `ToolPromotionControls` and `ToolPromotionResult` are gone, `EngineConfig.toolPromotion` is a top-level `isToolEligible`, and `composeSystemPrompt` no longer takes `hasProxiedTools`.
@@ -14,6 +18,9 @@
 
 ### Fixed
 
+- A turn on Anthropic with extended thinking no longer fails with "thinking blocks in the latest assistant message cannot be modified" when a late chunk of text arrives after a tool call starts ([#2532](https://github.com/NimbleBrainInc/nimblebrain/pull/2532)).
+- Runs on the worker use `nimblebrain-agent` v0.9.1: an interrupted tool batch is completed before the next prompt, and in-turn tool calls stay in order behind streamed text ([#2536](https://github.com/NimbleBrainInc/nimblebrain/pull/2536)).
+- Datasets answers ground every figure in their prose in a SQL result, and count filtered rows with `count(*)` ([#2531](https://github.com/NimbleBrainInc/nimblebrain/pull/2531)).
 - `nb__search` on `/mcp` no longer tells a client to activate tools with a tool it cannot use.
 
 ### Removed
