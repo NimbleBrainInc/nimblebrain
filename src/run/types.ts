@@ -109,7 +109,8 @@ export const PROVIDER_METADATA_META_KEY = "ai.nimblebrain/provider-metadata";
 
 /**
  * The `finishReasonRaw` of a model call the run's cancel cut off. The provider
- * never reported its usage, so the run records it from estimates; this tells that record from a reported call.
+ * never reported its usage, so the run records it from estimates; this tells
+ * that record from a reported call.
  */
 export const CUT_OFF_FINISH_RAW = "cut_off_by_cancel";
 

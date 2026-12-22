@@ -53,7 +53,7 @@ export type DriftSkillsLoadedEntry = AssertTrue<
 
 /**
  * The keys of a stream's catalog, less its server-built frames, that do not
- * restate a run event: a key the engine has no event for, or one whose
+ * restate a run event: a key the run has no event for, or one whose
  * payload has drifted from its run event's.
  */
 type Unrestated<Catalog, ServerBuilt> = {
