@@ -431,15 +431,20 @@ describe("runtime.executeTask", () => {
     expect(result.runId).toMatch(/^run_[a-z0-9_-]+$/i);
   });
 
-  it("refuses the task-authoring surface from inside a run, even when named directly", async () => {
+  describe("refuses the task-authoring surface from inside a run, even when named directly", () => {
     // The self-modification boundary. A task runs unattended and can
     // ingest untrusted content, so it must not be able to rewrite/spawn/fire
     // tasks from within its own run: the contract marks these tools
     // `unattended: "refused"`. Surfacing subtraction keeps the model from seeing
-    // them; this test pins the HARD half — the bound source refuses
+    // them; these tests pin the HARD half — the bound source refuses
     // the call even when the model emits the name directly (the injection /
     // hallucination path), with VALID input so the refusal is the run-wall, not
     // schema validation.
+    //
+    // One test per tool, each on its own runtime. A boot spawns the system
+    // plugins' servers and is most of a test's time, so one boot per test keeps
+    // each case inside bun's default per-test timeout under CI load, and keeps
+    // the tools from seeing each other's state.
     const validSchedule = { intervalMs: 60_000 };
     const forbiddenCalls: Array<{ tool: string; input: unknown }> = [
       { tool: "tasks__update", input: { taskId: "target" } },
@@ -454,32 +459,30 @@ describe("runtime.executeTask", () => {
       { tool: "tasks__run", input: { taskId: "target" } },
     ];
     for (const { tool, input } of forbiddenCalls) {
-      // `task-authoring` binds `tasks__*`, so the first call may be held for it;
-      // the re-issue is the call the source refuses.
-      const call = { toolName: tool, input: JSON.stringify(input) };
-      runtime = await bootRuntime({
-        responses: [
-          { toolCalls: [{ toolCallId: `call_${tool}`, ...call }] },
-          { toolCalls: [{ toolCallId: `call_${tool}_again`, ...call }] },
-          { text: "done" },
-        ],
+      it(tool, async () => {
+        // `task-authoring` binds `tasks__*`, so the first call may be held for it;
+        // the re-issue is the call the source refuses.
+        const call = { toolName: tool, input: JSON.stringify(input) };
+        runtime = await bootRuntime({
+          responses: [
+            { toolCalls: [{ toolCallId: `call_${tool}`, ...call }] },
+            { toolCalls: [{ toolCallId: `call_${tool}_again`, ...call }] },
+            { text: "done" },
+          ],
+        });
+        const { defaultWsId } = await provisionWorkspaces(runtime);
+
+        const result = await runtime.executeTask({
+          workspaceId: defaultWsId,
+          prompt: "rebuild yourself on real tools",
+          identity: makeIdentity({ id: TEST_USER_ID, displayName: TEST_USER_DISPLAY }),
+        });
+
+        const refused = result.toolCalls.at(-1);
+        expect(refused?.name).toBe(tool);
+        expect(refused?.ok).toBe(false);
+        expect(refused?.output).toMatch(/unattended_refused/);
       });
-      const { defaultWsId } = await provisionWorkspaces(runtime);
-
-      const result = await runtime.executeTask({
-        workspaceId: defaultWsId,
-        prompt: "rebuild yourself on real tools",
-        identity: makeIdentity({ id: TEST_USER_ID, displayName: TEST_USER_DISPLAY }),
-      });
-
-      const refused = result.toolCalls.at(-1);
-      expect(refused?.name).toBe(tool);
-      expect(refused?.ok).toBe(false);
-      expect(refused?.output).toMatch(/unattended_refused/);
-
-      await runtime.shutdown();
-      runtime = null;
-      rmSync(workDir, { recursive: true, force: true });
     }
   });
 
