@@ -38,13 +38,6 @@ export interface RuntimeCapabilities {
    */
   modelCredential?: "session" | "process";
   /**
-   * Who counts the runtime's model calls. `measured`: NimbleBrain, from the
-   * calls it makes itself. `reported`: the agent, whose count the door
-   * records as its own, naming the runtime on each usage ledger line
-   * (ADR-0056).
-   */
-  usage: "measured" | "reported";
-  /**
    * The model id the runtime's runs are recorded under, for an agent that
    * brings its own access to models (a vendor's CLI signed in to a person's
    * subscription), which bills its calls elsewhere: the catalog has no rates

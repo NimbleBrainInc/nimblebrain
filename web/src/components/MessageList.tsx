@@ -2,12 +2,7 @@ import { AlertCircle, CalendarClock, Check, ChevronDown, Copy, RotateCcw, Zap } 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Streamdown } from "streamdown";
 import { useChatAnswer } from "../context/ChatAnswerContext";
-import type {
-  ChatMessage,
-  PreparingTool,
-  SkillsLoadedContext,
-  StreamingState,
-} from "../hooks/chat-store";
+import type { ChatMessage, SkillsLoadedContext, StreamingState } from "../hooks/chat-store";
 import { ledgerChanges } from "../lib/ledger-changes";
 import { scheduleThisMessage } from "../lib/schedule-this";
 import { linkSafety, rehypePlugins } from "../lib/streamdown-config";
@@ -169,8 +164,6 @@ interface MessageListProps {
   messages: ChatMessage[];
   isStreaming: boolean;
   streamingState: StreamingState;
-  /** Set while the model is emitting a tool-call block (pre-execution). */
-  preparingTool?: PreparingTool | null;
   displayDetail: DisplayDetail;
   compact?: boolean;
   /** Called when the user clicks "Try again" on an errored message. */
@@ -408,7 +401,6 @@ function AssistantMessage({
   isLast,
   isStreaming,
   streamingState,
-  preparingTool,
   displayDetail,
   onRetry,
 }: {
@@ -420,7 +412,6 @@ function AssistantMessage({
   isLast: boolean;
   isStreaming: boolean;
   streamingState: StreamingState;
-  preparingTool?: PreparingTool | null;
   displayDetail: DisplayDetail;
   onRetry?: () => void;
 }) {
@@ -438,7 +429,6 @@ function AssistantMessage({
           blocks={msg.blocks}
           isCurrentMessage={isCurrent}
           streamingState={streamingState}
-          preparingTool={preparingTool ?? null}
           displayDetail={displayDetail}
           isLatestMessage={isLast}
         />
@@ -516,7 +506,6 @@ function MessageItem({
   isLast,
   isStreaming,
   streamingState,
-  preparingTool,
   displayDetail,
   onRetry,
 }: {
@@ -527,7 +516,6 @@ function MessageItem({
   isLast: boolean;
   isStreaming: boolean;
   streamingState: StreamingState;
-  preparingTool?: PreparingTool | null;
   displayDetail: DisplayDetail;
   onRetry?: () => void;
 }) {
@@ -570,7 +558,6 @@ function MessageItem({
           isLast={isLast}
           isStreaming={isStreaming}
           streamingState={streamingState}
-          preparingTool={preparingTool}
           displayDetail={displayDetail}
           onRetry={onRetry}
         />
@@ -584,7 +571,6 @@ export function MessageList({
   messages,
   isStreaming,
   streamingState,
-  preparingTool,
   displayDetail,
   compact = false,
   onRetry,
@@ -647,7 +633,6 @@ export function MessageList({
               isLast={idx === messages.length - 1}
               isStreaming={isStreaming}
               streamingState={streamingState}
-              preparingTool={preparingTool}
               displayDetail={displayDetail}
               onRetry={onRetry}
             />

@@ -6,7 +6,6 @@ import type {
   ChatMessage,
   ComposerDraft,
   LoadedConversationMeta,
-  PreparingTool,
   StreamingState,
 } from "./chat-store";
 import { chatStore, freshDraftKey, isDraftKey } from "./chat-store";
@@ -15,8 +14,6 @@ export interface UseChatReturn {
   messages: ChatMessage[];
   isStreaming: boolean;
   streamingState: StreamingState;
-  /** Set while streamingState === "preparing"; null otherwise. */
-  preparingTool: PreparingTool | null;
   conversationId: string | null;
   /** The store key of the conversation on screen, which the composer files its
    *  draft under. An unsent chat's key until the first send, then the same slice
@@ -162,7 +159,6 @@ export function useChat(initialConversationId?: string, currentUserId?: string):
       messages: snap.messages,
       isStreaming: snap.isStreaming,
       streamingState: snap.streamingState,
-      preparingTool: snap.preparingTool,
       // Drafts carry a null conversationId on the slice, so this is null until
       // the server assigns a real id on chat.start.
       conversationId: snap.conversationId,

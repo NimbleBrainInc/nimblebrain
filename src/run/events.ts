@@ -362,21 +362,6 @@ export const TextDeltaPayload = Type.Object({
 });
 export type TextDeltaPayload = Static<typeof TextDeltaPayload>;
 
-/** The model began streaming a tool call's arguments. */
-export const ToolPreparingPayload = Type.Object({
-  runId: Type.String(),
-  id: Type.String({ description: "The tool call id." }),
-  name: Type.String(),
-});
-export type ToolPreparingPayload = Static<typeof ToolPreparingPayload>;
-
-/** The model finished streaming a tool call's arguments. */
-export const ToolPreparingDonePayload = Type.Object({
-  runId: Type.String(),
-  id: Type.String({ description: "The tool call id." }),
-});
-export type ToolPreparingDonePayload = Static<typeof ToolPreparingDonePayload>;
-
 // ── Tool calls ──────────────────────────────────────────────────────────────
 
 /** A tool call is about to execute, with the input as the model sent it (before coercion). */
@@ -478,7 +463,6 @@ export const LlmDonePayload = Type.Object({
     description:
       "The call's wall time; 0 when the runtime did not time it (an external agent's call, which ACP reports no timing for).",
   }),
-  estimatedInputTokens: Type.Number(),
   finishReason: opaque<FinishReason>("AI SDK unified finish reason."),
   finishReasonRaw: Type.Optional(Type.String({ description: "The provider's own stop reason." })),
   transcriptOnly: Type.Optional(
@@ -496,15 +480,6 @@ export const LlmErrorPayload = Type.Object({
   model: Type.String(),
 });
 export type LlmErrorPayload = Static<typeof LlmErrorPayload>;
-
-/** A call was rejected for exceeding the context window; history is re-windowed and retried. */
-export const ContextOverflowRecoveryPayload = Type.Object({
-  runId: Type.String(),
-  attempt: Type.Number(),
-  previousMessageCount: Type.Number(),
-  errorMessage: Type.String(),
-});
-export type ContextOverflowRecoveryPayload = Static<typeof ContextOverflowRecoveryPayload>;
 
 // ── Skills in a run ─────────────────────────────────────────────────────────
 
@@ -767,8 +742,6 @@ export interface EngineEventPayloads {
   "execution.bound": ExecutionBoundPayload;
   "text.delta": TextDeltaPayload;
   "reasoning.delta": TextDeltaPayload;
-  "tool.preparing": ToolPreparingPayload;
-  "tool.preparing.done": ToolPreparingDonePayload;
   "tool.start": ToolStartPayload;
   "tool.done": ToolDonePayload;
   "tool.progress": ToolProgressPayload;
@@ -776,7 +749,7 @@ export interface EngineEventPayloads {
   "llm.done": LlmDonePayload;
   /**
    * A provider LLM call failed terminally — the call threw and the in-call
-   * retry was exhausted (or a context overflow could not be recovered).
+   * retry was exhausted.
    * NOT emitted for user-initiated cancellations (abort). Payload: { runId,
    * model }. Observe-only signal for the LLM error-rate metric; the error
    * itself still propagates and ends the run as `run.error`.
@@ -807,12 +780,6 @@ export interface EngineEventPayloads {
   "skill.not_delivered": SkillNotDeliveredPayload;
   "skill.suppression": SkillSuppressionPayload;
   "context.assembled": ContextAssembledPayload & { runId: string };
-  /**
-   * Emitted when a model call is rejected for exceeding the context window
-   * and the engine re-windows history with a tighter budget before retrying.
-   * Payload: { runId, attempt, previousMessageCount, errorMessage }.
-   */
-  "context.overflow_recovery": ContextOverflowRecoveryPayload;
   "connector.installed": ConnectorInstalledPayload;
   "connector.uninstalled": ConnectorUninstalledPayload;
   /**

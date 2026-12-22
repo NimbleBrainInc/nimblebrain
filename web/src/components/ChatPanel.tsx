@@ -228,7 +228,6 @@ export const ChatPanel = forwardRef<ChatPanelRef, ChatPanelProps>(function ChatP
     conversationId,
     title,
     streamingState,
-    preparingTool,
     stop,
     loadConversation,
     conversationMeta,
@@ -342,7 +341,6 @@ export const ChatPanel = forwardRef<ChatPanelRef, ChatPanelProps>(function ChatP
             messages={messages}
             isStreaming={isStreaming}
             streamingState={streamingState}
-            preparingTool={preparingTool}
             displayDetail={displayDetail}
             compact={compact}
             onRetry={onRetry}

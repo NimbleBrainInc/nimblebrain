@@ -90,12 +90,7 @@ export function createAcpRuntime(
     id,
     ...(driver.title ? { title: driver.title } : {}),
     probe: () => probeOverAcp(id, driver, connection),
-    // An agent with its own loop counts its own model calls, and is served its
-    // tools by the projection, whatever its driver.
-    capabilities: {
-      ...driver.capabilities,
-      usage: "reported",
-    },
+    capabilities: { ...driver.capabilities },
     execute: (run, io) => executeOverAcp(id, driver, connection, opts, run, io),
   };
 }

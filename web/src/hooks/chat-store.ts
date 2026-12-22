@@ -26,7 +26,6 @@ import type {
   TextDeltaEvent,
   ToolCallResponse,
   ToolDoneEvent,
-  ToolPreparingEvent,
   ToolStartEvent,
   UserMessageEvent,
 } from "../types";
@@ -50,19 +49,7 @@ export interface SkillsLoadedContext {
 // useChat — because the slice store is the lowest layer that owns them.
 // ===========================================================================
 
-export type StreamingState =
-  | null
-  | "thinking"
-  | "streaming"
-  | "preparing"
-  | "working"
-  | "analyzing";
-
-/** Identifies the tool the model is currently building a call for. */
-export interface PreparingTool {
-  id: string;
-  name: string;
-}
+export type StreamingState = null | "thinking" | "streaming" | "working" | "analyzing";
 
 /** Typed tool result shape forwarded through the bridge. */
 export interface ToolResultForUI {
@@ -184,7 +171,6 @@ export interface ChatSnapshot {
   messages: ChatMessage[];
   isStreaming: boolean;
   streamingState: StreamingState;
-  preparingTool: PreparingTool | null;
   meta: LoadedConversationMeta | null;
   error: string | null;
   /** Whether `retryLastMessage` can actually replay a turn. Retry needs the
@@ -205,7 +191,6 @@ const EMPTY_SNAPSHOT: ChatSnapshot = {
   messages: EMPTY_MESSAGES,
   isStreaming: false,
   streamingState: null,
-  preparingTool: null,
   meta: null,
   error: null,
   canRetry: false,
@@ -228,7 +213,6 @@ interface ConversationSlice {
   messages: ChatMessage[];
   isStreaming: boolean;
   streamingState: StreamingState;
-  preparingTool: PreparingTool | null;
   meta: LoadedConversationMeta | null;
   error: string | null;
   // streaming scratch
@@ -625,7 +609,6 @@ export function createChatStore(): ChatStore {
       messages: slice.messages,
       isStreaming: slice.isStreaming,
       streamingState: slice.streamingState,
-      preparingTool: slice.preparingTool,
       meta: slice.meta,
       error: slice.error,
       canRetry: slice.lastSend !== undefined,
@@ -705,7 +688,6 @@ export function createChatStore(): ChatStore {
       messages: [],
       isStreaming: false,
       streamingState: null,
-      preparingTool: null,
       meta: null,
       error: null,
       blocks: [],
@@ -830,7 +812,6 @@ export function createChatStore(): ChatStore {
     // `openConnection`'s `onSubscribed`.
     slice.isStreaming = false;
     slice.streamingState = null;
-    slice.preparingTool = null;
     if (!slice.resumeRefetched) {
       slice.resumeRefetched = true;
       void loadConversation(conversationId);
@@ -850,7 +831,6 @@ export function createChatStore(): ChatStore {
   function settleAbandonedTail(slice: ConversationSlice): void {
     slice.isStreaming = false;
     slice.streamingState = null;
-    slice.preparingTool = null;
     slice.pendingEcho = false;
     const updated = [...slice.messages];
     const last = updated[updated.length - 1];
@@ -961,7 +941,6 @@ export function createChatStore(): ChatStore {
         if (!info.isActive && slice.isStreaming) {
           slice.isStreaming = false;
           slice.streamingState = null;
-          slice.preparingTool = null;
           commit(slice);
         }
       },
@@ -991,7 +970,6 @@ export function createChatStore(): ChatStore {
         // disk, so reopening / reloading the conversation surfaces it.
         slice.isStreaming = false;
         slice.streamingState = null;
-        slice.preparingTool = null;
         slice.pendingEcho = false;
         const updated = [...slice.messages];
         const last = updated[updated.length - 1];
@@ -1059,7 +1037,6 @@ export function createChatStore(): ChatStore {
   function handleTextDelta(slice: ConversationSlice, data: unknown): void {
     const evt = data as TextDeltaEvent;
     slice.streamingState = "streaming";
-    slice.preparingTool = null;
     const last = slice.blocks[slice.blocks.length - 1];
     if (last && last.type === "text") last.text += evt.text;
     else slice.blocks.push({ type: "text", text: evt.text });
@@ -1123,24 +1100,15 @@ export function createChatStore(): ChatStore {
     // that renders nothing, leaving the turn with no indicator at all.
     if (evt.text === "") return;
     slice.streamingState = "streaming";
-    slice.preparingTool = null;
     const last = slice.blocks[slice.blocks.length - 1];
     if (last && last.type === "reasoning") last.text += evt.text;
     else slice.blocks.push({ type: "reasoning", text: evt.text });
     flush(slice);
   }
 
-  function handleToolPreparing(slice: ConversationSlice, data: unknown): void {
-    const evt = data as ToolPreparingEvent;
-    slice.streamingState = "preparing";
-    slice.preparingTool = { id: evt.id, name: evt.name };
-    commit(slice);
-  }
-
   function handleToolStart(slice: ConversationSlice, data: unknown): void {
     const evt = data as ToolStartEvent;
     slice.streamingState = "working";
-    slice.preparingTool = null;
     const newTool: ToolCallDisplay = {
       id: evt.id,
       name: evt.name,
@@ -1220,7 +1188,6 @@ export function createChatStore(): ChatStore {
   function handleDone(slice: ConversationSlice, data: unknown): void {
     const result = data as ChatResponse;
     slice.streamingState = null;
-    slice.preparingTool = null;
     slice.isStreaming = false;
 
     if (result.toolCalls) {
@@ -1260,7 +1227,6 @@ export function createChatStore(): ChatStore {
   function handleError(slice: ConversationSlice, data: unknown): void {
     const evt = data as StreamErrorEvent;
     slice.streamingState = null;
-    slice.preparingTool = null;
     slice.isStreaming = false;
     const updated = [...slice.messages];
     const last = updated[updated.length - 1];
@@ -1276,7 +1242,6 @@ export function createChatStore(): ChatStore {
 
   function handleCancelled(slice: ConversationSlice): void {
     slice.streamingState = null;
-    slice.preparingTool = null;
     slice.isStreaming = false;
     commit(slice);
     closeConnection(slice);
@@ -1292,7 +1257,6 @@ export function createChatStore(): ChatStore {
     "skills.loaded": handleSkillsLoaded,
     "text.delta": handleTextDelta,
     "reasoning.delta": handleReasoningDelta,
-    "tool.preparing": handleToolPreparing,
     "tool.start": handleToolStart,
     "tool.done": handleToolDone,
     "llm.done": handleLlmDone,
@@ -1495,7 +1459,6 @@ export function createChatStore(): ChatStore {
     slice.error = null;
     slice.isStreaming = false;
     slice.streamingState = null;
-    slice.preparingTool = null;
     commit(slice);
     void sendTurn(key, params);
   }
@@ -1512,7 +1475,6 @@ export function createChatStore(): ChatStore {
     }
     slice.messages = updated;
     slice.streamingState = null;
-    slice.preparingTool = null;
     slice.isStreaming = false;
     commit(slice);
   }

@@ -74,7 +74,6 @@ async function render(blocks: ContentBlock[]): Promise<Rendered> {
         blocks,
         isCurrentMessage: false,
         streamingState: null,
-        preparingTool: null,
         displayDetail: "balanced",
       }),
     );
@@ -183,7 +182,6 @@ describe("BlockTimeline resource links", () => {
             blocks,
             isCurrentMessage: false,
             streamingState: null,
-            preparingTool: null,
             displayDetail: "balanced",
           }),
         ),

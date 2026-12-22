@@ -20,7 +20,7 @@
  *
  *   4. **One live cursor for the gaps.** When the engine is mid-flight but
  *      no block is currently absorbing the state (initial warm-up,
- *      preparing the next tool, post-tool analyzing), a small `<LiveCursor>`
+ *      post-tool analyzing), a small `<LiveCursor>`
  *      at the bottom of the message body covers the transition. The
  *      moment the next block starts streaming, the block's own active
  *      state takes over and the cursor steps aside.
@@ -35,15 +35,10 @@ import { type ReactNode, useCallback, useEffect, useMemo, useState } from "react
 import { Streamdown } from "streamdown";
 import type { Plugin } from "../_generated/platform-schemas/plugins";
 import { useChatPlugins } from "../context/ChatPluginsContext";
-import type {
-  ContentBlock,
-  PreparingTool,
-  StreamingState,
-  ToolCallDisplay,
-} from "../hooks/chat-store";
+import type { ContentBlock, StreamingState, ToolCallDisplay } from "../hooks/chat-store";
 import { useMinDisplayTime, type VisualStatus } from "../hooks/useMinDisplayTime";
 import { isDocumentArtifact } from "../lib/artifact-kind";
-import { formatDuration, stripServerPrefix } from "../lib/format";
+import { formatDuration } from "../lib/format";
 import { isLayoutUri } from "../lib/layout-view";
 import { pluginForCall, sharedPlugin } from "../lib/plugin-attribution";
 import { requestedPluginName } from "../lib/plugin-request";
@@ -186,7 +181,6 @@ interface BlockTimelineProps {
   /** True for the currently-streaming assistant message. */
   isCurrentMessage: boolean;
   streamingState: StreamingState;
-  preparingTool: PreparingTool | null;
   displayDetail: DisplayDetail;
   /** True for the newest message in the conversation: only its cards take an answer. */
   isLatestMessage?: boolean;
@@ -196,7 +190,6 @@ export function BlockTimeline({
   blocks,
   isCurrentMessage,
   streamingState,
-  preparingTool,
   displayDetail,
   isLatestMessage = false,
 }: BlockTimelineProps) {
@@ -245,9 +238,7 @@ export function BlockTimeline({
           </div>
         );
       })}
-      {isCurrentMessage && (
-        <LiveCursor streamingState={streamingState} preparingTool={preparingTool} />
-      )}
+      {isCurrentMessage && <LiveCursor streamingState={streamingState} />}
     </>
   );
 }
@@ -275,20 +266,12 @@ function collectToolCalls(rows: ReadonlyArray<ActivityRow>): ToolCallDisplay[] {
  *   - `working`   → a tool call has status="running"; the chip spins →
  *     cursor hides.
  *   - `thinking`  → pre-first-block warm-up; cursor shows "Thinking…".
- *   - `preparing` → tool being built server-side, no tool block pushed yet;
- *     cursor shows "Calling X…".
  *   - `analyzing` → post-tool-result digest before next reasoning/text;
  *     cursor shows "Analyzing…".
  *   - `null`      → turn done; cursor hides.
  */
-function LiveCursor({
-  streamingState,
-  preparingTool,
-}: {
-  streamingState: StreamingState;
-  preparingTool: PreparingTool | null;
-}) {
-  const label = liveCursorLabel(streamingState, preparingTool);
+function LiveCursor({ streamingState }: { streamingState: StreamingState }) {
+  const label = liveCursorLabel(streamingState);
   const elapsed = useElapsedSeconds(label);
   if (label === null) return null;
   return (
@@ -329,15 +312,10 @@ function useElapsedSeconds(label: string | null): number {
   return elapsed;
 }
 
-function liveCursorLabel(
-  streamingState: StreamingState,
-  preparingTool: PreparingTool | null,
-): string | null {
+function liveCursorLabel(streamingState: StreamingState): string | null {
   switch (streamingState) {
     case "thinking":
       return "Thinking…";
-    case "preparing":
-      return preparingTool ? `Calling ${stripServerPrefix(preparingTool.name)}…` : "Calling…";
     case "analyzing":
       return "Analyzing…";
     default:

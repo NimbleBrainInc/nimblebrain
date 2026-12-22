@@ -20,7 +20,6 @@ export type {
   StreamErrorEvent,
   TextDeltaEvent,
   ToolDoneEvent,
-  ToolPreparingEvent,
   ToolStartEvent,
   UserMessageEvent,
   WorkspaceStreamEvents,

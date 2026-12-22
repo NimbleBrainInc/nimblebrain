@@ -32,8 +32,8 @@ export interface Completion {
   /** The model that answered, when it is not the one the caller named. */
   model?: string;
   /**
-   * The agent runtime that counted the usage, when its agent reports its own
-   * (`RuntimeCapabilities.usage: "reported"`): the usage's ledger line names it.
+   * The agent runtime whose agent counted the usage, when an agent runtime
+   * answered: the usage's ledger line names it.
    */
   runtime?: string;
 }

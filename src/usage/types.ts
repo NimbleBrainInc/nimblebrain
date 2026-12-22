@@ -148,8 +148,7 @@ export interface ModelUsageLedgerEntry {
    */
   runId?: string;
   /**
-   * The agent runtime that reported this usage, when its agent reports its
-   * own (`RuntimeCapabilities.usage: "reported"`). Such a line is the agent's
+   * The agent runtime that reported this usage. Such a line is the agent's
    * count of its model calls, not one NimbleBrain measured (ADR-0056).
    */
   runtime?: string;

@@ -94,7 +94,6 @@ async function mountTimeline(blocks: ContentBlock[]): Promise<HTMLElement> {
               blocks,
               isCurrentMessage: false,
               streamingState: null,
-              preparingTool: null,
               displayDetail: "balanced",
             }),
           ),
