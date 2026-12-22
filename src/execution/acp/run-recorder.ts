@@ -25,13 +25,16 @@
  *    it is not a model call and nothing counts or prices it.
  *  - Calls that name the same model message (`callStarting`'s `messageId`,
  *    from `MODEL_MESSAGE_ID_META_KEY`) join one segment, however their
- *    dispatch interleaves. The segment stays open while its calls arrive and
- *    is emitted when anything else does: text or reasoning, a call from
- *    another message or with no id, the turn's end, or a delivered skill body
- *    (`events`). So a message's `llm.done` follows its calls' `tool.start`,
- *    which no reader orders by, and precedes everything replay places by its
- *    position among the run's model messages. A call with no id is a segment
- *    of its own, emitted before its `tool.start`.
+ *    dispatch interleaves. Late text or reasoning chunks naming the open
+ *    segment's `messageId` stay inside it ahead of its tool calls, and chunks
+ *    for an already-closed `messageId` are ignored. The segment is emitted
+ *    when anything else arrives: text or reasoning from another message or
+ *    with no id, a call from another message or with no id, the turn's end,
+ *    or a delivered skill body (`events`). So a message's `llm.done` follows
+ *    its calls' `tool.start`, which no reader orders by, and precedes
+ *    everything replay places by its position among the run's model messages.
+ *    A call with no id is a segment of its own, emitted before its
+ *    `tool.start`.
  *  - Tool calls are recorded from the tool projection, which dispatched them,
  *    not from the agent's `tool_call` updates, which describe them.
  *  - Usage is priced per model call when the driver reads the agent's calls
@@ -144,12 +147,33 @@ export function createAcpRunRecorder(
   let segmentParts: ResponseContent[] = [];
   let segmentText = "";
   let thought: string | undefined;
-  // The segment of the model message whose calls are still arriving.
-  let open: { messageId: string; content: ResponseContent[] } | undefined;
+  let thoughtMessageId: string | undefined;
+  // The segment of the model message whose calls are still arriving. Carries
+  // any in-flight thought buffer for the same messageId so a call that arrives
+  // ahead of the closing thought chunk does not drop its prefix.
+  let open: { messageId: string; content: ResponseContent[]; thought?: string } | undefined;
+  // Model message ids whose segments have already been emitted, so a late chunk
+  // for one never closes the next message or leaks into its segment.
+  const closedMessageIds = new Set<string>();
   // The run's whole reply, joined the way the engine joins its turns.
   let output = "";
   let segments = 0;
   let ended = false;
+
+  const messageIdOf = (id: string | null | undefined): string | undefined =>
+    typeof id === "string" && id.length > 0 ? id : undefined;
+
+  const appendOutput = (text: string, separate: boolean) => {
+    if (!text) return;
+    if (separate && output.length > 0 && !output.endsWith("\n")) output += "\n\n";
+    output += text;
+  };
+
+  const insertBeforeToolCalls = (content: ResponseContent[], part: ResponseContent) => {
+    const firstCall = content.findIndex((p) => p.type === "tool-call");
+    if (firstCall < 0) content.push(part);
+    else content.splice(firstCall, 0, part);
+  };
 
   const emitSegment = (
     content: ResponseContent[],
@@ -214,15 +238,15 @@ export function createAcpRunRecorder(
   // The model message whose calls were arriving is complete: record it.
   const closeMessage = () => {
     if (!open) return;
-    const { content } = open;
+    const { messageId, content } = open;
     open = undefined;
+    closedMessageIds.add(messageId);
     emitTranscript(content, "tool-calls");
   };
 
   const closeText = () => {
     if (!segmentText) return;
-    if (output.length > 0 && !output.endsWith("\n")) output += "\n\n";
-    output += segmentText;
+    appendOutput(segmentText, true);
     segmentParts.push({ type: "text", text: segmentText });
     segmentText = "";
   };
@@ -232,6 +256,7 @@ export function createAcpRunRecorder(
   const closeReasoning = (sent: unknown) => {
     const text = thought ?? "";
     thought = undefined;
+    thoughtMessageId = undefined;
     const checked = providerMetadataOf(sent);
     if ("rejected" in checked) {
       log.warn("[execution] ACP reasoning metadata dropped; the block only streams", {
@@ -246,23 +271,120 @@ export function createAcpRunRecorder(
 
   // A thought chunk streams its text; one carrying the metadata closes the
   // block, and an empty closer streams nothing of its own.
-  const onThought = (text: string, meta: acp.ContentChunk["_meta"]) => {
+  const onThought = (text: string, meta: acp.ContentChunk["_meta"], msgId?: string) => {
     const closing = meta?.[PROVIDER_METADATA_META_KEY];
     if (text || closing === undefined) {
       thought = (thought ?? "") + text;
+      thoughtMessageId = msgId;
       events.emit({ type: "reasoning.delta", data: { runId, text } });
     }
     if (closing !== undefined) closeReasoning(closing);
   };
 
-  // The segment's content, in arrival order. Reasoning still open was never
-  // closed with its metadata, so it only streamed.
-  const takeContent = (): ResponseContent[] => {
-    closeText();
+  // A late text chunk for the open tool-call segment stays inside that segment
+  // ahead of its tool calls instead of leaking into the next message.
+  const appendLateTextToOpen = (text: string) => {
+    if (!open) return;
+    open.thought = undefined;
+    if (text) {
+      const firstCall = open.content.findIndex((p) => p.type === "tool-call");
+      const before = firstCall < 0 ? open.content.at(-1) : open.content[firstCall - 1];
+      if (before?.type === "text") {
+        before.text += text;
+        appendOutput(text, false);
+      } else {
+        insertBeforeToolCalls(open.content, { type: "text", text });
+        appendOutput(text, true);
+      }
+    }
+    events.emit({ type: "text.delta", data: { runId, text } });
+  };
+
+  // A late thought chunk or closer for the open tool-call segment stays inside
+  // that segment ahead of its tool calls, preserving any thought prefix buffered
+  // before the tool call arrived.
+  const appendLateThoughtToOpen = (text: string, meta: acp.ContentChunk["_meta"]) => {
+    if (!open) return;
+    const closing = meta?.[PROVIDER_METADATA_META_KEY];
+    if (text || closing === undefined) {
+      open.thought = (open.thought ?? "") + text;
+      events.emit({ type: "reasoning.delta", data: { runId, text } });
+    }
+    if (closing === undefined) return;
+    const thoughtText = open.thought ?? "";
+    open.thought = undefined;
+    const checked = providerMetadataOf(closing);
+    if ("rejected" in checked) {
+      log.warn("[execution] ACP reasoning metadata dropped; the block only streams", {
+        runId,
+        reason: checked.rejected,
+      });
+      return;
+    }
+    insertBeforeToolCalls(open.content, {
+      type: "reasoning",
+      text: thoughtText,
+      providerMetadata: checked.metadata,
+    });
+  };
+
+  const handleMessageChunk = (text: string, rawMessageId: string | null | undefined) => {
+    const msgId = messageIdOf(rawMessageId);
+    if (msgId !== undefined && open?.messageId === msgId) {
+      appendLateTextToOpen(text);
+      return;
+    }
+    if (msgId !== undefined && closedMessageIds.has(msgId)) {
+      log.debug("execution", "[acp] dropped late message chunk for closed segment", {
+        runId,
+        messageId: msgId,
+      });
+      return;
+    }
+    closeMessage();
     thought = undefined;
+    thoughtMessageId = undefined;
+    segmentText += text;
+    events.emit({ type: "text.delta", data: { runId, text } });
+  };
+
+  const handleThoughtChunk = (
+    text: string,
+    meta: acp.ContentChunk["_meta"],
+    rawMessageId: string | null | undefined,
+  ) => {
+    const msgId = messageIdOf(rawMessageId);
+    if (msgId !== undefined && open?.messageId === msgId) {
+      appendLateThoughtToOpen(text, meta);
+      return;
+    }
+    if (msgId !== undefined && closedMessageIds.has(msgId)) {
+      log.debug("execution", "[acp] dropped late thought chunk for closed segment", {
+        runId,
+        messageId: msgId,
+      });
+      return;
+    }
+    closeMessage();
+    onThought(text, meta, msgId);
+  };
+
+  // The segment's content, in arrival order. Reasoning still open was never
+  // closed with its metadata, so it only streamed unless handed off to an open
+  // segment for the same model message.
+  const takeContent = (
+    forMessageId?: string,
+  ): { content: ResponseContent[]; carriedThought: string | undefined } => {
+    closeText();
+    const carriedThought =
+      forMessageId !== undefined && thought !== undefined && thoughtMessageId === forMessageId
+        ? thought
+        : undefined;
+    thought = undefined;
+    thoughtMessageId = undefined;
     const content = segmentParts;
     segmentParts = [];
-    return content;
+    return { content, carriedThought };
   };
 
   // The turn's closing segment and its usage: each reported model call priced
@@ -351,16 +473,12 @@ export function createAcpRunRecorder(
       switch (update.sessionUpdate) {
         case "agent_message_chunk":
           if (update.content.type === "text") {
-            closeMessage();
-            thought = undefined;
-            segmentText += update.content.text;
-            events.emit({ type: "text.delta", data: { runId, text: update.content.text } });
+            handleMessageChunk(update.content.text, update.messageId);
           }
           return;
         case "agent_thought_chunk":
           if (update.content.type === "text") {
-            closeMessage();
-            onThought(update.content.text, update._meta);
+            handleThoughtChunk(update.content.text, update._meta, update.messageId);
           }
           return;
         case "tool_call":
@@ -384,15 +502,23 @@ export function createAcpRunRecorder(
         toolName: call.name,
         input: JSON.stringify(call.input),
       };
-      // Anything that arrived since the open segment's last call closed it.
+      // Stay in the open segment while this message's calls (and any late
+      // same-id chunks) arrive; chunks for closed ids were ignored, and
+      // anything else already closed `open`.
       if (open && messageId !== undefined && open.messageId === messageId) {
         open.content.push(part);
         return;
       }
       closeMessage();
-      const content = [...takeContent(), part];
+      const { content: prior, carriedThought } = takeContent(messageId);
+      const content = [...prior, part];
       if (messageId === undefined) emitTranscript(content, "tool-calls");
-      else open = { messageId, content };
+      else
+        open = {
+          messageId,
+          content,
+          ...(carriedThought !== undefined ? { thought: carriedThought } : {}),
+        };
     },
 
     events: {
@@ -409,7 +535,7 @@ export function createAcpRunRecorder(
       const { usage, iterations } = recordUsage(
         usageOf(response),
         outcome,
-        takeContent(),
+        takeContent().content,
         finishReason,
       );
       done(stopReason, iterations);
@@ -428,7 +554,12 @@ export function createAcpRunRecorder(
     stopped(stop, outcome, toolCalls) {
       closeMessage();
       // A stop mid-turn replays as cut short, as a cancelled turn does.
-      const { usage, iterations } = recordUsage(emptyUsage(), outcome, takeContent(), "other");
+      const { usage, iterations } = recordUsage(
+        emptyUsage(),
+        outcome,
+        takeContent().content,
+        "other",
+      );
       done(stop.stopReason, iterations);
       return {
         output,
@@ -444,7 +575,7 @@ export function createAcpRunRecorder(
     cancelled(response, outcome = {}) {
       closeMessage();
       const loopCalls = recordUnansweredUsage(response ? usageOf(response) : emptyUsage(), outcome);
-      const content = takeContent();
+      const { content } = takeContent();
       if (content.length > 0) emitTranscript(content, "other");
       done("cancelled", loopCalls > 0 ? loopCalls : segments);
     },

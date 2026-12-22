@@ -230,6 +230,149 @@ describe("run recorder", () => {
       const last = events.at(-1)?.type;
       expect(last === "run.done" || last === "run.error").toBe(true);
     });
+
+    test("late text for the open message stays before its tool call and never precedes the next message's reasoning", () => {
+      const { events, recorder } = recorded();
+      const sig2 = { anthropic: { signature: "sig_2" } };
+      recorder.update({
+        sessionUpdate: "agent_thought_chunk",
+        content: { type: "text", text: "Need to rename." },
+        messageId: "msg_1",
+      });
+      recorder.update({
+        sessionUpdate: "agent_thought_chunk",
+        content: { type: "text", text: "" },
+        messageId: "msg_1",
+        _meta: { [PROVIDER_METADATA_META_KEY]: SIGNATURE },
+      });
+      // Tool call arrives ahead of msg_1's text chunks.
+      recorder.callStarting(call("a"), "msg_1");
+      recorder.update({
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: "Reserved word; " },
+        messageId: "msg_1",
+      });
+      recorder.update({
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: "renaming." },
+        messageId: "msg_1",
+      });
+      // Next model message starts with its own reasoning and final answer.
+      recorder.update({
+        sessionUpdate: "agent_thought_chunk",
+        content: { type: "text", text: "Final thought." },
+        messageId: "msg_2",
+      });
+      recorder.update({
+        sessionUpdate: "agent_thought_chunk",
+        content: { type: "text", text: "" },
+        messageId: "msg_2",
+        _meta: { [PROVIDER_METADATA_META_KEY]: sig2 },
+      });
+      recorder.update({
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: "Done." },
+        messageId: "msg_2",
+      });
+      const result = recorder.finish(endTurn, {}, []);
+
+      expect(segmentsOf(events).map((s) => s.content)).toEqual([
+        [
+          { type: "reasoning", text: "Need to rename.", providerMetadata: SIGNATURE },
+          { type: "text", text: "Reserved word; renaming." },
+          callPart("a"),
+        ],
+        [
+          { type: "reasoning", text: "Final thought.", providerMetadata: sig2 },
+          { type: "text", text: "Done." },
+        ],
+      ]);
+      expect(result.output).toBe("Reserved word; renaming.\n\nDone.");
+    });
+
+    test("tool call arriving mid-thought preserves the thought prefix and places closed reasoning before the tool call", () => {
+      const { events, recorder } = recorded();
+      recorder.update({
+        sessionUpdate: "agent_thought_chunk",
+        content: { type: "text", text: "Part 1. " },
+        messageId: "msg_1",
+      });
+      recorder.callStarting(call("a"), "msg_1");
+      recorder.update({
+        sessionUpdate: "agent_thought_chunk",
+        content: { type: "text", text: "Part 2." },
+        messageId: "msg_1",
+      });
+      recorder.update({
+        sessionUpdate: "agent_thought_chunk",
+        content: { type: "text", text: "" },
+        messageId: "msg_1",
+        _meta: { [PROVIDER_METADATA_META_KEY]: SIGNATURE },
+      });
+      recorder.finish(endTurn, {}, []);
+
+      expect(segmentsOf(events).map((s) => s.content)).toEqual([
+        [
+          { type: "reasoning", text: "Part 1. Part 2.", providerMetadata: SIGNATURE },
+          callPart("a"),
+        ],
+      ]);
+    });
+
+    test("late chunks for a closed message are dropped without leaking into the next message", () => {
+      const { events, recorder } = recorded();
+      const sig2 = { anthropic: { signature: "sig_2" } };
+      recorder.callStarting(call("a"), "msg_1");
+      recorder.update({
+        sessionUpdate: "agent_thought_chunk",
+        content: { type: "text", text: "Next." },
+        messageId: "msg_2",
+      });
+      // Late chunks for already-closed msg_1 arrive while msg_2 has buffered reasoning.
+      recorder.update({
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: "Stale." },
+        messageId: "msg_1",
+      });
+      recorder.update({
+        sessionUpdate: "agent_thought_chunk",
+        content: { type: "text", text: "Stale thought." },
+        messageId: "msg_1",
+      });
+      recorder.update({
+        sessionUpdate: "agent_thought_chunk",
+        content: { type: "text", text: "" },
+        messageId: "msg_1",
+        _meta: { [PROVIDER_METADATA_META_KEY]: SIGNATURE },
+      });
+      recorder.update({
+        sessionUpdate: "agent_thought_chunk",
+        content: { type: "text", text: "" },
+        messageId: "msg_2",
+        _meta: { [PROVIDER_METADATA_META_KEY]: sig2 },
+      });
+      recorder.update({
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: "Answer." },
+        messageId: "msg_2",
+      });
+      const result = recorder.finish(endTurn, {}, []);
+
+      expect(segmentsOf(events).map((s) => s.content)).toEqual([
+        [callPart("a")],
+        [
+          { type: "reasoning", text: "Next.", providerMetadata: sig2 },
+          { type: "text", text: "Answer." },
+        ],
+      ]);
+      expect(events.flatMap((e) => (e.type === "reasoning.delta" ? [e.data.text] : []))).toEqual([
+        "Next.",
+      ]);
+      expect(events.flatMap((e) => (e.type === "text.delta" ? [e.data.text] : []))).toEqual([
+        "Answer.",
+      ]);
+      expect(result.output).toBe("Answer.");
+    });
   });
 
   test("streams reasoning nothing closes, and never puts it in a persisted segment", () => {
