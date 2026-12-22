@@ -240,7 +240,7 @@ describe("ToolRegistry — relayed server notifications", () => {
 describe("createWorkspaceRegistry — the relay", () => {
   test("a workspace's own source is relayed as server.notification, stamped with the workspace", async () => {
     const { sink, events } = recordingSink();
-    const registry = createWorkspaceRegistry(WS, [], null, sink);
+    const registry = createWorkspaceRegistry(WS, [], null, sink, null);
     registry.addSource(await source("notes"));
     events.length = 0;
 
@@ -260,8 +260,8 @@ describe("createWorkspaceRegistry — the relay", () => {
     // cannot say which workspace it concerns — so none of them relays it.
     const { sink, events } = recordingSink();
     const shared = await source("notes");
-    createWorkspaceRegistry(WS, [shared], null, sink);
-    createWorkspaceRegistry(OTHER_WS, [shared], null, sink);
+    createWorkspaceRegistry(WS, [shared], null, sink, null);
+    createWorkspaceRegistry(OTHER_WS, [shared], null, sink, null);
     events.length = 0;
 
     shared.notifyResourceListChanged();

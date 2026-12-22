@@ -78,6 +78,7 @@ describe("startWorkspaceConnectors — unreachable URL connector at boot", () =>
 
     const { entries } = await startWorkspaceConnectors(store, [], null, new NoopEventSink(), {
       readCatalog: NO_CATALOG,
+      toolGate: null,
       workDir,
       allowInsecureRemotes: true,
     });
@@ -200,6 +201,7 @@ describe("startWorkspaceConnectors — unreachable URL connector at boot", () =>
     try {
       await startWorkspaceConnectors(store, [], null, new NoopEventSink(), {
         readCatalog: NO_CATALOG,
+        toolGate: null,
         workDir,
         allowInsecureRemotes: true,
       });
@@ -227,6 +229,7 @@ describe("startWorkspaceConnectors — unreachable URL connector at boot", () =>
 
     const { registries } = await startWorkspaceConnectors(store, [], null, new NoopEventSink(), {
       readCatalog: NO_CATALOG,
+      toolGate: null,
       workDir,
       allowInsecureRemotes: true,
     });
@@ -252,6 +255,7 @@ describe("startWorkspaceConnectors — unreachable URL connector at boot", () =>
 
     const { registries } = await startWorkspaceConnectors(store, [], null, new NoopEventSink(), {
       readCatalog: NO_CATALOG,
+      toolGate: null,
       workDir,
       allowInsecureRemotes: true,
     });

@@ -24,8 +24,8 @@ describe("workspace registries — shared sources", () => {
   test("a workspace's removal of a shared source leaves it running for every workspace", async () => {
     const shared = await startApp("usage");
     const sink = new NoopEventSink();
-    const mine = createWorkspaceRegistry(WS, [shared], null, sink);
-    const theirs = createWorkspaceRegistry(OTHER_WS, [shared], null, sink);
+    const mine = createWorkspaceRegistry(WS, [shared], null, sink, null);
+    const theirs = createWorkspaceRegistry(OTHER_WS, [shared], null, sink, null);
 
     await mine.removeSource("usage");
 
@@ -37,7 +37,7 @@ describe("workspace registries — shared sources", () => {
 
   test("the shared system source is kept the same way", async () => {
     const system = await startApp("nb");
-    const registry = createWorkspaceRegistry(WS, [], system, new NoopEventSink());
+    const registry = createWorkspaceRegistry(WS, [], system, new NoopEventSink(), null);
 
     await registry.removeSource("nb");
 
@@ -47,7 +47,7 @@ describe("workspace registries — shared sources", () => {
   });
 
   test("a workspace's own source is removed and stopped", async () => {
-    const registry = createWorkspaceRegistry(WS, [], null, new NoopEventSink());
+    const registry = createWorkspaceRegistry(WS, [], null, new NoopEventSink(), null);
     const own = await startApp("crm");
     registry.addSource(own);
 
