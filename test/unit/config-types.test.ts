@@ -2,7 +2,7 @@ import { describe, expect, it } from "bun:test";
 import { getValidator } from "../../src/config/index.ts";
 import type { ConnectionState } from "../../src/connectors/runtime/connection.ts";
 import type { HostManifestMeta } from "../../src/connectors/runtime/types.ts";
-import type { EngineEventType } from "../../src/run/types.ts";
+import type { RunEventType } from "../../src/run/types.ts";
 
 describe("JSON Schema validation", () => {
   const validate = getValidator();
@@ -71,9 +71,9 @@ describe("ConnectionState type", () => {
   });
 });
 
-describe("EngineEventType", () => {
+describe("RunEventType", () => {
   it("includes all new event types", () => {
-    const newEvents: EngineEventType[] = [
+    const newEvents: RunEventType[] = [
       "connector.installed",
       "connector.uninstalled",
       "server.notification",
@@ -88,7 +88,7 @@ describe("EngineEventType", () => {
   });
 
   it("includes all original event types", () => {
-    const origEvents: EngineEventType[] = [
+    const origEvents: RunEventType[] = [
       "run.start",
       "text.delta",
       "tool.start",

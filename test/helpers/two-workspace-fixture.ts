@@ -130,7 +130,7 @@ export interface WorkspaceHandle {
  * `type === "tool.done"` and assert per-call attribution.
  *
  * The fixture deliberately stores events as `{type, data}` envelopes
- * (matching `EngineEvent`) rather than narrowing here — the
+ * (matching `RunEvent`) rather than narrowing here — the
  * orchestrator stamps a `workspaceId` field on `tool.done.data`, and
  * the test that asserts that exact contract lives in the test file, not
  * this helper.
@@ -153,7 +153,7 @@ export interface TwoWorkspaceFixture {
   /** Handle for the workspace the identity alone belongs to (its default). */
   personal: WorkspaceHandle;
   /**
-   * EventSink that captured every engine event emitted during the
+   * EventSink that captured every run event emitted during the
    * fixture's lifetime. Tests pass `events` as the second arg to
    * `runtime.chat(request, events)` — or read `events.captured` for
    * assertions even without a per-request sink (the runtime's default

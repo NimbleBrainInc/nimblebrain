@@ -5,7 +5,7 @@
 // `GET /v1/workspaces/:wsId/conversations/:id/events`. Each maps an
 // SSE `event:` name to its `data:` payload.
 //
-// Each catalog is also the stream's allowlist: an engine event reaches a client
+// Each catalog is also the stream's allowlist: a run event reaches a client
 // only if its stream's catalog lists it (`SSE_ROUTES` in `src/api/events.ts`,
 // `STREAMED_RUN_EVENTS` in `src/runtime/turn-stream.ts`). An event no client
 // reads is not listed, so it stays on the server; the system prompt in
@@ -13,8 +13,8 @@
 //
 // Like `responses.ts`, this module imports nothing outside this directory, so
 // `bun run codegen` emits it into `web/src/_generated/api/` on its own. An
-// engine event forwarded to a stream is restated here from
-// `EngineEventPayloads`, and `events-drift-guard.ts` holds each restatement to
+// run event forwarded to a stream is restated here from
+// `RunEventPayloads`, and `events-drift-guard.ts` holds each restatement to
 // its source: the same keys, and the engine payload assignable to the wire one.
 // A field whose type another package owns (an AI SDK content block) is restated
 // as loosely as the web needs it.
@@ -348,7 +348,7 @@ export interface SkillsLoadedEvent {
   totalTokens: number;
 }
 
-/** The frames the runtime builds for a turn itself; every other run frame is a forwarded engine event. */
+/** The frames the runtime builds for a turn itself; every other run frame is a forwarded run event. */
 export type TurnFrame = "user.message" | "done" | "cancelled" | "error";
 
 /** The stream's control frames, which carry no turn content. */

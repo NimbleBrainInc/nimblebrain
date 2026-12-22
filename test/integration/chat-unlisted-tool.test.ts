@@ -11,7 +11,7 @@ import { join } from "node:path";
 import { unwrapCall } from "../../src/execution/call-tool.ts";
 import { DEV_IDENTITY } from "../../src/identity/providers/dev.ts";
 import { textContent } from "../../src/run/content-helpers.ts";
-import type { EngineEvent } from "../../src/run/types.ts";
+import type { RunEvent } from "../../src/run/types.ts";
 import { Runtime } from "../../src/runtime/runtime.ts";
 import type { Tool, ToolSource } from "../../src/tools/types.ts";
 import { onScriptedAgent } from "../helpers/acp/scripted-model-agent.ts";
@@ -107,7 +107,7 @@ describe("chat door: unlisted tools", () => {
     await runtime.chat(
       { identity: DEV_IDENTITY, workspaceId: TEST_WORKSPACE_ID, message: "go" },
       {
-        emit: (event: EngineEvent) => {
+        emit: (event: RunEvent) => {
           if (event.type === "execution.bound") state.connected = true;
         },
       },

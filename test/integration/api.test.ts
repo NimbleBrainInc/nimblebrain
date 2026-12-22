@@ -13,8 +13,8 @@ import { Runtime } from "../../src/runtime/runtime.ts";
 import { onScriptedAgent } from "../helpers/acp/scripted-model-agent.ts";
 import { postChatTurn } from "../helpers/chat-turn.ts";
 import { devProvider } from "../helpers/dev-provider.ts";
-import { engineEvent, runStartPayload } from "../helpers/engine-events.ts";
 import { readJson } from "../helpers/http.ts";
+import { runEvent, runStartPayload } from "../helpers/run-events.ts";
 import { readConnected } from "../helpers/sse.ts";
 import { TEST_IDENTITY, testAuthAdapter } from "../helpers/test-auth-adapter.ts";
 import { provisionTestWorkspace, TEST_WORKSPACE_ID } from "../helpers/test-workspace.ts";
@@ -437,7 +437,7 @@ describe("SSE Event Manager", () => {
     await readConnected(reader);
 
     // Emit a run.start event — should NOT be forwarded
-    manager.emit(engineEvent("run.start", runStartPayload({ runId: "test" })));
+    manager.emit(runEvent("run.start", runStartPayload({ runId: "test" })));
 
     // Emit a connector.installed event — SHOULD be forwarded
     manager.emit({

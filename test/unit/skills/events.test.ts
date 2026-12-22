@@ -2,12 +2,12 @@
  * `skills.loaded` and `context.assembled` event tests.
  *
  * Two scopes:
- *   1. Engine-level: when `EngineConfig.runMetadata` carries skills/context
+ *   1. Engine-level: when `RunConfig.runMetadata` carries skills/context
  *      payloads, the engine emits exactly one event of each type, ordered
  *      after `run.start` and before `llm.done` / `run.done`.
  *   2. Conversation-store-level: the store the runtime writes through maps
- *      these engine events to persisted `ConversationEvent`s via
- *      `mapEngineEvent` (CONVERSATION_EVENT_TYPES).
+ *      these run events to persisted `ConversationEvent`s via
+ *      `mapRunEvent` (CONVERSATION_EVENT_TYPES).
  *
  * What we don't cover here (intentionally):
  *   - The Layer 3 selection logic itself — covered by select.test.ts.

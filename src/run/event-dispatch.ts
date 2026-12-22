@@ -1,9 +1,9 @@
-import type { EngineEventPayloads } from "./events.ts";
-import type { EngineEvent, EngineEventType } from "./types.ts";
+import type { RunEventPayloads } from "./events.ts";
+import type { RunEvent, RunEventType } from "./types.ts";
 
 /** Handlers for some event types, each given its own type's payload. */
-export type EngineEventHandlers<R = void> = {
-  [K in EngineEventType]?: (data: EngineEventPayloads[K]) => R;
+export type RunEventHandlers<R = void> = {
+  [K in RunEventType]?: (data: RunEventPayloads[K]) => R;
 };
 
 /**
@@ -14,10 +14,7 @@ export type EngineEventHandlers<R = void> = {
  * lookup and the argument as independent unions), so the one cast lives here
  * rather than in every sink.
  */
-export function dispatchEngineEvent<R>(
-  handlers: EngineEventHandlers<R>,
-  event: EngineEvent,
-): R | undefined {
-  const handler = handlers[event.type] as ((data: EngineEvent["data"]) => R) | undefined;
+export function dispatchRunEvent<R>(handlers: RunEventHandlers<R>, event: RunEvent): R | undefined {
+  const handler = handlers[event.type] as ((data: RunEvent["data"]) => R) | undefined;
   return handler?.(event.data);
 }

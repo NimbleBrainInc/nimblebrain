@@ -26,8 +26,8 @@ import {
   installTestCredentialStore,
   resetTestCredentialStore,
 } from "../helpers/credential-store.ts";
-import { engineEvent } from "../helpers/engine-events.ts";
 import { type RemoteMcpFixture, startRemoteMcpServer } from "../helpers/remote-mcp-fixture.ts";
+import { runEvent } from "../helpers/run-events.ts";
 
 const USER: UserIdentity = {
   id: "usr_1",
@@ -139,7 +139,7 @@ describe("a personal connector replaced under the same name", () => {
       expect(await lifecycle.getIdentityConnectorSource(USER.id, SERVER, workDir)).toBeDefined();
       runWithRequestContext({ identity: USER, workspaceId: WS }, () =>
         metrics.emit(
-          engineEvent("tool.done", {
+          runEvent("tool.done", {
             ...doneFor(resultWith(undefined)),
             name: `my_${SERVER}__find`,
           }),

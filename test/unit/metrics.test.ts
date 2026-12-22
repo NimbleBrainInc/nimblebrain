@@ -17,20 +17,20 @@ import { CUT_OFF_FINISH_RAW } from "../../src/run/types.ts";
 import { runWithRequestContext } from "../../src/runtime/request-context.ts";
 import type { ConnectorHealth } from "../../src/tools/health-monitor.ts";
 import {
-  engineEvent,
   llmDonePayload,
+  runEvent,
   runStartPayload,
   toolDonePayload,
-} from "../helpers/engine-events.ts";
+} from "../helpers/run-events.ts";
 
 /** A run's end, with neutral counters. */
 function runDone(runId: string) {
-  return engineEvent("run.done", { runId, stopReason: "complete", iterations: 1, totalMs: 0 });
+  return runEvent("run.done", { runId, stopReason: "complete", iterations: 1, totalMs: 0 });
 }
 
 /** A run's failure. */
 function runError(runId: string) {
-  return engineEvent("run.error", { runId, error: "boom", type: "Error" });
+  return runEvent("run.error", { runId, error: "boom", type: "Error" });
 }
 
 // Read one label-series value off a counter. Tests use deltas (read → act →
@@ -127,8 +127,8 @@ describe("MetricsEventSink", () => {
         usage: { inputTokens: 200, outputTokens: 10, cacheReadTokens: 0, cacheWriteTokens: 0 },
       }),
     });
-    sink.emit(engineEvent("tool.done", toolDonePayload({ runId: "r-sink", name: "a", ok: true })));
-    sink.emit(engineEvent("tool.done", toolDonePayload({ runId: "r-sink", name: "b", ok: false })));
+    sink.emit(runEvent("tool.done", toolDonePayload({ runId: "r-sink", name: "a", ok: true })));
+    sink.emit(runEvent("tool.done", toolDonePayload({ runId: "r-sink", name: "b", ok: false })));
 
     expect((await read(llmTokensTotal, fresh)) - before.fresh).toBe(200);
     expect((await read(toolCallsTotal, { ok: "true", door: "run" })) - before.okTrue).toBe(1);
@@ -145,7 +145,7 @@ describe("MetricsEventSink", () => {
     );
     for (const via of doors) {
       sink.emit(
-        engineEvent("bridge.tool.done", {
+        runEvent("bridge.tool.done", {
           name: "x__y",
           id: `id_${via}`,
           ok: true,
@@ -164,9 +164,7 @@ describe("MetricsEventSink", () => {
   it("ignores events it doesn't track", async () => {
     const sink = new MetricsEventSink();
     // Must not throw on an unrelated event.
-    expect(() =>
-      sink.emit(engineEvent("run.start", runStartPayload({ runId: "r1" }))),
-    ).not.toThrow();
+    expect(() => sink.emit(runEvent("run.start", runStartPayload({ runId: "r1" })))).not.toThrow();
   });
 });
 
@@ -359,7 +357,7 @@ describe("LLM latency + error metrics", () => {
     const beforeSum = await readHistogram("sum", labels);
     // 2400ms call → 2.4s observed.
     sink.emit(
-      engineEvent("llm.done", llmDonePayload({ runId: "r1", model: "tm-latency", llmMs: 2400 })),
+      runEvent("llm.done", llmDonePayload({ runId: "r1", model: "tm-latency", llmMs: 2400 })),
     );
     expect((await readHistogram("count", labels)) - beforeCount).toBe(1);
     expect((await readHistogram("sum", labels)) - beforeSum).toBeCloseTo(2.4, 5);
@@ -372,7 +370,7 @@ describe("LLM latency + error metrics", () => {
     // A call a cancel cut off did not run its course, and an external agent's
     // call carries no latency (0): neither is a round-trip sample.
     sink.emit(
-      engineEvent(
+      runEvent(
         "llm.done",
         llmDonePayload({
           runId: "r1",
@@ -383,7 +381,7 @@ describe("LLM latency + error metrics", () => {
       ),
     );
     sink.emit(
-      engineEvent("llm.done", llmDonePayload({ runId: "r1", model: "tm-no-latency", llmMs: 0 })),
+      runEvent("llm.done", llmDonePayload({ runId: "r1", model: "tm-no-latency", llmMs: 0 })),
     );
     expect((await readHistogram("count", labels)) - before).toBe(0);
   });
@@ -435,9 +433,7 @@ describe("LLM latency + error metrics", () => {
   it("test_llm_done_does_not_increment_error_counter", async () => {
     const sink = new MetricsEventSink();
     const before = await readTotal(llmErrorsTotal);
-    sink.emit(
-      engineEvent("llm.done", llmDonePayload({ runId: "r1", model: "tm-err", llmMs: 100 })),
-    );
+    sink.emit(runEvent("llm.done", llmDonePayload({ runId: "r1", model: "tm-err", llmMs: 100 })));
     expect((await readTotal(llmErrorsTotal)) - before).toBe(0);
   });
 });

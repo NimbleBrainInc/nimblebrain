@@ -3,7 +3,7 @@ import type { LanguageModelV4CallOptions } from "@ai-sdk/provider";
 import { agentRuntimeFailuresTotal } from "../../src/api/metrics.ts";
 import type { AgentRuntime, ResolvedRun, RunIO } from "../../src/execution/types.ts";
 import type { CompletionRequest } from "../../src/history/completion.ts";
-import type { EngineEvent } from "../../src/run/types.ts";
+import type { RunEvent } from "../../src/run/types.ts";
 import {
   completeOnRuntime,
   type InternalRunCredential,
@@ -27,7 +27,7 @@ function answering(answer: string, opts: { reported?: string; ownModel?: string 
       seen.agentRuntime = getRequestContext()?.agentRuntime;
       const usage = { inputTokens: 12, outputTokens: 3 };
       if (opts.reported) {
-        const done: EngineEvent = {
+        const done: RunEvent = {
           type: "llm.done",
           data: {
             runId: run.runId,

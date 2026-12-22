@@ -6,6 +6,11 @@
 
 - `nb__manage_tools` is gone from the tool list, `/mcp` included, where it always failed. The root package no longer exports `surfaceTools` or `MAX_PROMOTED_TOOLS`; `ToolPromotionControls` and `ToolPromotionResult` are gone, `EngineConfig.toolPromotion` is a top-level `isToolEligible`, and `composeSystemPrompt` no longer takes `hasProxiedTools`.
 - The conversation event stream no longer declares `tool.preparing`, and `llm.done` no longer carries `estimatedInputTokens`; no runtime produced either.
+- Root type exports renamed: `EngineConfig`, `EngineEvent`, `EngineEventType`, `EngineHooks` and `EngineResult` are now `RunConfig`, `RunEvent`, `RunEventType`, `RunHooks` and `RunResult`.
+
+### Changed
+
+- Run log lines are prefixed `[run]`, not `[engine]`.
 
 ### Fixed
 

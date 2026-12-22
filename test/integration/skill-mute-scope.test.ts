@@ -57,7 +57,7 @@ let skillPath = "";
 
 /**
  * Model that captures the composed prompt, and — when the user message names a
- * tool — issues that tool call. Driving the mute through a real engine run is
+ * tool — issues that tool call. Driving the mute through a real run is
  * required, not incidental: the handler returns a `_meta` marker and the ENGINE
  * turns it into the conversation event. A registry call made outside a run
  * would never persist anything.
@@ -302,7 +302,7 @@ describe("muting reaches every channel a skill can compose through", () => {
     // Connector overlays never compose into the system prompt; they ride the
     // conversation history via the engine's surface-once hook. The catalog is
     // where the model learns the name, and it is built from the same filtered
-    // list handed to `EngineConfig.connectorSkillCandidates` — so the catalog
+    // list handed to `RunConfig.connectorSkillCandidates` — so the catalog
     // is the prompt-visible witness that the filter ran.
     const conv = await chat("first turn");
     expect(promptText()).toContain(CONNECTOR_SKILL);

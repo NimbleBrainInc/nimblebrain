@@ -295,7 +295,7 @@ export interface SkillsLoadedEvent {
     skills: SkillsLoadedEntry[];
     totalTokens: number;
 }
-/** The frames the runtime builds for a turn itself; every other run frame is a forwarded engine event. */
+/** The frames the runtime builds for a turn itself; every other run frame is a forwarded run event. */
 export type TurnFrame = "user.message" | "done" | "cancelled" | "error";
 /** The stream's control frames, which carry no turn content. */
 export type ControlFrame = "subscribed" | "heartbeat";

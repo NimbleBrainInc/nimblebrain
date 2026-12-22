@@ -15,13 +15,7 @@
  */
 
 import type { Message } from "../conversation/message.ts";
-import type {
-  EngineConfig,
-  EngineResult,
-  EventSink,
-  ToolRouter,
-  ToolSchema,
-} from "../run/types.ts";
+import type { EventSink, RunConfig, RunResult, ToolRouter, ToolSchema } from "../run/types.ts";
 import type { TokenUsage } from "../usage/types.ts";
 
 /**
@@ -89,7 +83,7 @@ export interface ResolvedRun {
    * policy, only what applies at the tool boundary reaches it
    * (`src/execution/tool-projection.ts`).
    */
-  config: EngineConfig;
+  config: RunConfig;
   /**
    * Whether the run may fold its own history mid-turn, and with which model.
    * Absent, it may not: the door allows a fold only where there is a
@@ -133,7 +127,7 @@ export interface RunIO {
   tools: ToolRouter;
   /**
    * The run's sinks: the conversation log, the browser stream, telemetry. A
-   * runtime emits the engine's event vocabulary here (`EngineEventPayloads`),
+   * runtime emits the run's event vocabulary here (`RunEventPayloads`),
    * stamped with {@link ResolvedRun.runId}.
    */
   events: EventSink;
@@ -183,5 +177,5 @@ export interface AgentRuntime {
    * failure, after emitting `run.error`, and on cancellation after emitting
    * `run.done` with stopReason `cancelled`, as the engine does.
    */
-  execute(run: ResolvedRun, io: RunIO): Promise<EngineResult>;
+  execute(run: ResolvedRun, io: RunIO): Promise<RunResult>;
 }

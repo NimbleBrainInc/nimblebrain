@@ -12,7 +12,7 @@ import { MODEL_GATEWAY_BUDGET_ACCOUNT } from "../../../src/model/gateway-refusal
 import { ModelAuthError } from "../../../src/model/model-auth.ts";
 import type { ProviderEndpoint } from "../../../src/model/registry.ts";
 import { publicOrigin } from "../../../src/oauth/public-origin.ts";
-import type { EngineEvent, ToolCall, ToolSchema } from "../../../src/run/types.ts";
+import type { RunEvent, ToolCall, ToolSchema } from "../../../src/run/types.ts";
 import { BudgetNeedsGrantsError, RunDeadlineExceededError } from "../../../src/runtime/errors.ts";
 import { createRunKey, parseRunKeyRing, type RunKey } from "../../../src/runtime/run-key.ts";
 import { Runtime } from "../../../src/runtime/runtime.ts";
@@ -116,7 +116,7 @@ describe("an external runtime over the network", () => {
       { modelGateway: gateway.rootUrl },
     );
     const calls: ToolCall[] = [];
-    const events: EngineEvent[] = [];
+    const events: RunEvent[] = [];
     const before = gateway.authorizations.length;
 
     const result = await runtime.execute(resolvedRun("run_remote", credential), {
@@ -152,7 +152,7 @@ describe("an external runtime over the network", () => {
         credential: () => stranger.mintConnectionCredential(),
       }),
     );
-    const events: EngineEvent[] = [];
+    const events: RunEvent[] = [];
     expect(
       await rejectionOf(
         runtime.execute(resolvedRun("run_stranger"), {
@@ -212,7 +212,7 @@ describe("an external runtime over the network", () => {
       const controller = new AbortController();
       const run = resolvedRun("run_cancel", credential);
       run.config.signal = controller.signal;
-      const events: EngineEvent[] = [];
+      const events: RunEvent[] = [];
 
       const execution = runtime.execute(run, {
         tools: lookupRouter([]),
@@ -485,7 +485,7 @@ async function runTask(
       ...extra,
     },
     {
-      emit(event: EngineEvent) {
+      emit(event: RunEvent) {
         if (event.type === "execution.bound") bound.push(event.data.runtime as string);
         if (event.type === "llm.done" && !event.data.transcriptOnly) {
           reported += event.data.usage.inputTokens;

@@ -13,7 +13,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { RemoteTransportConfig } from "../../src/connectors/runtime/types.ts";
-import type { EngineEvent } from "../../src/run/types.ts";
+import type { RunEvent } from "../../src/run/types.ts";
 import { _resetCredentialProvidersForTest } from "../../src/tools/credential-provider.ts";
 import {
   _resetCredentialStoreForTest,
@@ -31,7 +31,7 @@ import { seedWorkspaceRoot } from "../helpers/test-workspace.ts";
 
 let workDir: string;
 let store: FileCredentialStore;
-let events: EngineEvent[];
+let events: RunEvent[];
 
 /** Capture the request a provider `fetch` would have made, without leaving the process. */
 function captureFetch(): {

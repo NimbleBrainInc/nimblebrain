@@ -69,7 +69,7 @@ import {
   ContractToolError,
   refuseAnswer,
 } from "../plugins/contract-answers.ts";
-import type { EngineEvent, ToolResult } from "../run/types.ts";
+import type { RunEvent, ToolResult } from "../run/types.ts";
 import { ConversationCorruptedError } from "../runtime/errors.ts";
 import { assertNoBinaryPayloads } from "./binary-guard.ts";
 import { conversationEventOf, messageEvents } from "./events.ts";
@@ -728,7 +728,7 @@ export function createContractConversations(
         active = id;
       },
 
-      emit(event: EngineEvent) {
+      emit(event: RunEvent) {
         if (!active) return;
         const mapped = conversationEventOf(event, debug);
         if (mapped) store.appendEvent(active, mapped);

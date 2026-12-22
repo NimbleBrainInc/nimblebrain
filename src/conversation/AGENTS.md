@@ -75,7 +75,7 @@ bound to `ai.nimblebrain.conversations` (ADR-0076): by default the built-in plug
   prefixed (`isStorableEventType`).
 - **A run's `<runtime-context>` head is stored for replay only, never projected.** The door
   writes `ai.nimblebrain.turn.context` (`TURN_CONTEXT`: `{runId, text}`) with
-  `store.appendEvent` once the head is on the run's opening message, never as an engine event,
+  `store.appendEvent` once the head is on the run's opening message, never as a run event,
   so it never streams to a client. History rebuild puts `text` in `metadata.runtimeContext` on
   the user message just before that run's `run.start`, matched by `runId`; replay
   (`src/runtime/turn-context.ts`) puts it back as the same leading text part the live turn

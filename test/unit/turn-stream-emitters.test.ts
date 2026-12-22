@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { STREAMED_RUN_EVENTS } from "../../src/runtime/turn-stream.ts";
 
 /**
- * Every engine event a turn streams to its viewers is one something in `src`
+ * Every run event a turn streams to its viewers is one something in `src`
  * emits. A streamed event with no emitter is a public SSE frame no runtime
  * produces, which clients then build state for that never arrives.
  */

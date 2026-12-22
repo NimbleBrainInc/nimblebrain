@@ -16,7 +16,7 @@ import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SseEventManager } from "../../../src/api/events.ts";
-import type { EngineEvent, EngineEventOf } from "../../../src/run/types.ts";
+import type { RunEvent, RunEventOf } from "../../../src/run/types.ts";
 import { Runtime } from "../../../src/runtime/runtime.ts";
 import { onScriptedAgent } from "../../helpers/acp/scripted-model-agent.ts";
 import { devProvider } from "../../helpers/dev-provider.ts";
@@ -36,7 +36,7 @@ const ALICE = {
   preferences: {},
 };
 
-async function startDev(name: string, events: EngineEvent[] = []): Promise<Runtime> {
+async function startDev(name: string, events: RunEvent[] = []): Promise<Runtime> {
   const workDir = join(testDir, name);
   mkdirSync(workDir, { recursive: true });
   return Runtime.start({
@@ -107,7 +107,7 @@ describe("isPrincipalWorkspaceMember reads the member list", () => {
 
 describe("a conversation's live title goes to its owner", () => {
   it("the runtime stamps conversation.title with ownerId, not a workspace", async () => {
-    const events: EngineEvent[] = [];
+    const events: RunEvent[] = [];
     const runtime = await startDev("title", events);
     const ws = await runtime.getWorkspaceStore().create("Alice's", {
       members: [{ userId: ALICE.id, role: "admin" }],
@@ -119,10 +119,10 @@ describe("a conversation's live title goes to its owner", () => {
     });
 
     const deadline = Date.now() + 3000;
-    let title: EngineEventOf<"conversation.title"> | undefined;
+    let title: RunEventOf<"conversation.title"> | undefined;
     while (!title && Date.now() < deadline) {
       title = events.find(
-        (e): e is EngineEventOf<"conversation.title"> =>
+        (e): e is RunEventOf<"conversation.title"> =>
           e.type === "conversation.title" && e.data.conversationId === res.conversationId,
       );
       if (!title) await new Promise((r) => setTimeout(r, 25));

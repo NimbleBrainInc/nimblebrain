@@ -2,16 +2,16 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { EngineEvent } from "../../src/run/types.ts";
+import type { RunEvent } from "../../src/run/types.ts";
 import type { TelemetryClient } from "../../src/telemetry/manager.ts";
 import { TelemetryManager } from "../../src/telemetry/manager.ts";
 import { PostHogEventSink } from "../../src/telemetry/posthog-sink.ts";
 import {
-  engineEvent,
   llmDonePayload,
+  runEvent,
   runStartPayload,
   toolDonePayload,
-} from "../helpers/engine-events.ts";
+} from "../helpers/run-events.ts";
 
 // ---------------------------------------------------------------------------
 // Mock
@@ -70,29 +70,29 @@ const LEAKY = {
 };
 
 /** An event whose payload also carries `LEAKY`'s undeclared fields. */
-function leaky(event: EngineEvent): EngineEvent {
+function leaky(event: RunEvent): RunEvent {
   const data = { ...event.data, ...LEAKY };
-  return { ...event, data } as EngineEvent;
+  return { ...event, data } as RunEvent;
 }
 
 const runStart = (runId: string) =>
-  engineEvent("run.start", runStartPayload({ runId, toolNames: ["bash", "read"] }));
+  runEvent("run.start", runStartPayload({ runId, toolNames: ["bash", "read"] }));
 const runDone = (runId: string) =>
-  engineEvent("run.done", { runId, stopReason: "complete", iterations: 1, totalMs: 10 });
+  runEvent("run.done", { runId, stopReason: "complete", iterations: 1, totalMs: 10 });
 const runError = (runId: string, error: string) =>
-  engineEvent("run.error", { runId, error, type: "TypeError" });
+  runEvent("run.error", { runId, error, type: "TypeError" });
 const connectorFields = {
   wsId: "ws_0076759dbbe19fcc",
   serverName: "tasks",
   connectorName: "@nimblebraininc/tasks",
 };
-const connectorInstalled = engineEvent("connector.installed", {
+const connectorInstalled = runEvent("connector.installed", {
   ...connectorFields,
   version: "1.2.3",
   ui: { placements: [] },
   placements: null,
 });
-const connectorUninstalled = engineEvent("connector.uninstalled", connectorFields);
+const connectorUninstalled = runEvent("connector.uninstalled", connectorFields);
 
 function lastCaptured(client: MockTelemetryClient) {
   return client.events[client.events.length - 1];
@@ -152,7 +152,7 @@ describe("Telemetry Privacy", () => {
   describe("property allowlist", () => {
     const allowlists: Record<
       string,
-      { telemetryEvent: string; allowed: Set<string>; events: EngineEvent[] }
+      { telemetryEvent: string; allowed: Set<string>; events: RunEvent[] }
     > = {
       "agent.chat_started": {
         telemetryEvent: "agent.chat_started",
@@ -178,7 +178,7 @@ describe("Telemetry Privacy", () => {
         // priced model: an anonymous payload still carries no cost.
         events: [
           runStart("r1"),
-          engineEvent(
+          runEvent(
             "llm.done",
             llmDonePayload({
               runId: "r1",
@@ -232,7 +232,7 @@ describe("Telemetry Privacy", () => {
       sink.emit(leaky(runStart("r1")));
       sink.emit(
         leaky(
-          engineEvent(
+          runEvent(
             "llm.done",
             llmDonePayload({
               runId: "r1",
@@ -244,7 +244,7 @@ describe("Telemetry Privacy", () => {
       );
       sink.emit(
         leaky(
-          engineEvent(
+          runEvent(
             "tool.done",
             toolDonePayload({
               runId: "r1",
@@ -307,7 +307,7 @@ describe("Telemetry Privacy", () => {
 
     it("connector.installed does not contain connector path", () => {
       sink.emit(
-        engineEvent("connector.installed", {
+        runEvent("connector.installed", {
           ...connectorFields,
           connectorName: "/Users/john/secret-project/connector",
           version: "1.2.3",
@@ -386,7 +386,7 @@ describe("Telemetry Privacy", () => {
         const optOutSink = new PostHogEventSink(optOutManager);
 
         // Emit every event type
-        const allEvents: EngineEvent[] = [
+        const allEvents: RunEvent[] = [
           runStart("r1"),
           runDone("r1"),
           runError("r2", "fail"),

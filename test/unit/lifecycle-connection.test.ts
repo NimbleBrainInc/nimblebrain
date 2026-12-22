@@ -2,14 +2,14 @@ import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { ConnectorLifecycleManager } from "../../src/connectors/runtime/lifecycle.ts";
 import type { ConnectorInstance } from "../../src/connectors/runtime/types.ts";
 import { log } from "../../src/observability/log.ts";
-import type { EngineEvent, EventSink } from "../../src/run/types.ts";
+import type { EventSink, RunEvent } from "../../src/run/types.ts";
 
 class CapturingSink implements EventSink {
-  events: EngineEvent[] = [];
-  emit(event: EngineEvent): void {
+  events: RunEvent[] = [];
+  emit(event: RunEvent): void {
     this.events.push(event);
   }
-  byType(type: string): EngineEvent[] {
+  byType(type: string): RunEvent[] {
     return this.events.filter((e) => e.type === type);
   }
   clear(): void {

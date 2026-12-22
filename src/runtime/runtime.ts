@@ -238,11 +238,11 @@ import type {
   ConnectorSkillCandidate,
   ContextAssembledPayload,
   ContextAssembledSource,
-  EngineConfig,
-  EngineEvent,
-  EngineHooks,
-  EngineResult,
   EventSink,
+  RunConfig,
+  RunEvent,
+  RunHooks,
+  RunResult,
   SkillsLoadedPayload,
   ThinkingEffort,
   ToolResult,
@@ -776,7 +776,7 @@ function globalSkillDir(config: RuntimeConfig): string {
 /** Multi-event sink that fans out to multiple sinks. */
 class MultiEventSink implements EventSink {
   constructor(private sinks: EventSink[]) {}
-  emit(event: EngineEvent): void {
+  emit(event: RunEvent): void {
     for (const sink of this.sinks) sink.emit(event);
   }
 }
@@ -876,7 +876,7 @@ export class Runtime {
   private skillMatcher: SkillMatcher;
   private config: RuntimeConfig;
   private contextSkills: Skill[];
-  private hooks: EngineHooks;
+  private hooks: RunHooks;
   private defaultEvents: EventSink;
   private lifecycle: ConnectorLifecycleManager;
   private placementRegistry: PlacementRegistry;
@@ -1059,7 +1059,7 @@ export class Runtime {
 
   /**
    * Server-authoritative, replayable log of in-flight turns. Detached web
-   * chats run through {@link startTurn}; their engine events are published
+   * chats run through {@link startTurn}; their run events are published
    * here so any viewer (live, reconnecting, or cross-tab) can replay + tail.
    * The turn's cancellation lives here too — client disconnect does NOT abort.
    */
@@ -1080,7 +1080,7 @@ export class Runtime {
     skillMatcher: SkillMatcher,
     config: RuntimeConfig,
     contextSkills: Skill[],
-    hooks: EngineHooks,
+    hooks: RunHooks,
     defaultEvents: EventSink,
     lifecycle: ConnectorLifecycleManager,
     placementRegistry: PlacementRegistry,
@@ -1436,7 +1436,7 @@ export class Runtime {
       };
     };
     const features = resolveFeatures(config.features);
-    const hooks: EngineHooks = {
+    const hooks: RunHooks = {
       beforeToolCall: createPrivilegeHook(gate, events, features),
       // `transformContext` is intentionally NOT set here. It is composed
       // per-request in `chat()` because the message budget depends on
@@ -1976,7 +1976,7 @@ export class Runtime {
   //
   // `startTurn` runs a chat turn to completion regardless of the caller's
   // connection. The conversation id is resolved up front and returned
-  // immediately; the engine run continues in the background, publishing every
+  // immediately; the run continues in the background, publishing every
   // event to the RunBus. Clients are viewers — they replay buffered events via
   // `getTurnReplay` then tail live ones via the `onTurnEvent` SSE fan-out.
   // Client disconnect does NOT abort; only `cancelTurn` (Stop) does.
@@ -2251,14 +2251,14 @@ export class Runtime {
   }
 
   /**
-   * EventSink that forwards a turn's engine events into the RunBus, verbatim,
+   * EventSink that forwards a turn's run events into the RunBus, verbatim,
    * when its viewers receive them (`isStreamedRunEvent`).
    * `src/api/schemas/events-drift-guard.ts` holds each forwarded payload to its
    * `ConversationStreamEvents` entry.
    */
   private createRunBusSink(key: string): EventSink {
     return {
-      emit: (event: EngineEvent) => {
+      emit: (event: RunEvent) => {
         if (!isStreamedRunEvent(event)) return;
         this.publishToRunBus(key, event.type, event.data);
       },
@@ -2660,7 +2660,7 @@ export class Runtime {
     // ── The budget ──────────────────────────────────────────────────────────
     // Resolved against the run's model so the cap fits that model's own
     // ceiling. `maxOutputTokens` is not an input to `resolveThinking` — it
-    // reaches the engine on EngineConfig, which is the only layer that knows
+    // reaches the engine on RunConfig, which is the only layer that knows
     // whether the provider meters thinking in tokens at all.
     const resolvedMaxOutputTokens = resolveMaxOutputTokens({
       configValue: this.config.maxOutputTokens,
@@ -2726,7 +2726,7 @@ export class Runtime {
     // the volatile head moves to the latest user message for caching, but its
     // tokens still belong to the `system_prompt` source in this digest.
     const latestUser = messages.findLast((message) => message.role === "user");
-    const engineSystem = sendTurnContext({
+    const runSystem = sendTurnContext({
       stored: effectiveHistory,
       messages,
       stableSystem,
@@ -2756,7 +2756,7 @@ export class Runtime {
       ceilingMs: this.getRunsConfig().maxRunDurationMs,
       runtimeId: agentRuntime.id,
     });
-    const engineConfig = this.buildTurnEngineConfig({
+    const runConfig = this.buildTurnRunConfig({
       model: spec.model,
       requestMaxIterations: spec.budget.maxIterations,
       maxInputTokens: messageBudget.budget,
@@ -2791,7 +2791,7 @@ export class Runtime {
     const sinks = [
       ...this.buildRunSinks(spec, binding, partial.sink),
       deliveries.sink,
-      { emit: (event: EngineEvent) => settle?.emit(event) },
+      { emit: (event: RunEvent) => settle?.emit(event) },
     ];
 
     // ── The engine ──────────────────────────────────────────────────────────
@@ -2810,7 +2810,7 @@ export class Runtime {
     // level anymore; we store the (call.id → wsId) mapping at dispatch time and
     // read it when the event fires.
     const perCallWorkspaceMap = new Map<string, string>();
-    const engineSink = new MultiEventSink(
+    const runSink = new MultiEventSink(
       sinks.map((inner) => this._wrapSinkWithWorkspaceAttribution(inner, perCallWorkspaceMap)),
     );
     const identityToolRouter = this._buildIdentityToolRouter({
@@ -2828,7 +2828,7 @@ export class Runtime {
     // (overlays, file store) and the wrong one for per-call data. Per-call
     // handlers should take a `WorkspaceContext` argument from the dispatch
     // path instead.
-    engineConfig.isToolEligible = (tool) =>
+    runConfig.isToolEligible = (tool) =>
       isToolEligible(tool, getRequestContext()?.identity?.orgRole, this._features);
 
     // ── The spend accounts ──────────────────────────────────────────────────
@@ -2849,7 +2849,7 @@ export class Runtime {
     // Root span for the run — the common chokepoint for every entry point.
     // Opened inside runWithRequestContext so the verified identity is in scope;
     // the tool.dispatch spans nest under it.
-    let result: EngineResult;
+    let result: RunResult;
     try {
       result = await runWithRequestContext(agentExecutionContext(runCtx, agentRuntime), () =>
         withSpan(
@@ -2865,10 +2865,10 @@ export class Runtime {
               {
                 runId,
                 conversationId,
-                system: engineSystem,
+                system: runSystem,
                 messages,
                 tools,
-                config: engineConfig,
+                config: runConfig,
                 // The agent folds its own history mid-turn, as the door folds
                 // between turns: only with compaction on and a conversation to
                 // bill the summary to.
@@ -2885,7 +2885,7 @@ export class Runtime {
               },
               {
                 tools: identityToolRouter,
-                events: engineSink,
+                events: runSink,
                 billSummary: (model, usage, llmMs) =>
                   binding
                     ? this.billCompactionUsage(
@@ -2906,7 +2906,7 @@ export class Runtime {
       // a run with no conversation has nothing else holding its events, so
       // returning what it accomplished (tagged `aborted`, letting the caller
       // classify timeout-vs-cancel from its own signal) beats abandonment.
-      if (!isReportableAbort(spec, engineConfig.signal)) throw err;
+      if (!isReportableAbort(spec, runConfig.signal)) throw err;
       return {
         runId,
         conversationId,
@@ -3368,7 +3368,7 @@ export class Runtime {
   /**
    * The run's event-sink chain.
    *
-   * The engine returns cumulative usage and llmMs in its `EngineResult`; the
+   * The engine returns cumulative usage and llmMs in its `RunResult`; the
    * partial accumulator joins every run to price it call by call, and its
    * totals replace the engine's only for a run whose caller must still be told
    * what happened after an abort.
@@ -3381,7 +3381,7 @@ export class Runtime {
     const sinks: EventSink[] = spec.sink ? [spec.sink, this.defaultEvents] : [this.defaultEvents];
     if (binding) {
       // Conversations are workspace-owned: the conversation's event store is
-      // both the active sink for this run's engine events (it persists the
+      // both the active sink for this run's run events (it persists the
       // assistant turn as it streams, so there is no separate append after) and
       // a member of the chain.
       binding.store.setActiveConversation(binding.conversation.id);
@@ -3540,7 +3540,7 @@ export class Runtime {
    * override (carried on the RequestContext) applies here too. The rest of the
    * pipeline — cost aggregation, capability checks, the max-output and
    * thinking resolvers, provider-options shape, log lines — reads
-   * `engineConfig.model` and depends on it being qualified.
+   * `runConfig.model` and depends on it being qualified.
    *
    * Both request doors (chat and task) resolve through here; a second copy
    * is how the two drift.
@@ -3799,22 +3799,22 @@ export class Runtime {
       });
   }
 
-  /** Assemble the per-turn `EngineConfig` (present-only `thinking` / `signal`; `isToolEligible` is set by the caller). */
-  private buildTurnEngineConfig(opts: {
+  /** Assemble the per-turn `RunConfig` (present-only `thinking` / `signal`; `isToolEligible` is set by the caller). */
+  private buildTurnRunConfig(opts: {
     model: string;
     requestMaxIterations: number | undefined;
     maxInputTokens: number;
     maxRunInputTokens: number | undefined;
     maxOutputTokens: number;
-    thinking: EngineConfig["thinking"];
-    hooks: EngineHooks;
+    thinking: RunConfig["thinking"];
+    hooks: RunHooks;
     skillsLoaded: SkillsLoadedPayload;
     contextAssembled: ContextAssembledPayload;
-    connectorSkillCandidates: EngineConfig["connectorSkillCandidates"];
-    alreadyInjectedConnectorSkills: EngineConfig["alreadyInjectedConnectorSkills"];
-    schemaReads: EngineConfig["schemaReads"];
+    connectorSkillCandidates: RunConfig["connectorSkillCandidates"];
+    alreadyInjectedConnectorSkills: RunConfig["alreadyInjectedConnectorSkills"];
+    schemaReads: RunConfig["schemaReads"];
     signal: AbortSignal | undefined;
-  }): EngineConfig {
+  }): RunConfig {
     return {
       model: opts.model,
       maxIterations: opts.requestMaxIterations ?? this.getMaxIterations(),
@@ -6922,7 +6922,7 @@ export class Runtime {
    * guidance materialized into the FOCUSED workspace's `connector-skills/`
    * store (a sibling of `skills/`). Returned as the engine's lightweight
    * candidate shape and handed to `engine.run` via
-   * `EngineConfig.connectorSkillCandidates`, where the surface-once hook
+   * `RunConfig.connectorSkillCandidates`, where the surface-once hook
    * matches them by tool-affinity. They are deliberately NOT merged into
    * `loadConversationSkills` — that pool composes into the system prompt /
    * Layer-3, and connector overlays must only ever ride the conversation
@@ -7736,7 +7736,7 @@ function initWorkDir(config: RuntimeConfig): void {
 
 // Build the boot-time event sink: operator-supplied sinks plus the daily
 // workspace log. Conversation event persistence is NOT wired here — conversations
-// are workspace-owned, so each chat/task turn routes its engine events through its
+// are workspace-owned, so each chat/task turn routes its run events through its
 // own per-call workspace store (see `_chatInner`). There is no flat top-level
 // conversation store.
 function buildEventSink(config: Pick<RuntimeConfig, "workDir" | "events" | "logging">): EventSink {
@@ -8089,7 +8089,7 @@ function createPartialRunAccumulator(): {
   const toolCalls: RunHandle["toolCalls"] = [];
   const tally = createToolUsageTally();
   const sink: EventSink = {
-    emit(event: EngineEvent): void {
+    emit(event: RunEvent): void {
       if (event.type === "llm.done") {
         const { data } = event;
         if (data.transcriptOnly) return;

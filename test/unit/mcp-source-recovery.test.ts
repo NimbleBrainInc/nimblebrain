@@ -1,7 +1,7 @@
 import { describe, expect, it, mock, spyOn } from "bun:test";
 import { type Client, ProtocolError, UnauthorizedError } from "@modelcontextprotocol/client";
 import { NoopEventSink } from "../../src/adapters/noop-events.ts";
-import type { EngineEvent, EventSink } from "../../src/run/types.ts";
+import type { EventSink, RunEvent } from "../../src/run/types.ts";
 import {
   INFRA_ERROR_META_KEY,
   SKILL_ACTIVATED_META_KEY,
@@ -17,8 +17,8 @@ import {
 } from "../../src/tools/mcp-task-client.ts";
 import { RemoteResponseTooLargeError } from "../../src/tools/response-budget.ts";
 import type { WorkspaceOAuthProvider } from "../../src/tools/workspace-oauth-provider.ts";
-import { payloadsOf } from "../helpers/engine-events.ts";
 import { mcpSourceInternals, mockTryRestart } from "../helpers/mcp-source-internals.ts";
+import { payloadsOf } from "../helpers/run-events.ts";
 import { stub } from "../helpers/stub.ts";
 
 /**
@@ -144,7 +144,7 @@ describe("execute (tools/call) — unified recovery", () => {
     // including writes the server has already committed. The restart must not
     // happen, and the source must not be marked crashed (that would hand it to
     // HealthMonitor's reconnect burst, aimed at a gateway asking for less traffic).
-    const events: EngineEvent[] = [];
+    const events: RunEvent[] = [];
     const sink: EventSink = { emit: (e) => events.push(e) };
     const source = remoteSource({
       callTool: () =>
@@ -607,7 +607,7 @@ describe("execute (tools/call) — unified recovery", () => {
   it("surfaces a request timeout WITHOUT restarting the source (no #581 cascade)", async () => {
     // A slow tool that times out must NOT restart the connector — that would tear it
     // down for its sibling tools. Surface a clean error; source stays alive + no crash.
-    const events: EngineEvent[] = [];
+    const events: RunEvent[] = [];
     const sink: EventSink = { emit: (e) => events.push(e) };
     const source = remoteSource({
       callTool: () => Promise.reject(new ProtocolError(-32001, "Request timed out")),
@@ -629,7 +629,7 @@ describe("execute (tools/call) — unified recovery", () => {
   it("surfaces an answer past the host budget WITHOUT restarting or retrying", async () => {
     // The answer is the problem: a restart aborts the source's other calls and a
     // retry reads the same oversized answer again.
-    const events: EngineEvent[] = [];
+    const events: RunEvent[] = [];
     const sink: EventSink = { emit: (e) => events.push(e) };
     let calls = 0;
     const source = remoteSource({
@@ -769,7 +769,7 @@ describe("readResource — unified recovery (new behaviors)", () => {
       { code: 429, message: "Too Many Requests" },
       new Error("Unexpected token < in JSON"),
     ]) {
-      const events: EngineEvent[] = [];
+      const events: RunEvent[] = [];
       const sink: EventSink = { emit: (e) => events.push(e) };
       const source = remoteSource({ readResource: () => Promise.reject(err), sink });
       const restart = spyRestart(source, true);

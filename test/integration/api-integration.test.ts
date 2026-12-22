@@ -15,9 +15,9 @@ import { Runtime } from "../../src/runtime/runtime.ts";
 import { onScriptedAgent } from "../helpers/acp/scripted-model-agent.ts";
 import { postChatTurn } from "../helpers/chat-turn.ts";
 import { devProvider } from "../helpers/dev-provider.ts";
-import { engineEvent, runStartPayload } from "../helpers/engine-events.ts";
 import { readJson } from "../helpers/http.ts";
 import { makeInProcessSource } from "../helpers/in-process-source.ts";
+import { runEvent, runStartPayload } from "../helpers/run-events.ts";
 import { readConnected } from "../helpers/sse.ts";
 import { TEST_IDENTITY, testAuthAdapter } from "../helpers/test-auth-adapter.ts";
 import { provisionTestWorkspace, TEST_WORKSPACE_ID } from "../helpers/test-workspace.ts";
@@ -589,7 +589,7 @@ describe("E2E: SSE event filtering — only routed events pass through", () => {
     await readConnected(reader);
 
     // Emit events: one that should be forwarded, one that should not
-    manager.emit(engineEvent("run.start", runStartPayload({ runId: "test" })));
+    manager.emit(runEvent("run.start", runStartPayload({ runId: "test" })));
 
     manager.emit({
       type: "connector.installed",

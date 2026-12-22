@@ -126,7 +126,7 @@ describe("each id in the ledger lands under its own name", () => {
   });
 
   test("a call a run forks is recorded under that run", () => {
-    // Title and compaction emit no engine event, but run in the run's context,
+    // Title and compaction emit no run event, but run in the run's context,
     // where the gateway charges them to the run. The ledger names the same run.
     for (const source of ["title", "compaction"] as const) {
       const rec = fieldsFor({ conversationId: "conv-42", credentialSubject: "run-7" }, source);

@@ -1,8 +1,8 @@
 // ---------------------------------------------------------------------------
-// Engine event payloads — one named schema per event type.
+// Run event payloads — one named schema per event type.
 //
-// `EngineEventPayloads` at the bottom maps every event type to its payload, and
-// `EngineEvent` (`src/run/types.ts`) is derived from it: an emit whose `data`
+// `RunEventPayloads` at the bottom maps every event type to its payload, and
+// `RunEvent` (`src/run/types.ts`) is derived from it: an emit whose `data`
 // does not match its `type`'s schema fails the build, and a consumer that
 // narrows on `event.type` reads a typed payload. A type means one shape; an
 // event that reports something different is a different type.
@@ -11,7 +11,7 @@
 // declarative contract an event consumer outside the process can be given.
 // Fields whose type is owned elsewhere (an AI SDK content block, a `ToolResult`)
 // are `opaque<T>()`: the static type is exact, the JSON Schema says only what
-// the field is. Nothing validates events at runtime; the engine emits from code
+// the field is. Nothing validates events at runtime; the run emits from code
 // we own, and the bug class is a wrong shape, which the compiler catches.
 // ---------------------------------------------------------------------------
 
@@ -89,7 +89,7 @@ export type SkillsLoadedEntry = Static<typeof SkillsLoadedEntry>;
 export const SkillsLoadedPayload = Type.Object({
   skills: Type.Array(SkillsLoadedEntry),
   totalTokens: Type.Number(),
-  /** Engine-attached run id for debug/correlation. Set by engine.run(). */
+  /** The run id, attached for debug/correlation. */
   runId: Type.Optional(Type.String()),
 });
 export type SkillsLoadedPayload = Static<typeof SkillsLoadedPayload>;
@@ -114,7 +114,7 @@ export const ContextAssembledPayload = Type.Object({
   totalTokens: Type.Number(),
   modelMaxContext: Type.Optional(Type.Number()),
   headroomTokens: Type.Optional(Type.Number()),
-  /** Engine-attached run id for debug/correlation. */
+  /** The run id, attached for debug/correlation. */
   runId: Type.Optional(Type.String()),
 });
 export type ContextAssembledPayload = Static<typeof ContextAssembledPayload>;
@@ -164,7 +164,7 @@ export type SkillDeletedPayload = Static<typeof SkillDeletedPayload>;
  * containment at that point.
  */
 export const ConnectorSkillInjectedPayload = Type.Object({
-  /** Engine-attached run id for debug/correlation. */
+  /** The run id, attached for debug/correlation. */
   runId: Type.String(),
   /** The connector tool call that triggered the surfacing (e.g. `gmail__send`). */
   toolName: Type.String(),
@@ -294,7 +294,7 @@ export const ChatStartPayload = Type.Object({
 });
 export type ChatStartPayload = Static<typeof ChatStartPayload>;
 
-/** The engine is starting a run: its configuration and the prompt it assembled. */
+/** A run is starting: its configuration and the prompt it assembled. */
 export const RunStartPayload = Type.Object({
   runId: Type.String(),
   model: Type.String(),
@@ -730,11 +730,11 @@ export type CredentialStoreReconciledPayload = Static<typeof CredentialStoreReco
 // ── The event catalog ───────────────────────────────────────────────────────
 
 /**
- * Every engine event type and its payload. `EngineEventType` and `EngineEvent`
+ * Every run event type and its payload. `RunEventType` and `RunEvent`
  * (`src/run/types.ts`) are derived from this map, so adding an event is one
  * entry here.
  */
-export interface EngineEventPayloads {
+export interface RunEventPayloads {
   "chat.start": ChatStartPayload;
   "run.start": RunStartPayload;
   "run.done": RunDonePayload;

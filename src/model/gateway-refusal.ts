@@ -24,7 +24,7 @@ const TOO_MANY_REQUESTS = 429;
 
 /**
  * The spend account a run stopped by the gateway's budget names
- * (`EngineResult.spendAccountId` with stopReason `spend_limit`). The runtime
+ * (`RunResult.spendAccountId` with stopReason `spend_limit`). The runtime
  * holds no balance for it: the gateway does.
  */
 export const MODEL_GATEWAY_BUDGET_ACCOUNT = "model-gateway:run";

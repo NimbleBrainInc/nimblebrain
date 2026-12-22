@@ -122,7 +122,7 @@ export const RELAY_COALESCE_WINDOW_MS = 250;
  */
 export type ServerNotificationOwner = { workspaceId: string } | { userId: string };
 
-/** The engine event a relayed notification becomes, before SSE fan-out. */
+/** The run event a relayed notification becomes, before SSE fan-out. */
 export type ServerNotificationEventData = {
   /** The bare server name — what an iframe's `data-app` carries. */
   server: string;

@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, test } from "bun:test";
 import { ConnectorLifecycleManager } from "../../src/connectors/runtime/lifecycle.ts";
 import type { ConnectorRef } from "../../src/connectors/runtime/types.ts";
-import type { EngineEvent, EventSink } from "../../src/run/types.ts";
+import type { EventSink, RunEvent } from "../../src/run/types.ts";
 
 /**
  * A remote connector whose endpoint is unreachable during the boot loop — a fleet
@@ -16,8 +16,8 @@ import type { EngineEvent, EventSink } from "../../src/run/types.ts";
  */
 
 class CapturingSink implements EventSink {
-  events: EngineEvent[] = [];
-  emit(event: EngineEvent): void {
+  events: RunEvent[] = [];
+  emit(event: RunEvent): void {
     this.events.push(event);
   }
 }

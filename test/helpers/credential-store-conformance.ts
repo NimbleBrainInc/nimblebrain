@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test";
-import type { EngineEvent } from "../../src/run/types.ts";
+import type { RunEvent } from "../../src/run/types.ts";
 import type { CredentialScope, CredentialStore } from "../../src/tools/credential-store.ts";
 import { Redacted } from "../../src/tools/redacted.ts";
-import { payloadsOf } from "./engine-events.ts";
+import { payloadsOf } from "./run-events.ts";
 
 /**
  * The properties every `CredentialStore` has, whatever holds the bytes.
@@ -23,7 +23,7 @@ import { payloadsOf } from "./engine-events.ts";
 export interface CredentialStoreHarness {
   store: CredentialStore;
   /** Everything the store's event sink emitted, in order. */
-  events: EngineEvent[];
+  events: RunEvent[];
   cleanup: () => void;
 }
 

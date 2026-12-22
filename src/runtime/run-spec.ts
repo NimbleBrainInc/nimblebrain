@@ -279,9 +279,9 @@ export interface RunHandle {
   skillName: string | null;
   toolCalls: ChatResult["toolCalls"];
   stopReason: string;
-  /** The last model call's unified finish reason. See `EngineResult.finishReason`. */
+  /** The last model call's unified finish reason. See `RunResult.finishReason`. */
   finishReason?: string;
-  /** The last model call's provider-native stop reason. See `EngineResult.finishReasonRaw`. */
+  /** The last model call's provider-native stop reason. See `RunResult.finishReasonRaw`. */
   finishReasonRaw?: string;
   /**
    * The account that stopped the run, when `stopReason` is `spend_limit`. With
@@ -295,7 +295,7 @@ export interface RunHandle {
    * have paid, else `exhausted` (`SpendHold.stopOf`).
    */
   spendStop?: "exhausted" | "reserved";
-  /** See `EngineResult.wrapUpLimit`. */
+  /** See `RunResult.wrapUpLimit`. */
   wrapUpLimit?: WrapUpLimit;
   usage: TurnUsage;
   /** The run's cost in USD; see `ChatResult.costUsd`. */

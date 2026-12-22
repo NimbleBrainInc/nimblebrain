@@ -1,4 +1,4 @@
-import type { EngineEvent } from "../../src/run/types.ts";
+import type { RunEvent } from "../../src/run/types.ts";
 import {
   _resetCredentialStoreForTest,
   type CredentialStore,
@@ -18,10 +18,7 @@ import {
  *
  * Pass `events` to capture `audit.credential_read` lines.
  */
-export function installTestCredentialStore(
-  workDir: string,
-  events?: EngineEvent[],
-): CredentialStore {
+export function installTestCredentialStore(workDir: string, events?: RunEvent[]): CredentialStore {
   const store = events
     ? new FileCredentialStore(workDir, {
         eventSink: {

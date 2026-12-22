@@ -18,7 +18,7 @@ import { ConnectorLifecycleManager } from "../../src/connectors/runtime/lifecycl
 import type { ConnectorRef, ConnectorUiMeta } from "../../src/connectors/runtime/types.ts";
 import { DevIdentityProvider } from "../../src/identity/providers/dev.ts";
 import { UserStore } from "../../src/identity/user.ts";
-import type { EngineEvent, EventSink, ToolResult } from "../../src/run/types.ts";
+import type { EventSink, RunEvent, ToolResult } from "../../src/run/types.ts";
 import { PlacementRegistry } from "../../src/runtime/placement-registry.ts";
 import { SharedSourceRef, ToolRegistry } from "../../src/tools/registry.ts";
 import type { Tool, ToolSource } from "../../src/tools/types.ts";
@@ -294,7 +294,7 @@ describe("Workspace security: same connector installed in two workspaces", () =>
     const workDir = makeTmpDir();
     installTestCredentialStore(workDir);
     try {
-      const events: EngineEvent[] = [];
+      const events: RunEvent[] = [];
       const sink: EventSink = { emit: (e) => events.push(e) };
       const lifecycle = new ConnectorLifecycleManager(sink);
 

@@ -1,5 +1,5 @@
 /**
- * An ACP turn, recorded in the engine's own event vocabulary.
+ * An ACP turn, recorded in the run's own event vocabulary.
  *
  * The conversation log and the browser stream read `run.*`, `text.delta`,
  * `llm.done` and `tool.*` events and nothing else. The recorder emits exactly
@@ -60,10 +60,10 @@ import type * as acp from "@agentclientprotocol/sdk/unstable";
 import type { ProviderMetadata, ResponseContent } from "../../conversation/message.ts";
 import { log } from "../../observability/log.ts";
 import {
-  type EngineResult,
   type EventSink,
   type FinishReason,
   PROVIDER_METADATA_META_KEY,
+  type RunResult,
   type StopReason,
   type ToolCall,
   type ToolCallRecord,
@@ -100,11 +100,7 @@ export interface AcpRunRecorder {
    */
   readonly events: EventSink;
   /** The turn ended with a response, and what the driver read from it. */
-  finish(
-    response: acp.PromptResponse,
-    outcome: AcpOutcome,
-    toolCalls: ToolCallRecord[],
-  ): EngineResult;
+  finish(response: acp.PromptResponse, outcome: AcpOutcome, toolCalls: ToolCallRecord[]): RunResult;
   /**
    * The turn ended without a response, stopped rather than failed: a spend
    * limit (`spendAccountId` naming it) refused its next model call. What the
@@ -114,7 +110,7 @@ export interface AcpRunRecorder {
     stop: { stopReason: StopReason; spendAccountId?: string },
     outcome: AcpOutcome,
     toolCalls: ToolCallRecord[],
-  ): EngineResult;
+  ): RunResult;
   /**
    * The turn was cancelled. The model calls the agent reported finishing
    * before the cancel (`outcome`, else ACP's turn total on `response`) are

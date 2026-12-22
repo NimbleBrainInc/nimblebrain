@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, test } from "bun:test";
 import { ConnectorLifecycleManager } from "../../src/connectors/runtime/lifecycle.ts";
 import type { ConnectorRef } from "../../src/connectors/runtime/types.ts";
-import type { EngineEvent, EventSink, ToolResult } from "../../src/run/types.ts";
+import type { EventSink, RunEvent, ToolResult } from "../../src/run/types.ts";
 import { ToolRegistry } from "../../src/tools/registry.ts";
 import type { Tool, ToolSource } from "../../src/tools/types.ts";
 
@@ -13,8 +13,8 @@ import type { Tool, ToolSource } from "../../src/tools/types.ts";
  */
 
 class CapturingSink implements EventSink {
-  events: EngineEvent[] = [];
-  emit(event: EngineEvent): void {
+  events: RunEvent[] = [];
+  emit(event: RunEvent): void {
     this.events.push(event);
   }
 }

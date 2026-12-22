@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ConnectorLifecycleManager } from "../../../src/connectors/runtime/lifecycle.ts";
 import type { ConnectorRef, PlacementDeclaration } from "../../../src/connectors/runtime/types.ts";
-import type { EngineEvent, EventSink } from "../../../src/run/types.ts";
+import type { EventSink, RunEvent } from "../../../src/run/types.ts";
 import { PlacementRegistry } from "../../../src/runtime/placement-registry.ts";
 import { ToolRegistry } from "../../../src/tools/registry.ts";
 import {
@@ -38,9 +38,9 @@ afterEach(() => {
   rmSync(workDir, { recursive: true, force: true });
 });
 
-function makeEventCollector(): EventSink & { events: EngineEvent[] } {
-  const events: EngineEvent[] = [];
-  return { events, emit: (event: EngineEvent) => void events.push(event) };
+function makeEventCollector(): EventSink & { events: RunEvent[] } {
+  const events: RunEvent[] = [];
+  return { events, emit: (event: RunEvent) => void events.push(event) };
 }
 
 function refWithUi(placements?: PlacementDeclaration[]): ConnectorRef {

@@ -145,11 +145,11 @@ function sliceOnLineBoundary(text: string, limit: number): string {
  *
  * Tool results are persisted in full (for the UI and the conversation
  * record), but they must be bounded before they enter MODEL context — both
- * in the live engine loop AND on history replay. Without a bound on replay,
+ * in the live run AND on history replay. Without a bound on replay,
  * a large result re-enters the prompt on every subsequent turn and dominates
  * token cost (and, with prompt caching, gets re-written into the cache each
  * time the prefix lapses). This is the single source of truth for that
- * bound: the engine and the history reconstructor both call it, so the
+ * bound: the run and the history reconstructor both call it, so the
  * model's live view and its replayed view of a result are identical.
  *
  * Pure and deterministic — the same input always yields the same output, so
@@ -168,7 +168,7 @@ function sliceOnLineBoundary(text: string, limit: number): string {
  * `limit` is a hard ceiling: the marker is reserved inside it, so the result
  * is never longer than `limit` and bounding an already-bounded result returns
  * it unchanged. That idempotence matters when a result crosses two bounds (the
- * tool projection, then an external agent's own engine): the model sees the
+ * tool projection, then an external agent's own bound): the model sees the
  * original size in the marker, and the persisted `modelOutput` matches what it
  * saw. A `limit` too small to hold the marker yields a plain slice.
  */

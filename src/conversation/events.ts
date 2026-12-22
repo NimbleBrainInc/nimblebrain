@@ -1,5 +1,5 @@
 /**
- * What a conversation stores: the events an engine event and a stored message
+ * What a conversation stores: the events a run event and a stored message
  * persist as. The kernel writes a conversation only through the conversations
  * contract (`contract-store.ts`), and these are the events it appends.
  */
@@ -8,10 +8,10 @@ import { log } from "../observability/log.ts";
 import { A2UI_URI_PREFIX, drawsFromStructuredContent } from "../run/call-view.ts";
 import type {
   ConnectorSkillInjectedPayload,
-  EngineEventPayloads,
   LlmDonePayload,
   RunDonePayload,
   RunErrorPayload,
+  RunEventPayloads,
   RunStartPayload,
   SkillActivatedPayload,
   SkillSuppressionPayload,
@@ -19,7 +19,7 @@ import type {
   ToolProgressPayload,
   ToolStartPayload,
 } from "../run/events.ts";
-import type { EngineEvent } from "../run/types.ts";
+import type { RunEvent } from "../run/types.ts";
 import { assertNoBinaryPayloads } from "./binary-guard.ts";
 import type {
   ConnectorSkillInjectedEvent,
@@ -37,7 +37,7 @@ import type {
   ToolStartEvent,
 } from "./types.ts";
 
-/** Map an engine `llm.done` to a persisted `llm.response`. */
+/** Map a run's `llm.done` to a persisted `llm.response`. */
 function mapLlmDone(ts: string, d: LlmDonePayload): LlmResponseEvent {
   return {
     ts,
@@ -53,7 +53,7 @@ function mapLlmDone(ts: string, d: LlmDonePayload): LlmResponseEvent {
   };
 }
 
-/** Map an engine `skill.suppression` to a persisted event, or null when unnamed. */
+/** Map a run's `skill.suppression` to a persisted event, or null when unnamed. */
 function mapSkillSuppression(ts: string, d: SkillSuppressionPayload): ConversationEvent | null {
   if (!d.skillName) return null;
   const e: SkillSuppressionEvent = {
@@ -97,10 +97,10 @@ function synthesizedFinishReason(msg: StoredMessage): LlmResponseEvent["finishRe
 }
 
 // ---------------------------------------------------------------------------
-// Engine event → conversation event mappers
+// Run event → conversation event mappers
 // ---------------------------------------------------------------------------
 
-/** Map an engine `run.start` to a persisted `run.start` event. */
+/** Map a run's `run.start` to a persisted `run.start` event. */
 function mapRunStart(ts: string, d: RunStartPayload, debug: boolean): RunStartEvent {
   return {
     ts,
@@ -112,7 +112,7 @@ function mapRunStart(ts: string, d: RunStartPayload, debug: boolean): RunStartEv
   };
 }
 
-/** Map an engine `tool.start` to a persisted `tool.start` event. */
+/** Map a run's `tool.start` to a persisted `tool.start` event. */
 function mapToolStart(ts: string, d: ToolStartPayload, debug: boolean): ToolStartEvent {
   return {
     ts,
@@ -126,7 +126,7 @@ function mapToolStart(ts: string, d: ToolStartPayload, debug: boolean): ToolStar
   };
 }
 
-/** Map an engine `tool.done` to a persisted `tool.done` event. */
+/** Map a run's `tool.done` to a persisted `tool.done` event. */
 function mapToolDone(ts: string, d: ToolDonePayload): ToolDoneEvent {
   return {
     ts,
@@ -222,12 +222,12 @@ function storedStructuredContent(d: ToolDonePayload): {
   return { structuredContent: JSON.parse(serialized) as Record<string, unknown> };
 }
 
-/** Map an engine `tool.progress` to a persisted `tool.progress` event. */
+/** Map a run's `tool.progress` to a persisted `tool.progress` event. */
 function mapToolProgress(ts: string, d: ToolProgressPayload): ConversationEvent {
   return { ts, type: "ai.nimblebrain.tool.progress", runId: d.runId, id: d.id, message: d.message };
 }
 
-/** Map an engine `run.done` to a persisted `run.done` event. */
+/** Map a run's `run.done` to a persisted `run.done` event. */
 function mapRunDone(ts: string, d: RunDonePayload): RunDoneEvent {
   // The engine's stopReason, verbatim: it derives the real reason from the
   // final LLM call's finishReason, so length-truncation and other model-driven
@@ -235,13 +235,13 @@ function mapRunDone(ts: string, d: RunDonePayload): RunDoneEvent {
   return { ts, type: "run.done", runId: d.runId, stopReason: d.stopReason, totalMs: d.totalMs };
 }
 
-/** Map an engine `run.error` to a persisted `run.error` event. */
+/** Map a run's `run.error` to a persisted `run.error` event. */
 function mapRunError(ts: string, d: RunErrorPayload): RunErrorEvent {
   return { ts, type: "run.error", runId: d.runId, error: d.error, errorType: d.type };
 }
 
-/** Map an engine `skills.loaded` to a persisted `skills.loaded` event. */
-function mapSkillsLoaded(ts: string, d: EngineEventPayloads["skills.loaded"]): SkillsLoadedEvent {
+/** Map a run's `skills.loaded` to a persisted `skills.loaded` event. */
+function mapSkillsLoaded(ts: string, d: RunEventPayloads["skills.loaded"]): SkillsLoadedEvent {
   return {
     ts,
     type: "skills.loaded",
@@ -251,10 +251,10 @@ function mapSkillsLoaded(ts: string, d: EngineEventPayloads["skills.loaded"]): S
   };
 }
 
-/** Map an engine `context.assembled` to a persisted `context.assembled` event. */
+/** Map a run's `context.assembled` to a persisted `context.assembled` event. */
 function mapContextAssembled(
   ts: string,
-  d: EngineEventPayloads["context.assembled"],
+  d: RunEventPayloads["context.assembled"],
 ): ContextAssembledEvent {
   return {
     ts,
@@ -268,7 +268,7 @@ function mapContextAssembled(
   };
 }
 
-/** Map an engine `connector.skill.injected` to a persisted event, or null when the body is empty. */
+/** Map a run's `connector.skill.injected` to a persisted event, or null when the body is empty. */
 function mapConnectorSkillInjected(
   ts: string,
   d: ConnectorSkillInjectedPayload,
@@ -290,7 +290,7 @@ function mapConnectorSkillInjected(
   return e;
 }
 
-/** Map an engine `skill.activated` to a persisted event, or null when the name is empty. */
+/** Map a run's `skill.activated` to a persisted event, or null when the name is empty. */
 function mapSkillActivated(ts: string, d: SkillActivatedPayload): ConversationEvent | null {
   // A nameless activation can neither dedup nor stamp a reconstruction
   // marker, so drop it rather than persist a useless record.
@@ -308,11 +308,11 @@ function mapSkillActivated(ts: string, d: SkillActivatedPayload): ConversationEv
 }
 
 /**
- * The conversation event an engine event persists as, or null when it persists
+ * The conversation event a run event persists as, or null when it persists
  * as none. `debug` keeps the full request data (`logging.level: "debug"`).
- * The kernel maps every engine event through this one function.
+ * The kernel maps every run event through this one function.
  */
-export function conversationEventOf(event: EngineEvent, debug: boolean): ConversationEvent | null {
+export function conversationEventOf(event: RunEvent, debug: boolean): ConversationEvent | null {
   if (!CONVERSATION_EVENT_TYPES.has(event.type)) return null;
   const ts = new Date().toISOString();
   switch (event.type) {

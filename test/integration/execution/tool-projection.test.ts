@@ -10,7 +10,7 @@ import { estimateToolDescriptionTokens } from "../../../src/history/token-estima
 import { log } from "../../../src/observability/log.ts";
 import {
   type ConnectorSkillCandidate,
-  type EngineEvent,
+  type RunEvent,
   SKILL_ACTIVATED_META_KEY,
   TOOL_CALL_ID_META_KEY,
   type ToolCall,
@@ -155,7 +155,7 @@ describe("tool projection", () => {
         },
       }),
     );
-    const events: EngineEvent[] = [];
+    const events: RunEvent[] = [];
     const projection = await openProjection({
       runId: "r",
       router: skillRouter,
@@ -375,7 +375,7 @@ describe("tool projection", () => {
 
 describe("a call the host refuses before dispatch", () => {
   test("is marked refused on tool.done; a call the router answered is not", async () => {
-    const events: EngineEvent[] = [];
+    const events: RunEvent[] = [];
     const sendRouter = new StaticToolRouter(
       [
         {
@@ -424,7 +424,7 @@ describe("the id a call is recorded under", () => {
   /** A projection over one tool, and an agent that sends each call's `_meta` as given. */
   async function offering(historyCallIds: string[] = []) {
     const ran: ToolCall[] = [];
-    const events: EngineEvent[] = [];
+    const events: RunEvent[] = [];
     const observed: ToolCall[] = [];
     const projection = await openProjection({
       runId: "run_ids",
@@ -598,7 +598,7 @@ describe("a call's view", () => {
   );
 
   test("a layout is named when the call is done, with its result; a reserved tool is not served", async () => {
-    const events: EngineEvent[] = [];
+    const events: RunEvent[] = [];
     const projection = await openProjection({
       runId: "r",
       router: viewRouter,

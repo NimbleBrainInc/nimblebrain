@@ -10,7 +10,7 @@ import { ConnectorLifecycleManager } from "../../src/connectors/runtime/lifecycl
 import { IdentityConnectorStore } from "../../src/identity/connector-store.ts";
 import type { UserIdentity } from "../../src/identity/provider.ts";
 import type { PermissionStore } from "../../src/permissions/permission-store.ts";
-import type { EngineEvent } from "../../src/run/types.ts";
+import type { RunEvent } from "../../src/run/types.ts";
 import type { Runtime } from "../../src/runtime/runtime.ts";
 import {
   createManageConnectorsTool,
@@ -113,7 +113,7 @@ interface Harness {
   grants: Record<string, string[]>;
   toolPolicies: Record<string, unknown>;
   /** Every event the tool emitted on the runtime's sink, in order. */
-  events: EngineEvent[];
+  events: RunEvent[];
   tool: ReturnType<typeof createManageConnectorsTool>;
 }
 
@@ -133,8 +133,8 @@ async function buildHarness(hostLoopback: string | null = null): Promise<Harness
   installTestCredentialStore(workDir);
 
   const workspaceStore = new WorkspaceStore(workDir);
-  const events: EngineEvent[] = [];
-  const eventSink = { emit: (event: EngineEvent) => events.push(event) };
+  const events: RunEvent[] = [];
+  const eventSink = { emit: (event: RunEvent) => events.push(event) };
   const lifecycle = new ConnectorLifecycleManager(eventSink);
   const workspaceRegistry = new ToolRegistry();
 

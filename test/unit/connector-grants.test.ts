@@ -29,7 +29,7 @@ import type { ConnectorInstance } from "../../src/connectors/runtime/types.ts";
 import { IdentityConnectorStore } from "../../src/identity/connector-store.ts";
 import type { UserIdentity } from "../../src/identity/provider.ts";
 import { PermissionStore } from "../../src/permissions/permission-store.ts";
-import { type EngineEvent, isModelVisible } from "../../src/run/types.ts";
+import { isModelVisible, type RunEvent } from "../../src/run/types.ts";
 import type { Runtime } from "../../src/runtime/runtime.ts";
 import {
   createManageConnectorsTool,
@@ -61,7 +61,7 @@ interface Harness {
   store: PermissionStore;
   tool: ReturnType<typeof createManageConnectorsTool>;
   /** Every event the tool emitted on the runtime's sink, in order. */
-  events: EngineEvent[];
+  events: RunEvent[];
 }
 
 async function buildHarness(opts: {
@@ -126,10 +126,10 @@ async function buildHarness(opts: {
   }
   const composio = createComposioProvider();
 
-  const events: EngineEvent[] = [];
+  const events: RunEvent[] = [];
   const runtime = stub<Runtime>({
     getWorkDir: () => workDir,
-    getEventSink: () => ({ emit: (event: EngineEvent) => events.push(event) }),
+    getEventSink: () => ({ emit: (event: RunEvent) => events.push(event) }),
     getManagedConnectorRegistry: () =>
       stub<ManagedConnectorRegistry>({
         get: (id: string) => (id === "composio" ? composio : undefined),

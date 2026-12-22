@@ -7,7 +7,7 @@ import type {
 } from "@modelcontextprotocol/server";
 import type { TokenUsage } from "../usage/types.ts";
 import { a2uiMeta, isReservedA2uiTool } from "./call-view.ts";
-import type { EngineEventPayloads, SchemaRead } from "./events.ts";
+import type { RunEventPayloads, SchemaRead } from "./events.ts";
 
 export type { ContentBlock, TextContent };
 
@@ -15,7 +15,7 @@ export type { ContentBlock, TextContent };
  * Metadata marker stamped on the synthetic message the reconstructor builds
  * from a `connector.skill.injected` event that has no tool result to ride
  * (otherwise the carrying tool result lists it in `connectorSkills`). The
- * engine reads it on replay
+ * run reads it on replay
  * (`history.some(m => m.metadata?.synthetic === CONNECTOR_SKILL_SYNTHETIC)`) to
  * detect an already-surfaced connector overlay and never re-inject it. Lives
  * here — the dependency-safe shared home — because both the run's tool path
@@ -27,7 +27,7 @@ export const CONNECTOR_SKILL_SYNTHETIC = "connector_skill_injected";
 /**
  * Metadata marker stamped on the reconstructed tool-result message of a
  * `nb__use_skill` activation (from its `skill.activated` event). Same dedup
- * contract as {@link CONNECTOR_SKILL_SYNTHETIC}: the runtime and the engine's
+ * contract as {@link CONNECTOR_SKILL_SYNTHETIC}: the runtime and the run's
  * history-scan fallback treat a skill delivered this way as already-delivered,
  * so the surface-once overlay path never re-injects a body the model already
  * holds via activation. Compaction folds the tool message like any other, so
@@ -37,21 +37,21 @@ export const SKILL_ACTIVATED_SYNTHETIC = "skill_activated";
 
 /**
  * Reverse-DNS `_meta` key a skill-activation tool result carries to tell the
- * engine "this result delivered skill X's full body". Value shape:
+ * run "this result delivered skill X's full body". Value shape:
  * `{ skillName: string; scope: string; tokens: number }`.
  *
- * On seeing it, the engine emits `skill.activated` (persisted into the
+ * On seeing it, the run emits `skill.activated` (persisted into the
  * conversation log for telemetry + cross-turn dedup) and adds the name to the
  * run's injected-skill set so the surface-once overlay path won't deliver the
  * same guidance twice in one run.
  *
- * Host-owned: the engine trusts it to suppress future guidance delivery, so a
+ * Host-owned: the run trusts it to suppress future guidance delivery, so a
  * connector able to set it could mute a curated overlay by name. `McpSource`
  * strips it from results arriving over a real wire; only in-process platform
  * sources (the `skills` source) may carry it through.
  */
 /**
- * `structuredContent.reason` of a call the engine held rather than ran,
+ * `structuredContent.reason` of a call the run held rather than ran,
  * because a skill bound to its tool had not reached the model yet. The bodies
  * follow the result; the model re-issues the call.
  */
@@ -109,8 +109,7 @@ export const PROVIDER_METADATA_META_KEY = "ai.nimblebrain/provider-metadata";
 
 /**
  * The `finishReasonRaw` of a model call the run's cancel cut off. The provider
- * never reported its usage, so the engine records it from estimates (see
- * `recordCutOffCall` in `engine.ts`); this tells that record from a reported call.
+ * never reported its usage, so the run records it from estimates; this tells that record from a reported call.
  */
 export const CUT_OFF_FINISH_RAW = "cut_off_by_cancel";
 
@@ -118,7 +117,7 @@ export const SKILL_ACTIVATED_META_KEY = "ai.nimblebrain/skill-activated";
 
 /**
  * `_meta` marker: this tool call muted a skill for THIS CONVERSATION. The
- * engine turns it into a persisted `skill.suppression` event, which the next
+ * run turns it into a persisted `skill.suppression` event, which the next
  * turn's composition reads.
  *
  * Host-owned for the same reason as the activation marker above, and a
@@ -134,7 +133,7 @@ export interface ToolRouter {
   availableTools(): Promise<ToolSchema[]>;
   /**
    * Execute a tool call. The optional `signal` propagates run-scoped
-   * cancellation from the engine down to the tool implementation. For
+   * cancellation from the run down to the tool implementation. For
    * task-augmented MCP tools it becomes `tasks/cancel`; for inline tools
    * it's an `AbortSignal` forwarded on the request.
    *
@@ -152,7 +151,7 @@ export interface ToolSchema {
   /**
    * The tool's `_meta` — MCP's free-form, reverse-DNS-keyed namespace. Carries
    * host conventions and the MCP Apps UI metadata (`ui.resourceUri`, which the
-   * engine reads to mount an inline panel, and `ui.visibility`).
+   * run reads to mount an inline panel, and `ui.visibility`).
    *
    * Distinct from {@link ToolSchema.annotations}, which is the spec's own
    * closed set of behavioural hints. Both travel; neither is the other.
@@ -200,7 +199,7 @@ export interface ToolResult {
    * and `McpSource` (connector results, inline + task paths). A direct `ToolSource`
    * that returns a `ToolResult` with no boundary in between carries `_meta`
    * natively — no forwarding needed. So any tool, in-process or
-   * connector, can opt into a `_meta` hint and have it reach the engine.
+   * connector, can opt into a `_meta` hint and have it reach the run.
    */
   _meta?: Record<string, unknown>;
   /**
@@ -225,7 +224,7 @@ export interface ToolResult {
  * It rides in `_meta` — the MCP-blessed channel for metadata-about-a-result —
  * rather than `structuredContent` (the tool's data) or a bespoke top-level
  * field (dropped at the boundary): the platform's own tools are in-process MCP
- * servers, so `_meta` is the only channel that reaches the engine.
+ * servers, so `_meta` is the only channel that reaches the run.
  *
  * Host-owned: set by the platform's own in-process tools (`nb__search`) and
  * stripped from anything a connector returns (`hostOwnedMetaStripped`). Only the
@@ -285,7 +284,7 @@ export const INFRA_ERROR_META_KEY = "ai.nimblebrain/infra-error";
  *     model: the run's list (`callToolSurface`), `nb__search`, the `/mcp`
  *     `tools/list`, and the invalid-name recovery hint. Every
  *     agent door also refuses a call that names one, or names a tool the door
- *     cannot list (`isAgentCallable`): the engine (the host on the chat door)
+ *     cannot list (`isAgentCallable`): the run (the host on the chat door)
  *     and the ACP tool projection against the run's listing, `/mcp` against
  *     the source's. On `/mcp` an agent's call is any call that is not an
  *     app's, which takes a first-party credential naming a source
@@ -343,29 +342,29 @@ export function isAppCallable(tool: { name?: string; meta?: Record<string, unkno
 
 /** Port 3: Observability event sink. */
 export interface EventSink {
-  emit(event: EngineEvent): void;
+  emit(event: RunEvent): void;
 }
 
-/** Every engine event type: the keys of `EngineEventPayloads`. */
-export type EngineEventType = keyof EngineEventPayloads;
+/** Every run event type: the keys of `RunEventPayloads`. */
+export type RunEventType = keyof RunEventPayloads;
 
 /**
- * An engine event: a `type` and the payload `EngineEventPayloads` declares for
+ * A run event: a `type` and the payload `RunEventPayloads` declares for
  * it. Narrowing on `event.type` narrows `event.data`.
  */
-export type EngineEvent = {
-  [K in EngineEventType]: { type: K; data: EngineEventPayloads[K] };
-}[EngineEventType];
+export type RunEvent = {
+  [K in RunEventType]: { type: K; data: RunEventPayloads[K] };
+}[RunEventType];
 
 /** The event of one type. */
-export type EngineEventOf<K extends EngineEventType> = Extract<EngineEvent, { type: K }>;
+export type RunEventOf<K extends RunEventType> = Extract<RunEvent, { type: K }>;
 
 /** Hooks the tool projection runs around each of a run's tool calls. */
-export interface EngineHooks {
+export interface RunHooks {
   /**
    * Gate or modify a model tool call before execution. Return null to skip the
-   * tool. Called only with a call the engine has already coerced and validated
-   * against the tool's schema, so a call the engine would refuse never reaches
+   * tool. Called only with a call the run has already coerced and validated
+   * against the tool's schema, so a call the run would refuse never reaches
    * it; whatever it returns is checked the same way again before dispatch.
    */
   beforeToolCall?: (call: ToolCall) => ToolCall | null | Promise<ToolCall | null>;
@@ -416,12 +415,12 @@ export type EffortSource = "operator" | "mode" | "platform";
 export const DEFAULT_THINKING_EFFORT: ThinkingEffort = "medium";
 
 /**
- * Provider-neutral extended-thinking config. The engine translates this to
+ * Provider-neutral extended-thinking config. The run translates this to
  * per-provider options at call time in `buildThinkingProviderOptions`.
  *
  * Four arms, because providers genuinely differ in what they accept:
  *   - `off`      — do not reason. Not enforceable on every model; see the
- *                  engine's Anthropic branch.
+ *                  Anthropic branch of `buildThinkingProviderOptions`.
  *   - `adaptive` — the model decides per call. No depth expressed.
  *   - `effort`   — reason at a named depth. The portable arm, and the one the
  *                  platform default path produces. `source` says where the
@@ -436,7 +435,7 @@ export const DEFAULT_THINKING_EFFORT: ThinkingEffort = "medium";
  *                  silently voided by setting a budget alongside it.
  *
  * Resolution priority is handled upstream (see resolveThinking in
- * src/runtime/resolve-thinking.ts); the engine receives an already-
+ * src/runtime/resolve-thinking.ts); the run receives an already-
  * resolved value or `undefined` for "let the provider default decide".
  */
 export type ResolvedThinking =
@@ -445,12 +444,12 @@ export type ResolvedThinking =
   | { mode: "effort"; effort: ThinkingEffort; source: EffortSource }
   | { mode: "enabled"; budgetTokens: number; effort: ThinkingEffort; source: EffortSource };
 
-/** Engine configuration per run. */
-export interface EngineConfig {
+/** Configuration for one run. */
+export interface RunConfig {
   /**
-   * The run's id, stamped on every event the engine emits. The door passes its
+   * The run's id, stamped on every event the run emits. The door passes its
    * own, so a run's events and its `execution.bound` name the same run. Absent,
-   * the engine mints one.
+   * the run mints one.
    */
   runId?: string;
   model: string;
@@ -468,10 +467,10 @@ export interface EngineConfig {
   maxRunInputTokens?: number;
   /**
    * Resolved thinking option for this call. Optional; absent means the
-   * engine doesn't request thinking (provider default behavior).
+   * run doesn't request thinking (provider default behavior).
    */
   thinking?: ResolvedThinking;
-  hooks?: EngineHooks;
+  hooks?: RunHooks;
   /**
    * AbortSignal for run cancellation.
    *
@@ -490,20 +489,20 @@ export interface EngineConfig {
    */
   maxToolResultSize?: number;
   /**
-   * Pre-computed run-scope telemetry the runtime hands to the engine so the
-   * engine can emit it tied to the same `runId` as `run.start`. The engine
+   * Pre-computed run-scope telemetry the runtime hands to the run so the
+   * run can emit it tied to the same `runId` as `run.start`. The run
    * fires these immediately after `run.start` and before the first LLM call,
    * so the conversation log records what the prompt looked like.
    *
    * `skills.loaded` and `context.assembled` payloads. More entries can be
-   * added here without touching the engine signature.
+   * added here without touching the run signature.
    */
   runMetadata?: RunMetadata;
   /**
    * Connector-skill overlay candidates for this run. Curated usage
    * guidance for connectors the platform doesn't control, loaded as
    * `scope: connector` and surfaced ONCE into the conversation history on the
-   * first matching tool call — never into the cached system prefix. The engine
+   * first matching tool call — never into the cached system prefix. The run
    * matches each candidate's `toolAffinity` globs against the called tool name;
    * on the first match (per conversation, deduped via history inspection) it
    * emits `connector.skill.injected` and appends the body to a tool result of
@@ -513,12 +512,12 @@ export interface EngineConfig {
   connectorSkillCandidates?: ConnectorSkillCandidate[];
   /**
    * Names of connector overlays already surfaced earlier in this conversation,
-   * so the engine never re-injects them (cross-run dedup). The runtime
+   * so the run never re-injects them (cross-run dedup). The runtime
    * computes this from the UN-rehydrated reconstructed history: the synthetic
    * marker lives in message `metadata`, which `rehydrateUserResources` strips
-   * before the engine sees the messages, so the engine's own history scan can't
+   * before the run sees the messages, so the run's own history scan can't
    * be the sole source on the real chat path. The scan remains a fallback for
-   * callers that pass metadata-bearing messages directly (the engine+store test).
+   * callers that pass metadata-bearing messages directly (the run+store test).
    */
   alreadyInjectedConnectorSkills?: string[];
   /** Tools whose instructions the conversation's history carries. */
@@ -533,9 +532,9 @@ export interface EngineConfig {
 /**
  * A connector-skill overlay considered for surface-once-into-history during a
  * run. The runtime loads these from the workspace's `connector-skills/`
- * candidate store (NOT `/skills`) and hands them to the engine via
- * {@link EngineConfig.connectorSkillCandidates}. They are NEVER composed into
- * the system prompt — the engine surfaces a matched candidate into the
+ * candidate store (NOT `/skills`) and hands them to the run via
+ * {@link RunConfig.connectorSkillCandidates}. They are NEVER composed into
+ * the system prompt — the run surfaces a matched candidate into the
  * conversation history exactly once.
  */
 export interface ConnectorSkillCandidate {
@@ -547,7 +546,7 @@ export interface ConnectorSkillCandidate {
   body: string;
   /**
    * Present when the body is fetched on demand (a server-published skill):
-   * the engine calls it when the candidate fires, and surfaces nothing when it
+   * the run calls it when the candidate fires, and surfaces nothing when it
    * resolves `null`. `body` is empty until then.
    */
   loadBody?: () => Promise<string | null>;
@@ -567,9 +566,9 @@ export interface ConnectorSkillCandidate {
 }
 
 /**
- * Pre-emit telemetry attached to an engine run. The runtime computes this
- * before calling `engine.run()`; the engine emits matching events after
- * `run.start`. Shared between `EngineConfig` and the runtime helpers
+ * Pre-emit telemetry attached to a run. The runtime computes this
+ * before the run starts; the run emits matching events after
+ * `run.start`. Shared between `RunConfig` and the runtime helpers
  * (`buildSkillsLoadedPayload` / `buildContextAssembledPayload`) so any
  * shape drift is a type error rather than silent disagreement.
  */
@@ -640,7 +639,7 @@ export interface SkillsLoadedEntry {
 /**
  * One entry in `context.assembled.sources` / `excluded`. Required `tokens`
  * + free-form discriminators (`count`, `messages`, etc.) per source
- * kind. Tightening the engine payload to this shape (vs `Record<string,
+ * kind. Tightening the run payload to this shape (vs `Record<string,
  * unknown>`) prevents emitters from accidentally shipping rows without a
  * token count.
  */
@@ -671,10 +670,10 @@ export type FinishReason = "stop" | "length" | "content-filter" | "tool-calls" |
  *   - `max_iterations`   — agent loop hit its iteration cap
  *   - `max_input_tokens` — the gateway refused the run's next call at the grant
  *                          its input-token cap set
- *                          (`EngineConfig.maxRunInputTokens`)
+ *                          (`RunConfig.maxRunInputTokens`)
  *   - `spend_limit`      — the gateway refused the run's next call at the grant
  *                          a spend account set; the account is
- *                          `EngineResult.spendAccountId`, or
+ *                          `RunResult.spendAccountId`, or
  *                          `MODEL_GATEWAY_BUDGET_ACCOUNT`
  *                          (`src/model/gateway-refusal.ts`) when nothing
  *                          names one
@@ -685,16 +684,15 @@ export type FinishReason = "stop" | "length" | "content-filter" | "tool-calls" |
  *   - `cancelled`        — the run's abort signal fired, whatever the cause
  *                          (the Stop button, a task cancel or timeout,
  *                          the per-run event cap, shutdown). It appears only
- *                          on the `run.done` event: the engine rethrows the
- *                          abort, so no EngineResult carries it.
+ *                          on the `run.done` event: the run rethrows the
+ *                          abort, so no RunResult carries it.
  *
- * `error` here is the *finish-reason* error category, not a thrown engine
+ * `error` here is the *finish-reason* error category, not a thrown run
  * error — the latter emits `run.error` instead.
  *
  * Note the casing asymmetry vs `FinishReason`: the V4 spec uses
  * kebab-case (`content-filter`, `tool-calls`); our run-level union uses
- * snake_case to match the `max_iterations` value persisted in JSONL. They're related but not identical — see
- * `deriveStopReason()` in engine.ts for the mapping.
+ * snake_case to match the `max_iterations` value persisted in JSONL. They're related but not identical.
  */
 export type StopReason =
   | "complete"
@@ -707,11 +705,11 @@ export type StopReason =
   | "other"
   | "cancelled";
 
-/** Result returned from a single engine run. */
+/** Result returned from a single run. */
 /** The limits that send the final-step reminder before they stop a run. */
 export type WrapUpLimit = Extract<StopReason, "max_iterations" | "max_input_tokens">;
 
-export interface EngineResult {
+export interface RunResult {
   output: string;
   toolCalls: ToolCallRecord[];
   iterations: number;

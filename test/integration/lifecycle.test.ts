@@ -9,7 +9,7 @@ import { ConnectorLifecycleManager } from "../../src/connectors/runtime/lifecycl
 import { defaultWorkDir } from "../../src/connectors/runtime/paths.ts";
 import { startConnectorSource } from "../../src/connectors/runtime/startup.ts";
 import type { ConnectorRef } from "../../src/connectors/runtime/types.ts";
-import type { EngineEvent, EventSink } from "../../src/run/types.ts";
+import type { EventSink, RunEvent } from "../../src/run/types.ts";
 import { ToolRegistry } from "../../src/tools/registry.ts";
 import { WorkspaceContext } from "../../src/workspace/context.ts";
 import {
@@ -38,17 +38,17 @@ afterAll(() => {
   if (existsSync(testDir)) rmSync(testDir, { recursive: true });
 });
 
-function makeEventCollector(): EventSink & { events: EngineEvent[] } {
-  const events: EngineEvent[] = [];
+function makeEventCollector(): EventSink & { events: RunEvent[] } {
+  const events: RunEvent[] = [];
   return {
     events,
-    emit(event: EngineEvent) {
+    emit(event: RunEvent) {
       events.push(event);
     },
   };
 }
 
-function eventTypes(collector: { events: EngineEvent[] }): string[] {
+function eventTypes(collector: { events: RunEvent[] }): string[] {
   return collector.events.map((e) => e.type);
 }
 

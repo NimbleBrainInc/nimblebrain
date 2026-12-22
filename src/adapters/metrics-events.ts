@@ -9,7 +9,7 @@ import {
   toolCallsTotal,
 } from "../api/metrics.ts";
 import type { ConnectorCatalogIds } from "../connectors/catalog/connector-identity.ts";
-import { dispatchEngineEvent, type EngineEventHandlers } from "../run/event-dispatch.ts";
+import { dispatchRunEvent, type RunEventHandlers } from "../run/event-dispatch.ts";
 import type {
   BridgeToolDonePayload,
   ConnectorHealthPayload,
@@ -20,13 +20,13 @@ import type {
   RunErrorPayload,
   ToolDonePayload,
 } from "../run/events.ts";
-import { CUT_OFF_FINISH_RAW, type EngineEvent, type EventSink } from "../run/types.ts";
+import { CUT_OFF_FINISH_RAW, type EventSink, type RunEvent } from "../run/types.ts";
 import { type BuiltinSources, createBuiltinSources } from "../tools/builtin-sources.ts";
 import { isSealFailureReason } from "../tools/credential-store.ts";
 import { originOf, recordLlmCall, recordToolCall, recordToolUsage } from "../usage/record.ts";
 
 /**
- * Translates engine events into Prometheus counters (see `api/metrics.ts`).
+ * Translates run events into Prometheus counters (see `api/metrics.ts`).
  *
  * Observe-only and process-local: it only increments in-memory counters, so it
  * is always safe to wire in — in-cluster the counters are scraped per tenant
@@ -51,7 +51,7 @@ export class MetricsEventSink implements EventSink {
   ) {}
 
   /** Per-event-type metric handlers; event types with no metric are absent. */
-  private readonly handlers: EngineEventHandlers = {
+  private readonly handlers: RunEventHandlers = {
     "llm.done": (data) => this.onLlmDone(data),
     "llm.error": (data) => this.onLlmError(data),
     "tool.done": (data) => this.onToolDone(data),
@@ -62,8 +62,8 @@ export class MetricsEventSink implements EventSink {
     "credential_store.reconciled": (data) => this.onCredentialStoreReconciled(data),
   };
 
-  emit(event: EngineEvent): void {
-    dispatchEngineEvent(this.handlers, event);
+  emit(event: RunEvent): void {
+    dispatchRunEvent(this.handlers, event);
   }
 
   /** Record main-loop LLM usage and per-call latency for a completed provider call. */
@@ -81,7 +81,7 @@ export class MetricsEventSink implements EventSink {
     // an alert on it fires the same for a slow overnight run as for a stalled
     // user turn.
     const origin = originOf();
-    // Per-call latency for the p99 alert; the engine measures it around the
+    // Per-call latency for the p99 alert; the agent measures it around the
     // provider call. A call a cancel cut off did not run its course, and an
     // external agent's call is recorded with no latency (0), so neither is one.
     if (data.finishReasonRaw !== CUT_OFF_FINISH_RAW && data.llmMs > 0) {

@@ -1,8 +1,8 @@
-import type { EngineEvent, EventSink } from "../run/types.ts";
+import type { EventSink, RunEvent } from "../run/types.ts";
 
 /** Discards all events. Default event sink. */
 export class NoopEventSink implements EventSink {
-  emit(_event: EngineEvent): void {
+  emit(_event: RunEvent): void {
     // intentionally empty
   }
 }

@@ -30,7 +30,7 @@ export type ComposeAssembledContextInput = Static<typeof ComposeAssembledContext
  *
  * "Inside `system_prompt`" is true of the prompt as measured, which is what
  * these rows describe: telemetry is built from the assembled prompt, before
- * `resolveEngineSystem` evicts the volatile head onto the last user message.
+ * `resolveRunSystem` evicts the volatile head onto the last user message.
  * So a trigger-matched skill counts here but ships to the model on the message
  * stream. The arithmetic is unaffected (history tokens are counted pre-evict,
  * so nothing is billed twice); only the row it is attributed to is coarser

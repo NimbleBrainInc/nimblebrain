@@ -1,7 +1,7 @@
 import { describe, expect, it, spyOn } from "bun:test";
 import { ConsoleEventSink } from "../../src/adapters/console-events.ts";
 import type { ToolDonePayload } from "../../src/run/events.ts";
-import { engineEvent, toolDonePayload } from "../helpers/engine-events.ts";
+import { runEvent, toolDonePayload } from "../helpers/run-events.ts";
 
 function emitToolDone(overrides: Partial<ToolDonePayload>): string {
   const lines: string[] = [];
@@ -9,11 +9,11 @@ function emitToolDone(overrides: Partial<ToolDonePayload>): string {
     lines.push(args.map(String).join(" "));
   });
   try {
-    new ConsoleEventSink().emit(engineEvent("tool.done", toolDonePayload(overrides)));
+    new ConsoleEventSink().emit(runEvent("tool.done", toolDonePayload(overrides)));
   } finally {
     spy.mockRestore();
   }
-  return lines.find((l) => l.includes("[engine] tool.done")) ?? "";
+  return lines.find((l) => l.includes("[run] tool.done")) ?? "";
 }
 
 // Log queries match `tool.done: <name> (ok|error, Nms)`; the size is appended

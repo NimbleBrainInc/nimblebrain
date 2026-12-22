@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { EngineEvent } from "../../src/run/types.ts";
+import type { RunEvent } from "../../src/run/types.ts";
 import { credentialScopeLabel, FileCredentialStore } from "../../src/tools/credential-store.ts";
 import {
   describeCredentialStoreConformance,
@@ -16,12 +16,12 @@ import { seedWorkspaceRoot } from "../helpers/test-workspace.ts";
 function freshStore(): {
   store: FileCredentialStore;
   dir: string;
-  events: EngineEvent[];
+  events: RunEvent[];
   cleanup: () => void;
 } {
   const dir = mkdtempSync(join(tmpdir(), "nb-credstore-"));
   seedWorkspaceRoot(dir, "ws_0076759dbbe19fcc");
-  const events: EngineEvent[] = [];
+  const events: RunEvent[] = [];
   const store = new FileCredentialStore(dir, { eventSink: { emit: (e) => events.push(e) } });
   return { store, dir, events, cleanup: () => rmSync(dir, { recursive: true, force: true }) };
 }

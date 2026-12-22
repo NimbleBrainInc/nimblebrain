@@ -1,6 +1,6 @@
 /**
  * Tests for `src/run/events.ts` — the payload schemas of the
- * engine event catalog. The compiler holds every emit site to its payload's
+ * run event catalog. The compiler holds every emit site to its payload's
  * static type; these runtime checks hold the JSON Schemas themselves.
  *
  * The tests below exercise representative payloads so future drift in

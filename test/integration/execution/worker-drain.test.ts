@@ -5,7 +5,7 @@ import { AgentConnectionLostError } from "../../../src/execution/acp/connection-
 import { createNimbleBrainAgentDriver } from "../../../src/execution/acp/drivers/nimblebrain-agent.ts";
 import { createHttpConnection } from "../../../src/execution/acp/http-connection.ts";
 import type { ResolvedRun } from "../../../src/execution/types.ts";
-import type { EngineEvent, EngineEventOf, ToolSchema } from "../../../src/run/types.ts";
+import type { RunEvent, RunEventOf, ToolSchema } from "../../../src/run/types.ts";
 import { type ServedWorker, startWorker } from "../../helpers/acp/worker.ts";
 import { type FakeAnthropic, startFakeAnthropic } from "../../helpers/fake-anthropic.ts";
 
@@ -136,7 +136,7 @@ describe("a worker that drains mid-turn", () => {
       await idleClosed;
       return { content: [{ type: "text", text: "shipped Oct 20" }], isError: false };
     });
-    const events: EngineEvent[] = [];
+    const events: RunEvent[] = [];
 
     const failure = await runtime
       .execute(run, {
@@ -151,7 +151,7 @@ describe("a worker that drains mid-turn", () => {
 
     expect(failure).toBeInstanceOf(AgentConnectionLostError);
     expect((failure as Error).message).toMatch(/restarted mid-turn.*Try again/);
-    const errors = events.filter((e): e is EngineEventOf<"run.error"> => e.type === "run.error");
+    const errors = events.filter((e): e is RunEventOf<"run.error"> => e.type === "run.error");
     expect(errors.map((e) => e.data.type)).toEqual(["AgentConnectionLostError"]);
     // The tool ran before the cut, which is why the run is not retried here.
     expect(events.some((e) => e.type === "tool.done")).toBe(true);

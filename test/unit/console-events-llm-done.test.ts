@@ -1,7 +1,7 @@
 import { describe, expect, it, spyOn } from "bun:test";
 import { ConsoleEventSink } from "../../src/adapters/console-events.ts";
 import type { LlmDonePayload } from "../../src/run/events.ts";
-import { engineEvent, llmDonePayload } from "../helpers/engine-events.ts";
+import { llmDonePayload, runEvent } from "../helpers/run-events.ts";
 
 /** Capture the console channel the sink writes to. */
 function captureLines(): { lines: string[]; restore: () => void } {
@@ -15,11 +15,11 @@ function captureLines(): { lines: string[]; restore: () => void } {
 function emitLlmDone(overrides: Partial<LlmDonePayload>): string {
   const { lines, restore } = captureLines();
   try {
-    new ConsoleEventSink().emit(engineEvent("llm.done", llmDonePayload(overrides)));
+    new ConsoleEventSink().emit(runEvent("llm.done", llmDonePayload(overrides)));
   } finally {
     restore();
   }
-  return lines.find((l) => l.includes("[engine] llm.done")) ?? "";
+  return lines.find((l) => l.includes("[run] llm.done")) ?? "";
 }
 
 // This line is the per-call ground truth an operator reads during triage, and
@@ -34,7 +34,7 @@ describe("llm.done console line", () => {
     });
 
     expect(line).toContain(
-      "[engine] llm.done: anthropic:claude-sonnet-5 (800000 in, 1071 out, 13270ms)",
+      "[run] llm.done: anthropic:claude-sonnet-5 (800000 in, 1071 out, 13270ms)",
     );
   });
 

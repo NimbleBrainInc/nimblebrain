@@ -9,7 +9,7 @@ import type { TelemetryClient } from "../../src/telemetry/manager.ts";
 import { TelemetryManager } from "../../src/telemetry/manager.ts";
 import { PostHogEventSink } from "../../src/telemetry/posthog-sink.ts";
 import { WorkspaceStore } from "../../src/workspace/workspace-store.ts";
-import { engineEvent } from "../helpers/engine-events.ts";
+import { runEvent } from "../helpers/run-events.ts";
 
 type Captured = Parameters<TelemetryClient["capture"]>[0];
 
@@ -160,7 +160,7 @@ describe("captureAbout", () => {
 
 describe("connector sign-in, from connection transitions", () => {
   function changed(serverName: string, state: ConnectionState) {
-    return engineEvent("connection.state_changed", {
+    return runEvent("connection.state_changed", {
       wsId: "ws_1",
       serverName,
       connectorName: serverName,
@@ -191,7 +191,7 @@ describe("connector sign-in, from connection transitions", () => {
     // A person's own plugin, signing in.
     for (const state of ["pending_auth", "running"] as const) {
       sink.emit(
-        engineEvent("connection.state_changed", {
+        runEvent("connection.state_changed", {
           userId: "usr_1",
           serverName: "gmail",
           connectorName: "gmail",

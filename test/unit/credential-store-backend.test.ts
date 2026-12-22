@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DEFAULT_CREDENTIAL_STORE_BACKEND } from "../../src/config/secrets.ts";
-import type { EngineEvent } from "../../src/run/types.ts";
+import type { RunEvent } from "../../src/run/types.ts";
 import type { CredentialStore } from "../../src/tools/credential-store.ts";
 import {
   _resetCredentialStoreBackendsForTest,
@@ -23,12 +23,12 @@ import { seedWorkspaceRoot } from "../helpers/test-workspace.ts";
 function freshDefaultStore(): {
   store: CredentialStore;
   dir: string;
-  events: EngineEvent[];
+  events: RunEvent[];
   cleanup: () => void;
 } {
   const dir = mkdtempSync(join(tmpdir(), "nb-credbackend-"));
   seedWorkspaceRoot(dir, "ws_0076759dbbe19fcc");
-  const events: EngineEvent[] = [];
+  const events: RunEvent[] = [];
   registerBuiltinCredentialStoreBackends();
   const store = createCredentialStore({
     workDir: dir,
@@ -50,12 +50,12 @@ process.env[SEAL_KEY_ENV] = Buffer.alloc(32, 0x5a).toString("base64");
 function freshSealedStore(): {
   store: CredentialStore;
   dir: string;
-  events: EngineEvent[];
+  events: RunEvent[];
   cleanup: () => void;
 } {
   const dir = mkdtempSync(join(tmpdir(), "nb-credbackend-sealed-"));
   seedWorkspaceRoot(dir, "ws_0076759dbbe19fcc");
-  const events: EngineEvent[] = [];
+  const events: RunEvent[] = [];
   registerBuiltinCredentialStoreBackends();
   const store = createCredentialStore({
     workDir: dir,

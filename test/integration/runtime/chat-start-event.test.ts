@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DEV_IDENTITY } from "../../../src/identity/providers/dev.ts";
-import type { EngineEvent, EventSink } from "../../../src/run/types.ts";
+import type { EventSink, RunEvent } from "../../../src/run/types.ts";
 import { Runtime } from "../../../src/runtime/runtime.ts";
 import { onScriptedAgent } from "../../helpers/acp/scripted-model-agent.ts";
 import { devProvider } from "../../helpers/dev-provider.ts";
@@ -27,7 +27,7 @@ describe("chat.start event", () => {
     });
     await provisionTestWorkspace(runtime);
 
-    const events: EngineEvent[] = [];
+    const events: RunEvent[] = [];
     const sink: EventSink = { emit: (e) => events.push(e) };
 
     const result = await runtime.chat(
@@ -61,7 +61,7 @@ describe("chat.start event", () => {
     });
 
     // Second chat — resume existing conversation, capture events
-    const events: EngineEvent[] = [];
+    const events: RunEvent[] = [];
     const sink: EventSink = { emit: (e) => events.push(e) };
 
     await runtime.chat(

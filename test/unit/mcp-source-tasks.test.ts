@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import type { Client } from "@modelcontextprotocol/client";
 import type { CallToolResult, Task } from "@modelcontextprotocol/server";
-import type { EngineEvent, EventSink } from "../../src/run/types.ts";
+import type { EventSink, RunEvent } from "../../src/run/types.ts";
 import { McpSource } from "../../src/tools/mcp-source.ts";
 import {
   type TaskStreamMessage as ProductionTaskStreamMessage,
@@ -14,8 +14,8 @@ import {
   type TaskOwnerContext,
 } from "../../src/tools/types.ts";
 import { USAGE_META_KEY } from "../../src/usage/tool-report.ts";
-import { payloadsOf } from "../helpers/engine-events.ts";
 import { mcpSourceInternals, mockTryRestart } from "../helpers/mcp-source-internals.ts";
+import { payloadsOf } from "../helpers/run-events.ts";
 import { stub } from "../helpers/stub.ts";
 
 // Unit coverage for McpSource's task-augmented surface.
@@ -29,19 +29,19 @@ import { stub } from "../helpers/stub.ts";
 
 interface RecordingSink {
   sink: EventSink;
-  events: EngineEvent[];
+  events: RunEvent[];
 }
 
 function recordingSink(): RecordingSink {
-  const events: EngineEvent[] = [];
+  const events: RunEvent[] = [];
   return { events, sink: { emit: (e) => events.push(e) } };
 }
 
-function taskStatusEvents(events: EngineEvent[]) {
+function taskStatusEvents(events: RunEvent[]) {
   return payloadsOf(events, "tool.task_status");
 }
 
-function healthEvents(events: EngineEvent[]) {
+function healthEvents(events: RunEvent[]) {
   return payloadsOf(events, "connector.health");
 }
 

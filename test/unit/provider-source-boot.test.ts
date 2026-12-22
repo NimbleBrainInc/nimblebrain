@@ -8,14 +8,14 @@ import { WORKSPACE_PRINCIPAL_ID } from "../../src/connectors/runtime/connection.
 import { connectorHasStaticAuth } from "../../src/connectors/runtime/connector-auth.ts";
 import { ConnectorLifecycleManager } from "../../src/connectors/runtime/lifecycle.ts";
 import type { ConnectorRef } from "../../src/connectors/runtime/types.ts";
-import type { EngineEvent, EventSink } from "../../src/run/types.ts";
+import type { EventSink, RunEvent } from "../../src/run/types.ts";
 import {
   installTestCredentialStore,
   resetTestCredentialStore,
 } from "../helpers/credential-store.ts";
 
 class NoopSink implements EventSink {
-  emit(_event: EngineEvent): void {}
+  emit(_event: RunEvent): void {}
 }
 
 function providerRef(): ConnectorRef {

@@ -2,11 +2,11 @@ import { describe, expect, it, spyOn } from "bun:test";
 import type { Client, Transport } from "@modelcontextprotocol/client";
 import { InMemoryTransport, Server } from "@modelcontextprotocol/server";
 import { NoopEventSink } from "../../src/adapters/noop-events.ts";
-import type { EngineEvent, EventSink } from "../../src/run/types.ts";
+import type { EventSink, RunEvent } from "../../src/run/types.ts";
 import { HealthMonitor } from "../../src/tools/health-monitor.ts";
 import { McpSource } from "../../src/tools/mcp-source.ts";
-import { payloadsOf } from "../helpers/engine-events.ts";
 import { mcpSourceInternals } from "../helpers/mcp-source-internals.ts";
+import { payloadsOf } from "../helpers/run-events.ts";
 import { stub } from "../helpers/stub.ts";
 
 /**
@@ -84,7 +84,7 @@ describe("a restart in flight is not a deliberate stop", () => {
   });
 
   it("does not report a restart failure when an outside stop makes start throw", async () => {
-    const events: EngineEvent[] = [];
+    const events: RunEvent[] = [];
     const { source } = crashedSource(Promise.resolve(), { emit: (event) => events.push(event) });
     const { closed: started, release: markStarted } = gate();
     const { closed: continueStart, release: releaseStart } = gate();

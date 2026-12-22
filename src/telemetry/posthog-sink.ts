@@ -3,7 +3,7 @@ import {
   type ConnectorRecordsOwner,
   connectorSourceOwner,
 } from "../connectors/catalog/connector-identity.ts";
-import { dispatchEngineEvent, type EngineEventHandlers } from "../run/event-dispatch.ts";
+import { dispatchRunEvent, type RunEventHandlers } from "../run/event-dispatch.ts";
 import type {
   BridgeToolDonePayload,
   ConnectionStateChangedPayload,
@@ -16,7 +16,7 @@ import type {
   SkillsLoadedPayload,
   ToolDonePayload,
 } from "../run/events.ts";
-import type { EngineEvent, EventSink } from "../run/types.ts";
+import type { EventSink, RunEvent } from "../run/types.ts";
 import { type BuiltinSources, createBuiltinSources } from "../tools/builtin-sources.ts";
 import { IDENTITY_SOURCES } from "../tools/identity-sources.ts";
 import { callCostUsd } from "../usage/cost.ts";
@@ -122,12 +122,12 @@ export class PostHogEventSink implements EventSink {
   private runs: Map<string, RunMetrics> = new Map();
 
   /**
-   * Dispatch table keyed by engine event type. Accumulation events fold into
+   * Dispatch table keyed by run event type. Accumulation events fold into
    * per-run metrics; capture events emit to PostHog. Event types absent here
    * (deltas, tool.start/progress, config.changed, and anything unknown)
    * are intentionally ignored.
    */
-  private readonly handlers: EngineEventHandlers = {
+  private readonly handlers: RunEventHandlers = {
     "llm.done": (data) => this.accumulateLlm(data),
     "tool.done": (data) => this.accumulateTool(data),
     "bridge.tool.done": (data) => this.captureDoorTool(data),
@@ -203,10 +203,10 @@ export class PostHogEventSink implements EventSink {
     this.builtinSources.add(names);
   }
 
-  emit(event: EngineEvent): void {
+  emit(event: RunEvent): void {
     if (!this.telemetry.isEnabled()) return;
 
-    dispatchEngineEvent(this.handlers, event);
+    dispatchRunEvent(this.handlers, event);
   }
 
   /** Fold an llm.done event's iteration count, latency, and token usage into the run's metrics. */
