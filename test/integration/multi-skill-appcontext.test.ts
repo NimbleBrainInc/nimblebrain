@@ -5,14 +5,13 @@
  * `loadConnectorSkills` must not skip the entered SOURCE on the premise that its
  * guidance is recovered via `<app-guide>` — `<app-guide>` carries only the
  * primary skill (the first `resources/list` entry). With six skills, skipping
- * would be a five-sixths loss, silently, on every turn sent from the app panel. Dedup is per-SKILL (`excludeSkill`), keyed
- * by publisher AND path, so only the body actually composed elsewhere is
- * withheld — and only on the server that published it.
+ * would be a five-sixths loss, silently, on every turn sent from the app panel. An
+ * `always` skill stays in the system prompt, and the app's section points to it
+ * rather than carrying it twice.
  *
- * The paired signature is asserted too: entering an app promotes that server's
- * tools to direct (`surfaceTools`'s `focusedServerName`). That is intended, and
- * it is what made the skill loss look like a tool-promotion bug in production —
- * both symptoms ride one request flag.
+ * The paired signature is asserted too: entering an app names that server's
+ * tools for the message (`suggestedTools`' `focusedServerName`), and both ride
+ * one request flag.
  *
  * Both chats are otherwise identical: same workspace, same message, same
  * server. `appContext` is the only variable.
@@ -47,7 +46,7 @@ const SKILLS = [
   { slug: "research-discipline", phrase: "RESEARCH-MARKER-FOXTROT" },
 ];
 
-/** Tool count mirrors a real fleet connector, so the promotion delta is visible. */
+/** Tool count mirrors a real fleet connector, so the named tools are visible. */
 const TOOL_NAMES = ["draft_email", "reject_draft", "create_campaign", "list_campaigns"];
 
 function skillBody(slug: string, phrase: string): string {

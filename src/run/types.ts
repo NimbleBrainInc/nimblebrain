@@ -282,8 +282,8 @@ export const INFRA_ERROR_META_KEY = "ai.nimblebrain/infra-error";
  * known:
  *
  *   - A tool without `"model"` is left out of every tool list that reaches a
- *     model: the chat list (`surfaceTools`), `nb__search`, the `/mcp`
- *     `tools/list`, the invalid-name recovery hint, and promotion. Every
+ *     model: the run's list (`callToolSurface`), `nb__search`, the `/mcp`
+ *     `tools/list`, and the invalid-name recovery hint. Every
  *     agent door also refuses a call that names one, or names a tool the door
  *     cannot list (`isAgentCallable`): the engine (the host on the chat door)
  *     and the ACP tool projection against the run's listing, `/mcp` against
@@ -339,24 +339,6 @@ export function isAgentCallable(
 /** True when a view of the tool's own server may call it (`"app"` in its visibility). */
 export function isAppCallable(tool: { name?: string; meta?: Record<string, unknown> }): boolean {
   return toolVisibility(tool).includes("app");
-}
-
-export interface ToolPromotionResult {
-  ok: boolean;
-  toolName: string;
-  changed: boolean;
-  message: string;
-  reason?: string;
-}
-
-export interface ToolPromotionControls {
-  /**
-   * Async because a name missing from the run's tool lookups triggers one
-   * re-read of the router: a connector that was restarting when the run began
-   * comes back mid-run, and `nb__search` (which reads live) can list its tools.
-   */
-  addTool(toolName: string): Promise<ToolPromotionResult>;
-  removeTool(toolName: string): ToolPromotionResult;
 }
 
 /** Port 3: Observability event sink. */
@@ -541,16 +523,11 @@ export interface EngineConfig {
   alreadyInjectedConnectorSkills?: string[];
   /** Tools whose instructions the conversation's history carries. */
   schemaReads?: SchemaRead[];
-  toolPromotion?: {
-    isToolEligible(tool: ToolSchema): boolean;
-    registerControls(controls: ToolPromotionControls): () => void;
-  };
   /**
-   * How many tools the agent may promote in this run; the tools passed to
-   * `run()` are not counted. `addTool` refuses a promotion past it with
-   * `cap_reached`. Defaults to `MAX_PROMOTED_TOOLS` from `limits.ts`.
+   * Whether the run's caller may reach a tool (org role and features). The
+   * tool projection lists and dispatches only the tools it admits.
    */
-  maxPromotedTools?: number;
+  isToolEligible?(tool: ToolSchema): boolean;
 }
 
 /**
@@ -576,7 +553,7 @@ export interface ConnectorSkillCandidate {
   loadBody?: () => Promise<string | null>;
   /** Storage tier (`org` / `workspace` / `user` / `provided`), or `connector` for an overlay. */
   scope: string;
-  /** Tool-affinity globs (e.g. `["<server>__*"]`); a matching call or promotion delivers it. */
+  /** Tool-affinity globs (e.g. `["<server>__*"]`); a matching call delivers it. */
   toolAffinity: string[];
   /** Lower delivers first when one call is held for several skills. Defaults to 50. */
   priority?: number;

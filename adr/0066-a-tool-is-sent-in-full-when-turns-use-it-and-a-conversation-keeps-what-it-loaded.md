@@ -1,6 +1,6 @@
 # 0066. A tool is sent in full when turns use it, and a conversation keeps what it loaded
 
-- Status: Proposed
+- Status: Proposed; amended by ADR-0080, ADR-0088 (no runtime promotes tools: the list is fixed, and the tools a conversation used are no longer carried in it)
 - Date: 2026-11-18
 - Serves: manage skills / orchestrate remote MCP
 

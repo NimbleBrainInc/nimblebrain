@@ -44,7 +44,6 @@ export function toolNameMatchesPattern(toolName: string, pattern: string): boole
  */
 const RUN_DISCOVERY_TOOLS: ReadonlySet<string> = new Set([
   "nb__search",
-  "nb__manage_tools",
   CALL_TOOL_NAME,
   "nb__use_skill",
 ]);

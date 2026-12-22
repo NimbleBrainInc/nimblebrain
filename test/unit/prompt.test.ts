@@ -540,7 +540,6 @@ describe("composeSystemPrompt — layer order", () => {
       undefined,
       undefined,
       undefined,
-      undefined,
     );
 
     const idxIdentity = result.indexOf("Identity layer.");
@@ -578,7 +577,6 @@ describe("composeSystemPrompt — Layer 3 skills (Phase 2)", () => {
       undefined,
       undefined,
       undefined,
-      undefined,
       entries,
     );
     expect(result).toContain("## Skills");
@@ -597,7 +595,6 @@ describe("composeSystemPrompt — Layer 3 skills (Phase 2)", () => {
     const result = composeSystemPrompt(
       [],
       null,
-      undefined,
       undefined,
       undefined,
       undefined,
@@ -622,7 +619,6 @@ describe("composeSystemPrompt — Layer 3 skills (Phase 2)", () => {
       undefined,
       undefined,
       undefined,
-      undefined,
       [a, b],
     );
     expect(result.indexOf("### voice-a")).toBeLessThan(result.indexOf("### voice-b"));
@@ -632,7 +628,6 @@ describe("composeSystemPrompt — Layer 3 skills (Phase 2)", () => {
     const result = composeSystemPrompt(
       [],
       null,
-      undefined,
       undefined,
       undefined,
       undefined,
@@ -655,7 +650,6 @@ describe("composeSystemPrompt — Layer 3 skills (Phase 2)", () => {
       undefined,
       undefined,
       undefined,
-      undefined,
       [empty, real],
     );
     expect(result).toContain("### real");
@@ -671,7 +665,6 @@ describe("composeSystemPrompt — Layer 3 skills (Phase 2)", () => {
       [soul],
       null,
       apps,
-      undefined,
       undefined,
       undefined,
       undefined,
@@ -742,7 +735,6 @@ describe("composeSystemPrompt — matched-skill de-dup identity", () => {
       undefined,
       undefined,
       undefined,
-      undefined,
       [layer3For(fromA)], // tool-affinity selected — a DIFFERENT skill
     );
     expect(result).toContain("VENDOR-A-GUIDANCE");
@@ -755,7 +747,6 @@ describe("composeSystemPrompt — matched-skill de-dup identity", () => {
     const result = composeSystemPrompt(
       [],
       skill,
-      undefined,
       undefined,
       undefined,
       undefined,
@@ -795,7 +786,6 @@ describe("composeSystemPrompt — matched-skill de-dup identity", () => {
     const result = composeSystemPrompt(
       [],
       wsSkill,
-      undefined,
       undefined,
       undefined,
       undefined,
@@ -867,7 +857,6 @@ describe("composeSystemPromptTraced", () => {
       undefined,
       undefined,
       { displayName: "Mat", timezone: "Pacific/Honolulu", locale: "en-US" },
-      false,
       { id: "ws_0076759dbbe19fcc", name: "Test" },
       [entry],
     );
@@ -950,7 +939,6 @@ describe("composeSystemPromptTraced", () => {
       undefined,
       undefined,
       undefined,
-      undefined,
       [collateral, standalone],
     );
     const section = traced.layers.find((l) => l.kind === "layer3_skills");
@@ -993,7 +981,6 @@ describe("composeSystemPromptTraced", () => {
       undefined,
       undefined,
       undefined,
-      undefined,
       wsCtx,
     );
     expect(traced.layers.some((l) => l.kind === "workspace_context")).toBe(true);
@@ -1017,7 +1004,7 @@ describe("files/conversations resolve to the current workspace", () => {
   const wsCtx: WorkspaceContext = { id: "ws_0076759dbbe19fcc", name: "Test" };
 
   const focused = () =>
-    composeSystemPrompt([], null, undefined, undefined, undefined, undefined, undefined, wsCtx);
+    composeSystemPrompt([], null, undefined, undefined, undefined, undefined, wsCtx);
 
   it("the files tools say it where they are used, not the workspace block", () => {
     expect(FILES_DESCRIPTIONS.list).toContain("in this workspace (you never name a workspace)");
@@ -1052,7 +1039,6 @@ describe("composeSystemPrompt — task mode", () => {
       undefined,
       undefined,
       undefined,
-      undefined,
       "task",
     );
     expect(result).toContain(TASK_IDENTITY);
@@ -1068,7 +1054,6 @@ describe("composeSystemPrompt — task mode", () => {
     const result = composeSystemPrompt(
       [],
       null,
-      undefined,
       undefined,
       undefined,
       undefined,
@@ -1098,7 +1083,6 @@ describe("composeSystemPrompt — task mode", () => {
       undefined,
       undefined,
       undefined,
-      undefined,
       "task",
     );
     const taskIdx = result.indexOf(TASK_IDENTITY);
@@ -1120,7 +1104,6 @@ describe("composeSystemPrompt — task mode", () => {
     const traced = composeSystemPromptTraced(
       [],
       null,
-      undefined,
       undefined,
       undefined,
       undefined,

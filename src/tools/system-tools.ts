@@ -8,7 +8,7 @@ import { MAX_TOOL_RESULT_CHARS } from "../limits.ts";
 import { log } from "../observability/log.ts";
 import { createUseSkillToolDef } from "../platform/skills/source.ts";
 import { textContent } from "../run/content-helpers.ts";
-import type { EventSink, ToolPromotionControls, ToolResult, ToolSchema } from "../run/types.ts";
+import type { EventSink, ToolResult, ToolSchema } from "../run/types.ts";
 import { isModelVisible, NON_ADVANCING_META_KEY } from "../run/types.ts";
 import { getRequestContext } from "../runtime/request-context.ts";
 import type { Runtime } from "../runtime/runtime.ts";
@@ -20,13 +20,11 @@ import { createManageConnectorsTool, type ManageConnectorsContext } from "./conn
 import { createCoreToolDefs } from "./core-source.ts";
 import { isHostDocumentSource } from "./host-document-sources.ts";
 import { defineInProcessApp, type InProcessTool, READ_ONLY } from "./in-process-app.ts";
-import { createManageToolsToolDefs } from "./manage-tools.ts";
 import { McpSource } from "./mcp-source.ts";
 import {
   createRequestPluginToolDef,
   describeUngrantedPlugins,
   discoverUngrantedPlugins,
-  ungrantedPluginGuidance,
 } from "./plugin-request.ts";
 import type { ToolRegistry } from "./registry.ts";
 import { READ_RESOURCE_SCHEMES_PROSE } from "./resource-schemes.ts";
@@ -36,8 +34,6 @@ import {
   createManageWorkspacesTool,
   type ManageWorkspacesContext,
 } from "./workspace-mgmt-tools.ts";
-
-export type ToolPromotionContext = ToolPromotionControls;
 
 export interface ToolEligibilityContext {
   isToolEligible(tool: ToolSchema): boolean;
@@ -54,7 +50,6 @@ export interface SystemToolsOptions {
   runtime?: Runtime;
   manageUsersCtx?: ManageUsersContext;
   manageWorkspacesCtx?: ManageWorkspacesContext;
-  toolPromotionCtx?: ToolPromotionContext;
   toolEligibilityCtx?: ToolEligibilityContext;
 }
 
@@ -78,7 +73,6 @@ export async function createSystemTools(
     runtime,
     manageUsersCtx,
     manageWorkspacesCtx,
-    toolPromotionCtx,
     toolEligibilityCtx,
   } = opts;
   // Core tools (always available, not feature-gated)
@@ -92,17 +86,12 @@ export async function createSystemTools(
         getWorkspaceId: () => getRequestContext()?.workspaceId ?? null,
       }
     : undefined;
-  const manageToolsToolDefs: InProcessTool[] = createManageToolsToolDefs(
-    toolPromotionCtx,
-    pluginCtx ? (toolName) => ungrantedPluginGuidance(pluginCtx, toolName) : undefined,
-  );
-
   const systemToolDefs: InProcessTool[] = [
     {
       name: "search",
       annotations: READ_ONLY,
       description:
-        "Search installed tools by keyword (scope: tools) or the connector catalog for servers to install (scope: catalog). Returns matches as a list; to call a matched tool that is not already in your tool list, activate it first with nb__manage_tools.",
+        "Search installed tools by keyword (scope: tools) or the connector catalog for servers to install (scope: catalog). Returns matches as a list; call a match by its name.",
       inputSchema: {
         type: "object",
         properties: {
@@ -146,8 +135,7 @@ export async function createSystemTools(
     systemToolDefs.push(createUseSkillToolDef(runtime));
   }
 
-  // Asking the person for one of their own plugins (ADR-0070). Its own tool so
-  // that a runtime holding back `nb__manage_tools` still serves it.
+  // Asking the person for one of their own plugins (ADR-0070).
   if (pluginCtx) {
     systemToolDefs.push(createRequestPluginToolDef(pluginCtx));
   }
@@ -186,7 +174,7 @@ export async function createSystemTools(
     {
       name: "nb",
       version: "1.0.0",
-      tools: [...coreToolDefs, ...manageToolsToolDefs, ...filteredSystemDefs],
+      tools: [...coreToolDefs, ...filteredSystemDefs],
     },
     eventSink ?? new NoopEventSink(),
   );
@@ -951,19 +939,22 @@ async function searchTools(
 }
 
 /**
- * How to call a match, told for the loop the search runs in. A runtime that
- * promotes tools (`promotesTools`) installs its promotion controls on the
- * request context for the length of its run (`EngineConfig.toolPromotion`), and
- * only there can `nb__manage_tools` promote. A run on any other runtime calls
- * it through the call tool. Outside
- * both (a client outside a run) a match is called directly.
+ * Whether the search runs inside a run, which reaches the tools it was not sent
+ * through the call tool (`src/execution/call-tool.ts`). A run's context names
+ * the model it runs on, and rides the per-call restamp; nothing outside a run
+ * (a client on `/mcp`, a REST call) does (`RequestContext.model`).
+ */
+function inRun(): boolean {
+  return getRequestContext()?.model !== undefined;
+}
+
+/**
+ * How to call a match, told for where the search runs: inside a run, through
+ * the call tool; outside one (a client on `/mcp`), directly by its name.
  */
 function callGuidance(): string {
-  if (getRequestContext()?.callsUnlistedTools) return SEARCH_GUIDANCE;
-  if (getRequestContext()?.toolPromotion === undefined) {
-    return "\nCall a match directly by its name: every tool you may use is already offered to you.";
-  }
-  return "\nA match already in your tool list can be called directly. To call one that is not, activate it with nb__manage_tools first. Its schema reaches you on your next message, so promote and call in separate messages, never in the same one.";
+  if (inRun()) return SEARCH_GUIDANCE;
+  return "\nCall a match directly by its name: every tool you may use is already offered to you.";
 }
 
 /** The installed tools matching `query`, as `search` scope=tools reports them. */
@@ -989,7 +980,7 @@ async function rankInstalledTools(
     (t) => toolEligibilityCtx?.isToolEligible(t) ?? isModelVisible(t),
   );
   if (!q) return groupToolsBySource(all);
-  if (getRequestContext()?.callsUnlistedTools) {
+  if (inRun()) {
     const exact = all.find((t) => t.name === query.trim());
     if (exact) return searchedInstructions(exact, undefined);
   }
@@ -1005,21 +996,17 @@ async function rankInstalledTools(
       _meta: { [NON_ADVANCING_META_KEY]: true },
     };
   const shown = matches.slice(0, 10);
-  // Return matches as DATA only — search never mutates the active tool
-  // set. Tool definitions are wire position 0 (before system and
-  // history), so adding one rewrites the whole cached prefix on the next
-  // call. Promoting speculatively pays that rewrite for tools the model
-  // may never call; instead the model activates a tool it commits to
-  // using via nb__manage_tools — one append-only round-trip (reads the
-  // warm prefix, writes a small delta) in place of a speculative
-  // full-prefix rewrite. This result rides the message tail, the
-  // cache-safe channel.
+  // Return matches as DATA only — search never changes the run's tool list.
+  // Tool definitions are wire position 0 (before system and history), so
+  // adding one would rewrite the whole cached prefix on the next call; a run
+  // calls a match through the call tool instead. This result rides the
+  // message tail, the cache-safe channel.
   const suffix = matches.length > shown.length ? ` (showing top ${shown.length})` : "";
   const lines = [`Found ${matches.length} tool(s) for "${query}"${suffix}:\n`];
   // One terse line per match — first line of the description, capped. The full
-  // schema is surfaced only when the model activates a tool via
-  // nb__manage_tools, so carrying full descriptions for every match here just
-  // bloats each subsequent turn's context for tools the model won't call.
+  // schema reaches the model on its first call through the call tool, so
+  // carrying full descriptions for every match here just bloats each
+  // subsequent turn's context for tools the model won't call.
   for (const t of shown) {
     // First non-empty line, so a description that opens with a blank line
     // still renders text (not just the tool name). `find` can return

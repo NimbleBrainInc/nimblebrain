@@ -401,7 +401,7 @@ function Tools({ d, set }: { d: EditorDraft; set: Patch }) {
           <div className="hint">
             Comma-separated names or globs, e.g. <code>gmail__*</code>, <code>files__read</code> (a
             personal connection is <code>my_gmail__*</code>). Runs can use nothing else apart from{" "}
-            <code>nb__search</code> and <code>nb__manage_tools</code>.
+            <code>nb__search</code>, <code>nb__call_tool</code> and <code>nb__use_skill</code>.
           </div>
         </div>
       )}

@@ -30,7 +30,6 @@
 
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { isToolVisibleToRole } from "../../config/features.ts";
 import {
   CONVERSATION_ID_RE,
   type ContextAssembledEvent,
@@ -38,7 +37,6 @@ import {
   type SkillsLoadedEvent,
 } from "../../conversation/types.ts";
 import { collectSuppressedSkillNames } from "../../history/event-reconstructor.ts";
-import { filterAdmittedTools } from "../../permissions/admin-tools.ts";
 import {
   type ComposedPrompt,
   composeSystemPromptTraced,
@@ -65,7 +63,6 @@ import {
   typedTool,
 } from "../../tools/in-process-app.ts";
 import type { McpSource } from "../../tools/mcp-source.ts";
-import { surfaceTools } from "../../tools/surfacing.ts";
 import {
   type AssembledContextSkill,
   type AssembledContextSource,
@@ -265,29 +262,6 @@ async function composeLive(runtime: Runtime, convId: string): Promise<ComposeRes
 
   const apps = await runtime.buildAppsList(wsId);
 
-  // Replicate `runtime.chat()`'s tool-set construction so the trace
-  // matches reality:
-  //   1. Read the workspace registry's full tool list.
-  //   2. Filter by `isToolVisibleToRole(toolName, identity?.orgRole)` —
-  //      runtime.chat skips tools the caller's role can't see.
-  //   3. Run `surfaceTools` to split the result into `direct` (in the
-  //      LLM's tool list) and `proxied` (discoverable via `nb__search`).
-  //      The apps section's prompt body changes based on
-  //      `proxied.length > 0`, so the trace MUST compute this correctly
-  //      — the previous hard-coded `false` understated the prompt for
-  //      Tier 2/3 workspaces (more than DEFAULT_MAX_DIRECT_TOOLS tools).
-  //   Connector `adminTools` the caller is not admitted to leave the set
-  //   the same way they leave `runtime.chat()`'s.
-  const registry = runtime.getRegistryForWorkspace(wsId);
-  const admission = await runtime.connectorAdmission(wsId, identity);
-  const allTools = filterAdmittedTools(await registry.availableTools(), admission).filter((t) =>
-    isToolVisibleToRole(t.name, identity?.orgRole),
-  );
-  // A runtime that does not promote reaches those tools through the call tool,
-  // and its prompt says that instead.
-  const promotes = runtime.chatPromotesTools();
-  const { proxied } = surfaceTools(allTools, null, {});
-
   // Skill catalog — same projection `runtime.chat()` composes. Connector-skill
   // discovery is async-registry work this trace doesn't perform, so the catalog
   // here carries the filesystem + connector-overlay entries.
@@ -311,12 +285,11 @@ async function composeLive(runtime: Runtime, convId: string): Promise<ComposeRes
     undefined, // focused app — request-scoped
     undefined, // app state — request-scoped
     await runtime.promptPrefsFor(identity),
-    promotes && proxied.length > 0,
     workspaceContext,
     [],
     "chat",
     skillCatalog,
-    promotes ? undefined : { suggested: [] },
+    { suggested: [] },
   );
 
   return {

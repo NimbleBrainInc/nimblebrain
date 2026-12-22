@@ -58,7 +58,6 @@ describe("metrics with no Prometheus configured", () => {
     // Domain counters are registered at module load, so they're exposed even
     // before any increment — no scraper or config required.
     expect(body).toContain("nb_llm_tokens_total");
-    expect(body).toContain("nb_tool_promotions_total");
   });
 
   test("a chat turn drives the metrics sink without error and populates a counter", async () => {

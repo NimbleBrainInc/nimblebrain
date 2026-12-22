@@ -95,7 +95,6 @@ export function createAcpRuntime(
     capabilities: {
       ...driver.capabilities,
       usage: "reported",
-      promotesTools: false,
     },
     execute: (run, io) => executeOverAcp(id, driver, connection, opts, run, io),
   };
@@ -366,9 +365,7 @@ async function openSession(
     runId: run.runId,
     router: io.tools,
     tools: run.tools,
-    ...(run.config.toolPromotion
-      ? { isToolEligible: run.config.toolPromotion.isToolEligible }
-      : {}),
+    ...(run.config.isToolEligible ? { isToolEligible: run.config.isToolEligible } : {}),
     schemaReads: run.config.schemaReads ?? [],
     historyCallIds: collectToolCallIds(run.messages),
     events: recorder.events,

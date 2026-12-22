@@ -18,20 +18,18 @@ import type {
   ConversationEvent,
   ConversationEventStore,
 } from "../../../../src/conversation/types.ts";
-import { ADMIT_ALL } from "../../../../src/permissions/admin-tools.ts";
 import { createComposeSource } from "../../../../src/platform/compose/source.ts";
 import type {
   ComposeAssembledContextOutput,
   ComposeEffectiveContextOutput,
 } from "../../../../src/platform/schemas/compose.ts";
 import type { PromptAppInfo } from "../../../../src/prompt/compose.ts";
-import type { ToolResult, ToolSchema } from "../../../../src/run/types.ts";
+import type { ToolResult } from "../../../../src/run/types.ts";
 import { runWithRequestContext } from "../../../../src/runtime/request-context.ts";
 import type { Runtime } from "../../../../src/runtime/runtime.ts";
 import { hashSkillBody } from "../../../../src/runtime/skills-loaded-payload.ts";
 import type { Skill } from "../../../../src/skills/types.ts";
 import type { McpSource } from "../../../../src/tools/mcp-source.ts";
-import type { ToolRegistry } from "../../../../src/tools/registry.ts";
 import type { WorkspaceStore } from "../../../../src/workspace/workspace-store.ts";
 import { makeIdentity } from "../../../helpers/identity.ts";
 import { stub } from "../../../helpers/stub.ts";
@@ -103,10 +101,9 @@ function recordedEvents(): ConversationEvent[] {
 interface LiveWorkspace {
   apps: PromptAppInfo[];
   skills: Skill[];
-  tools: ToolSchema[];
 }
 
-const EMPTY_WORKSPACE: LiveWorkspace = { apps: [], skills: [], tools: [] };
+const EMPTY_WORKSPACE: LiveWorkspace = { apps: [], skills: [] };
 
 /** Every conversation lookup the source made, as (workspace, conversation, owner). */
 let lookups: Array<[string, string, string]> = [];
@@ -127,10 +124,7 @@ function makeRuntime(live: LiveWorkspace = EMPTY_WORKSPACE): Runtime {
     loadConversationSkills: () => live.skills,
     loadConnectorSkillCandidates: () => [],
     buildAppsList: async () => live.apps,
-    getRegistryForWorkspace: () => stub<ToolRegistry>({ availableTools: async () => live.tools }),
-    connectorAdmission: async () => ADMIT_ALL,
     promptPrefsFor: async () => ({ displayName: "", timezone: "UTC", locale: "en-US" }),
-    chatPromotesTools: () => true,
   });
 }
 
@@ -199,13 +193,6 @@ describe("compose__effective_context", () => {
     source = createComposeSource(
       makeRuntime({
         apps: [{ name: "acme", description: "Acme CRM", ui: null }],
-        tools: [
-          {
-            name: "acme__find",
-            description: "Find a record.",
-            inputSchema: { type: "object", properties: {} },
-          },
-        ],
         skills: [
           {
             manifest: {

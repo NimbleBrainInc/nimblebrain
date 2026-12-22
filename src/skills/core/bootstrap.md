@@ -11,12 +11,7 @@ metadata:
 
 ## Tools
 
-{{#tools.promote}}
-Your tool list may not hold every tool you can use. Before saying you cannot do something, find one with `nb__search`. Never guess a tool name.
-{{/tools}}
-{{#tools.call}}
 Your tool list is only a small part of what you can use. Before saying you cannot do something, or using a tool that only partly fits, find one with `nb__search` and call it through `nb__call_tool`. Never guess a tool name. Saving a file is not a substitute for doing the work in the app it belongs to. Say something is done only after the tool that does it has run.
-{{/tools}}
 
 If a connector's tools appear in your tool list, it is working.
 

@@ -2,6 +2,18 @@
 
 ## [Unreleased]
 
+### Breaking
+
+- `nb__manage_tools` is gone from the tool list, `/mcp` included, where it always failed. The root package no longer exports `surfaceTools` or `MAX_PROMOTED_TOOLS`; `ToolPromotionControls` and `ToolPromotionResult` are gone, `EngineConfig.toolPromotion` is a top-level `isToolEligible`, and `composeSystemPrompt` no longer takes `hasProxiedTools`.
+
+### Fixed
+
+- `nb__search` on `/mcp` no longer tells a client to activate tools with a tool it cannot use.
+
+### Removed
+
+- The `nb_tool_promotions_total` metric and the `tool.promoted` / `tool.released` workspace-log events.
+
 ## [0.100.0] - 2026-12-21
 
 ### Added

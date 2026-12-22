@@ -1153,18 +1153,16 @@ async function readSkillHandler(
  *
  * The catalog it reads from is rendered into the stable system prefix on
  * every turn, so the move to activate against it must be reachable on every
- * turn too. Kernel tools are the only ones that are: every real workspace
- * exceeds the Tier-1 direct-tool budget (the always-direct kernel set alone
- * does), so a non-kernel tool is proxied and costs an `nb__manage_tools`
- * promote before first use — a tools-block rewrite, the most expensive cache
- * bust in the request, paid in exactly the conversations where the catalog is
- * doing its job. `nb__` makes it kernel-direct by construction
- * (`isKernelTool` in `tools/surfacing.ts`).
+ * turn too. Kernel-direct tools are the only ones in every run's list; any
+ * other is called through `nb__call_tool`, whose first call is held for the
+ * tool's schema, a round trip paid in exactly the conversations where the
+ * catalog is doing its job. It is in `DIRECT_KERNEL_TOOLS`
+ * (`tools/surfacing.ts`).
  *
  * Its siblings stay on the `skills` source, and the split is the DRIVER axis
  * that file documents, not an exception to it: `skills__list`/`read`/`create`
  * are authoring tools the agent reaches for while *editing* skills, which is
- * occasional and worth a promote. This one is how the agent *uses* a skill
+ * occasional and worth the round trip. This one is how the agent *uses* a skill
  * mid-task. Different audience, different resting place.
  */
 export function createUseSkillToolDef(runtime: Runtime): InProcessTool {

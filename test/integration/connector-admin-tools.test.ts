@@ -297,26 +297,15 @@ describe("the chat engine door (IdentityToolRouter)", () => {
     expect(await reachableIn(ADMIN_WS)).toContain(CONFIGURE);
   });
 
-  it("lets an admin's chat promote and call the declared tool, and never a member's", async () => {
-    const promoteAndCall = async (wsId: string) => {
-      responses.push(
-        {
-          toolCalls: [
-            {
-              toolCallId: "p1",
-              toolName: "nb__manage_tools",
-              input: JSON.stringify({ add: [CONFIGURE] }),
-            },
-          ],
-        },
-        { toolCalls: [{ toolCallId: "p2", toolName: CONFIGURE, input: "{}" }] },
-      );
+  it("lets an admin's chat call the declared tool by name, and never a member's", async () => {
+    const callByName = async (wsId: string) => {
+      responses.push({ toolCalls: [{ toolCallId: "p2", toolName: CONFIGURE, input: "{}" }] });
       await runtime.chat({ identity: DEV_IDENTITY, message: "configure it", workspaceId: wsId });
     };
     resetCalls();
-    await promoteAndCall(MEMBER_WS);
+    await callByName(MEMBER_WS);
     expect(ran(MEMBER_WS)).toEqual([]);
-    await promoteAndCall(ADMIN_WS);
+    await callByName(ADMIN_WS);
     expect(ran(ADMIN_WS)).toEqual(["configure"]);
   });
 });
@@ -324,18 +313,7 @@ describe("the chat engine door (IdentityToolRouter)", () => {
 describe("unattended runs", () => {
   it("never runs the declared tool for a task owned by a member", async () => {
     resetCalls();
-    responses.push(
-      {
-        toolCalls: [
-          {
-            toolCallId: "a1",
-            toolName: "nb__manage_tools",
-            input: JSON.stringify({ add: [CONFIGURE] }),
-          },
-        ],
-      },
-      { toolCalls: [{ toolCallId: "a2", toolName: CONFIGURE, input: "{}" }] },
-    );
+    responses.push({ toolCalls: [{ toolCallId: "a2", toolName: CONFIGURE, input: "{}" }] });
     const result = await runtime.executeTask({
       prompt: "configure it",
       identity: DEV_IDENTITY,

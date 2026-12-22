@@ -97,7 +97,7 @@ export interface IdentityToolRouterOptions {
   caller: Extract<AdminToolCaller, "chat" | "task" | "dispatch">;
   /**
    * Narrows what the run may reach: a tool name it rejects is neither listed
-   * (so `nb__manage_tools` cannot activate it) nor dispatched. The run's
+   * nor dispatched. The run's
    * `allowedTools`, built by the runtime. Absent means no narrowing.
    */
   isToolAllowed?: (name: string) => boolean;
@@ -138,10 +138,6 @@ function buildPerCallContext(
     // The model the turn runs on rides the restamp so a tool asked what it is
     // running on answers from the run rather than from config.
     ...(outer?.model !== undefined ? { model: outer.model } : {}),
-    ...(outer?.toolPromotion !== undefined ? { toolPromotion: outer.toolPromotion } : {}),
-    // How the run reaches an unlisted tool rides the restamp so `nb__search`
-    // describes its matches for the loop it runs in.
-    ...(outer?.callsUnlistedTools ? { callsUnlistedTools: true as const } : {}),
     // The skills the turn composed ride the restamp so `nb__use_skill`, called
     // below the top level, does not deliver one of them a second time.
     ...(outer?.composedSkills !== undefined ? { composedSkills: outer.composedSkills } : {}),

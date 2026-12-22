@@ -1,7 +1,7 @@
 /**
- * The system prompt of a run that reaches unlisted tools through the call tool:
- * the same with and without an app in focus, the shipped capabilities skill
- * rendered for each way of reaching a tool, and the per-turn tool names.
+ * The system prompt of a run, which reaches unlisted tools through the call
+ * tool: the same with and without an app in focus, the shipped core skills
+ * rendered with no template block left, and the per-turn tool names.
  */
 
 import { describe, expect, test } from "bun:test";
@@ -22,7 +22,6 @@ function segments(focus?: FocusedAppInfo, suggested: string[] = []) {
     focus,
     undefined,
     undefined,
-    false,
     undefined,
     undefined,
     "chat",
@@ -46,10 +45,13 @@ describe("a call-tool run's prompt", () => {
     expect(call).not.toContain("{{");
   });
 
-  test("a run that promotes gets the capabilities skill without the call tool", () => {
-    const promote = composeSystemSegments(loadCoreSkills()).stableSystem;
-    expect(promote).not.toContain("nb__call_tool");
-    expect(promote).not.toContain("{{");
+  test("no core skill leaves a template block unrendered", () => {
+    for (const skill of loadCoreSkills()) {
+      expect(skill.body).not.toContain("{{#");
+    }
+    const bare = composeSystemSegments(loadCoreSkills()).stableSystem;
+    expect(bare).not.toContain("{{#");
+    expect(bare).toContain("nb__call_tool");
   });
 
   test("the per-turn head names at most 40 tools, then points to search", () => {

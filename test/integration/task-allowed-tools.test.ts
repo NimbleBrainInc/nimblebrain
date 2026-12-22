@@ -1,8 +1,8 @@
 /**
  * An unattended run's `allowedTools` bounds what it can reach, not only what
- * it is shown at turn start. The model below tries both ways past the list:
- * activating a hidden tool through `nb__manage_tools`, then calling it by name.
- * Under the list both are refused and the tool never runs; without it the same
+ * it is shown at turn start. The model below tries past the list: it searches
+ * for a hidden tool, then calls it by name. Under the list the search finds
+ * nothing and the call is refused, so the tool never runs; without it the same
  * script reaches the tool, so the refusal comes from the list and nothing else.
  */
 
@@ -34,7 +34,7 @@ let runtime: Runtime;
 let source: McpSource;
 let handlerCalls = 0;
 
-/** One run's script: search, activate the hidden tool, call it, finish. */
+/** One run's script: search, call the hidden tool, finish. */
 const reachForTool = () => [
   {
     toolCalls: [
@@ -42,15 +42,6 @@ const reachForTool = () => [
         toolCallId: "call-search",
         toolName: "nb__search",
         input: JSON.stringify({ scope: "tools", query: "crm" }),
-      },
-    ],
-  },
-  {
-    toolCalls: [
-      {
-        toolCallId: "call-promote",
-        toolName: "nb__manage_tools",
-        input: JSON.stringify({ add: [TOOL] }),
       },
     ],
   },
@@ -89,7 +80,7 @@ describe("an unattended run's allowedTools", () => {
     if (existsSync(dir)) rmSync(dir, { recursive: true });
   });
 
-  it("refuses activating or calling a tool outside the list", async () => {
+  it("refuses finding or calling a tool outside the list", async () => {
     handlerCalls = 0;
     const result = await runtime.executeTask({
       identity: DEV_IDENTITY,

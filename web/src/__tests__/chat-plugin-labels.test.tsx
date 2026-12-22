@@ -159,12 +159,12 @@ describe("plugin labels on tool calls", () => {
   });
 
   test("one group of mixed calls labels each call that has a plugin", async () => {
-    const promote = call("t1", "nb__manage_tools", { add: ["gmail__send"] });
+    const search = call("t1", "nb__search", { scope: "tools", query: "gmail" });
     const send = call("t2", "gmail__send");
-    if (promote.type !== "tool" || send.type !== "tool") throw new Error("unreachable");
+    if (search.type !== "tool" || send.type !== "tool") throw new Error("unreachable");
     const group: ContentBlock = {
       type: "tool",
-      toolCalls: [...promote.toolCalls, ...send.toolCalls],
+      toolCalls: [...search.toolCalls, ...send.toolCalls],
     };
     expect(await labelsIn(timeline([group]))).toEqual([]);
     expect(await labelsIn(timeline([group]), true)).toEqual([

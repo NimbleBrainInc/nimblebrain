@@ -8,10 +8,8 @@ import {
   recordConnectorCrash,
   recordCredentialSealFailure,
   toolCallsTotal,
-  toolPromotionsTotal,
 } from "../api/metrics.ts";
 import type { ConnectorCatalogIds } from "../connectors/catalog/connector-identity.ts";
-import { log } from "../observability/log.ts";
 import { dispatchEngineEvent, type EngineEventHandlers } from "../run/event-dispatch.ts";
 import type {
   BridgeToolDonePayload,
@@ -20,22 +18,13 @@ import type {
   CredentialStoreReconciledPayload,
   LlmDonePayload,
   LlmErrorPayload,
-  RunDonePayload,
   RunErrorPayload,
   ToolDonePayload,
-  ToolPromotionChangedPayload,
 } from "../run/events.ts";
 import { CUT_OFF_FINISH_RAW, type EngineEvent, type EventSink } from "../run/types.ts";
 import { type BuiltinSources, createBuiltinSources } from "../tools/builtin-sources.ts";
 import { isSealFailureReason } from "../tools/credential-store.ts";
 import { originOf, recordLlmCall, recordToolCall, recordToolUsage } from "../usage/record.ts";
-
-/**
- * Defensive cap on in-flight runs tracked for promoted-but-never-called. A run
- * is dropped on its `run.done`/`run.error`; this only bounds the leak from a
- * run whose terminator never fires (e.g. process death mid-run).
- */
-export const MAX_TRACKED_RUNS = 1000;
 
 /**
  * Translates engine events into Prometheus counters (see `api/metrics.ts`).
@@ -50,14 +39,8 @@ export const MAX_TRACKED_RUNS = 1000;
  * recorded at their own call sites via `recordLlmCall(...)` — which is also
  * where their `origin` is derived, since not all of them run inside a request
  * scope (see `src/usage/record.ts`).
- *
- * Promotions are counted at run end, not at promote time, so each is labeled by
- * whether the model actually called the promoted tool — the wasted-promotion
- * signal. State is keyed by `runId` and dropped on the run terminator.
  */
 export class MetricsEventSink implements EventSink {
-  private readonly runs = new Map<string, { promoted: Set<string>; called: Set<string> }>();
-
   /**
    * The kernel's own sources, shared with telemetry: a call to any other source
    * is a connector call, and writes a call line to the usage ledger.
@@ -74,8 +57,6 @@ export class MetricsEventSink implements EventSink {
     "llm.error": (data) => this.onLlmError(data),
     "tool.done": (data) => this.onToolDone(data),
     "bridge.tool.done": (data) => this.onDoorToolDone(data),
-    "tool.promoted": (data) => this.onToolPromoted(data),
-    "run.done": (data) => this.onRunDone(data),
     "run.error": (data) => this.onRunError(data),
     "connector.health": (data) => this.onConnectorHealth(data),
     "audit.credential_seal_failure": (data) => this.onCredentialSealFailure(data),
@@ -133,8 +114,7 @@ export class MetricsEventSink implements EventSink {
   }
 
   /**
-   * Count the tool call and note it as called for its run's promotion tracking.
-   * A usage report the call carried, and a connector call's line, are recorded
+   * Count the tool call. A usage report the call carried, and a connector call's line, are recorded
    * in the run's own scope, which attributes them as a model call in the same
    * run is. A held call, and one the host refused before dispatch, ran nothing,
    * so neither writes a call line.
@@ -150,7 +130,6 @@ export class MetricsEventSink implements EventSink {
       );
     }
     toolCallsTotal.inc({ ok: data.ok ? "true" : "false", door: "run" });
-    this.run(data.runId).called.add(data.name);
   }
 
   /**
@@ -180,24 +159,13 @@ export class MetricsEventSink implements EventSink {
     }
   }
 
-  /** Track a tool promotion so run end can label it used-or-not. */
-  private onToolPromoted(data: ToolPromotionChangedPayload): void {
-    this.run(data.runId).promoted.add(data.toolName);
-  }
-
-  /** Flush the run's promotion samples on normal completion. */
-  private onRunDone(data: RunDonePayload): void {
-    this.finalizeRun(data.runId);
-  }
-
   /**
-   * Flush the failed run's promotion samples, and count a run its agent
-   * runtime failed. Only an agent runtime's failure carries `code`; a run
-   * cancelled by its own signal emits no `run.error` at all.
+   * Count a run its agent runtime failed. Only an agent runtime's failure
+   * carries `code`; a run cancelled by its own signal emits no `run.error` at
+   * all.
    */
   private onRunError(data: RunErrorPayload): void {
     if (data.code !== undefined) recordAgentRuntimeFailure(data.code, "turn");
-    this.finalizeRun(data.runId);
   }
 
   /** Count a connector the health monitor found down. */
@@ -222,39 +190,5 @@ export class MetricsEventSink implements EventSink {
     const { sealed } = data;
     credentialStoreSealed.set(sealed ? 1 : 0);
     credentialStorePlaintextAccepted.set(sealed && !data.strictPlaintextRefusal ? 1 : 0);
-  }
-
-  /** Get (or lazily create) the per-run promoted/called tracking state. */
-  private run(runId: string): { promoted: Set<string>; called: Set<string> } {
-    let r = this.runs.get(runId);
-    if (!r) {
-      r = { promoted: new Set(), called: new Set() };
-      this.runs.set(runId, r);
-      if (this.runs.size > MAX_TRACKED_RUNS) {
-        const oldest = this.runs.keys().next().value;
-        if (oldest !== undefined) {
-          this.runs.delete(oldest);
-          // Should be unreachable in practice (run terminators always fire, so
-          // tracked runs drain). Surface it rather than dropping the evicted
-          // run's promotion samples silently — a leak this big means a
-          // regressed terminator, not normal load.
-          log.warn(
-            `[metrics] tracked-run cap (${MAX_TRACKED_RUNS}) exceeded; dropping run ${oldest} — its promotion metrics are lost. A run terminator (run.done/run.error) likely failed to fire.`,
-          );
-        }
-      }
-    }
-    return r;
-  }
-
-  /** Emit one promotion sample per promoted tool, labeled used=true|false. */
-  private finalizeRun(runId: string | undefined): void {
-    if (!runId) return;
-    const r = this.runs.get(runId);
-    if (!r) return;
-    for (const tool of r.promoted) {
-      toolPromotionsTotal.inc({ used: r.called.has(tool) ? "true" : "false" });
-    }
-    this.runs.delete(runId);
   }
 }

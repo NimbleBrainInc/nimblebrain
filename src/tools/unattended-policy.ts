@@ -6,7 +6,7 @@
  * a scheduled run inside its lane have to be spelled differently here:
  *
  *   - **A run has surfacing.** `executeTask` filters the tool list it shows the
- *     model, and `surfaceTools` drops every tool whose `ui.visibility` lacks
+ *     model, and `callToolSurface` drops every tool whose `ui.visibility` lacks
  *     `"model"`. Neither is a boundary — an app-only tool stays callable by
  *     name, deliberately, because the web shell reaches it that way.
  *   - **A single dispatch has none.** There is no list, so a name that

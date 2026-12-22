@@ -1,8 +1,7 @@
 /**
  * What the model is told about reaching its tools matches the run's tool
- * surface (`RuntimeCapabilities.promotesTools`). A run on an ACP runtime, which
- * reaches the tools it is not sent through `nb__call_tool`, is told so, and its
- * search results say so too; neither says to promote with `nb__manage_tools`.
+ * surface. A run, which reaches the tools it is not sent through
+ * `nb__call_tool`, is told so, and its search results say so too.
  */
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
@@ -95,11 +94,9 @@ describe("tool guidance follows the run's tool surface", () => {
     expect(text).toContain("then call a match through `nb__call_tool`");
     expect(text).toContain("find one with `nb__search` and call it through `nb__call_tool`");
     expect(text).toContain("Your tool list is only a small part of what you can use.");
-    expect(text).not.toContain("nb__manage_tools");
 
     const search = JSON.stringify(agentLog.toolResults.at(-1));
     expect(search).toContain("widgets__widget_");
     expect(search).toContain("Call any other through nb__call_tool");
-    expect(search).not.toContain("nb__manage_tools");
   });
 });

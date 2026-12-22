@@ -26,8 +26,8 @@ import { coerceAndValidateToolInput } from "./tool-call.ts";
 
 export const CALL_TOOL_NAME = "nb__call_tool";
 
-/** Names the call tool never calls: itself, and the engine's own tool-list state. */
-const NEVER_INNER: ReadonlySet<string> = new Set([CALL_TOOL_NAME, "nb__manage_tools"]);
+/** Names the call tool never calls: itself. */
+const NEVER_INNER: ReadonlySet<string> = new Set([CALL_TOOL_NAME]);
 
 export const CALL_TOOL: ToolSchema = {
   name: CALL_TOOL_NAME,

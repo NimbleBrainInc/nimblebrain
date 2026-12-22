@@ -13,16 +13,12 @@ import { extractText, textContent } from "../../src/run/content-helpers.ts";
 import { NON_ADVANCING_META_KEY, TOOL_SCHEMA_READ_META_KEY } from "../../src/run/types.ts";
 import { runWithRequestContext } from "../../src/runtime/request-context.ts";
 import type { Runtime } from "../../src/runtime/runtime.ts";
-import { isToolEligibleForPromotion } from "../../src/runtime/tool-eligibility.ts";
+import { isToolEligible } from "../../src/runtime/tool-eligibility.ts";
 import { createFakeClock } from "../../src/scheduling/fake-clock.ts";
 import { createScheduler } from "../../src/scheduling/scheduler.ts";
 import type { Skill } from "../../src/skills/types.ts";
 import { ToolRegistry } from "../../src/tools/registry.ts";
-import type {
-  GetSkillsFn,
-  ToolEligibilityContext,
-  ToolPromotionContext,
-} from "../../src/tools/system-tools.ts";
+import type { GetSkillsFn, ToolEligibilityContext } from "../../src/tools/system-tools.ts";
 import { createSystemTools } from "../../src/tools/system-tools.ts";
 import { listingBytes, listingEntry, pathCatalog } from "../helpers/ai-catalog.ts";
 import { connectorListCatalog, connectorListListings } from "../helpers/connector-list-catalog.ts";
@@ -126,47 +122,34 @@ describe("System Tools", () => {
     ]);
   });
 
-  it("search returns matches as data without promoting (append-only)", async () => {
+  it("search inside a run returns matches as data and points to the call tool", async () => {
     const registry = await makeRegistry();
-    const added: string[] = [];
-    const toolPromotionCtx: ToolPromotionContext = {
-      addTool: async (name) => {
-        added.push(name);
-        return { ok: true, toolName: name, changed: true, message: "active" };
-      },
-      removeTool: (name) => ({ ok: true, toolName: name, changed: false, message: "" }),
-    };
-    // toolPromotionCtx is the 17th positional arg (15 reserved slots after getRegistry).
-    const systemTools = await createSystemTools(() => registry, { toolPromotionCtx });
-    // Inside a native run, whose engine installs its promotion controls.
+    const systemTools = await createSystemTools(() => registry);
+    // A run's context names the model it runs on.
     const result = await runWithRequestContext(
-      { identity: null, toolPromotion: toolPromotionCtx },
+      { identity: null, workspaceId: "ws_a", model: "anthropic:test" },
       () => systemTools.execute("search", { scope: "tools", query: "greet" }),
     );
 
     expect(result.isError).toBe(false);
-    // Search returns matches as data and never mutates the active set —
-    // adding a tool is wire position 0 and would bust the whole cached
-    // prefix. The model activates a committed tool via nb__manage_tools.
-    expect(added).toEqual([]);
-    expect(extractText(result.content)).not.toContain("now active");
-    expect(extractText(result.content)).toContain("nb__manage_tools");
+    // Search returns matches as data and never changes the run's list: adding
+    // a tool is wire position 0 and would bust the whole cached prefix.
+    expect(extractText(result.content)).toContain("nb__call_tool");
     expect(getStructured<{ tools?: Array<{ name: string }> }>(result)?.tools).toContainEqual({
       name: "test__greet",
     });
-    expect(getStructured<{ promoted?: string[] }>(result)?.promoted).toBeUndefined();
   });
 
-  it("an exact-name search in a call-tool run answers with that tool's instructions", async () => {
+  it("an exact-name search in a run answers with that tool's instructions", async () => {
     const registry = await makeRegistry();
     const systemTools = await createSystemTools(() => registry);
     const result = await runWithRequestContext(
-      { identity: null, workspaceId: "ws_a", callsUnlistedTools: true },
+      { identity: null, workspaceId: "ws_a", model: "anthropic:test" },
       () => systemTools.execute("search", { scope: "tools", query: "test__greet" }),
     );
     expect(extractText(result.content)).toContain("Input schema:");
     expect(result._meta?.[TOOL_SCHEMA_READ_META_KEY]).toMatchObject({ name: "test__greet" });
-    // Any other run gets the plain list, with no read marker.
+    // A search outside a run gets the plain list, with no read marker.
     const plain = await runWithRequestContext({ identity: null, workspaceId: "ws_a" }, () =>
       systemTools.execute("search", { scope: "tools", query: "test__greet" }),
     );
@@ -181,18 +164,17 @@ describe("System Tools", () => {
     expect(names).not.toContain("nb__call_tool");
   });
 
-  it("search tells a caller with no promotion controls to call matches directly", async () => {
+  it("search outside a run tells the caller to call matches directly", async () => {
     const registry = await makeRegistry();
     const systemTools = await createSystemTools(() => registry);
-    // An external runtime's run: the projection offers every tool, and no
-    // engine installs promotion controls on the request context.
+    // A client on `/mcp`: every tool it may use is in its own list.
     const result = await runWithRequestContext({ identity: null, workspaceId: "ws_a" }, () =>
       systemTools.execute("search", { scope: "tools", query: "greet" }),
     );
     const text = extractText(result.content);
     expect(text).toContain("test__greet");
     expect(text).toContain("Call a match directly");
-    expect(text).not.toContain("nb__manage_tools");
+    expect(text).not.toContain("nb__call_tool");
   });
 
   it("search with scope=tools preserves single-word prefix substring matches", async () => {
@@ -287,8 +269,8 @@ describe("System Tools", () => {
     expect(result.isError).toBe(false);
     expect(extractText(result.content)).toContain("test");
     expect(extractText(result.content)).toContain("2 tools");
-    // Browse path returns machine-readable tool names so the agent can pass
-    // them directly to nb__manage_tools when it wants to make discovered tools callable.
+    // Browse path returns machine-readable tool names so the agent can call a
+    // discovered tool by its exact name.
     expect(getStructured<{ tools?: Array<{ name: string }> }>(result)?.tools).toEqual([
       { name: "test__greet" },
       { name: "test__farewell" },
@@ -362,7 +344,7 @@ describe("System Tools", () => {
     registry.addSource(source);
     const features = resolveFeatures();
     const toolEligibilityCtx: ToolEligibilityContext = {
-      isToolEligible: (tool) => isToolEligibleForPromotion(tool, "member", features),
+      isToolEligible: (tool) => isToolEligible(tool, "member", features),
     };
     const systemTools = await createSystemTools(() => registry, { toolEligibilityCtx });
 
@@ -398,7 +380,7 @@ describe("System Tools", () => {
     registry.addSource(source);
     const features = resolveFeatures({ userManagement: false });
     const toolEligibilityCtx: ToolEligibilityContext = {
-      isToolEligible: (tool) => isToolEligibleForPromotion(tool, "admin", features),
+      isToolEligible: (tool) => isToolEligible(tool, "admin", features),
     };
     const systemTools = await createSystemTools(() => registry, { toolEligibilityCtx });
 
@@ -424,17 +406,15 @@ describe("System Tools", () => {
     const tools = await systemTools.tools();
     const names = tools.map((t) => t.name);
     expect(names).toContain("nb__search");
-    expect(names).toContain("nb__manage_tools");
+    expect(names).not.toContain("nb__manage_tools");
     expect(names).not.toContain("nb__manage_app");
   });
 
   // Catalog activation is kernel-direct because it registers HERE, under the
   // `nb` prefix — the Skill Catalog reaches the model on every turn, so the
-  // tool that acts on it has to as well, or using the catalog costs an
-  // `nb__manage_tools` promote (a tools-block rewrite) first. `surfaceTools`
-  // pins the rule that an `nb__*` name is direct; this pins the wiring that
-  // puts the tool behind that name. Both are needed — the rule holds for any
-  // `nb__*` schema, including one this factory never registers.
+  // tool that acts on it has to as well. `callToolSurface` pins the rule that
+  // `nb__use_skill` is listed; this pins the wiring that puts the tool behind
+  // that name.
   it("registers nb__use_skill when a runtime is present", async () => {
     const registry = await makeRegistry();
     // runtime is the 11th positional arg (9 reserved/unused slots after
@@ -445,145 +425,6 @@ describe("System Tools", () => {
     });
     const names = (await systemTools.tools()).map((t) => t.name);
     expect(names).toContain("nb__use_skill");
-  });
-
-  it("manage_tools requires at least one of add or remove to be non-empty", async () => {
-    const registry = await makeRegistry();
-    const systemTools = await createSystemTools(() => registry);
-    const empty = await systemTools.execute("manage_tools", {});
-    expect(empty.isError).toBe(true);
-    expect(extractText(empty.content)).toContain("at least one");
-
-    const bothEmpty = await systemTools.execute("manage_tools", { add: [], remove: [] });
-    expect(bothEmpty.isError).toBe(true);
-    expect(extractText(bothEmpty.content)).toContain("at least one");
-  });
-
-  it("manage_tools requires an active agent run", async () => {
-    const registry = await makeRegistry();
-    const systemTools = await createSystemTools(() => registry);
-    const result = await systemTools.execute("manage_tools", { add: ["test__greet"] });
-    expect(result.isError).toBe(true);
-    expect(extractText(result.content)).toContain("active agent run");
-  });
-
-  it("manage_tools delegates add and remove to active run tool controls", async () => {
-    const registry = await makeRegistry();
-    const calls: string[] = [];
-    const toolPromotionCtx: ToolPromotionContext = {
-      async addTool(toolName) {
-        calls.push(`add:${toolName}`);
-        return { ok: true, toolName, changed: true, message: `${toolName} added` };
-      },
-      removeTool(toolName) {
-        calls.push(`remove:${toolName}`);
-        return { ok: true, toolName, changed: true, message: `${toolName} removed` };
-      },
-    };
-    const systemTools = await createSystemTools(() => registry, { toolPromotionCtx });
-
-    const result = await systemTools.execute("manage_tools", {
-      add: ["test__greet", "test__farewell"],
-      remove: ["test__stale"],
-    });
-    expect(result.isError).toBe(false);
-    // Removes run before adds so atomic domain-switch frees slots first.
-    expect(calls).toEqual(["remove:test__stale", "add:test__greet", "add:test__farewell"]);
-
-    const text = extractText(result.content);
-    expect(text).toContain("Promoted 2/2");
-    expect(text).toContain("Released 1/1");
-
-    const structured = getStructured<{
-      promoted: Array<{ ok: boolean; toolName: string }>;
-      released: Array<{ ok: boolean; toolName: string }>;
-    }>(result);
-    expect(structured?.promoted).toHaveLength(2);
-    expect(structured?.released).toHaveLength(1);
-  });
-
-  it("manage_tools surfaces per-item failures in structuredContent without failing the call", async () => {
-    const registry = await makeRegistry();
-    const toolPromotionCtx: ToolPromotionContext = {
-      async addTool(toolName) {
-        if (toolName === "internal__secret") {
-          return {
-            ok: false,
-            toolName,
-            changed: false,
-            reason: "not_model_visible",
-            message: `${toolName} is not visible to the model and cannot be added.`,
-          };
-        }
-        return { ok: true, toolName, changed: true, message: `${toolName} added` };
-      },
-      removeTool(toolName) {
-        return { ok: true, toolName, changed: true, message: `${toolName} removed` };
-      },
-    };
-    const systemTools = await createSystemTools(() => registry, { toolPromotionCtx });
-
-    const result = await systemTools.execute("manage_tools", {
-      add: ["app__public", "internal__secret"],
-    });
-    // Per-item failure does not flip the call-level isError flag — the structured
-    // content is the source of truth so the agent can act on partial success.
-    expect(result.isError).toBe(false);
-    const text = extractText(result.content);
-    expect(text).toContain("Promoted 1/2");
-    expect(text).toContain("internal__secret");
-
-    const structured = getStructured<{
-      promoted: Array<{ ok: boolean; toolName: string; reason?: string }>;
-    }>(result);
-    expect(structured?.promoted[0]?.ok).toBe(true);
-    expect(structured?.promoted[1]?.ok).toBe(false);
-    expect(structured?.promoted[1]?.reason).toBe("not_model_visible");
-  });
-
-  it("manage_tools accepts exact tool names returned by search", async () => {
-    const registry = new ToolRegistry();
-    const source = await makeInProcessSource("test", [
-      {
-        name: "tool.with.dot",
-        description: "Dotted tool name",
-        inputSchema: { type: "object", properties: {} },
-        handler: async () => ({ content: textContent("ok"), isError: false }),
-      },
-    ]);
-    registry.addSource(source);
-    const calls: string[] = [];
-    const toolPromotionCtx: ToolPromotionContext = {
-      async addTool(toolName) {
-        calls.push(`add:${toolName}`);
-        return { ok: true, toolName, changed: true, message: `${toolName} added` };
-      },
-      removeTool(toolName) {
-        calls.push(`remove:${toolName}`);
-        return { ok: true, toolName, changed: true, message: `${toolName} removed` };
-      },
-    };
-    const systemTools = await createSystemTools(() => registry, { toolPromotionCtx });
-
-    const searchResult = await systemTools.execute("search", {
-      scope: "tools",
-      query: "dotted",
-    });
-    expect(searchResult.isError).toBe(false);
-    expect(getStructured<{ tools?: Array<{ name: string }> }>(searchResult)?.tools).toEqual([
-      { name: "test__tool.with.dot" },
-    ]);
-
-    // search does not mutate the active set (append-only — promoting a tool
-    // would bust the cached prefix), so it added nothing; the manage_tools
-    // call below is the only promotion (intent: it accepts the searched name).
-    expect(calls).toEqual([]);
-
-    const result = await systemTools.execute("manage_tools", {
-      add: ["test__tool.with.dot"],
-    });
-    expect(result.isError).toBe(false);
-    expect(calls).toEqual(["add:test__tool.with.dot"]);
   });
 });
 

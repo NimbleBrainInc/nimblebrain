@@ -19,7 +19,7 @@ import { stub } from "../helpers/stub.ts";
 // validator then rejects them ("Input should be a valid list on parameter
 // to_recipients"). McpSource.execute coerces such misencodings against the
 // server's OWN advertised schema — the authoritative oracle and the one place
-// every caller path (agent loop, search-promoted tools, /mcp)
+// every caller path (agent loop, the call tool, /mcp)
 // converges — before the request reaches the wire. These tests pin that the
 // coerced shape, not the model's raw string, is what gets dispatched.
 
