@@ -42,6 +42,7 @@ function answering(answer: string, opts: { reported?: string; ownModel?: string 
       }
       return {
         output: answer,
+        finalText: answer,
         toolCalls: [],
         iterations: 1,
         usage,

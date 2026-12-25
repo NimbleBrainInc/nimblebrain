@@ -711,7 +711,10 @@ export type StopReason =
 export type WrapUpLimit = Extract<StopReason, "max_iterations" | "max_input_tokens">;
 
 export interface RunResult {
+  /** Everything the agent wrote in the run, every message joined: a chat turn's reply. */
   output: string;
+  /** The last message that has text, alone: a task run's deliverable. Empty when none has. */
+  finalText: string;
   toolCalls: ToolCallRecord[];
   iterations: number;
   /** Cumulative token usage across all LLM calls in this run. */

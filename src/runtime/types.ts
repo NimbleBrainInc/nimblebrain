@@ -600,7 +600,7 @@ export interface TaskRequest {
  * is the worst failure mode (see `ChatRequest.signal` docstring).
  */
 export interface TaskResult {
-  /** The deliverable — the agent's final assistant message text. */
+  /** The deliverable: the agent's final message alone. See `RunResult.finalText`. */
   output: string;
   /** Traceability anchor — the id of this run. The caller persists the run's
    *  result (output, activity log, output-file refs) under this id. */

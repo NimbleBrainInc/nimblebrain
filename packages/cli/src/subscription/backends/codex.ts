@@ -343,7 +343,11 @@ function emitToolCall(
 /** A finished item: a message, reasoning, or a tool call's end. */
 function emitCompleted(item: CodexItem, emit: Emit): void {
   if (item.type === "agent_message" && item.text) {
-    emit({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: item.text } });
+    emit({
+      sessionUpdate: "agent_message_chunk",
+      content: { type: "text", text: item.text },
+      ...(item.id ? { messageId: item.id } : {}),
+    });
   } else if (item.type === "reasoning" && item.text) {
     emit({ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: item.text } });
   } else if (isToolItem(item)) {

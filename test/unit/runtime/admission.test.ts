@@ -362,6 +362,7 @@ describe("Runtime.executeTask — admission at the door", () => {
         conversationId: null,
         context: stub<RequestContext>({}),
         output: "done",
+        finalText: "done",
         skillName: null,
         toolCalls: [],
         stopReason: "complete",

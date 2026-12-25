@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- A scheduled task run's output, preview and deliveries carry its final message only, so a run that writes between tool calls and ends with valid JSON passes its output schema ([#2560](https://github.com/NimbleBrainInc/nimblebrain/issues/2560)).
+
 ## [0.102.1] - 2026-12-22
 
 ### Fixed
