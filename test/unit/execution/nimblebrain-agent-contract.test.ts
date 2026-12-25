@@ -87,6 +87,7 @@ describe("nimblebrain-agent's contract", () => {
         sent = agentSessionMeta(run)[AGENT_SESSION_META_KEY] as Record<string, unknown>;
         return {
           output: "A Title",
+          finalText: "A Title",
           toolCalls: [],
           iterations: 1,
           usage: { inputTokens: 1, outputTokens: 1 },

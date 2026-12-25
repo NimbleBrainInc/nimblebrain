@@ -255,6 +255,8 @@ describe("the Codex backend", () => {
       "tool_call_update",
       "agent_message_chunk",
     ]);
+    // The message is named, so two with no call between them are not read as one.
+    expect(updates.at(-1)).toMatchObject({ messageId: "m1" });
     expect(result).toMatchObject({
       stopReason: "end_turn",
       usage: { inputTokens: 7, outputTokens: 2 },

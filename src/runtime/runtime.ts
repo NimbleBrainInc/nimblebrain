@@ -2497,10 +2497,10 @@ export class Runtime {
       onAbort: "partial",
     });
 
-    // The deliverable (output), the activity log (toolCalls), the usage and
+    // The deliverable (the final message), the activity log (toolCalls), the usage and
     // the files it wrote go back to the caller, which reports the run.
     return {
-      output: handle.output,
+      output: handle.finalText,
       runId: handle.runId,
       toolCalls: handle.toolCalls,
       stopReason: handle.stopReason,
@@ -2915,6 +2915,7 @@ export class Runtime {
         conversationId,
         context: reqCtx,
         output: "",
+        finalText: "",
         skillName,
         toolCalls: partial.toolCalls,
         stopReason: "aborted",
@@ -2934,6 +2935,7 @@ export class Runtime {
       conversationId,
       context: reqCtx,
       output: result.output,
+      finalText: result.finalText,
       skillName,
       toolCalls: result.toolCalls,
       ...attributeGrantStop(result, spend),
