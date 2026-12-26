@@ -450,6 +450,8 @@ describe("runtime.executeTask", () => {
     );
 
     expect(result.stopReason).toBe("aborted");
+    // What the run had written when it was stopped.
+    expect(result.output).toBe("pinging the probe");
     // The real work done before the abort — NOT 0/0/0/0.
     expect(result.usage.inputTokens).toBeGreaterThan(0);
     expect(result.usage.outputTokens).toBeGreaterThan(0);
