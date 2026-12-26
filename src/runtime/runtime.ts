@@ -2853,6 +2853,7 @@ export class Runtime {
     // Opened inside runWithRequestContext so the verified identity is in scope;
     // the tool.dispatch spans nest under it.
     let result: RunResult;
+    let stoppedText = "";
     try {
       result = await runWithRequestContext(agentExecutionContext(runCtx, agentRuntime), () =>
         withSpan(
@@ -2899,6 +2900,9 @@ export class Runtime {
                         llmMs,
                       )
                     : recordLlmCall({ source: "compaction", model, usage, llmMs }),
+                stoppedWith: (finalText) => {
+                  stoppedText = finalText;
+                },
               },
             ),
         ),
@@ -2915,7 +2919,7 @@ export class Runtime {
         conversationId,
         context: reqCtx,
         output: "",
-        finalText: "",
+        finalText: stoppedText,
         skillName,
         toolCalls: partial.toolCalls,
         stopReason: "aborted",

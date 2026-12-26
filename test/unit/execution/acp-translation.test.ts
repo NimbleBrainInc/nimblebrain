@@ -901,6 +901,25 @@ describe("run recorder", () => {
     ]);
   });
 
+  test("a cancelled turn hands the door its last message, even one cut short", () => {
+    const told: string[] = [];
+    const cancelledAfter = (texts: string[]) => {
+      const recorder = createAcpRunRecorder(run([ask]), {
+        events: { emit: () => {} },
+        billSummary: () => {},
+        stoppedWith: (text) => told.push(text),
+      });
+      texts.forEach((text, i) => {
+        if (i > 0) recorder.callStarting({ id: `call_${i}`, name: "lookup", input: {} });
+        recorder.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text } });
+      });
+      recorder.cancelled();
+    };
+    cancelledAfter(["Let me check.", "Found two so"]);
+    cancelledAfter([]);
+    expect(told).toEqual(["Found two so", ""]);
+  });
+
   test("a cancelled turn with only ACP's turn total is priced as one call", () => {
     const { events, recorder } = recorded();
     recorder.cancelled(

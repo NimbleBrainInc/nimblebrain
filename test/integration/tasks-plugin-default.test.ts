@@ -87,6 +87,16 @@ function textOf(options: LanguageModelV4CallOptions, role: "user" | "tool"): str
   return last.content.map((p) => ("text" in p ? p.text : "")).join("");
 }
 
+/** A model call held until released, or until the run's cancel aborts it. */
+function holdCall(options: LanguageModelV4CallOptions) {
+  return new Promise<{ content: { type: "text"; text: string }[] }>((resolve, reject) => {
+    held.push(() => resolve({ content: [{ type: "text", text: "released" }] }));
+    options.abortSignal?.addEventListener("abort", () =>
+      reject(new DOMException("aborted", "AbortError")),
+    );
+  });
+}
+
 const model = createMockModel((options: LanguageModelV4CallOptions) => {
   const last = options.prompt[options.prompt.length - 1];
   if (last?.role === "tool") {
@@ -110,6 +120,7 @@ const model = createMockModel((options: LanguageModelV4CallOptions) => {
       };
     }
     const asked = JSON.stringify(options.prompt);
+    if (asked.includes("narrate then answer slowly")) return holdCall(options);
     if (asked.includes("narrate then answer in JSON")) {
       return { content: [{ type: "text", text: '{"n":3}' }] };
     }
@@ -122,13 +133,7 @@ const model = createMockModel((options: LanguageModelV4CallOptions) => {
     (options.tools ?? []).map((t) => t.name),
   );
   if (text.includes("please hold")) {
-    // Held until released, or until the run's cancel aborts the call.
-    return new Promise((resolve, reject) => {
-      held.push(() => resolve({ content: [{ type: "text", text: "released" }] }));
-      options.abortSignal?.addEventListener("abort", () =>
-        reject(new DOMException("aborted", "AbortError")),
-      );
-    });
+    return holdCall(options);
   }
   if (text.includes("narrate then answer")) {
     return {
@@ -358,6 +363,13 @@ describe("a task from chat-equivalent calls", () => {
       run: { assessment: { verdict: "fail", reason: { code: "schema_invalid" } } },
       result: { output: "done" },
     });
+  }, 30_000);
+
+  it("a run stopped at its duration limit keeps the last message it wrote", async () => {
+    const id = await create("Slow", "narrate then answer slowly", { maxRunDurationMs: 3_000 });
+    const { run, result } = await waitForRun(runtime, OWNER, WS, (await runNow(id)).runId);
+    expect(result).toMatchObject({ stopReason: "timeout", output: "Let me look first." });
+    expect(run).toMatchObject({ execution: "incomplete", resultPreview: "Let me look first." });
   }, 30_000);
 
   it("a once schedule runs at its time through the worker", async () => {

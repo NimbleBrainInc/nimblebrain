@@ -136,6 +136,12 @@ export interface RunIO {
    * bills its own folds: to the conversation and the usage ledger.
    */
   billSummary(model: string, usage: TokenUsage, llmMs: number): void;
+  /**
+   * The last message a run its signal ended had written (`RunResult.finalText`),
+   * reported before `execute` rejects, since no result carries it then. A
+   * runtime that never calls it leaves such a run with no text.
+   */
+  stoppedWith?(finalText: string): void;
 }
 
 /** What a runtime's agent says about itself when asked, for a person to read. */

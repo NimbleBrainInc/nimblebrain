@@ -116,7 +116,8 @@ export interface AcpRunRecorder {
   /**
    * The turn was cancelled. The model calls the agent reported finishing
    * before the cancel (`outcome`, else ACP's turn total on `response`) are
-   * priced, since they were made and billed.
+   * priced, since they were made and billed. What the agent had written goes to
+   * the door (`RunIO.stoppedWith`).
    */
   cancelled(response?: acp.PromptResponse, outcome?: AcpOutcome): void;
   /**
@@ -131,7 +132,7 @@ export interface AcpRunRecorder {
 
 export function createAcpRunRecorder(
   run: ResolvedRun,
-  io: Pick<RunIO, "events" | "billSummary">,
+  io: Pick<RunIO, "events" | "billSummary" | "stoppedWith">,
   /** The model the run is recorded under: the runtime's own, when it brings one. */
   model: string = run.config.model,
 ): AcpRunRecorder {
@@ -581,6 +582,7 @@ export function createAcpRunRecorder(
       const loopCalls = recordUnansweredUsage(response ? usageOf(response) : emptyUsage(), outcome);
       const { content } = takeContent();
       if (content.length > 0) emitTranscript(content, "other");
+      io.stoppedWith?.(finalText.latest());
       done("cancelled", loopCalls > 0 ? loopCalls : segments);
     },
 
