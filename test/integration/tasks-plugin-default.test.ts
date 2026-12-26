@@ -367,9 +367,13 @@ describe("a task from chat-equivalent calls", () => {
 
   it("a run stopped at its duration limit keeps the last message it wrote", async () => {
     const id = await create("Slow", "narrate then answer slowly", { maxRunDurationMs: 3_000 });
-    const { run, result } = await waitForRun(runtime, OWNER, WS, (await runNow(id)).runId);
-    expect(result).toMatchObject({ stopReason: "timeout", output: "Let me look first." });
-    expect(run).toMatchObject({ execution: "incomplete", resultPreview: "Let me look first." });
+    try {
+      const { run, result } = await waitForRun(runtime, OWNER, WS, (await runNow(id)).runId);
+      expect(result).toMatchObject({ stopReason: "timeout", output: "Let me look first." });
+      expect(run).toMatchObject({ execution: "incomplete", resultPreview: "Let me look first." });
+    } finally {
+      releaseHolds();
+    }
   }, 30_000);
 
   it("a once schedule runs at its time through the worker", async () => {
