@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Breaking
+
+- `RunResult`, a root type export, requires `finalText`: the run's last nonblank message, which a task run records as its output. An agent runtime passed in `RuntimeConfig.agentRuntimes` must return it; `output` stays the whole reply.
+
 ### Fixed
 
 - A scheduled task run's output, preview and deliveries carry its final message only, so a run that writes between tool calls and ends with valid JSON passes its output schema ([#2560](https://github.com/NimbleBrainInc/nimblebrain/issues/2560)).
