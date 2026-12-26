@@ -273,8 +273,10 @@ export interface RunHandle {
    * that spend attributed to the same conversation and workspace slots.
    */
   context: RequestContext;
-  /** The agent's final assistant message. */
+  /** Everything the agent wrote, every message joined. See `RunResult.output`. */
   output: string;
+  /** The agent's final message alone. See `RunResult.finalText`. */
+  finalText: string;
   /** The skill a trigger phrase matched, if any. */
   skillName: string | null;
   toolCalls: ChatResult["toolCalls"];

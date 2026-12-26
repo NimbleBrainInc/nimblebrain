@@ -54,6 +54,8 @@
  *    no per-call timing, and the agent's calls run outside the runtime, so a
  *    call the agent did not time, and a segment that is not a call, carry 0,
  *    which means untimed. Latency consumers skip a call with 0.
+ *  - The result carries the turn's text twice: `output`, every message joined,
+ *    and `finalText`, the last message alone (`createFinalTextTracker`).
  */
 
 import type * as acp from "@agentclientprotocol/sdk/unstable";
@@ -153,6 +155,7 @@ export function createAcpRunRecorder(
   const closedMessageIds = new Set<string>();
   // The run's whole reply, joined the way the engine joins its turns.
   let output = "";
+  const finalText = createFinalTextTracker();
   let segments = 0;
   let ended = false;
 
@@ -259,6 +262,7 @@ export function createAcpRunRecorder(
       return;
     }
     closeText();
+    finalText.blockEnded();
     segmentParts.push({ type: "reasoning", text, providerMetadata: checked.metadata });
   };
 
@@ -314,6 +318,7 @@ export function createAcpRunRecorder(
       });
       return;
     }
+    finalText.blockEnded();
     insertBeforeToolCalls(open.content, {
       type: "reasoning",
       text: thoughtText,
@@ -324,6 +329,7 @@ export function createAcpRunRecorder(
   const handleMessageChunk = (text: string, rawMessageId: string | null | undefined) => {
     const msgId = messageIdOf(rawMessageId);
     if (msgId !== undefined && open?.messageId === msgId) {
+      finalText.text(text, msgId);
       appendLateTextToOpen(text);
       return;
     }
@@ -337,6 +343,7 @@ export function createAcpRunRecorder(
     closeMessage();
     thought = undefined;
     thoughtMessageId = undefined;
+    finalText.text(text, msgId);
     segmentText += text;
     events.emit({ type: "text.delta", data: { runId, text } });
   };
@@ -476,6 +483,7 @@ export function createAcpRunRecorder(
           return;
         case "tool_call":
         case "tool_call_update":
+          if (update.sessionUpdate === "tool_call") finalText.messageEnded();
           // The projection records every call that reached a NimbleBrain tool.
           // A call it never saw ran inside the agent, outside the platform.
           log.debug("execution", `[acp] agent ${update.sessionUpdate} ${update.toolCallId}`, {
@@ -489,6 +497,7 @@ export function createAcpRunRecorder(
     },
 
     callStarting(call, messageId) {
+      finalText.messageEnded();
       const part: ResponseContent = {
         type: "tool-call",
         toolCallId: call.id,
@@ -534,6 +543,7 @@ export function createAcpRunRecorder(
       done(stopReason, iterations);
       return {
         output,
+        finalText: finalText.latest(),
         toolCalls,
         iterations,
         usage,
@@ -556,6 +566,7 @@ export function createAcpRunRecorder(
       done(stop.stopReason, iterations);
       return {
         output,
+        finalText: finalText.latest(),
         toolCalls,
         iterations,
         usage,
@@ -592,6 +603,52 @@ export function createAcpRunRecorder(
         },
       });
     },
+  };
+}
+
+/**
+ * The text of the turn's last model message that wrote any, apart from the
+ * segments: a segment is cut only by a call that reached the projection, and a
+ * message also ends at a call that never does (one the agent refused, or ran
+ * itself).
+ *
+ * A chunk that names its message belongs to that message, wherever it arrives.
+ * A chunk that names none continues the current message until a tool call ends
+ * it. A blank message is passed over, so a turn stopped on a tool call, or
+ * closed with nothing to add, keeps the last thing the agent wrote.
+ */
+function createFinalTextTracker() {
+  let written = "";
+  let current: { id?: string; text: string; ended: boolean; blockEnded: boolean } = {
+    text: "",
+    ended: false,
+    blockEnded: false,
+  };
+  const latest = () => (current.text.trim() ? current.text : written);
+  return {
+    text(text: string, messageId: string | undefined): void {
+      if (!text) return;
+      const continues = messageId === undefined ? !current.ended : messageId === current.id;
+      if (!continues) {
+        written = latest();
+        current = { id: messageId, text: "", ended: false, blockEnded: false };
+      }
+      // Text blocks of one message are joined as `output` joins them.
+      if (current.blockEnded && current.text && !current.text.endsWith("\n")) {
+        current.text += "\n\n";
+      }
+      current.blockEnded = false;
+      current.text += text;
+    },
+    /** Reasoning closed: text after it is another block of the same message. */
+    blockEnded(): void {
+      current.blockEnded = true;
+    },
+    /** A tool call started, which ends a message whose chunks name none. */
+    messageEnded(): void {
+      current.ended = true;
+    },
+    latest,
   };
 }
 

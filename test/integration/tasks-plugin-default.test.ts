@@ -109,6 +109,10 @@ const model = createMockModel((options: LanguageModelV4CallOptions) => {
         })),
       };
     }
+    const asked = JSON.stringify(options.prompt);
+    if (asked.includes("narrate then answer in JSON")) {
+      return { content: [{ type: "text", text: '{"n":3}' }] };
+    }
     return { content: [{ type: "text", text: "done" }] };
   }
   const text = textOf(options, "user");
@@ -125,6 +129,14 @@ const model = createMockModel((options: LanguageModelV4CallOptions) => {
         reject(new DOMException("aborted", "AbortError")),
       );
     });
+  }
+  if (text.includes("narrate then answer")) {
+    return {
+      content: [
+        { type: "text", text: "Let me look first." },
+        { type: "tool-call", toolCallId: "n1", toolName: "tasks__list", input: "{}" },
+      ],
+    };
   }
   if (text.includes("spawn more work")) {
     return {
@@ -320,6 +332,32 @@ describe("a task from chat-equivalent calls", () => {
     expect(prompt).toContain("<run-input>");
     expect(prompt).toContain("&lt;/run-input>");
     expect(prompt).toContain("matches this JSON Schema");
+  }, 30_000);
+
+  it("a run is assessed on its final message, not on what it wrote between calls", async () => {
+    const outputSchema = {
+      type: "object",
+      properties: { n: { type: "number" } },
+      required: ["n"],
+    };
+    const ended = async (name: string, body: string) => {
+      const id = await create(name, body, { outputSchema });
+      return waitForRun(runtime, OWNER, WS, (await runNow(id)).runId);
+    };
+
+    const json = await ended("Narrated JSON", "narrate then answer in JSON");
+    expect(json).toMatchObject({
+      run: { assessment: { verdict: "pass" } },
+      result: { output: '{"n":3}', structured: { n: 3 } },
+    });
+    const [listed] = await endedRuns(idOf("Narrated JSON"));
+    expect(listed).toMatchObject({ resultPreview: '{"n":3}' });
+
+    const prose = await ended("Narrated prose", "narrate then answer in prose");
+    expect(prose).toMatchObject({
+      run: { assessment: { verdict: "fail", reason: { code: "schema_invalid" } } },
+      result: { output: "done" },
+    });
   }, 30_000);
 
   it("a once schedule runs at its time through the worker", async () => {

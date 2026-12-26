@@ -79,6 +79,105 @@ describe("run recorder", () => {
     expect(events.filter((e) => e.type === "run.done")).toHaveLength(1);
   });
 
+  describe("the final message's text, apart from the joined output", () => {
+    const endTurn = { stopReason: "end_turn" as const };
+    type Recorder = ReturnType<typeof recorded>["recorder"];
+    const say = (r: Recorder, text: string, messageId?: string) =>
+      r.update({
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text },
+        ...(messageId ? { messageId } : {}),
+      });
+    const lookup = (r: Recorder, id: string, messageId?: string) =>
+      r.callStarting({ id, name: "lookup", input: {} }, messageId);
+    /** A call only the agent's own update reports: it never reached the projection. */
+    const agentCall = (r: Recorder, toolCallId: string) =>
+      r.update({ sessionUpdate: "tool_call", toolCallId, title: "shell" });
+
+    test("an agent that sends message ids: the last message alone", () => {
+      const { recorder } = recorded();
+      say(recorder, "Let me ", "msg_1");
+      say(recorder, "check.", "msg_1");
+      lookup(recorder, "a", "msg_1");
+      say(recorder, '{"n":', "msg_2");
+      say(recorder, "3}", "msg_2");
+      const result = recorder.finish(endTurn, {}, []);
+      expect(result.finalText).toBe('{"n":3}');
+      expect(result.output).toBe('Let me check.\n\n{"n":3}');
+    });
+
+    test("an agent that sends none: the text after the last call", () => {
+      const { recorder } = recorded();
+      say(recorder, "Let me ");
+      say(recorder, "check.");
+      lookup(recorder, "a");
+      say(recorder, '{"n":');
+      say(recorder, "3}");
+      const result = recorder.finish(endTurn, {}, []);
+      expect(result.finalText).toBe('{"n":3}');
+      expect(result.output).toBe('Let me check.\n\n{"n":3}');
+    });
+
+    test("a call that never reached the projection ends a message too", () => {
+      const withIds = recorded().recorder;
+      say(withIds, "Let me check.", "msg_1");
+      say(withIds, "{}", "msg_2");
+      expect(withIds.finish(endTurn, {}, []).finalText).toBe("{}");
+
+      const { events, recorder } = recorded();
+      say(recorder, "Let me check.");
+      agentCall(recorder, "sh_1");
+      say(recorder, "{}");
+      expect(recorder.finish(endTurn, {}, []).finalText).toBe("{}");
+      // The transcript is cut only by a call it records.
+      expect(events.filter((e) => e.type === "llm.done")).toHaveLength(1);
+    });
+
+    test("text a call overtook stays with the message that wrote it", () => {
+      const withIds = recorded().recorder;
+      say(withIds, "Let me ", "msg_1");
+      lookup(withIds, "a", "msg_1");
+      say(withIds, "check.", "msg_1");
+      expect(withIds.finish(endTurn, {}, []).finalText).toBe("Let me check.");
+
+      const without = recorded().recorder;
+      lookup(without, "a");
+      say(without, "Let me check.");
+      agentCall(without, "a");
+      say(without, "{}");
+      expect(without.finish(endTurn, {}, []).finalText).toBe("{}");
+    });
+
+    test("a turn that ends on a call, or on a blank message, keeps the last text written", () => {
+      const limited = recorded().recorder;
+      say(limited, "Found two so far.", "msg_1");
+      lookup(limited, "a", "msg_1");
+      lookup(limited, "b", "msg_2");
+      expect(limited.finish(endTurn, { stopReason: "max_iterations" }, []).finalText).toBe(
+        "Found two so far.",
+      );
+
+      const refused = recorded().recorder;
+      say(refused, "Found two so far.");
+      lookup(refused, "a");
+      expect(refused.stopped({ stopReason: "spend_limit" }, {}, []).finalText).toBe(
+        "Found two so far.",
+      );
+
+      const blank = recorded().recorder;
+      say(blank, "The report.");
+      lookup(blank, "a");
+      say(blank, "\n");
+      expect(blank.finish(endTurn, {}, []).finalText).toBe("The report.");
+    });
+
+    test("a turn with no text has none", () => {
+      const { recorder } = recorded();
+      lookup(recorder, "a", "msg_1");
+      expect(recorder.finish(endTurn, {}, []).finalText).toBe("");
+    });
+  });
+
   describe("calls one model message made", () => {
     const SIGNATURE = { anthropic: { signature: "sig_1" } };
     const call = (id: string) => ({ id, name: "lookup", input: { q: id } });
@@ -430,6 +529,18 @@ describe("run recorder", () => {
       "up.",
     ]);
     expect(result.output).toBe("First. \n\nChecking.\n\nDone.");
+    expect(result.finalText).toBe("Done.");
+  });
+
+  test("text blocks reasoning divides are one final message, joined by a blank line", () => {
+    const { recorder } = recorded();
+    recorder.update(message("First."));
+    recorder.update(thought("Hm."));
+    recorder.update(thought("", signature));
+    recorder.update(message("Second."));
+    const result = recorder.finish({ stopReason: "end_turn" }, {}, []);
+    expect(result.finalText).toBe("First.\n\nSecond.");
+    expect(result.finalText).toBe(result.output);
   });
 
   test("records redacted thinking, closed with no text, as reasoning with empty text", () => {

@@ -286,6 +286,36 @@ describe("runtime.executeTask", () => {
     expect(convo).toBeNull();
   });
 
+  it("a task's output is its final message; the same turn in chat replies with every message", async () => {
+    const probe = buildProbeSource();
+    await probe.source.start();
+    const turn = [
+      {
+        text: "Let me check.",
+        toolCalls: [{ toolCallId: "call_1", toolName: "probe__ping", input: "{}" }],
+      },
+      { text: '{"n":3}' },
+    ];
+    runtime = await bootRuntime({ responses: [...turn, ...turn] });
+    await provisionWorkspaces(runtime);
+    (await runtime.ensureWorkspaceRegistry(SHARED_WS_ID)).addSource(probe.source);
+    const identity = makeIdentity({ id: TEST_USER_ID, displayName: TEST_USER_DISPLAY });
+
+    const task = await runtime.executeTask({
+      prompt: "count them",
+      identity,
+      workspaceId: SHARED_WS_ID,
+    });
+    expect(task.output).toBe('{"n":3}');
+
+    const chat = await runtime.chat({
+      message: "count them",
+      identity,
+      workspaceId: SHARED_WS_ID,
+    });
+    expect(chat.response).toBe('Let me check.\n\n{"n":3}');
+  });
+
   it("with workspaceId set, focused workspace's tools are surfaced", async () => {
     const probe = buildProbeSource();
     await probe.source.start();
