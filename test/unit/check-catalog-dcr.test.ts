@@ -85,26 +85,31 @@ describe("check-catalog-dcr checkEntry at /authorize", () => {
   } as Parameters<typeof checkEntry>[0];
 
   /** A vendor whose discovery and registration succeed; `authorize` answers /authorize. */
-  function vendor(authorize: (url: URL) => Response, root?: () => Response): typeof fetch {
-    return (async (input: string | URL | Request) => {
+  function vendor(
+    authorize: (url: URL) => Response,
+    root?: (init?: RequestInit) => Response,
+  ): typeof fetch {
+    return (async (input: string | URL | Request, init?: RequestInit) => {
       const url = new URL(input instanceof Request ? input.url : input.toString());
       if (url.pathname === "/.well-known/oauth-authorization-server") {
         return Response.json(asMetadata("https://mcp.example.com"));
       }
       if (url.pathname === "/register") return Response.json({ client_id: "probe-client" });
       if (url.pathname === "/authorize") return authorize(url);
-      if (url.pathname === "/" && root) return root();
+      if (url.pathname === "/" && root) return root(init);
       if (url.pathname === "/mcp") return new Response(null, { status: 401 });
       return new Response("not found", { status: 404 });
     }) as typeof fetch;
   }
 
   const SHELL = "<!doctype html><title>App</title><app-root></app-root>";
+  const html = (body: string, status = 200) =>
+    new Response(body, { status, headers: { "content-type": "text/html; charset=utf-8" } });
 
   test("a 404 serving the origin's own app shell passes, marked unverified", async () => {
     globalThis.fetch = vendor(
-      () => new Response(SHELL, { status: 404 }),
-      () => new Response(SHELL),
+      () => html(SHELL, 404),
+      () => html(SHELL),
     );
     const r = await checkEntry(entry, REDIRECT);
     expect(r.pass).toBe(true);
@@ -119,8 +124,29 @@ describe("check-catalog-dcr checkEntry at /authorize", () => {
     ["a 400 whose body matches the root document", 400, SHELL, 200],
   ])("%s still fails", async (_label, status, body, rootStatus) => {
     globalThis.fetch = vendor(
-      () => new Response(body, { status }),
-      () => new Response(SHELL, { status: rootStatus }),
+      () => html(body, status),
+      () => html(SHELL, rootStatus),
+    );
+    const r = await checkEntry(entry, REDIRECT);
+    expect(r.pass).toBe(false);
+  });
+
+  test("a 404 JSON error the root answers identically still fails", async () => {
+    globalThis.fetch = vendor(
+      () => Response.json({ error: "invalid_client" }, { status: 404 }),
+      () => Response.json({ error: "invalid_client" }),
+    );
+    const r = await checkEntry(entry, REDIRECT);
+    expect(r.pass).toBe(false);
+  });
+
+  test("a 404 matching only the page the root redirects to still fails", async () => {
+    globalThis.fetch = vendor(
+      () => html(SHELL, 404),
+      (init) =>
+        init?.redirect === "manual"
+          ? new Response(null, { status: 302, headers: { location: "https://other.example/" } })
+          : html(SHELL),
     );
     const r = await checkEntry(entry, REDIRECT);
     expect(r.pass).toBe(false);

@@ -319,13 +319,16 @@ export function isBotChallenge(res: Response): boolean {
  * Whether a 404 at /authorize is a single-page app's shell rather than a missing page
  * or a rejection. A static host that answers a client-side route with its fallback
  * document can keep the 404 status, and a browser renders the route all the same. The
- * test is that the body is the document the origin serves at `/`. The app judges the
- * client and redirect URI in the browser, so the probe cannot see its answer.
+ * test is that the body is HTML and is the document the origin itself serves at `/`:
+ * an API can answer every path with one error body, and a redirect from `/` can lead
+ * to another origin's page. The app judges the client and redirect URI in the browser,
+ * so the probe cannot see its answer.
  */
-async function isAppShell(status: number, body: string, authorizeUrl: URL): Promise<boolean> {
-  if (status !== 404 || body === "") return false;
+async function isAppShell(res: Response, body: string, authorizeUrl: URL): Promise<boolean> {
+  if (res.status !== 404 || body === "") return false;
+  if (!res.headers.get("content-type")?.toLowerCase().startsWith("text/html")) return false;
   try {
-    const root = await timedFetch(new URL("/", authorizeUrl));
+    const root = await timedFetch(new URL("/", authorizeUrl), { redirect: "manual" });
     return root.ok && (await root.text()) === body;
   } catch {
     return false;
@@ -543,7 +546,7 @@ async function probeAuthorize(
     // is the step most allowlists check.
     if (isBotChallenge(res)) return { ok: true, unobserved: "is behind a bot challenge" };
     const text = await res.text();
-    if (await isAppShell(res.status, text, url)) {
+    if (await isAppShell(res, text, url)) {
       return { ok: true, unobserved: "is a page rendered in the browser" };
     }
     const body = text.slice(0, 200).replace(/\s+/g, " ").trim();
