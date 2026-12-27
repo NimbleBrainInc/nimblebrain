@@ -85,7 +85,7 @@ describe("check-catalog-dcr checkEntry at /authorize", () => {
   } as Parameters<typeof checkEntry>[0];
 
   /** A vendor whose discovery and registration succeed; `authorize` answers /authorize. */
-  function vendor(authorize: (url: URL) => Response): typeof fetch {
+  function vendor(authorize: (url: URL) => Response, root?: () => Response): typeof fetch {
     return (async (input: string | URL | Request) => {
       const url = new URL(input instanceof Request ? input.url : input.toString());
       if (url.pathname === "/.well-known/oauth-authorization-server") {
@@ -93,10 +93,38 @@ describe("check-catalog-dcr checkEntry at /authorize", () => {
       }
       if (url.pathname === "/register") return Response.json({ client_id: "probe-client" });
       if (url.pathname === "/authorize") return authorize(url);
+      if (url.pathname === "/" && root) return root();
       if (url.pathname === "/mcp") return new Response(null, { status: 401 });
       return new Response("not found", { status: 404 });
     }) as typeof fetch;
   }
+
+  const SHELL = "<!doctype html><title>App</title><app-root></app-root>";
+
+  test("a 404 serving the origin's own app shell passes, marked unverified", async () => {
+    globalThis.fetch = vendor(
+      () => new Response(SHELL, { status: 404 }),
+      () => new Response(SHELL),
+    );
+    const r = await checkEntry(entry, REDIRECT);
+    expect(r.pass).toBe(true);
+    expect(formatStatus(r)).toBe(
+      "⚠ ok (DCR registered; /authorize is a page rendered in the browser, so the redirect check is unverified)",
+    );
+  });
+
+  test.each([
+    ["a 404 whose body is not the origin's root document", 404, "not found", 200],
+    ["a 404 when the root is a 404 with the same body", 404, SHELL, 404],
+    ["a 400 whose body matches the root document", 400, SHELL, 200],
+  ])("%s still fails", async (_label, status, body, rootStatus) => {
+    globalThis.fetch = vendor(
+      () => new Response(body, { status }),
+      () => new Response(SHELL, { status: rootStatus }),
+    );
+    const r = await checkEntry(entry, REDIRECT);
+    expect(r.pass).toBe(false);
+  });
 
   test("a Cloudflare challenge passes, marked unverified", async () => {
     globalThis.fetch = vendor(

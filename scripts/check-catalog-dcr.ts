@@ -33,7 +33,8 @@
  *      URI. It must be from an allowed host."). A successful authorize
  *      probe responds with a redirect (302/303) to the vendor login
  *      flow, or a 200 login page; a 4xx with a "redirect URI" error
- *      string is the trapdoor.
+ *      string is the trapdoor. A page rendered in the browser is
+ *      judged there, not by its status: see `isAppShell`.
  *
  * Steps 4 and 5 are what catch "DCR theater" — vendors that ship the
  * RFC 7591 endpoints but enforce a parallel host allowlist that the
@@ -243,8 +244,8 @@ export async function checkEntry(
   const asMetadata = discovered?.metadata;
 
   // A server that takes a client metadata document: no registration, as
-  // sign-in skips it. The authorize step is the whole check, so a bot
-  // challenge there leaves nothing verified.
+  // sign-in skips it. The authorize step is the whole check, so an answer the
+  // probe cannot observe leaves nothing verified.
   if (
     discovered &&
     clientMetadataUrl &&
@@ -259,9 +260,8 @@ export async function checkEntry(
       return result;
     }
     result.pass = true;
-    if (authResult.challenged) {
-      result.unverified =
-        "/authorize is behind a bot challenge, so the document and redirect check is unverified";
+    if (authResult.unobserved) {
+      result.unverified = `/authorize ${authResult.unobserved}, so the document and redirect check is unverified`;
     }
     return result;
   }
@@ -299,8 +299,8 @@ export async function checkEntry(
   }
 
   result.pass = true;
-  if (authResult.challenged) {
-    result.unverified = "/authorize is behind a bot challenge, so the redirect check is unverified";
+  if (authResult.unobserved) {
+    result.unverified = `/authorize ${authResult.unobserved}, so the redirect check is unverified`;
   }
   return result;
 }
@@ -313,6 +313,23 @@ export async function checkEntry(
  */
 export function isBotChallenge(res: Response): boolean {
   return res.headers.get("cf-mitigated")?.toLowerCase() === "challenge";
+}
+
+/**
+ * Whether a 404 at /authorize is a single-page app's shell rather than a missing page
+ * or a rejection. A static host that answers a client-side route with its fallback
+ * document can keep the 404 status, and a browser renders the route all the same. The
+ * test is that the body is the document the origin serves at `/`. The app judges the
+ * client and redirect URI in the browser, so the probe cannot see its answer.
+ */
+async function isAppShell(status: number, body: string, authorizeUrl: URL): Promise<boolean> {
+  if (status !== 404 || body === "") return false;
+  try {
+    const root = await timedFetch(new URL("/", authorizeUrl));
+    return root.ok && (await root.text()) === body;
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -501,7 +518,7 @@ async function probeAuthorize(
   discovered: Discovered,
   clientId: string,
   redirectUri: string,
-): Promise<{ ok: true; challenged?: boolean } | { ok: false; message: string }> {
+): Promise<{ ok: true; unobserved?: string } | { ok: false; message: string }> {
   try {
     const { authorizationUrl: url } = await startAuthorization(discovered.authorizationServerUrl, {
       metadata: discovered.metadata,
@@ -524,8 +541,12 @@ async function probeAuthorize(
     // The vendor never saw the request, so this is not a rejection. For a
     // registered client, registration already accepted the redirect URI, which
     // is the step most allowlists check.
-    if (isBotChallenge(res)) return { ok: true, challenged: true };
-    const body = (await res.text()).slice(0, 200).replace(/\s+/g, " ").trim();
+    if (isBotChallenge(res)) return { ok: true, unobserved: "is behind a bot challenge" };
+    const text = await res.text();
+    if (await isAppShell(res.status, text, url)) {
+      return { ok: true, unobserved: "is a page rendered in the browser" };
+    }
+    const body = text.slice(0, 200).replace(/\s+/g, " ").trim();
     return { ok: false, message: `HTTP ${res.status}: ${body}` };
   } catch (err) {
     return {
