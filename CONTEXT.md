@@ -450,7 +450,7 @@ Orchestrate over remote MCP:
 - [0022](adr/0022-one-source-type-over-one-transport-union.md) — every source is one `McpSource` over one transport union
 - [0023](adr/0023-client-capability-advertisement.md) — the client advertises `extensions` and nothing it does not serve; `tasks` only as the 2026 extension (amended by 0046, 0050)
 - [0024](adr/0024-private-extensions-live-under-one-reverse-dns-namespace.md) — private extensions live under `ai.nimblebrain/*`, and reuse the spec's schemas (amended by 0055)
-- [0025](adr/0025-hook-declarations-come-from-the-operator-trusted-catalog.md) — hook declarations come from operator-trusted catalog metadata
+- [0025](adr/0025-hook-declarations-come-from-the-operator-trusted-catalog.md) — hook declarations come from operator-trusted catalog metadata (amended by 0091)
 - [0026](adr/0026-a-brokered-provider-owns-auth-and-session-only.md) — a brokered provider owns auth-and-session only, never invocation
 - [0027](adr/0027-persisted-state-names-the-credential-not-the-value.md) — persisted state names *what* credential it needs, never *where* the value lives
 - [0028](adr/0028-two-disjoint-health-loops.md) — two disjoint health loops: process liveness and credential liveness
@@ -478,3 +478,4 @@ Orchestrate over remote MCP:
 - [0086](adr/0086-the-native-engine-is-removed-once-every-installation-runs-a-worker-and-the-ledger-keeps-the-agents-report.md) — the native engine is removed once every installation runs a worker; the ledger keeps the agent's report of each call; a budgeted run is held by its gateway or refused (amends 0082; amended by 0088)
 - [0087](adr/0087-a-tool-names-a-declarative-view-and-the-host-draws-it-with-a-renderer-it-owns.md) — a tool names a declarative view (the A2UI MCP extension) and a renderer the host owns draws it in a sandboxed frame; the model gets the result's text and nothing the view is drawn from
 - [0088](adr/0088-the-runtime-never-calls-a-model-and-its-own-model-work-runs-on-the-worker.md) — the runtime never calls a model: the door's own model work (titles, folds between turns) is an internal run on the default runtime for every runtime, and the native engine is removed in four steps (amends 0082, 0086; proposed)
+- [0091](adr/0091-a-workspace-admin-creates-the-registrations-of-a-labelled-hook.md) — a hook whose catalog route carries `{label}` is labelled: the reconcile mints nothing for it, a workspace admin creates up to ten registrations of it in the Webhooks tab, each with its own URL and rate bucket, deleted with no grace window; every tool a hook declaration names is host-only, by name from the catalog; a registration's settings and secrets are a separate decision (amends 0025; proposed)
