@@ -169,6 +169,28 @@ test("a new task with no tools chosen is refused on the form, and nothing is sen
   await act(async () => root.unmount());
 });
 
+test("a time limit of 30 minutes passes the form and is sent as written: the ceiling is the host's", async () => {
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  await act(async () =>
+    root.render(createElement(editor.TaskEditor, { onSaved: () => {}, onCancel: () => {} })),
+  );
+  const prompt = container.querySelector("textarea") as HTMLTextAreaElement;
+  await act(async () => type(prompt, "Summarize the morning's email."));
+  await act(async () => checkbox(container, "All tools").click());
+  const label = [...container.querySelectorAll("label")].find(
+    (l) => l.textContent === "Time limit (seconds)",
+  );
+  const limit = container.querySelector(`[id="${label?.htmlFor}"]`) as HTMLInputElement;
+  await act(async () => type(limit, "1800"));
+  expect(limit.validity.rangeOverflow).toBe(false);
+  await act(async () => button(container, "Save").click());
+
+  expect(sent.create?.at(-1)?.manifest).toMatchObject({ maxRunDurationMs: 1_800_000 });
+  await act(async () => root.unmount());
+});
+
 test("an edit of the prompt alone still sends the task's tools", async () => {
   stored = { ...DETAIL, allowedTools: ["gmail__*", "files__read"] };
   const container = document.createElement("div");
