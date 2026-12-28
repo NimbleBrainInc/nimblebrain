@@ -77,6 +77,11 @@ describe("resolveRunsConfig", () => {
   it("allows a zero-length queue", () => {
     expect(resolveRunsConfig({ maxQueuedRuns: 0 }).maxQueuedRuns).toBe(0);
   });
+
+  it("accepts a duration ceiling up to 30 minutes and clamps one above it", () => {
+    expect(resolveRunsConfig({ maxRunDurationMs: 1_800_000 }).maxRunDurationMs).toBe(1_800_000);
+    expect(resolveRunsConfig({ maxRunDurationMs: 3_600_000 }).maxRunDurationMs).toBe(1_800_000);
+  });
 });
 
 describe("effectiveRunLimits", () => {
@@ -93,6 +98,14 @@ describe("effectiveRunLimits", () => {
         ceilings,
       ),
     ).toEqual({ maxIterations: 10, maxInputTokens: 50_000, maxRunDurationMs: 60_000 });
+  });
+
+  it("runs a 30-minute task as written only when the operator raised the ceiling", () => {
+    const work = { maxRunDurationMs: 1_800_000 };
+    expect(effectiveRunLimits(work, resolveRunsConfig()).maxRunDurationMs).toBe(600_000);
+    expect(
+      effectiveRunLimits(work, resolveRunsConfig({ maxRunDurationMs: 1_800_000 })).maxRunDurationMs,
+    ).toBe(1_800_000);
   });
 
   it("uses the runtime default for unset iterations and duration, and no input cap", () => {
