@@ -146,13 +146,13 @@ declaration names.**
   lifecycle handlers are withheld the same way today, on the server's own
   marker; these are pinned by the operator's catalog, so a later build of the
   server cannot make one callable.
-- **The `hooks__*` actions are the shell's, and are refused to unattended
-  dispatch by name.** They carry `ui.visibility: ["app"]`, which keeps them out
-  of every listing a model sees. That is not a boundary on its own: an unattended
-  dispatch has no listing, so the unattended policy names them, as it names the
-  connector-management action. Where the identity provider makes every
-  credential first-party, a client that names the source on the MCP endpoint is
-  treated as the shell; that limit is the provider's and is not changed here.
+- **The `hooks__*` actions are the shell's.** They carry
+  `ui.visibility: ["app"]` and require workspace admin. This decision relies on
+  one rule holding everywhere a tool can be called: a tool an agent may not call
+  is reached by no run and by no stored configuration either. Where the
+  identity provider makes every credential first-party, a client that names the
+  source on the MCP endpoint is treated as the shell; that limit is not changed
+  here.
 - **The cap is policy, not configuration.** Ten registrations per labelled hook
   per workspace. Each one is a live credential held outside the platform, and a
   bound on them is a bound on what an admin has to track.
