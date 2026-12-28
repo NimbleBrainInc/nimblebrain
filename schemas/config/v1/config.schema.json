@@ -687,8 +687,8 @@
         "maxRunDurationMs": {
           "type": "integer",
           "minimum": 10000,
-          "maximum": 600000,
-          "description": "Ceiling on one run's wall-clock time, in milliseconds. A task's own maxRunDurationMs above it is lowered to it. Default: 600000 (10 min).",
+          "maximum": 1800000,
+          "description": "Ceiling on one run's wall-clock time, in milliseconds. A task's own maxRunDurationMs above it is lowered to it. Default: 600000 (10 min); at most 1800000 (30 min).",
           "default": 600000
         },
         "retentionDays": {

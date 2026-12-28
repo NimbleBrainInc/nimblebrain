@@ -9,6 +9,7 @@
 ### Added
 
 - A link can open a new chat with a message ready to send: `/w/<workspace>/?ask=<text>` ([docs](https://docs.nimblebrain.ai/using/chat/#link-to-a-chat)).
+- An operator can let one run take up to 30 minutes: `runs.maxRunDurationMs` accepts up to `1800000`. The default stays 10 minutes ([docs](https://docs.nimblebrain.ai/config/nimblebrain-json/#runs)).
 
 ### Fixed
 
@@ -16,6 +17,7 @@
 - A scheduled task run's output, preview and deliveries carry its final message only, so a run that writes between tool calls and ends with valid JSON passes its output schema ([#2560](https://github.com/NimbleBrainInc/nimblebrain/issues/2560)).
 - A scheduled task run stopped at its duration limit keeps the last message it wrote and reads as incomplete, instead of failing with no result.
 - Creating a user under WorkOS adds them to the organization in the role picked and lists them at once, so they can sign in and be added to a workspace; a refusal shows WorkOS's reason ([docs](https://docs.nimblebrain.ai/using/users/#managing-users)).
+- A task run stopped at its duration limit says how long it was allowed, and when the task asked for longer than the installation's ceiling, says both.
 
 ## [0.102.1] - 2026-12-22
 

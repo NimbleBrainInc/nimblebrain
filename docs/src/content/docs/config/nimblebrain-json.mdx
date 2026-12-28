@@ -681,7 +681,7 @@ the first few forever.
 
 ## runs
 
-Guardrails on unattended runs (a [task](/using/tasks)'s runs, and any other run started without a person in the loop): how many the runtime holds in flight and waiting, across every workspace, the most any one run may spend, and how long an ended run is kept. Chat is not affected, except that `maxRunDurationMs` bounds a turn on an external runtime; a conversation is never removed by age.
+Guardrails on unattended runs (a [task](/using/tasks)'s runs, and any other run started without a person in the loop): how many the runtime holds in flight and waiting, across every workspace, the most any one run may spend, and how long an ended run is kept. Chat is not affected, except that `maxRunDurationMs` bounds a turn on a runtime that takes the run's model credential; a conversation is never removed by age.
 
 ```json
 {
@@ -702,7 +702,7 @@ Guardrails on unattended runs (a [task](/using/tasks)'s runs, and any other run 
 | `maxQueuedRuns` | `integer` | `50` | Runs held waiting in memory for a slot, for a caller that waits at the door itself; task runs wait on the work queue and are not counted. A freed slot goes to the waiting run whose workspace holds the fewest slots, oldest first among equals. `0` refuses at the limit. Range: 0--1000. |
 | `maxRunIterations` | `integer` | `50` | Ceiling on one run's agentic iterations. Range: 1--50. |
 | `maxRunInputTokens` | `integer` | none | Ceiling on one run's input tokens, summed over every model call. Unset, there is no ceiling. Range: 1,000--100,000,000. The cap needs `execution.modelGateway` and a default runtime that takes the run's model credential (nimblebrain-agent), and the runtime refuses to start without them. |
-| `maxRunDurationMs` | `integer` (ms) | `600000` | Ceiling on one run's wall-clock time. Range: 10,000--600,000. A chat turn on an external runtime is held to it too, since its model credential lasts no longer. |
+| `maxRunDurationMs` | `integer` (ms) | `600000` | Ceiling on one run's wall-clock time. Range: 10,000--1,800,000 (30 minutes). A task that asks for longer than the ceiling is stopped at the ceiling. An unattended run holds one of the `maxConcurrentRuns` slots for as long as it lasts, so raise the two together. A chat turn on a runtime that takes the run's model credential (nimblebrain-agent) is held to the ceiling too. |
 | `retentionDays` | `integer` | `180` | Days an ended run is kept. Once it ended longer ago, its record, result and idempotency key are deleted, and a one-off task is deleted with its last run. Range: 1--36500; a value outside it fails validation at boot. There is no "forever" value: use the top of the range. A period under 30 days shortens the default window of `tasks__stats`, which reads the last 30 days of runs. |
 
 The three per-run ceilings apply when a run starts, so they cover every task however it was written. A cap a task sets above its ceiling is lowered to it; one it leaves unset takes the runtime default (the chat `maxIterations` for iterations, 120 seconds for duration) held to the ceiling. Input tokens have no runtime default: a task with no `maxInputTokens` runs under `maxRunInputTokens` when it is set, and with no input-token cap when it is not.

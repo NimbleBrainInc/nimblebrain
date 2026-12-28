@@ -55,18 +55,20 @@ export const DEFAULT_RETENTION_DAYS = 180;
 
 /**
  * The range each key is clamped to, except `retentionDays`, which is never
- * clamped (see {@link resolveRunsConfig}). The iteration and duration ceilings
- * default to the top of the range a work spec's limits may name, so work runs
- * as written unless an operator lowers the ceiling. The input-token ceiling has
- * no default, and its range reaches well past what work may name so an
- * operator can set one that admits the large runs uncapped work makes.
+ * clamped (see {@link resolveRunsConfig}). The iteration ceiling defaults to
+ * the top of its range, so work runs as written unless an operator lowers it.
+ * The duration ceiling defaults below the top of its range: a run holds an
+ * admission slot and a model credential for as long as it lasts, so a longer
+ * one is the operator's to allow. The input-token ceiling has no default, and
+ * its range reaches well past what work may name so an operator can set one
+ * that admits the large runs uncapped work makes.
  */
 export const RUNS_CONFIG_BOUNDS: Record<keyof RunsConfig, { min: number; max: number }> = {
   maxConcurrentRuns: { min: 1, max: 100 },
   maxQueuedRuns: { min: 0, max: 1000 },
   maxRunIterations: { min: 1, max: MAX_ITERATIONS },
   maxRunInputTokens: { min: 1_000, max: 100_000_000 },
-  maxRunDurationMs: { min: 10_000, max: 600_000 },
+  maxRunDurationMs: { min: 10_000, max: 1_800_000 },
   retentionDays: { min: 1, max: 36_500 },
 };
 

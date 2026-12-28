@@ -450,7 +450,6 @@ function Limits({ d, set }: { d: EditorDraft; set: Patch }) {
             className="inline-edit-input"
             type="number"
             min={10}
-            max={600}
             value={d.maxRunDurationSec}
             placeholder="120"
             onChange={(e) => set({ maxRunDurationSec: e.target.value })}
