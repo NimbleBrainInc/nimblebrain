@@ -7,6 +7,9 @@
  * the code with the cookie's verifier, and clears the cookie on every answer.
  * A callback URL opened in any other browser carries no cookie and is refused,
  * and the server keeps no per-flow state, so any process can finish a flow.
+ *
+ * The cookie also holds the page the person asked for, so signing in returns there.
+ * Anyone can write the authorize URL, so only a page of this app is ever kept.
  */
 
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
@@ -262,5 +265,88 @@ describe("GET /v1/auth/callback", () => {
 
     expect(res.headers.get("location")).toBe(APP);
     expect(exchanges).toHaveLength(1);
+  });
+});
+
+describe("returning to the page that was asked for", () => {
+  const PAGE = "/w/0079/notifications?item=a%20b&tab=1";
+  const authorizeFor = (provider: IdentityProvider, page: string, host = ORIGIN) =>
+    authorize(provider, `${host}/v1/auth/authorize?return_to=${encodeURIComponent(page)}`);
+  const landingFor = async (page: string) => {
+    const { provider } = makeProvider();
+    const begin = await authorizeFor(provider, page);
+    return (await callback(provider, stateOf(begin), flowCookie(begin))).headers.get("location");
+  };
+
+  test("signs in and lands on it, telling the identity provider nothing of it", async () => {
+    const { provider } = makeProvider();
+    const begin = await authorizeFor(provider, PAGE);
+    expect(begin.headers.get("location")).not.toContain("notifications");
+
+    const res = await callback(provider, stateOf(begin), flowCookie(begin));
+    expect(res.headers.get("location")).toBe(`${APP}${PAGE}`);
+    expectFlowCleared(res);
+  });
+
+  test("survives the redirect from another host to the canonical one", async () => {
+    const { provider } = makeProvider();
+    const hop = await authorizeFor(provider, PAGE, "https://other.example.org");
+    const next = hop.headers.get("location") ?? "";
+    expect(new URL(next).origin).toBe(ORIGIN);
+
+    const begin = await authorize(provider, next);
+    const res = await callback(provider, stateOf(begin), flowCookie(begin));
+    expect(res.headers.get("location")).toBe(`${APP}${PAGE}`);
+  });
+
+  test("a failed exchange lands there too, marked, so trying again still leads there", async () => {
+    const { provider } = makeProvider(true);
+    const begin = await authorizeFor(provider, "/w/0079/?ask=hello");
+    const res = await callback(provider, stateOf(begin), flowCookie(begin));
+    expect(res.headers.get("location")).toBe(`${APP}/w/0079/?ask=hello&error=auth_failed`);
+    expectNoSession(res);
+    expectFlowCleared(res);
+  });
+
+  test("a flow that does not match lands on the root", async () => {
+    const { provider } = makeProvider();
+    const mine = await authorizeFor(provider, PAGE);
+    const theirs = await authorizeFor(provider, PAGE);
+    const res = await callback(provider, stateOf(theirs), flowCookie(mine));
+    expect(res.headers.get("location")).toBe(`${APP}?error=auth_failed`);
+  });
+
+  for (const page of [
+    "https://evil.example/x",
+    "//evil.example/x",
+    "/\\evil.example/x",
+    "\\\\evil.example/x",
+    "/\t/evil.example/x",
+    "javascript:alert(1)",
+    "w/0079",
+    "",
+    "/",
+    "/v1/auth/authorize?return_to=/v1/auth/authorize",
+    "/w/../v1/auth/authorize",
+    `/w/0079/?ask=${"x".repeat(2048)}`,
+  ]) {
+    test(`${JSON.stringify(page.slice(0, 40))} is not a page to return to`, async () => {
+      expect(await landingFor(page)).toBe(APP);
+    });
+  }
+
+  // Resolves to a path that starts with `//`, which alone would name another host.
+  test("a path that normalizes to a double slash stays on this origin", async () => {
+    const landing = new URL((await landingFor("/.//evil.example/x")) ?? "");
+    expect(landing.origin).toBe(APP);
+  });
+
+  test("the longest page kept fits a browser's cookie limit", async () => {
+    const { provider } = makeProvider();
+    const page = `/w/0079/?ask=${"x".repeat(2048 - "/w/0079/?ask=".length)}`;
+    const begin = await authorizeFor(provider, page);
+    expect(begin.headers.getSetCookie()[0].length).toBeLessThan(4096);
+    const res = await callback(provider, stateOf(begin), flowCookie(begin));
+    expect(res.headers.get("location")).toBe(`${APP}${page}`);
   });
 });

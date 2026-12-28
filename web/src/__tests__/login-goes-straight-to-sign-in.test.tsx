@@ -146,4 +146,27 @@ describe("Login", () => {
     expect(view.navigated).toEqual([]);
     expect(view.text()).toContain("Connecting");
   });
+
+  const signInFor = (page: string) => `${SIGN_IN_PATH}?${new URLSearchParams({ return_to: page })}`;
+
+  test("aDeepLink_isNamedToSignIn_soItComesBackThere", async () => {
+    window.history.replaceState({}, "", "/w/0079/?ask=what%27s%20next%3F&tab=1#top");
+    bootstrapAnswers(401);
+    const view = await mount();
+    expect(view.navigated).toEqual([signInFor("/w/0079/?ask=what%27s%20next%3F&tab=1")]);
+    const sent = new URL(view.navigated[0] ?? "", "https://app.example").searchParams;
+    expect(sent.get("return_to")).toBe("/w/0079/?ask=what%27s%20next%3F&tab=1");
+  });
+
+  test("failedSignIn_keepsThePage_andTryAgainLeadsBackToIt", async () => {
+    window.history.replaceState({}, "", "/w/0079/?ask=hello&error=auth_failed#top");
+    bootstrapAnswers(401);
+    const view = await mount();
+    expect(view.navigated).toEqual([]);
+    expect(window.location.search).toBe("?ask=hello");
+    expect(window.location.hash).toBe("#top");
+
+    await act(async () => container?.querySelector("button")?.click());
+    expect(view.navigated).toEqual([signInFor("/w/0079/?ask=hello")]);
+  });
 });

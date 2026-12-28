@@ -806,6 +806,14 @@ export function App() {
     resetTelemetry();
   }, []);
 
+  // A sign-out the person asked for ends their visit, so the next sign-in, perhaps
+  // someone else's, starts at `/`. A session that ran out goes through
+  // `handleLogout` alone and comes back to the page it was on.
+  const handleSignOut = useCallback(async () => {
+    await handleLogout();
+    window.history.replaceState({}, "", "/");
+  }, [handleLogout]);
+
   const initFromBootstrap = useCallback(
     (data: BootstrapResponse) => {
       setAuthToken("__cookie__");
@@ -825,7 +833,8 @@ export function App() {
 
   // Single auth check: try bootstrap. Authenticated → render app. Not → show login.
   // Bootstrap carries no workspace hint — the focused workspace is owned by
-  // the URL (`/w/:slug`), and login lands on `/`, which opens a workspace.
+  // the URL (`/w/:slug`), and login lands on the page that was asked for, or on
+  // `/`, which opens a workspace.
   useEffect(() => {
     let cancelled = false;
     probeBootstrap().then((result) => {
@@ -847,7 +856,7 @@ export function App() {
   else
     screen = (
       <BrowserRouter>
-        <AuthenticatedApp token="__cookie__" onLogout={handleLogout} bootstrap={bootstrap} />
+        <AuthenticatedApp token="__cookie__" onLogout={handleSignOut} bootstrap={bootstrap} />
       </BrowserRouter>
     );
 
