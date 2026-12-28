@@ -41,6 +41,19 @@ interface SpySource extends ToolSource {
   calls: SpyCall[];
 }
 
+/** What a spy source lists when a test names no tools: one of each name these tests call. */
+const SPY_TOOLS = ["search", "create", "list", "read", "send"];
+
+function spyTool(name: string, meta?: Record<string, unknown>): Tool {
+  return {
+    name,
+    description: "",
+    inputSchema: { type: "object", properties: {} },
+    source: "test",
+    ...(meta ? { meta } : {}),
+  };
+}
+
 function makeSpySource(
   name: string,
   opts: {
@@ -58,7 +71,7 @@ function makeSpySource(
     async start(): Promise<void> {},
     async stop(): Promise<void> {},
     async tools(): Promise<Tool[]> {
-      return opts.tools ?? [];
+      return opts.tools ?? SPY_TOOLS.map((tool) => spyTool(`${name}__${tool}`));
     },
     async execute(toolName: string, input: Record<string, unknown>): Promise<ToolResult> {
       calls.push({ toolName, input, context: getRequestContext() });
@@ -248,8 +261,10 @@ describe("dispatchUnattended — the unattended subtraction", () => {
     expect(skills.calls.map((c) => c.toolName)).toEqual(["read"]);
   });
 
-  test("denies nb__manage_connectors", async () => {
-    const nb = makeSpySource("nb");
+  test("denies nb__manage_connectors, which only the shell calls", async () => {
+    const nb = makeSpySource("nb", {
+      tools: [spyTool("nb__manage_connectors", { ui: { visibility: ["app"] } })],
+    });
     const runtime = makeStubRuntime({
       workDir,
       members: [PRINCIPAL],
@@ -510,20 +525,11 @@ describe("dispatchUnattended — a call that goes through", () => {
     expect(crm.calls[0]?.context?.identity?.id).toBe(PRINCIPAL);
   });
 
-  // The annotation hides a tool from every listing; it has never made one
-  // uncallable, and this door does not change that. Only the unattended policy
-  // decides what may be named.
-  test("an app-only tool is still callable by name", async () => {
+  // A run's calls are held to its listing before they reach the router. A
+  // dispatch has no listing, so the router asks the routed source itself.
+  test("refuses a tool only its app's view calls, and it never reaches the source", async () => {
     const hooks = makeSpySource("hooks", {
-      tools: [
-        {
-          name: "hooks__list_webhooks",
-          description: "",
-          inputSchema: { type: "object", properties: {} },
-          source: "test",
-          meta: { ui: { visibility: ["app"] } },
-        },
-      ],
+      tools: [spyTool("hooks__list_webhooks", { ui: { visibility: ["app"] } })],
     });
     const runtime = makeStubRuntime({
       workDir,
@@ -533,8 +539,60 @@ describe("dispatchUnattended — a call that goes through", () => {
 
     const res = await call(runtime, "hooks__list_webhooks");
 
+    expect(res.outcome).toBe("denied");
+    expect(res.classification).toBe("tool_not_allowed");
+    expect(hooks.calls).toHaveLength(0);
+  });
+
+  test("dispatches a tool that is callable by an agent and by its view", async () => {
+    const crm = makeSpySource("crm", {
+      tools: [spyTool("crm__search", { ui: { visibility: ["model", "app"] } })],
+    });
+    const runtime = makeStubRuntime({
+      workDir,
+      members: [PRINCIPAL],
+      registries: new Map([[WS, [crm]]]),
+    });
+
+    const res = await call(runtime, "crm__search");
+
     expect(res.outcome).toBe("ok");
-    expect(hooks.calls).toHaveLength(1);
+    expect(crm.calls).toHaveLength(1);
+  });
+
+  // Not a denial: a source that is restarting lists nothing for a moment, and
+  // a delivery that was owed must be tried again.
+  test("reports a tool its source does not list as an error, and does not call it", async () => {
+    const crm = makeSpySource("crm", { tools: [] });
+    const runtime = makeStubRuntime({
+      workDir,
+      members: [PRINCIPAL],
+      registries: new Map([[WS, [crm]]]),
+    });
+
+    const res = await call(runtime, "crm__search");
+
+    expect(res.outcome).toBe("error");
+    expect(res.classification).toBe("tool_error");
+    expect(crm.calls).toHaveLength(0);
+  });
+
+  test("reports a source that cannot list its tools as an error, and does not call it", async () => {
+    const crm = makeSpySource("crm");
+    crm.tools = async () => {
+      throw new Error("not connected");
+    };
+    const runtime = makeStubRuntime({
+      workDir,
+      members: [PRINCIPAL],
+      registries: new Map([[WS, [crm]]]),
+    });
+
+    const res = await call(runtime, "crm__search");
+
+    expect(res.outcome).toBe("error");
+    expect(res.classification).toBe("tool_error");
+    expect(crm.calls).toHaveLength(0);
   });
 });
 

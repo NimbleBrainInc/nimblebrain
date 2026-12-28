@@ -106,8 +106,17 @@ function slackSource(): ToolSource {
     name: "slack",
     async start(): Promise<void> {},
     async stop(): Promise<void> {},
+    // The door reads a tool's visibility from its source's listing, so a source
+    // lists what it serves.
     async tools(): Promise<Tool[]> {
-      return [];
+      return [
+        {
+          name: "slack__send_message",
+          description: "",
+          inputSchema: { type: "object", properties: {} },
+          source: "slack",
+        },
+      ];
     },
     async execute(toolName: string, input: Record<string, unknown>): Promise<ToolResult> {
       slackCalls.push({ toolName, input });

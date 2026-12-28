@@ -43,7 +43,13 @@ import type { AdminToolCaller } from "../permissions/admin-tools.ts";
 import { assertToolAllowed } from "../permissions/assert-tool-allowed.ts";
 import type { PermissionOwner } from "../permissions/permission-store.ts";
 import { textContent } from "../run/content-helpers.ts";
-import type { ToolCall, ToolResult, ToolRouter, ToolSchema } from "../run/types.ts";
+import {
+  isAgentCallable,
+  type ToolCall,
+  type ToolResult,
+  type ToolRouter,
+  type ToolSchema,
+} from "../run/types.ts";
 import { splitInnerToolName } from "../util/tool-name.ts";
 import {
   getRequestContext,
@@ -151,6 +157,12 @@ function buildPerCallContext(
   };
 }
 
+/**
+ * The refusal code on a dispatch's call to a tool no agent may call: one whose
+ * `ui.visibility` lacks `"model"`. The unattended door reads it as a denial.
+ */
+export const NOT_AGENT_CALLABLE = "tool_not_agent_callable";
+
 export class IdentityToolRouter implements ToolRouter {
   private readonly identityId: string;
   private readonly workspaceId: string;
@@ -248,6 +260,9 @@ export class IdentityToolRouter implements ToolRouter {
     // grammar every door shares (`src/util/tool-name.ts`).
     const { sourcePrefix, bareToolName } = splitInnerToolName(routed.toolName);
 
+    const notCallable = await this.dispatchVisibilityDenial(routed, call.name);
+    if (notCallable) return notCallable;
+
     const denied =
       (await this.connectorPermissionDenial(routed, sourcePrefix, bareToolName)) ??
       (await this.connectorAdminDenial(routed, sourcePrefix, bareToolName, call.input));
@@ -260,6 +275,58 @@ export class IdentityToolRouter implements ToolRouter {
     return runWithRequestContext(perCallCtx, () =>
       routed.source.execute(bareToolName, call.input, signal),
     );
+  }
+
+  /**
+   * A dispatch's half of tool visibility (`toolVisibility`, `src/run/types.ts`):
+   * refuse a tool whose visibility lacks `"model"`, or that the routed source
+   * does not list, before any gate runs and before the source is called.
+   *
+   * A run needs no check here. Its calls were held to its own listing before
+   * they reached this router (`src/execution/tool-projection.ts`). A dispatch
+   * builds no listing and names its tool from stored configuration, so this is
+   * the one place its tool's visibility can be read. The listing is the routed
+   * source's, as it is at the `/mcp` door (`assertAgentMayCall`).
+   *
+   * The two refusals differ on purpose. A listed tool that only its app's view
+   * calls is a denial: nothing changes until the configuration does. A tool the
+   * source does not list, or a source that cannot list, is an error without a
+   * refusal code, so the caller's retry policy applies: a source that is
+   * restarting lists nothing for a moment, and that must not end a delivery.
+   */
+  private async dispatchVisibilityDenial(
+    routed: RoutedToolCall,
+    name: string,
+  ): Promise<ToolResult | null> {
+    if (this.caller !== "dispatch") return null;
+    let listed: Awaited<ReturnType<RoutedToolCall["source"]["tools"]>>;
+    try {
+      listed = await routed.source.tools();
+    } catch {
+      return {
+        content: textContent(
+          `${name} was not called: its server could not list its tools, so who may call it cannot be read.`,
+        ),
+        isError: true,
+      };
+    }
+    const tool = listed.find((t) => t.name === routed.toolName);
+    if (tool === undefined) {
+      return {
+        content: textContent(
+          `${name} was not called: its server does not list it, so who may call it cannot be read.`,
+        ),
+        isError: true,
+      };
+    }
+    if (isAgentCallable(tool)) return null;
+    return {
+      content: textContent(
+        `${name} is called only by its app's view. It cannot be called unattended.`,
+      ),
+      isError: true,
+      structuredContent: { error: NOT_AGENT_CALLABLE },
+    };
   }
 
   /**
