@@ -54,6 +54,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ValidateFunction } from "ajv/dist/2020";
+import { recordTaskRun, type TaskRunStatus } from "../api/metrics.ts";
 import type { EffectiveRunLimits } from "../config/runs.ts";
 import { AgentConnectionLostError } from "../execution/acp/connection-lost.ts";
 import { AgentRuntimeError } from "../execution/agent-runtime-error.ts";
@@ -414,6 +415,37 @@ function doorTrigger(trigger: WorkSpec["trigger"]): TaskRequest["trigger"] {
   if (trigger === "manual") return "manual";
   if (trigger === "event") return "event";
   return "schedule";
+}
+
+/** `not_started` codes that mean the run never had its turn, not that it failed. */
+const NOT_STARTED_SKIPS = new Set([
+  "exclusive_busy",
+  "spend_limit",
+  "consent_missing",
+  "membership_revoked",
+]);
+
+/** How an ended run counts in `nb_task_runs_total`, read from how it stopped. */
+export function runStatus(
+  outcome: Pick<RunOutcome, "stopReason" | "error" | "usage">,
+): TaskRunStatus {
+  switch (outcome.stopReason) {
+    case "complete":
+      return "success";
+    case "cancelled":
+      return "cancelled";
+    case "timeout":
+      return "timeout";
+    case "not_started":
+      return NOT_STARTED_SKIPS.has(outcome.error?.code ?? "") ? "skipped" : "failure";
+    case "spend_limit":
+      // A spend stop before the first model call never ran.
+      return outcome.usage.inputTokens > 0 || outcome.usage.outputTokens > 0
+        ? "failure"
+        : "skipped";
+    default:
+      return "failure";
+  }
 }
 
 /** A run refused before its first model call. */
@@ -981,7 +1013,8 @@ export function createRunWorker(deps: RunWorkerDeps): RunWorker {
     const runId = typeof named === "string" ? named : undefined;
     if (runId) {
       const outcome = notStarted("work_invalid", false, why);
-      if ((await endRun(workspaceId, runId, claim.token, outcome)) === null) {
+      // Work the host refused whole names no trigger it can trust.
+      if ((await endRun(workspaceId, runId, claim.token, outcome, {})) === null) {
         // The next claim's `begin_run` answers it interrupted, and the host closes it then.
         await settle(claim, endPendingRetryAt(), "end_run was not acknowledged");
         return null;
@@ -1062,7 +1095,10 @@ export function createRunWorker(deps: RunWorkerDeps): RunWorker {
     answer: Extract<BeginAnswer, { decision: "run" }>,
     run: { outcome: RunOutcome; ownerId?: string },
   ): Promise<void> {
-    const notices = await endRun(workspaceId, answer.runId, claim.token, run.outcome);
+    const notices = await endRun(workspaceId, answer.runId, claim.token, run.outcome, {
+      taskId: answer.taskId,
+      trigger: answer.work.trigger,
+    });
     if (notices === null) {
       // The next claim's `begin_run` answers it interrupted, and the host closes it then.
       await settle(claim, endPendingRetryAt(), "end_run was not acknowledged");
@@ -1438,12 +1474,16 @@ export function createRunWorker(deps: RunWorkerDeps): RunWorker {
 
   // ── End ────────────────────────────────────────────────────────────────────
 
-  /** Report a run's end; its notices, or null when no attempt was acknowledged. */
+  /**
+   * Report a run's end; its notices, or null when no attempt was acknowledged. An end the
+   * implementation recorded is counted, once, as the outcome it was sent.
+   */
   async function endRun(
     workspaceId: string,
     runId: string,
     token: number,
     outcome: RunOutcome,
+    about: { taskId?: string; trigger?: string },
   ): Promise<RunNotice[] | null> {
     let sent = outcome;
     if (!outcomeValid(sent)) {
@@ -1455,20 +1495,52 @@ export function createRunWorker(deps: RunWorkerDeps): RunWorker {
     }
     for (const wait of [...END_RUN_RETRY_MS, undefined]) {
       const answer = await sendEnd(workspaceId, runId, token, sent);
-      if (answer !== "retry") return answer;
+      if (answer !== "retry") {
+        if (answer.recorded) countEnd(workspaceId, runId, sent, about);
+        return answer.notices;
+      }
       if (wait === undefined || stopped) return null;
       await new Promise((resolve) => setTimeout(resolve, wait));
     }
     return null;
   }
 
-  /** One `end_run`: its notices, or `retry` when it may land on another attempt. */
+  /**
+   * Count a recorded end in `nb_task_runs_total`, and log one that failed or timed out. The
+   * line carries ids and codes only: an outcome's message can hold what the run was given.
+   */
+  function countEnd(
+    workspaceId: string,
+    runId: string,
+    outcome: RunOutcome,
+    about: { taskId?: string; trigger?: string },
+  ): void {
+    const status = runStatus(outcome);
+    const trigger = recordTaskRun(status, about.trigger);
+    if (status !== "failure" && status !== "timeout") return;
+    log.warn("[run-worker] a run did not complete", {
+      workspaceId,
+      runId,
+      ...(about.taskId ? { taskId: about.taskId } : {}),
+      trigger,
+      status,
+      stopReason: outcome.stopReason,
+      ...(outcome.error
+        ? { errorCode: outcome.error.code, transient: outcome.error.transient }
+        : {}),
+    });
+  }
+
+  /**
+   * One `end_run`: its notices and whether this call's outcome is the one recorded, or `retry`
+   * when it may land on another attempt.
+   */
   async function sendEnd(
     workspaceId: string,
     runId: string,
     token: number,
     outcome: RunOutcome,
-  ): Promise<RunNotice[] | "retry"> {
+  ): Promise<{ notices: RunNotice[]; recorded: boolean } | "retry"> {
     try {
       // No stop signal: a run stopped at shutdown still reports its end, within the grace.
       const answer = await deps.server.call(
@@ -1477,13 +1549,15 @@ export function createRunWorker(deps: RunWorkerDeps): RunWorker {
         scope(workspaceId),
         { deadlineMs: CLAIM_DEADLINE_MS },
       );
-      return answerAs<{ notices: RunNotice[] }>(answer).notices;
+      return { notices: answerAs<{ notices: RunNotice[] }>(answer).notices, recorded: true };
     } catch (err) {
       // The end landed; only its notices are refused.
-      if (err instanceof AnswerInvalidError) return [];
+      if (err instanceof AnswerInvalidError) return { notices: [], recorded: true };
       const code = codeOf(err);
       // The run is ended under another token, or was never begun: nothing to repeat.
-      if (code === "token_stale" || code === "run_not_found") return [];
+      if (code === "token_stale" || code === "run_not_found") {
+        return { notices: [], recorded: false };
+      }
       log.warn("[run-worker] end_run failed", { workspaceId, runId, error: messageOf(err) });
       return "retry";
     }
@@ -1525,7 +1599,8 @@ export function createRunWorker(deps: RunWorkerDeps): RunWorker {
       toolCalls: [],
       filesWritten: [],
     };
-    const notices = await endRun(workspaceId, interrupted.runId, interrupted.token, outcome);
+    // The answer names the run alone: what woke it is not known here.
+    const notices = await endRun(workspaceId, interrupted.runId, interrupted.token, outcome, {});
     if (notices === null) return false;
     releaseHold(interrupted.runId);
     if (notices.length > 0) deps.deliver(workspaceId, notices);
