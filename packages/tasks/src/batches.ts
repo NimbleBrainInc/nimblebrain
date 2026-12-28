@@ -19,7 +19,8 @@
  *   ones finish. **Cancel** cancels queued runs, stops running ones (`due`'s `cancel`), and
  *   settles pending items cancelled. A cancelled batch runs nothing again.
  * - **The stop rule** pauses the batch when pass / (pass + fail) falls below `minPassRate`
- *   after `afterItems` assessed runs; a resume or `rerun_failed` after it disarms it.
+ *   after `afterItems` assessed runs. Once it has paused the batch, its count starts over: the
+ *   runs that ended by the time the batch goes on (`resume`, `rerun_failed`) are left out of it.
  */
 
 import { conflict } from "./contract.ts";
@@ -84,7 +85,7 @@ export function bucketOf(item: BatchItem): Bucket {
   return item.verdict ?? "not_assessed";
 }
 
-export function countsOf(batch: Batch): Record<Bucket, number> {
+export function countsOf(batch: Pick<Batch, "items">): Record<Bucket, number> {
   const counts: Record<Bucket, number> = {
     pending: 0,
     queued: 0,
@@ -177,11 +178,19 @@ export function pumpBatch(tx: Tx, batch: Batch, at: string): Notice[] {
   return [];
 }
 
+/** End a pause. One by the stop rule starts the rule's count over, without the runs ended so far. */
+function clearPause(batch: Batch): void {
+  if (batch.pause?.reason === "pass_rate") {
+    for (const item of batch.items) if (item.state === "done") item.uncountedByStopRule = true;
+  }
+  delete batch.pause;
+}
+
 function complete(batch: Batch, at: string): void {
   batch.state = "completed";
   batch.completedAt = at;
   batch.updatedAt = at;
-  delete batch.pause;
+  clearPause(batch);
   delete batch.waitForSettle;
 }
 
@@ -339,18 +348,21 @@ function othersRunning(state: WorkspaceState, batch: Batch): boolean {
 
 function applyStopRule(tx: Tx, batch: Batch, at: string): Notice[] {
   const rule = batch.stopWhen;
-  if (!rule || batch.stopRuleDisarmed || batch.state !== "running") return [];
-  const counts = countsOf(batch);
+  if (!rule || batch.state !== "running") return [];
+  const counted = batch.items.filter((item) => !item.uncountedByStopRule);
+  const counts = countsOf({ items: counted });
   const assessed = counts.pass + counts.fail + counts.uncertain;
   if (assessed < rule.afterItems) return [];
   const rate = passRateOf(counts);
   if (rate === undefined || rate >= rule.minPassRate) return [];
+  const since =
+    counted.length < batch.items.length ? " since it went on from its last pass-rate pause" : "";
   return pause(
     tx,
     batch,
     "pass_rate",
     `Pass rate ${(rate * 100).toFixed(1)}% (pass ${counts.pass}, fail ${counts.fail}) fell below ` +
-      `${(rule.minPassRate * 100).toFixed(1)}% after ${assessed} assessed runs.`,
+      `${(rule.minPassRate * 100).toFixed(1)}% after ${assessed} assessed runs${since}.`,
     at,
   );
 }
@@ -431,9 +443,8 @@ function setBudget(tx: Tx, batch: Batch, budgetUsd: number): void {
 }
 
 function rearm(batch: Batch, at: string): void {
-  if (batch.pause?.reason === "pass_rate") batch.stopRuleDisarmed = true;
+  clearPause(batch);
   batch.state = "running";
-  delete batch.pause;
   delete batch.completedAt;
   delete batch.waitForSettle;
   batch.updatedAt = at;

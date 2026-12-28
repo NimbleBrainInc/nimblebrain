@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- A task batch resumed after a pass-rate pause keeps its stop rule: the rule counts the runs that end after the resume and can pause the batch again ([#2565](https://github.com/NimbleBrainInc/nimblebrain/issues/2565)).
+
 ## [0.104.0] - 2026-12-29
 
 ### Breaking

@@ -291,6 +291,8 @@ export interface BatchItem {
   toolUsage?: ToolUsageRow[];
   error?: string;
   errorCode?: "exceeds_share";
+  /** Ended before the batch went on from a pass-rate pause, so the stop rule leaves it out. */
+  uncountedByStopRule?: true;
 }
 
 export interface Batch {
@@ -304,7 +306,6 @@ export interface Batch {
   sharing?: number;
   budgetUsd?: number;
   stopWhen?: { minPassRate: number; afterItems: number };
-  stopRuleDisarmed?: true;
   state: BatchState;
   pause?: {
     reason: "manual" | "budget" | "pass_rate" | "unavailable";

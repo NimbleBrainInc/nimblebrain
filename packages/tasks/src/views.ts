@@ -108,7 +108,6 @@ export function batchView(batch: Batch): Record<string, unknown> {
       costUsd: costOf(batch),
       toolUsage: toolUsageOf(batch),
       stopWhen: batch.stopWhen,
-      stopRuleDisarmed: batch.stopRuleDisarmed,
       pause: batch.pause,
       idempotencyKey: batch.idempotencyKey,
       ownerId: batch.ownerId,

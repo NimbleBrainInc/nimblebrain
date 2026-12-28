@@ -273,7 +273,7 @@ the sidebar placement (`HOST_META`), through the server SDK's `declareHostMeta`.
   host's door, not an implementation), and checks the credential, the address, stdio and the
   handshake placement.
 - `test/unit/plugins/tasks-plugin.test.ts`: the store's commit point and recovery, the
-  failure policy, once schedules, budget windows, a batch's budget stops, `delete_runs`' guards
+  failure policy, once schedules, budget windows, a batch's budget stops and stop rule, `delete_runs`' guards
   and crash recovery, internal failures, and that nothing waits on the host's consent.
 - `test/unit/plugins/tasks-plugin-labels.test.ts`: each refusal of a label mapping, update
   checking the patched definition, and the labels each run's work spec carries.
