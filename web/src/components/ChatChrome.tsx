@@ -158,7 +158,7 @@ export function ChatChrome() {
     deepLinkHandled.current = true;
     const params = new URLSearchParams(location.search);
     const chatId = params.get("chat");
-    // The person approves what they can read, so nothing unseen may ride along.
+    // The person approves what they can read, so hidden text must not ride along.
     const text = params.get("ask")?.replace(UNSEEN_CHARACTERS, "");
     if (chatId) openPanel(chatId);
     else if (text?.trim()) openAsk(params, text);

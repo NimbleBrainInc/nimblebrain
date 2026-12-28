@@ -29,7 +29,7 @@ mock.module("../api/client", () => ({
   startChatTurn,
   startChatTurnMultipart,
   callTool,
-  getResources: mock(async () => ({ html: "<p>app</p>" })),
+  getResources: mock<typeof ApiClient.getResources>(async () => ({ html: "<p>app</p>" })),
 }));
 mock.module("../api/conversation-stream", () => ({
   connectConversationStream: () => ({ close() {} }),
