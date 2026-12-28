@@ -33,7 +33,8 @@ export interface UseChatReturn {
     files?: File[],
     pluginRequestAnswer?: PluginRequestAnswer,
   ) => Promise<void>;
-  newConversation: () => void;
+  /** Show the unsent chat. `text` replaces what its composer holds; nothing is sent. */
+  newConversation: (text?: string) => void;
   loadConversation: (id: string) => Promise<void>;
   /** Stop the in-flight turn (the only thing that aborts generation). */
   stop: () => void;
@@ -117,7 +118,7 @@ export function useChat(initialConversationId?: string, currentUserId?: string):
     [activeKey, currentUserId],
   );
 
-  const newConversation = useCallback(() => {
+  const newConversation = useCallback((text?: string) => {
     const unsent = unsentChatKeyRef.current;
     const snap = unsent ? chatStore.getSnapshot(unsent) : undefined;
     // Reusable until a send is attempted in it. A send assigns the conversation
@@ -128,6 +129,7 @@ export function useChat(initialConversationId?: string, currentUserId?: string):
         ? unsent
         : freshDraftKey();
     chatStore.ensureSlice(key);
+    if (text !== undefined) chatStore.setDraft(key, { text });
     unsentChatKeyRef.current = key;
     setActiveKey(key);
   }, []);

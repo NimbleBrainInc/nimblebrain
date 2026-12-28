@@ -14,7 +14,7 @@ describe("scrubUrls", () => {
       event: "chat_sent",
       properties: {
         $current_url: "https://app.example/w/abc/app/crm?target=crm://contacts/c1",
-        $referrer: "https://app.example/w/abc/?chat=conv_1#top",
+        $referrer: "https://app.example/w/abc/?ask=our+secret+plan#top",
         $pathname: "/w/abc/app/crm",
         count: 3,
       },

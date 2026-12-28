@@ -17,14 +17,17 @@
 // ---------------------------------------------------------------------------
 
 import { useCallback, useEffect, useEffectEvent, useMemo, useRef } from "react";
-import { useLocation } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 import type { PluginRequestAnswer } from "../_generated/platform-schemas/plugins";
 import { useChatContext } from "../context/ChatContext";
 import { useChatPanelContext } from "../context/ChatPanelContext";
 import { useFocusedApp } from "../context/FocusedAppContext";
 import { useSidebar } from "../context/SidebarContext";
+import { useWorkspaceContext } from "../context/WorkspaceContext";
+import { setSavedConversation } from "../lib/active-conversation-storage";
 import { useIsMobile } from "../lib/hooks/use-is-mobile";
 import { matchesShortcut, SHORTCUTS } from "../lib/shortcuts";
+import { toWsId } from "../lib/workspace-slug";
 import type { ChatPanelRef } from "./ChatPanel";
 import { ChatPanel } from "./ChatPanel";
 import { ResizeHandle } from "./ResizeHandle";
@@ -63,6 +66,7 @@ export function ChatChrome() {
     panelWidth,
     setPanelWidth,
     openPanel,
+    openFullscreen,
     closePanel,
     toggleFullscreen,
     setUnreadCount,
@@ -74,6 +78,8 @@ export function ChatChrome() {
   const sidebar = useSidebar();
   const isMobile = useIsMobile();
   const location = useLocation();
+  const navigate = useNavigate();
+  const { workspaces } = useWorkspaceContext();
   const { focusedApp } = useFocusedApp();
 
   // Collapse fullscreen when the route changes — same logic AppWithChat
@@ -105,16 +111,42 @@ export function ChatChrome() {
     collapseOnLanding();
   }, []);
 
-  // Deep-link: open chat from ?chat=<conversationId> on mount.
+  // `?ask=<text>`: a new chat with the text in the composer. It never sends: a
+  // link that did would let any page or email make the agent act with this
+  // person's tools.
+  const openAsk = (params: URLSearchParams, text: string) => {
+    // A workspace the person is not in: the route guard takes them to one of
+    // theirs, and the text was not written for that one.
+    const routeWorkspaceId = toWsId(location.pathname.split("/")[2] ?? "");
+    if (!workspaces.some((w) => w.id === routeWorkspaceId)) return;
+    chat.newConversation(text);
+    // Else the first app opened reopens the last-viewed conversation over this one.
+    setSavedConversation(null);
+    // Over the main area, as a question asked on the overview opens: that page has
+    // its own composer, which holds the same unsent text.
+    openFullscreen();
+    // For a panel already open, where the page's composer took focus first. A
+    // closed one is inert until it opens, and the focus effect below handles it.
+    if (!isMobile) panelRef.current?.requestInputFocus();
+    // Read once: a reload or Back must not fill the composer again.
+    params.delete("ask");
+    navigate(
+      { pathname: location.pathname, search: params.toString(), hash: location.hash },
+      { replace: true, state: location.state },
+    );
+  };
+
+  // Deep-link on mount: ?chat=<conversationId> opens that conversation, and wins
+  // over ?ask=<text>.
   const deepLinkHandled = useRef(false);
   const openFromUrl = useEffectEvent(() => {
     if (deepLinkHandled.current) return;
     deepLinkHandled.current = true;
-    const params = new URLSearchParams(window.location.search);
+    const params = new URLSearchParams(location.search);
     const chatId = params.get("chat");
-    if (chatId) {
-      openPanel(chatId);
-    }
+    const text = params.get("ask");
+    if (chatId) openPanel(chatId);
+    else if (text?.trim()) openAsk(params, text);
   });
   useEffect(() => {
     openFromUrl();
@@ -149,7 +181,7 @@ export function ChatChrome() {
   // Focus follows the panel. The closed panel is inert, so nothing in it can
   // take focus; this runs after the commit that clears `inert`, which is the
   // earliest the composer can accept it. Every open path lands here — the
-  // toggle, ⌘J, ⌘⇧J, `?chat=` deep links, and `openPanel` from an app or the
+  // toggle, ⌘J, ⌘⇧J, `?chat=` and `?ask=` links, and `openPanel` from an app or the
   // command palette. Opening is an explicit move to the chat, so it takes focus
   // even from an app iframe, which MessageInput's turn-ended refocus leaves
   // alone. On the phone layout the composer is not focused, since that raises
