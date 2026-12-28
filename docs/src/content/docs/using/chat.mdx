@@ -144,7 +144,7 @@ A link can open the chat panel, so a calendar event, a bookmark or a document ca
 | `/w/<workspace>/?ask=<text>` | A new chat with the text in the message box. Nothing is sent until you press **Enter**. |
 | `/w/<workspace>/?chat=<conversation-id>` | That conversation. It wins when a link has both. |
 
-URL-encode the text: `?ask=Show%20me%20my%20brief`. Someone who is signed out signs in first, then lands on it. They need to be a member of the workspace. A link's text can be kept in browser history and server logs, so leave secrets out of it.
+URL-encode the text: `?ask=Show%20me%20my%20brief`. Someone who is signed out signs in first, then lands on it. If the path and query, URL-encoded, are longer than 2,048 characters, they land on the start page instead. They need to be a member of the workspace. A link's text can be kept in browser history and server logs, so leave secrets out of it.
 
 ## What's next
 
